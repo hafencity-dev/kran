@@ -90,8 +90,15 @@ const Berth = memo(function Berth({ node: n, jobs, samples, onOpenJob }: { node:
   const m = n.metrics
   const offline = n.status === 'offline'
   const gpu = i.gpus?.[0]
-  const vm = i.os === 'darwin' ? i.runtimes?.find(r => r.kind === 'container' && r.available) : undefined
+  // A container runtime with memory of its own: not on the machine's own
+  // kernel (another OS, or another total memory than the machine has).
+  const vm = i.runtimes?.find(
+    r => r.kind === 'container' && r.available && (r.os !== i.os || (r.mem > 0 && i.mem_total > 0 && r.mem !== i.mem_total)),
+  )
   const vmLive = m?.runtimes?.container
+  // What a job there would be admitted with now; the strips above show
+  // the machine itself (what a native job gets).
+  const vmFree = n.free_by_runtime?.container
   return (
     <article class={`berth is-${n.status}`} aria-labelledby={`node-${i.name}`}>
       <div class="berth-id">
@@ -141,7 +148,12 @@ const Berth = memo(function Berth({ node: n, jobs, samples, onOpenJob }: { node:
         {vm && !offline && (
           <p class="vm-note">
             Linux jobs run in its Docker VM: {vm.cpus} cores, {bytes(vm.mem)}
-            {vmLive ? `, ${bytes(vmLive.mem_available)} available there now` : ''}.
+            {vmFree
+              ? `; a job there gets up to ${cores(vmFree.cpus)} cores and ${bytes(vmFree.mem)} now`
+              : vmLive
+                ? `, ${bytes(vmLive.mem_available)} available there now`
+                : ''}
+            .
           </p>
         )}
       </div>

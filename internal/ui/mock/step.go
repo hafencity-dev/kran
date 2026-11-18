@@ -610,6 +610,11 @@ func (s *Sim) recompute() {
 		n.st.Allocated = a
 		n.st.Free = free
 		n.st.Running = running[n.name()]
+		// A runtime with memory of its own has room of its own.
+		n.st.FreeByRuntime = nil
+		if n.ownRuntime() != nil && st.Status != proto.NodeOffline {
+			n.st.FreeByRuntime = map[proto.RuntimeKind]proto.Resources{proto.RuntimeContainer: s.freeFor(n)}
+		}
 		if n.st.Allocated != st.Allocated || n.st.Running != st.Running || math.Abs(float64(n.st.Free.Mem-st.Free.Mem)) > float64(gib)/2 || n.st.Free.CPUs != st.Free.CPUs {
 			s.emit(proto.EventNode, n.st)
 		}
@@ -670,9 +675,14 @@ func (s *Sim) sampleMetrics(n *simNode, now time.Time, dt float64) {
 				vmMem += j.job.Live.Mem
 			}
 		}
-		m.Runtimes = map[proto.RuntimeKind]proto.RuntimeMetrics{
-			proto.RuntimeContainer: {CPUBusy: math.Min(1, vmCPU/n.vm.CPUs), MemAvailable: max(0, n.vm.Mem-vmMem-2*gib)},
+		rm := proto.RuntimeMetrics{CPUBusy: math.Min(1, vmCPU/n.vm.CPUs), MemAvailable: max(0, n.vm.Mem-vmMem-2*gib)}
+		if n.ownRuntime() != nil {
+			// What the VM's own kernel says: most of what is not in use is
+			// cache it would hand to a job; a little is free.
+			avail := max(0, n.vm.Mem-vmMem-gib)
+			rm.Inside = &proto.RuntimeInside{Time: m.Time, MemTotal: n.vm.Mem, MemAvailable: avail, MemFree: min(avail, gib)}
 		}
+		m.Runtimes = map[proto.RuntimeKind]proto.RuntimeMetrics{proto.RuntimeContainer: rm}
 	}
 	n.st.LastSeen = now.UTC()
 }

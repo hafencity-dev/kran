@@ -47,6 +47,8 @@ export interface NodeInfo {
 export interface RuntimeMetrics {
   cpu_busy: number
   mem_available: number
+  // the runtime's own kernel, read from inside it (a runtime with memory of its own)
+  inside?: { time: string; mem_total: number; mem_available: number; mem_free: number }
 }
 
 export interface NodeMetrics {
@@ -91,7 +93,10 @@ export interface NodeState {
   capacity: Resources
   reserve: Resources
   allocated: Resources
+  // the host pool: what a native job gets
   free: Resources
+  // what a job gets in a runtime with memory of its own (a Linux VM); absent otherwise
+  free_by_runtime?: Partial<Record<RuntimeKind, Resources>>
   running: number
   accepts: boolean
   last_seen?: string

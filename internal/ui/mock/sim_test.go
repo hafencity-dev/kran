@@ -121,3 +121,45 @@ func TestTokenRequired(t *testing.T) {
 		}
 	}
 }
+
+// The mock reports room the way a daemon does: per runtime for a node
+// whose container runtime has memory of its own (with a reading taken
+// inside it), one figure for every other node.
+func TestSimReportsRoomPerRuntime(t *testing.T) {
+	c := &clock{time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)}
+	s := New(Options{Seed: 5, Now: c.now})
+	for i := 0; i < 120; i++ {
+		c.t = c.t.Add(500 * time.Millisecond)
+		s.Step()
+	}
+	own := 0
+	for _, n := range s.State().Nodes {
+		var ctr *proto.Runtime
+		for i := range n.Info.Runtimes {
+			if n.Info.Runtimes[i].Kind == proto.RuntimeContainer {
+				ctr = &n.Info.Runtimes[i]
+			}
+		}
+		by, ok := n.FreeByRuntime[proto.RuntimeContainer]
+		if ctr == nil || !ctr.OwnMemory(n.Info) {
+			if len(n.FreeByRuntime) != 0 {
+				t.Errorf("%s: room per runtime for a runtime that shares the host: %v", n.Info.Name, n.FreeByRuntime)
+			}
+			continue
+		}
+		if n.Status == proto.NodeOffline {
+			continue
+		}
+		own++
+		if !ok || by.Mem > ctr.Mem || by.CPUs > float64(ctr.CPUs) || by.Mem < 0 {
+			t.Errorf("%s: room for a container job %+v (reported %v) in a %d-CPU %d-byte runtime", n.Info.Name, by, ok, ctr.CPUs, ctr.Mem)
+		}
+		in := n.Metrics.Runtimes[proto.RuntimeContainer].Inside
+		if !in.Good(n.Metrics.Time) || in.MemTotal != ctr.Mem || in.MemFree > in.MemAvailable || in.MemAvailable > in.MemTotal {
+			t.Errorf("%s: reading inside the runtime %+v", n.Info.Name, in)
+		}
+	}
+	if own == 0 {
+		t.Fatal("the mock fleet has no node with a runtime of its own memory")
+	}
+}

@@ -43,6 +43,22 @@ func (a *App) statusCommand() *cobra.Command {
 	return cmd
 }
 
+// runtimeRoom is the room for a job in each runtime of the node that has
+// memory of its own: " · Linux VM: 6 of 24 cpus, 21.0 GiB of 40.0 GiB mem
+// free". "" for a node whose runtimes share the host's memory, and for a
+// node that does not report room per runtime (an older daemon).
+func runtimeRoom(n proto.NodeState) string {
+	out := ""
+	for _, rt := range n.Info.Runtimes {
+		free, ok := n.FreeByRuntime[rt.Kind]
+		if !ok || !rt.OwnMemory(n.Info) {
+			continue
+		}
+		out += fmt.Sprintf(" · Linux VM: %.0f of %d cpus, %s of %s mem free", free.CPUs, rt.CPUs, humanBytes(free.Mem), humanBytes(rt.Mem))
+	}
+	return out
+}
+
 func (a *App) printStatus(st *proto.State, now time.Time) {
 	s := a.styleOut()
 	w := tabwriter.NewWriter(a.Out, 0, 4, 2, ' ', 0)
@@ -63,8 +79,10 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 		}
 		detail := ""
 		if n.Status == proto.NodeOnline || n.Status == proto.NodeDraining || n.Status == proto.NodeDegraded {
-			detail = fmt.Sprintf("%.0f of %d cpus free · %s of %s mem free · %d running",
-				n.Free.CPUs, n.Info.CPUs, humanBytes(n.Free.Mem), humanBytes(n.Info.MemTotal), n.Running)
+			// Free is the host pool: what a native job gets. A runtime with
+			// memory of its own has room of its own (SPEC §6.3).
+			detail = fmt.Sprintf("%.0f of %d cpus free · %s of %s mem free%s · %d running",
+				n.Free.CPUs, n.Info.CPUs, humanBytes(n.Free.Mem), humanBytes(n.Info.MemTotal), runtimeRoom(n), n.Running)
 			if !n.Self && n.Link.Connected {
 				detail += fmt.Sprintf(" · rtt %.0f ms", n.Link.RTTMillis)
 				if n.Link.BandwidthBps > 0 {

@@ -38,6 +38,17 @@ func runtimeNative(os, arch string, cpus int, mem int64, tc map[string]string) p
 	return proto.Runtime{Kind: proto.RuntimeNative, OS: os, Arch: arch, CPUs: cpus, Mem: mem, Available: true, Toolchains: tc, Docker: true}
 }
 
+// ownRuntime returns the node's container runtime when it has memory of
+// its own (proto.Runtime.OwnMemory), else nil.
+func (n *simNode) ownRuntime() *proto.Runtime {
+	for i := range n.st.Info.Runtimes {
+		if rt := &n.st.Info.Runtimes[i]; rt.Kind == proto.RuntimeContainer && rt.Available && rt.OwnMemory(n.st.Info) {
+			return rt
+		}
+	}
+	return nil
+}
+
 func fleet(now time.Time, extra int) []*simNode {
 	started := now.Add(-26 * time.Hour).UTC()
 	gx10 := &simNode{

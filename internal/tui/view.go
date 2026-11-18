@@ -226,8 +226,12 @@ func (m *Model) nodeSpecs(n proto.NodeState) string {
 		t += ", " + i.GPUs[0].Model
 	}
 	for _, r := range i.Runtimes {
-		if r.Kind == proto.RuntimeContainer && i.OS != "linux" && r.Available {
+		if r.OwnMemory(i) && r.Available {
 			t += fmt.Sprintf("; Linux jobs in a %d-core %s Docker VM", r.CPUs, fmtBytes(r.Mem))
+			// The bars above are the host; a job in the VM gets this.
+			if free, ok := n.FreeByRuntime[r.Kind]; ok {
+				t += fmt.Sprintf(" (%s cores, %s free)", fmtCores(free.CPUs), fmtBytes(free.Mem))
+			}
 		}
 	}
 	if n.Self {
