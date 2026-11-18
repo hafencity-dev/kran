@@ -141,6 +141,22 @@ func (v *nodeView) charges(rt rtView, mem int64, ignoreHolds bool) []charge {
 	return []charge{{v.vm, mem, mem}, {&v.host, mem, v.hostLive(rt, mem, ignoreHolds)}}
 }
 
+// heldRuntime is the runtime a hold was made for (holds record only
+// whether it was the node's VM).
+func (v *nodeView) heldRuntime(h hold) rtView {
+	if h.vm && v.vm != nil {
+		return v.vmRT
+	}
+	return rtView{}
+}
+
+// returnsLive reports whether allocation a, when its job ends, gives its
+// memory back to pool p's live figure. A job in the VM gives it back to the
+// VM, not to the host's live memory, unless it was charged there in full.
+func (v *nodeView) returnsLive(p *pool, a *allocation) bool {
+	return p != &v.host || !a.vm || v.vm == nil || v.vmGuard != guardNone
+}
+
 // take books a placed job in the runtime's pools.
 func (v *nodeView) take(rt rtView, r proto.Resources) {
 	for _, c := range v.charges(rt, r.Mem, false) {
@@ -496,9 +512,7 @@ func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, now time.Time) flo
 			}
 			cur[i].freeCPU += a.res.CPUs
 			cur[i].ledger += a.res.Mem
-			// A job in the VM gives its memory back to the VM, not to the
-			// host's live figure, unless it was charged there in full.
-			if c.p != &v.host || !a.vm || v.vm == nil || v.vmGuard != guardNone {
+			if v.returnsLive(c.p, a) {
 				cur[i].live += a.res.Mem
 			}
 		}

@@ -442,21 +442,22 @@ func TestRoomHoldForStarvingJobInRuntime(t *testing.T) {
 	n := vmHost(t0)
 	inside(&n, 40*gib, 38*gib, 0)
 	s := schedAt(t, clk, "here", origin(t0), n)
-	placed(t, s.Submit(newJob("fill", "a", 2, 30*gib, 3600, onNode("there"))))
-	tk := s.Submit(newJob("big", "b", 2, 20*gib, 600, onNode("there")))
+	placed(t, s.Submit(newJob("fill", "a", 2, 20*gib, 3600, onNode("there"))))
+	tk := s.Submit(newJob("big", "b", 2, 30*gib, 600, onNode("there")))
 	pending(t, tk)
 	clk.Advance(3 * time.Minute)
 	s.Tick(clk.Now())
 	if r := reason(s, "big"); !strings.Contains(r, "there's Linux VM has") || !strings.Contains(r, "next in line on there") {
 		t.Errorf("reason %q", r)
 	}
-	// A small job that would fit the VM is kept out by the hold …
-	small := s.Submit(newJob("small", "c", 2, 4*gib, 60, onNode("there")))
-	pending(t, small)
+	// A job that fits the VM now, but neither ends before the held job can
+	// start nor fits beside it afterwards (8 GiB are left then), is kept out …
+	long := s.Submit(newJob("long", "c", 2, 10*gib, 7200, onNode("there")))
+	pending(t, long)
 	// … and a native job of the host is not: the hold costs the host no
 	// live memory (nothing is free inside the VM), only its ledger share.
 	nat := withReq(func(r *proto.Requirements) { r.Node, r.OS = "there", proto.OSAny })
-	if pl := placed(t, s.Submit(newJob("nat", "d", 2, 20*gib, 60, nat))); pl.Runtime != proto.RuntimeNative {
+	if pl := placed(t, s.Submit(newJob("nat", "d", 2, 20*gib, 7200, nat))); pl.Runtime != proto.RuntimeNative {
 		t.Errorf("%+v", pl)
 	}
 	s.Release("fill", nil)

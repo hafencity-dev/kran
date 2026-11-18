@@ -45,11 +45,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		return Placement{}, &AdmitError{Code: "no_runtime", Reason: fmt.Sprintf("%s: no %s runtime available", self, kind)}
 	}
 	if h, ok := s.holds[self]; ok {
-		held := v.rts[0]
-		if h.vm && v.vm != nil {
-			held = v.vmRT
-		}
-		v.hold(held, h.res)
+		v.hold(v.heldRuntime(h), h.res)
 	}
 	est := job.Estimate
 	normalizeEstimate(&est)

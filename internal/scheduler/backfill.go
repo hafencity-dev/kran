@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"math"
 	"time"
-
-	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // Conservative backfill (SPEC §6.3). A starving job holds its best node
@@ -25,6 +23,11 @@ import (
 //     starts, so it never takes what the held job waits for. CPU room: the
 //     held job fits when its CPUs ≤ (free − passer's) × 1.25, so a passer
 //     may take at most free − held/1.25, compared without the factor.
+//     Memory room is counted as admission counts it (view.go, charges): a
+//     held job in a runtime with memory of its own needs its whole size
+//     in that runtime and on the host's ledger, but of the host's live
+//     memory only its charge, and a job ending in such a runtime gives
+//     the host's live memory nothing back.
 //
 // Aging bound: once the held job would fit if the jobs that passed it by
 // ending first were gone, nothing passes it any more except into room it
@@ -44,53 +47,66 @@ type shadow struct {
 	frozen bool
 	// extra is the room per pool left beside the held job once it starts
 	// (nil when unknown: start is +Inf).
-	extra map[*pool]proto.Resources
+	extra map[*pool]spare
+}
+
+// spare is room in a pool: CPUs, and memory by the pool's two bounds, the
+// ledger and the live figure (view.go). A job takes from each what its
+// charge says: a job in a runtime with memory of its own takes its whole
+// size from the host's ledger but from the host's live memory only what it
+// can newly take from the host (SPEC §6.3).
+type spare struct {
+	cpu          float64
+	ledger, live int64
 }
 
 // shadowOf computes the shadow of hold h on v from v's current numbers
 // (which include the jobs placed earlier in this pass).
 func (v *nodeView) shadowOf(h hold, now time.Time) shadow {
-	ps := v.pools(rtView{vm: h.vm})
-	type room struct {
-		cpu float64
-		mem int64
-	}
-	free := make([]room, len(ps))
-	for i, p := range ps {
+	held := v.heldRuntime(h)
+	// What the held job takes from each of its pools, its own hold not
+	// counted against it.
+	need := v.charges(held, h.res.Mem, true)
+	free := make([]spare, len(need))
+	for i, c := range need {
+		p := c.p
 		// The held job's own hold is not in its way.
-		free[i] = room{p.freeCPU() + p.holdCPU, p.freeMem() + p.holdMem}
+		free[i] = spare{p.freeCPU() + p.holdCPU, p.ledgerFree() + p.holdMem, p.liveFree() + p.holdLive}
 	}
-	fits := func(r []room, running int) bool {
-		for i := range r {
-			if h.res.Mem > r[i].mem || h.res.CPUs > r[i].cpu*cpuOvercommit+1e-9 {
+	fits := func(r []spare, running int) bool {
+		for i, c := range need {
+			if c.mem > r[i].ledger || lacks(c.live, r[i].live) || h.res.CPUs > r[i].cpu*cpuOvercommit+1e-9 {
 				return false
 			}
 		}
 		mx := v.e.st.MaxJobs
 		return mx <= 0 || running < mx
 	}
-	extra := func(r []room) map[*pool]proto.Resources {
-		out := make(map[*pool]proto.Resources, len(ps))
-		for i, p := range ps {
+	extra := func(r []spare) map[*pool]spare {
+		out := make(map[*pool]spare, len(need))
+		for i, c := range need {
 			// The held job fits when h ≤ (r − c)·overcommit, so a passer may
 			// take at most r − h/overcommit CPUs (no overcommit on its side).
-			out[p] = proto.Resources{CPUs: r[i].cpu - h.res.CPUs/cpuOvercommit, Mem: r[i].mem - h.res.Mem}
+			out[c.p] = spare{cpu: r[i].cpu - h.res.CPUs/cpuOvercommit, ledger: r[i].ledger - c.mem, live: r[i].live - c.live}
 		}
 		return out
 	}
-	add := func(r []room, a *allocation) {
-		for i, p := range ps {
-			if p == v.vm && !a.vm {
+	add := func(r []spare, a *allocation) {
+		for i, c := range need {
+			if c.p == v.vm && !a.vm {
 				continue
 			}
 			r[i].cpu += a.res.CPUs
-			r[i].mem += a.res.Mem
+			r[i].ledger += a.res.Mem
+			if v.returnsLive(c.p, a) {
+				r[i].live += a.res.Mem
+			}
 		}
 	}
 
 	// The aging bound: are only jobs that passed it by ending first in its
 	// way? (Jobs that passed into room it does not need are not.)
-	without := append([]room(nil), free...)
+	without := append([]spare(nil), free...)
 	running, passed := v.running, 0
 	for _, a := range v.allocs {
 		if a.passed != "" && a.passedFirst {
@@ -104,7 +120,7 @@ func (v *nodeView) shadowOf(h hold, now time.Time) shadow {
 	}
 
 	// When does it fit as running jobs end as estimated (as waitFor)?
-	cur := append([]room(nil), free...)
+	cur := append([]spare(nil), free...)
 	running = v.running
 	for _, a := range v.allocs {
 		add(cur, a)
@@ -142,12 +158,14 @@ func (s *sched) mayPass(j *sjob, c *cand, holds map[string]hold, now time.Time, 
 	if sh.extra == nil || c.v.e.st.MaxJobs > 0 {
 		return false
 	}
-	for _, p := range c.v.pools(c.rt) {
-		e, ok := sh.extra[p]
+	// What the passer takes, by the same charges as its admission (the
+	// hold not counted, as for fitsIgnoringHold).
+	for _, pc := range c.v.charges(c.rt, c.mem, true) {
+		e, ok := sh.extra[pc.p]
 		if !ok {
 			continue // a pool the held job does not use
 		}
-		if c.mem > e.Mem || c.cpu > e.CPUs+1e-9 {
+		if pc.mem > e.ledger || lacks(pc.live, e.live) || c.cpu > e.cpu+1e-9 {
 			return false
 		}
 	}
