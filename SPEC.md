@@ -45,6 +45,7 @@ targets linux/darwin × arm64/amd64.
 | origin | the node where `kran run` was invoked (where the code lives) |
 | target | the node that executes a job (may equal origin) |
 | runtime | how a target executes: `native` (host OS) or `container` (Linux container via the node's Docker) |
+| pool | a budget of CPUs and memory jobs are admitted against: every node has its host pool; a runtime with memory of its own (§6.3) has a pool of its own beside it |
 | slot | a workspace directory on a target holding a synced copy of a repo |
 | owner | who submitted a job (a Claude/Codex session, a human shell, CI) |
 | fingerprint | stable key of "the same job" used to learn estimates |
@@ -360,6 +361,20 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
   is overloaded (the last reading stands in). The container runtime counts
   as unavailable only after 3 consecutive failed probes; engine capacity
   comes from the Engine API when the endpoint is a unix socket.
+* Measuring inside a runtime: when the container runtime has memory of
+  its own (§6.3), the node reads that runtime's own kernel every 5 s:
+  `cat /proc/meminfo` in kran's sync helper container (the one that
+  writes slots, §6.7; nothing is started for it), giving `MemTotal`,
+  `MemAvailable` and `MemFree`. The reading is published as
+  `RuntimeMetrics.inside` with the time it was taken. It is published only
+  while it is good: taken at most 15 s before the sample, and its
+  `MemTotal` the one the engine reports (a helper that sees another
+  kernel's or a filtered `/proc` proves nothing about the engine's).
+  Without the helper (no container job synced a slot since the engine
+  started, or the runtime keeps its slots on the host), after a failed
+  read, and while the node is overloaded and the probe is paced down,
+  there is no reading and §6.3's guard applies. The daemon logs once per
+  change whether the runtime is measured from inside.
 * Reaper (every 30 s, and at daemon start): kills scopes/containers/process
   groups labelled kran whose job is not active; deletes job dirs older than
   7 days; trims blob cache (LRU, cap default 20 GiB or 10% of disk) and
@@ -481,6 +496,94 @@ systemd user session, macOS) by its process group, which misses children
 that left the group. Memory is never overcommitted. A job larger than
 any node's total schedulable memory is admitted alone on the largest node
 (reason shown) rather than queued forever.
+
+**Room is judged in the runtime the job runs in.** A runtime *has memory
+of its own* when it does not run on the host's kernel: a container
+runtime whose engine reports another OS than the host's, or another total
+memory than the host has (a Linux VM behind the engine, whatever the
+hypervisor or the host OS). Every other runtime (native; a container
+runtime on the host's own kernel) shares the host pool, and nothing below
+applies to it. A runtime with memory of its own has a pool of its own:
+
+* *In the runtime* a job needs room like any job in a pool: the
+  runtime's memory less a headroom for its own system (5 %, at least
+  512 MiB; derived, not configured), less kran's allocations in it, and at
+  most its live available memory: its size less what its containers use,
+  as before, and, when the node measures inside the runtime (§6.2), also
+  `inside.mem_available` less the headroom, whichever is less; each less
+  what admitted jobs have not used yet. `accept.reserve_mem` and
+  `reserve_cpus` are the owner's headroom on the host and are not taken
+  off inside the runtime.
+* *CPU on the host*: the runtime's CPUs are host threads, set aside for
+  nobody, so the job's CPUs count in the host pool too, as before.
+* *The host's ledger* (`capacity_mem - Σ allocated_mem`): the job's
+  memory counts in full, as before. The runtime's memory is host memory,
+  so what kran promises on a node never exceeds the node.
+* *The host's live memory* is charged only with what the job can newly
+  take from the host. Memory the runtime already holds (its caches, which
+  its kernel hands to a job by reclaiming them) is on the host's books in
+  whatever way the hypervisor backs it; only the runtime's *free* memory
+  (`inside.mem_free`) can be memory the host has not handed over yet (a
+  lazily backed VM) or has got back (ballooning, free page reporting).
+  No general measurement tells kran whether free memory inside a VM is
+  backed by the host, so all of it counts as new. The jobs in the runtime
+  together are therefore charged to the host's live memory with
+  `min(Σ their memory not yet visible as used, inside.mem_free)` instead of
+  all of it, and a new job with what it adds to that. A job that the
+  runtime serves out of memory it already holds costs the host nothing
+  new: the host's available memory, which moves with whatever else runs
+  on the machine, does not gate it: a job charged with nothing is
+  admitted also while the host sits below its reserve. The owner's reserve
+  keeps protecting the host: against native jobs in full, and against the
+  charged share.
+
+**Guard.** A job in such a runtime must fit the host's live memory in
+full, exactly like a native job (the rule before this one), whenever kran
+cannot stand behind the charge above: (a) the runtime is not measured
+from inside (no good reading, §6.2; a node running an older kran), or (b)
+the host is short of memory: its memory pressure counts for the score
+(Linux memory PSI ≥ 10 %, macOS memorystatus pressure above 75) or less
+than a tenth of its memory is available. Then pages the runtime holds may
+sit compressed or swapped out on the host, and a job that touches them
+does cost host memory. The wait reason says which: `<node> has 600 MiB
+free (its Linux VM is not measured from inside, so the job must fit
+<node> too)`, `… (<node> is short of memory, so the job must fit it
+too)`; under the charge itself, `<node> has 600 MiB free and its Linux VM
+would take 6.0 GiB more of it`. A runtime that itself lacks room is named
+as such: `<node>'s Linux VM has 2.1 GiB free`.
+
+What this costs: free memory inside the runtime is charged to the host
+even where the hypervisor keeps it backed (a VM without ballooning whose
+job just ended), until the runtime's caches have grown into it; a VM that
+just started is charged almost in full. That is the price of one rule
+that does not over-admit on any hypervisor. Like every live figure the
+reading has an age (at most 15 s): memory that became free inside the
+runtime after it was taken is charged from the next reading on.
+Admission is decided once: a
+job that was admitted keeps running when the host runs short afterwards
+(kran stops no job for it); it is slowed like everything on that host,
+the score carries the host's contention into the runtime (below), and new
+jobs meet the guard.
+
+A node reports its room per pool: `NodeState.free` is the host pool
+(what a native job gets), `NodeState.free_by_runtime` what a job of each
+runtime with memory of its own gets now (the tightest of the bounds
+above; absent for runtimes that share the host pool). `kran status`, `kran
+top` and the dashboard show both for such a node (`600.0 MiB of 96.0 GiB
+mem free · Linux VM: 6 of 24 cpus, 21.0 GiB of 40.0 GiB mem free`) and one
+figure for every other node, as before.
+
+Mixed versions: `inside` and `free_by_runtime` are additions. A scheduler
+that does not know `inside` ignores it and keeps the old rule (both pools
+in full); a node that does not send it is not measured from inside, so a
+newer scheduler applies the guard to it. Placement (origin) and admission
+(target, `Scheduler.Admit`) both decide, so the new rule takes effect for
+a node when the target runs it (it measures and admits) and the origin
+does too (it places); with either side older, jobs in such a runtime
+wait for the host as before, never less safely. A newer target can
+refuse (`busy`) what an older origin placed, where its reading from
+inside shows less room than the older figure; the origin places the job
+again, as for any full node (§6.1 step 6).
 
 Scoring among admissible nodes — minimize expected completion:
 `wait + sync_bytes/bandwidth + setup_estimate + duration_estimate × speed(node) × slowdown(node)`
@@ -908,6 +1011,11 @@ pass, anything that holds the memory is stopped).
     job on Linux without a systemd user session. One runaway job could
     otherwise fill the VM or the machine, whose kernel then kills what it
     picks: another job, a test database, kran's sync helper.
+
+  "Free memory at start" is the memory available in the runtime the job
+  runs in: for a runtime with memory of its own (§6.3) its available
+  memory, never the host's, which can be larger than the whole runtime or
+  smaller than its room.
 
   Never `MemoryHigh`: a throttled unit raises memory pressure for the whole
   user slice, which systemd-oomd answers by killing the slice's largest

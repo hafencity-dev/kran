@@ -43,14 +43,14 @@ func (s *sched) Restore(job *proto.Job, pl Placement) {
 }
 
 // runsInVM reports whether a job of that runtime kind counts against the
-// node's Linux VM pool (a container runtime for another OS than the host's).
+// node's VM pool (a runtime with memory of its own, proto.Runtime.OwnMemory).
 func runsInVM(info proto.NodeInfo, kind proto.RuntimeKind) (vm, known bool) {
 	if kind != proto.RuntimeContainer {
 		return false, true
 	}
 	for _, rt := range info.Runtimes {
 		if rt.Kind == kind {
-			return rt.OS != info.OS, true
+			return rt.OwnMemory(info), true
 		}
 	}
 	return false, len(info.Runtimes) > 0

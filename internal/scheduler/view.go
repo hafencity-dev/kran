@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"time"
@@ -8,10 +9,16 @@ import (
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
-// pool is one resource budget: a node's host, or the Linux VM that backs
-// the container runtime on macOS. Values are recomputed for every pass from
-// the node state and this scheduler's allocations, then updated in place
-// as the pass places jobs.
+// pool is one resource budget: a node's host, or a runtime with memory of
+// its own (the Linux VM behind a container runtime; SPEC §6.3). Values are
+// recomputed for every pass from the node state and this scheduler's
+// allocations, then updated in place as the pass places jobs.
+//
+// Memory has two bounds: the ledger (capMem less what is allocated) and
+// the live figure (what the metrics show free). A job takes the same from
+// both, except a job in a runtime with memory of its own, which takes its
+// full size from the host's ledger but from the host's live memory only
+// its charge (nodeView.hostLive).
 type pool struct {
 	capCPU   float64 // schedulable (after reserve)
 	capMem   int64
@@ -23,7 +30,8 @@ type pool struct {
 	// cpuPenalty is non-kran CPU load beyond the owner's reserve.
 	cpuPenalty float64
 	holdCPU    float64 // held for a starving job during this pass
-	holdMem    int64
+	holdMem    int64   // its share of the ledger
+	holdLive   int64   // its share of the live memory
 	// press is contention beyond CPU allocation (memory, I/O, swap): how
 	// much slower a job runs here (pressure.go).
 	press pressure
@@ -31,26 +39,40 @@ type pool struct {
 
 const unlimited = math.MaxInt64 / 4
 
-func (p *pool) freeMem() int64 {
-	return min(p.capMem-p.allocMem, p.liveMem) - p.holdMem
-}
+// ledgerFree is what the allocations leave of the pool's memory.
+func (p *pool) ledgerFree() int64 { return p.capMem - p.allocMem - p.holdMem }
+
+// liveFree is what the live metrics leave.
+func (p *pool) liveFree() int64 { return p.liveMem - p.holdLive }
+
+// freeMem is the room for a job that takes its whole size from both.
+func (p *pool) freeMem() int64 { return min(p.ledgerFree(), p.liveFree()) }
 
 func (p *pool) freeCPU() float64 {
 	return p.capCPU - p.allocCPU - p.cpuPenalty - p.holdCPU
 }
 
-func (p *pool) take(r proto.Resources) {
-	p.allocCPU += r.CPUs
-	p.allocMem += r.Mem
+// take books a job: mem in the ledger, live in the live memory.
+func (p *pool) take(cpus float64, mem, live int64) {
+	p.allocCPU += cpus
+	p.allocMem += mem
 	if p.liveMem < unlimited {
-		p.liveMem -= r.Mem
+		p.liveMem -= live
 	}
 }
 
 type rtView struct {
 	rt proto.Runtime
-	vm bool // uses the node's VM pool (container runtime of a non-Linux host)
+	vm bool // has memory of its own (proto.Runtime.OwnMemory): uses the node's VM pool
 }
+
+// Why a job in the node's VM must fit the host's live memory in full
+// (SPEC §6.3, guard).
+const (
+	guardNone       = ""
+	guardUnmeasured = "unmeasured" // no good reading from inside the runtime
+	guardHostShort  = "short"      // the host is short of memory
+)
 
 type nodeView struct {
 	name    string
@@ -58,9 +80,18 @@ type nodeView struct {
 	self    bool
 	host    pool
 	vm      *pool
+	vmRT    rtView // the runtime behind vm
 	running int
 	rts     []rtView
 	allocs  []*allocation // sorted by expected end
+	// vmGuard says why jobs in the VM count against the host's live memory
+	// in full; guardNone: they count with their charge. vmGrow is then the
+	// VM's free memory that no admitted job has claimed yet: all a further
+	// job in it can newly take from the host. vmHeldGrow is the part of it
+	// a hold of this pass took.
+	vmGuard    string
+	vmGrow     int64
+	vmHeldGrow int64
 }
 
 func (v *nodeView) pools(rt rtView) []*pool {
@@ -68,6 +99,137 @@ func (v *nodeView) pools(rt rtView) []*pool {
 		return []*pool{&v.host, v.vm}
 	}
 	return []*pool{&v.host}
+}
+
+// inVM reports whether a job of rt is admitted against the node's VM pool.
+func (v *nodeView) inVM(rt rtView) bool { return rt.vm && v.vm != nil }
+
+// hostLive is what a job of mem in rt takes from the host's live memory:
+// all of it, except in a runtime with memory of its own that the node
+// measures from inside while the host is not short of memory. There the
+// runtime serves the job from memory it already holds, and only its free
+// memory can be new to the host (SPEC §6.3).
+func (v *nodeView) hostLive(rt rtView, mem int64, ignoreHolds bool) int64 {
+	if !v.inVM(rt) || v.vmGuard != guardNone {
+		return mem
+	}
+	grow := v.vmGrow
+	if ignoreHolds {
+		grow += v.vmHeldGrow
+	}
+	return min(mem, max(0, grow))
+}
+
+// lacks reports whether a pool's live memory cannot give what a job takes
+// from it. A job that takes nothing (its runtime serves it from memory it
+// already holds) is not kept out by a pool that has nothing left.
+func lacks(take, have int64) bool { return take > 0 && take > have }
+
+// charge is what a job takes from one pool.
+type charge struct {
+	p    *pool
+	mem  int64 // from the ledger
+	live int64 // from the live memory
+}
+
+// charges lists what a job of mem in rt takes from each of its pools, the
+// runtime's own pool first: it is the one a reason names when both are short.
+func (v *nodeView) charges(rt rtView, mem int64, ignoreHolds bool) []charge {
+	if !v.inVM(rt) {
+		return []charge{{&v.host, mem, mem}}
+	}
+	return []charge{{v.vm, mem, mem}, {&v.host, mem, v.hostLive(rt, mem, ignoreHolds)}}
+}
+
+// take books a placed job in the runtime's pools.
+func (v *nodeView) take(rt rtView, r proto.Resources) {
+	for _, c := range v.charges(rt, r.Mem, false) {
+		c.p.take(r.CPUs, c.mem, c.live)
+		if c.p == &v.host && v.inVM(rt) && v.vmGuard == guardNone {
+			v.vmGrow -= c.live
+		}
+	}
+}
+
+// hold keeps room for a starving job in the runtime's pools for the rest
+// of the pass.
+func (v *nodeView) hold(rt rtView, r proto.Resources) {
+	for _, c := range v.charges(rt, r.Mem, false) {
+		c.p.holdCPU += r.CPUs
+		c.p.holdMem += c.mem
+		c.p.holdLive += c.live
+		if c.p == &v.host && v.inVM(rt) && v.vmGuard == guardNone {
+			v.vmGrow -= c.live
+			v.vmHeldGrow += c.live
+		}
+	}
+}
+
+// shortage is the pool that keeps a job out of a runtime, and what it has.
+type shortage struct {
+	p        *pool // nil: every pool has room
+	mem, cpu bool  // what is short
+	freeMem  int64
+	freeCPU  float64
+	// note explains a host that keeps a job out of its VM although the VM
+	// has room (SPEC §6.3): the guard, or the job's charge.
+	note string
+}
+
+// shortage finds the first pool, the runtime's own first, that cannot
+// take a job of cpu and mem in rt.
+func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool) shortage {
+	for _, c := range v.charges(rt, mem, ignoreHolds) {
+		ledger, live, freeCPU := c.p.ledgerFree(), c.p.liveFree(), c.p.freeCPU()
+		if ignoreHolds {
+			ledger += c.p.holdMem
+			live += c.p.holdLive
+			freeCPU += c.p.holdCPU
+		}
+		sh := shortage{p: c.p, mem: c.mem > ledger || lacks(c.live, live), cpu: cpu > freeCPU*cpuOvercommit+1e-9,
+			freeMem: min(ledger, live), freeCPU: freeCPU}
+		if !sh.mem && !sh.cpu {
+			continue
+		}
+		if c.p == &v.host && v.inVM(rt) && c.mem <= ledger && lacks(c.live, live) {
+			// The VM has room; the host's live memory is what is missing.
+			switch v.vmGuard {
+			case guardUnmeasured:
+				sh.note = fmt.Sprintf(" (its Linux VM is not measured from inside, so the job must fit %s too)", v.name)
+			case guardHostShort:
+				sh.note = fmt.Sprintf(" (%s is short of memory, so the job must fit it too)", v.name)
+			default:
+				sh.note = fmt.Sprintf(" and its Linux VM would take %s more of it", fmtBytes(c.live))
+			}
+		}
+		return sh
+	}
+	cpus := math.Inf(1)
+	for _, p := range v.pools(rt) {
+		cpus = math.Min(cpus, p.freeCPU())
+	}
+	return shortage{freeMem: v.room(rt).Mem, freeCPU: cpus}
+}
+
+// room is the largest job the runtime would admit now: CPUs of its
+// tightest pool, and the most memory that passes every bound.
+func (v *nodeView) room(rt rtView) proto.Resources {
+	cpu := math.Inf(1)
+	for _, p := range v.pools(rt) {
+		cpu = math.Min(cpu, p.freeCPU())
+	}
+	mem := v.host.freeMem()
+	if v.inVM(rt) {
+		mem = min(v.vm.freeMem(), v.host.ledgerFree())
+		// The host's live memory bounds the job when it is charged in full,
+		// or when the VM's free memory exceeds it: then any job larger than
+		// the host's room would take more than that from the host. With
+		// nothing free in the VM a job takes nothing from the host.
+		if live := v.host.liveFree(); v.vmGuard != guardNone || (v.vmGrow > 0 && live < v.vmGrow) {
+			mem = min(mem, live)
+		}
+	}
+	return proto.Resources{CPUs: nonNeg(cpu), Mem: max(0, mem)}
 }
 
 // view computes the schedulable state of a node. Callers hold s.mu.
@@ -136,20 +298,6 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	}
 	foreignCPU := v.host.allocCPU - ownCPU // kran jobs of other origins on a peer
 
-	m := st.Metrics
-	if !m.Time.IsZero() {
-		pending := int64(0)
-		visibleCPU := math.Max(0, foreignCPU)
-		for _, a := range e.allocs {
-			pending += pendingMem(a, m.Time, v.self)
-			visibleCPU += visibleCPUOf(a, m.Time)
-		}
-		v.host.liveMem = m.MemAvailable - st.Reserve.Mem - pending
-		busy := m.CPUBusy * float64(info.CPUs)
-		nonKran := math.Max(0, busy-visibleCPU)
-		v.host.cpuPenalty = math.Max(0, nonKran-st.Reserve.CPUs)
-	}
-
 	// Runtimes this node offers to this origin.
 	if v.self {
 		// The origin runs its jobs itself, natively (the CLI executes them).
@@ -161,13 +309,15 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			CPUs: info.CPUs, Mem: info.MemTotal, Available: true}}}
 	} else {
 		for _, rt := range info.Runtimes {
-			v.rts = append(v.rts, rtView{rt: rt, vm: rt.Kind == proto.RuntimeContainer && rt.OS != info.OS})
+			v.rts = append(v.rts, rtView{rt: rt, vm: rt.OwnMemory(info)})
 		}
 	}
-	// The VM pool exists whenever the node runs Linux containers in a VM,
-	// also on the self node (foreign jobs are admitted into it).
+	m := st.Metrics
+	// The VM pool exists whenever a runtime of the node has memory of its
+	// own, also on the self node (foreign jobs are admitted into it).
+	v.vmGuard = guardUnmeasured
 	for _, rt := range info.Runtimes {
-		rv := rtView{rt: rt, vm: rt.Kind == proto.RuntimeContainer && rt.OS != info.OS}
+		rv := rtView{rt: rt, vm: rt.OwnMemory(info)}
 		if !rv.vm || !rv.rt.Available || v.vm != nil {
 			continue
 		}
@@ -175,7 +325,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		overhead := max(512*mib, rv.rt.Mem/20)
 		vp := &pool{capCPU: float64(rv.rt.CPUs), capMem: max(0, rv.rt.Mem-overhead), liveMem: unlimited,
 			allocCPU: vmCPU, allocMem: vmMem, press: vmPressure(v.host.press, 0)}
-		if rm, ok := m.Runtimes[proto.RuntimeContainer]; ok && !m.Time.IsZero() {
+		if rm, ok := m.Runtimes[rt.Kind]; ok && !m.Time.IsZero() {
 			pending := int64(0)
 			visible := 0.0
 			for _, a := range e.allocs {
@@ -187,10 +337,44 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			if rm.MemAvailable > 0 {
 				vp.liveMem = rm.MemAvailable - pending
 			}
+			if in := rm.Inside; in.Good(m.Time) {
+				// The runtime's own kernel is the better witness of what a
+				// job can get there; the other figure still bounds it.
+				vp.liveMem = min(vp.liveMem, in.MemAvailable-overhead-pending)
+				v.vmGuard, v.vmGrow = guardNone, in.MemFree
+				if hostShortOfMemory(m, info) {
+					v.vmGuard = guardHostShort
+				}
+			}
 			vp.cpuPenalty = math.Max(0, rm.CPUBusy*float64(rv.rt.CPUs)-visible)
 			vp.press = vmPressure(v.host.press, rm.CPUBusy)
 		}
-		v.vm = vp
+		v.vm, v.vmRT = vp, rv
+	}
+
+	if !m.Time.IsZero() {
+		// Memory admitted jobs have not touched yet still comes off the
+		// host's live figure: in full for jobs on the host, and for jobs in
+		// the VM with what they can newly take from the host (SPEC §6.3).
+		var pending, pendingVM int64
+		visibleCPU := math.Max(0, foreignCPU)
+		for _, a := range e.allocs {
+			if a.vm && v.vm != nil {
+				pendingVM += pendingMem(a, m.Time, v.self)
+			} else {
+				pending += pendingMem(a, m.Time, v.self)
+			}
+			visibleCPU += visibleCPUOf(a, m.Time)
+		}
+		if v.vmGuard == guardNone {
+			claimed := min(pendingVM, v.vmGrow)
+			v.vmGrow -= claimed
+			pendingVM = claimed
+		}
+		v.host.liveMem = m.MemAvailable - st.Reserve.Mem - pending - pendingVM
+		busy := m.CPUBusy * float64(info.CPUs)
+		nonKran := math.Max(0, busy-visibleCPU)
+		v.host.cpuPenalty = math.Max(0, nonKran-st.Reserve.CPUs)
 	}
 	return v
 }
@@ -228,13 +412,14 @@ func visibleCPUOf(a *allocation, mt time.Time) float64 {
 // fits reports whether need fits the runtime's pools now. cpu is the
 // clamped CPU need.
 func (v *nodeView) fits(rt rtView, cpu float64, mem int64, ignoreHolds bool) bool {
-	for _, p := range v.pools(rt) {
-		freeMem, freeCPU := p.freeMem(), p.freeCPU()
+	for _, c := range v.charges(rt, mem, ignoreHolds) {
+		ledger, live, freeCPU := c.p.ledgerFree(), c.p.liveFree(), c.p.freeCPU()
 		if ignoreHolds {
-			freeMem += p.holdMem
-			freeCPU += p.holdCPU
+			ledger += c.p.holdMem
+			live += c.p.holdLive
+			freeCPU += c.p.holdCPU
 		}
-		if mem > freeMem || cpu > freeCPU*cpuOvercommit+1e-9 {
+		if c.mem > ledger || lacks(c.live, live) || cpu > freeCPU*cpuOvercommit+1e-9 {
 			return false
 		}
 	}
@@ -291,27 +476,32 @@ func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, now time.Time) flo
 		return 0
 	}
 	type state struct {
-		freeCPU float64
-		freeMem int64
+		freeCPU      float64
+		ledger, live int64
 	}
-	ps := v.pools(rt)
-	cur := make([]state, len(ps))
-	for i, p := range ps {
-		cur[i] = state{p.freeCPU(), p.freeMem()}
+	cs := v.charges(rt, mem, false)
+	cur := make([]state, len(cs))
+	for i, c := range cs {
+		cur[i] = state{c.p.freeCPU(), c.p.ledgerFree(), c.p.liveFree()}
 	}
 	running := v.running
 	for _, a := range v.allocs {
-		for i, p := range ps {
-			if p == v.vm && !a.vm {
+		for i, c := range cs {
+			if c.p == v.vm && !a.vm {
 				continue
 			}
 			cur[i].freeCPU += a.res.CPUs
-			cur[i].freeMem += a.res.Mem
+			cur[i].ledger += a.res.Mem
+			// A job in the VM gives its memory back to the VM, not to the
+			// host's live figure, unless it was charged there in full.
+			if c.p != &v.host || !a.vm || v.vm == nil || v.vmGuard != guardNone {
+				cur[i].live += a.res.Mem
+			}
 		}
 		running--
 		ok := true
-		for i := range ps {
-			if mem > cur[i].freeMem || cpu > cur[i].freeCPU*cpuOvercommit+1e-9 {
+		for i, c := range cs {
+			if c.mem > cur[i].ledger || lacks(c.live, cur[i].live) || cpu > cur[i].freeCPU*cpuOvercommit+1e-9 {
 				ok = false
 			}
 		}
@@ -355,13 +545,15 @@ const shortCPUOvercommit = 2.0
 // CPU only within shortCPUOvercommit × capacity. ignoreHolds leaves room
 // held for a starving job out (backfill.go decides whether that is fine).
 func (v *nodeView) fitsShort(rt rtView, cpu float64, mem int64, ignoreHolds bool) bool {
-	for _, p := range v.pools(rt) {
-		freeMem, holdCPU := p.freeMem(), p.holdCPU
+	for _, c := range v.charges(rt, mem, ignoreHolds) {
+		p := c.p
+		ledger, live, holdCPU := p.ledgerFree(), p.liveFree(), p.holdCPU
 		if ignoreHolds {
-			freeMem += p.holdMem
+			ledger += p.holdMem
+			live += p.holdLive
 			holdCPU = 0
 		}
-		if mem > freeMem || p.allocCPU+holdCPU+cpu > shortCPUOvercommit*p.capCPU+1e-9 {
+		if c.mem > ledger || lacks(c.live, live) || p.allocCPU+holdCPU+cpu > shortCPUOvercommit*p.capCPU+1e-9 {
 			return false
 		}
 	}

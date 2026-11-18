@@ -629,14 +629,15 @@ func (s *sched) Snapshot() Snapshot {
 	defer s.mu.Unlock()
 	now := s.opts.Now()
 	snap := Snapshot{
-		Queue:       append([]string(nil), s.order...),
-		Reasons:     make(map[string]string, len(s.order)),
-		Allocated:   make(map[string]proto.Resources, len(s.nodes)),
-		Free:        make(map[string]proto.Resources, len(s.nodes)),
-		Running:     make(map[string]int, len(s.nodes)),
-		Jobs:        make(map[string][]string, len(s.nodes)),
-		Unavailable: map[string]string{},
-		Placements:  map[string]Placement{},
+		Queue:         append([]string(nil), s.order...),
+		Reasons:       make(map[string]string, len(s.order)),
+		Allocated:     make(map[string]proto.Resources, len(s.nodes)),
+		Free:          make(map[string]proto.Resources, len(s.nodes)),
+		FreeByRuntime: map[string]map[proto.RuntimeKind]proto.Resources{},
+		Running:       make(map[string]int, len(s.nodes)),
+		Jobs:          make(map[string][]string, len(s.nodes)),
+		Unavailable:   map[string]string{},
+		Placements:    map[string]Placement{},
 	}
 	for _, id := range s.order {
 		if j := s.jobs[id]; j != nil {
@@ -647,6 +648,9 @@ func (s *sched) Snapshot() Snapshot {
 		v := s.view(name, now)
 		snap.Allocated[name] = proto.Resources{CPUs: v.host.allocCPU, Mem: v.host.allocMem}
 		snap.Free[name] = proto.Resources{CPUs: nonNeg(v.host.freeCPU()), Mem: max(0, v.host.freeMem())}
+		if v.vm != nil {
+			snap.FreeByRuntime[name] = map[proto.RuntimeKind]proto.Resources{v.vmRT.rt.Kind: v.room(v.vmRT)}
+		}
 		snap.Running[name] = v.running
 		ids := make([]string, 0, len(v.e.allocs))
 		for id := range v.e.allocs {

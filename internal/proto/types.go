@@ -224,6 +224,53 @@ type NodeMetrics struct {
 type RuntimeMetrics struct {
 	CPUBusy      float64 `json:"cpu_busy"`
 	MemAvailable int64   `json:"mem_available"`
+	// Inside is the node's reading of the runtime's own kernel, for a
+	// runtime with memory of its own (Runtime.OwnMemory). nil: not measured
+	// from inside (no good reading, or a node that does not take one); the
+	// scheduler then keeps the host as the gate (SPEC §6.3, guard).
+	Inside *RuntimeInside `json:"inside,omitempty"`
+}
+
+// RuntimeInside is what a runtime's own kernel says about its memory
+// (its /proc/meminfo), read by the node from inside the runtime.
+type RuntimeInside struct {
+	Time         time.Time `json:"time"`          // when it was read (the node's clock, like NodeMetrics.Time)
+	MemTotal     int64     `json:"mem_total"`     // the kernel's total; the engine reports the same
+	MemAvailable int64     `json:"mem_available"` // what a job can get, caches reclaimed
+	// MemFree is memory nothing in the runtime holds, not even its caches:
+	// the only part a job can take that the host may not have handed to the
+	// runtime yet (SPEC §6.3).
+	MemFree int64 `json:"mem_free"`
+}
+
+// RuntimeInsideFresh is how old a RuntimeInside may be, against the
+// sample that carries it, to count.
+const RuntimeInsideFresh = 15 * time.Second
+
+// Good reports whether the reading counts for metrics sampled at: taken
+// at most RuntimeInsideFresh before, with a total.
+func (in *RuntimeInside) Good(at time.Time) bool {
+	if in == nil || in.Time.IsZero() || in.MemTotal <= 0 {
+		return false
+	}
+	age := at.Sub(in.Time)
+	return age <= RuntimeInsideFresh && age >= -RuntimeInsideFresh
+}
+
+// OwnMemory reports whether the runtime has memory of its own, apart
+// from host's: it does not run on the host's kernel (SPEC §6.3). That is a
+// container runtime whose engine reports another OS than the host's or
+// another total memory than the host has: a Linux VM behind the engine,
+// whatever the hypervisor. An engine on the host's own kernel reads the
+// same total as the host does, to the byte.
+func (rt Runtime) OwnMemory(host NodeInfo) bool {
+	if rt.Kind != RuntimeContainer {
+		return false
+	}
+	if rt.OS != host.OS {
+		return true
+	}
+	return rt.Mem > 0 && host.MemTotal > 0 && rt.Mem != host.MemTotal
 }
 
 // Resources is an amount of CPU (cores, fractional) and memory (bytes).
@@ -243,10 +290,15 @@ type NodeState struct {
 	Capacity  Resources   `json:"capacity"`  // schedulable after reserve
 	Reserve   Resources   `json:"reserve"`   // owner headroom
 	Allocated Resources   `json:"allocated"` // Σ admitted kran jobs
-	Free      Resources   `json:"free"`      // what the scheduler would admit now
-	Running   int         `json:"running"`   // kran jobs running here
-	Accepts   bool        `json:"accepts"`   // accept.enabled
-	LastSeen  time.Time   `json:"last_seen,omitempty"`
+	Free      Resources   `json:"free"`      // what the scheduler would admit now (the host pool: a native job)
+	// FreeByRuntime is what the scheduler would admit now for a job of a
+	// runtime with memory of its own (Runtime.OwnMemory): the tightest of
+	// that runtime's room and what the job costs the host (SPEC §6.3).
+	// Runtimes that share the host pool are not listed: Free is theirs.
+	FreeByRuntime map[RuntimeKind]Resources `json:"free_by_runtime,omitempty"`
+	Running       int                       `json:"running"` // kran jobs running here
+	Accepts       bool                      `json:"accepts"` // accept.enabled
+	LastSeen      time.Time                 `json:"last_seen,omitempty"`
 	// config accept.max_jobs (0 = unlimited) so origins
 	// respect a peer's job limit when placing.
 	MaxJobs int `json:"max_jobs,omitempty"`

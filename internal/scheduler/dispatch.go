@@ -472,10 +472,7 @@ func (s *sched) maybeHold(j *sjob, cands []*cand, starving bool, holds map[strin
 		return false
 	}
 	res := proto.Resources{CPUs: target.cpu, Mem: target.mem}
-	for _, p := range target.v.pools(target.rt) {
-		p.holdCPU += res.CPUs
-		p.holdMem += res.Mem
-	}
+	target.v.hold(target.rt, res)
 	holds[target.v.name] = hold{job: j.id, res: res, vm: target.rt.vm}
 	j.reason += "; next in line on " + target.v.name
 	return true
@@ -489,6 +486,7 @@ func (s *sched) holdAll(j *sjob, c *cand, holds map[string]hold) bool {
 	for _, p := range c.v.pools(c.rt) {
 		p.holdCPU += p.capCPU
 		p.holdMem += p.capMem
+		p.holdLive += p.capMem
 	}
 	holds[c.v.name] = hold{job: j.id, res: res, vm: c.rt.vm}
 	return true
@@ -523,9 +521,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 	c.v.e.allocs[j.id] = a
 	c.v.allocs = append(c.v.allocs, a)
 	sort.Slice(c.v.allocs, func(x, y int) bool { return c.v.allocs[x].end.Before(c.v.allocs[y].end) })
-	for _, p := range c.v.pools(c.rt) {
-		p.take(res)
-	}
+	c.v.take(c.rt, res)
 	c.v.running++
 	j.alloc = a
 	j.requeued = false
@@ -656,6 +652,7 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		mem, cpu       bool
 		freeMem        int64
 		freeCPU        float64
+		note           string // after "… free": why this pool gates a job in the node's VM
 		held, maxJobs  bool
 		running, limit int
 	}
@@ -678,17 +675,12 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 			shorts = append(shorts, sh)
 			continue
 		}
-		for _, p := range c.v.pools(c.rt) {
-			fm, fc := p.freeMem()+p.holdMem, p.freeCPU()+p.holdCPU
-			m, cp := c.mem > fm, c.cpu > fc*cpuOvercommit+1e-9
-			if !m && !cp {
-				continue
-			}
-			if p == c.v.vm {
+		if x := c.v.shortage(c.rt, c.cpu, c.mem, true); x.p != nil {
+			// The runtime that has no room is named, not its host.
+			if x.p == c.v.vm {
 				sh.label = c.v.name + "'s Linux VM"
 			}
-			sh.mem, sh.cpu, sh.freeMem, sh.freeCPU = m, cp, fm, fc
-			break
+			sh.mem, sh.cpu, sh.freeMem, sh.freeCPU, sh.note = x.mem, x.cpu, x.freeMem, x.freeCPU, x.note
 		}
 		anyMem = anyMem || sh.mem
 		anyCPU = anyCPU || sh.cpu
@@ -714,14 +706,14 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		case sh.held:
 			parts = append(parts, sh.label+" is held for a job that has waited longer")
 		case sh.mem && sh.cpu:
-			parts = append(parts, fmt.Sprintf("%s has %s and %s free", sh.label, fmtCPUs(nonNeg(sh.freeCPU)), fmtBytes(sh.freeMem)))
+			parts = append(parts, fmt.Sprintf("%s has %s and %s free%s", sh.label, fmtCPUs(nonNeg(sh.freeCPU)), fmtBytes(sh.freeMem), sh.note))
 		case sh.cpu && !anyMem:
 			// "needs 8 CPUs, devmac has 2.5 free": the unit is already named.
 			parts = append(parts, fmt.Sprintf("%s has %s free", sh.label, fmtNum(nonNeg(sh.freeCPU))))
 		case sh.cpu:
 			parts = append(parts, fmt.Sprintf("%s has %s free", sh.label, fmtCPUs(nonNeg(sh.freeCPU))))
 		default:
-			parts = append(parts, fmt.Sprintf("%s has %s free", sh.label, fmtBytes(sh.freeMem)))
+			parts = append(parts, fmt.Sprintf("%s has %s free%s", sh.label, fmtBytes(sh.freeMem), sh.note))
 		}
 	}
 	onlyMarkers := true

@@ -76,8 +76,14 @@ func originBusy(self *cand) (float64, string) {
 // keepsSpare reports whether the runtime keeps at least share of its CPUs
 // and memory free after taking cpu and mem.
 func (v *nodeView) keepsSpare(rt rtView, cpu float64, mem int64, share float64) bool {
-	for _, p := range v.pools(rt) {
-		if p.freeCPU()-cpu < share*p.capCPU || float64(p.freeMem()-mem) < share*float64(p.capMem) {
+	for _, c := range v.charges(rt, mem, false) {
+		p := c.p
+		if p.freeCPU()-cpu < share*p.capCPU || float64(p.ledgerFree()-c.mem) < share*float64(p.capMem) {
+			return false
+		}
+		// A job that takes nothing from this pool's live memory cannot
+		// reduce the spare room in it.
+		if c.live > 0 && float64(p.liveFree()-c.live) < share*float64(p.capMem) {
 			return false
 		}
 	}

@@ -80,6 +80,32 @@ func hostPressure(m proto.NodeMetrics, info proto.NodeInfo) pressure {
 	return b.result()
 }
 
+// Memory pressure from which a host counts as short of memory: Linux PSI
+// "some" avg10 in percent, as for a full swap above.
+const shortMemPSI = 10.0
+
+// hostShortOfMemory reports whether the host may be holding pages of its
+// processes compressed or swapped out: its memory pressure is at the level
+// the score counts, or under a tenth of its memory is available. A VM's
+// memory is such pages: a job that touches them then costs the host real
+// memory although the VM holds them already (SPEC §6.3, guard).
+func hostShortOfMemory(m proto.NodeMetrics, info proto.NodeInfo) bool {
+	if m.Time.IsZero() {
+		return false
+	}
+	switch info.OS {
+	case "darwin":
+		if m.MemPressure > macMemFloor {
+			return true
+		}
+	default:
+		if m.MemPressure >= shortMemPSI {
+			return true
+		}
+	}
+	return info.MemTotal > 0 && m.MemAvailable < info.MemTotal/10
+}
+
 // vmPressure is the contention a job in the node's Linux VM sees: the
 // host's (the VM's cores, memory and disk are the host's) plus the VM's
 // own CPU saturation.

@@ -45,12 +45,11 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		return Placement{}, &AdmitError{Code: "no_runtime", Reason: fmt.Sprintf("%s: no %s runtime available", self, kind)}
 	}
 	if h, ok := s.holds[self]; ok {
-		v.host.holdCPU += h.res.CPUs
-		v.host.holdMem += h.res.Mem
+		held := v.rts[0]
 		if h.vm && v.vm != nil {
-			v.vm.holdCPU += h.res.CPUs
-			v.vm.holdMem += h.res.Mem
+			held = v.vmRT
 		}
+		v.hold(held, h.res)
 	}
 	est := job.Estimate
 	normalizeEstimate(&est)
@@ -65,14 +64,15 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		res.Mem = v.capMem(rv)
 		reason = "admitted alone (larger than this node)"
 	case !v.fits(rv, res.CPUs, res.Mem, false):
-		var fm int64 = math.MaxInt64
-		fc := math.Inf(1)
-		for _, p := range v.pools(rv) {
-			fm = min(fm, p.freeMem())
-			fc = math.Min(fc, p.freeCPU())
+		// The pool that keeps it out, named: the origin shows this as why
+		// the start failed here.
+		sh := v.shortage(rv, res.CPUs, res.Mem, false)
+		has := "has"
+		if sh.p == v.vm && v.vm != nil {
+			has = "its Linux VM has"
 		}
-		return Placement{}, &AdmitError{Code: "busy", Reason: fmt.Sprintf("%s: needs %s and %s, has %s and %s free",
-			self, fmtCPUs(res.CPUs), fmtBytes(res.Mem), fmtCPUs(nonNeg(fc)), fmtBytes(max(0, fm)))}
+		return Placement{}, &AdmitError{Code: "busy", Reason: fmt.Sprintf("%s: needs %s and %s, %s %s and %s free%s",
+			self, fmtCPUs(res.CPUs), fmtBytes(res.Mem), has, fmtCPUs(nonNeg(sh.freeCPU)), fmtBytes(sh.freeMem), sh.note)}
 	}
 	pl := Placement{JobID: id, Node: self, Runtime: kind, Alloc: res, Reason: reason}
 	a := &allocation{
@@ -90,7 +90,7 @@ func (s *sched) selfRuntime(v *nodeView, kind proto.RuntimeKind) (rtView, bool) 
 	info := v.e.st.Info
 	for _, rt := range info.Runtimes {
 		if rt.Kind == kind && rt.Available {
-			return rtView{rt: rt, vm: rt.Kind == proto.RuntimeContainer && rt.OS != info.OS}, true
+			return rtView{rt: rt, vm: rt.OwnMemory(info)}, true
 		}
 	}
 	if len(info.Runtimes) == 0 && kind == proto.RuntimeNative {
