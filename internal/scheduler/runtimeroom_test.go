@@ -635,3 +635,35 @@ func TestRoomGuardWhenHostPressureIsNotMeasured(t *testing.T) {
 		t.Errorf("reason\n got %q\nwant %q", r, want)
 	}
 }
+
+// The reserve guard looks ahead: memory that jobs admitted on the host
+// have not used yet will come off its available memory. A host that will
+// be below its reserve once they have taken it has no buffer left either,
+// so a job its VM would serve at no charge waits there too.
+func TestRoomHostBelowItsReserveOnceAdmittedJobsGrow(t *testing.T) {
+	clk := &fakeClock{t0}
+	n := vmHost(t0)
+	n.Self = true
+	n.Metrics.MemAvailable = 23 * gib
+	inside(&n, 40*gib, 38*gib, 0)
+	s := schedAt(t, clk, "there", n)
+	// A native job takes 14 of the host's 15 GiB of live room …
+	if _, err := s.Admit(newJob("n0", "x", 2, 14*gib, 600), proto.RuntimeNative); err != nil {
+		t.Fatal(err)
+	}
+	// … and before it has used them, another program takes 5 GiB of the
+	// host: 18 available now, 4 once the job has grown, under the reserve of 8.
+	clk.Advance(5 * time.Second)
+	n.Metrics.Time = clk.Now()
+	n.Metrics.MemAvailable = 18 * gib
+	inside(&n, 40*gib, 38*gib, 0)
+	s.UpdateNode(n)
+	_, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
+	var ae *AdmitError
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 28 CPUs and 0 MiB free (there is short of memory, so the job must fit it too)"; !errors.As(err, &ae) || ae.Reason != want {
+		t.Fatalf("a job charged with nothing on a host that will be below its reserve\n got %v\nwant %q", err, want)
+	}
+	if g := s.Snapshot().Guard["there"][proto.RuntimeContainer]; g != "the host is short of memory" {
+		t.Errorf("guard = %q", g)
+	}
+}
