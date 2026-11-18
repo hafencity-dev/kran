@@ -30,16 +30,19 @@ func TestRuntimeRoomFieldsAreAdditionsForOlderReaders(t *testing.T) {
 	ns := NodeState{
 		Metrics: NodeMetrics{Time: at, MemAvailable: 20 << 30, Runtimes: map[RuntimeKind]RuntimeMetrics{
 			RuntimeContainer: {CPUBusy: 0.25, MemAvailable: 30 << 30,
-				Inside: &RuntimeInside{Time: at, MemTotal: 40 << 30, MemAvailable: 28 << 30, MemFree: 1 << 30}},
+				Inside: &RuntimeInside{Time: at, MemTotal: 32 << 30, MemAvailable: 28 << 30, MemFree: 1 << 30}},
 		}},
 		Free:          Resources{CPUs: 8, Mem: 12 << 30},
 		FreeByRuntime: map[RuntimeKind]Resources{RuntimeContainer: {CPUs: 6, Mem: 21 << 30}},
+		RuntimeGuard:  map[RuntimeKind]string{RuntimeContainer: "not measured from inside"},
 	}
+	compressed := int64(3 << 30)
+	ns.Metrics.MemCompressed, ns.Metrics.MemPressureMeasured = &compressed, true
 	b, err := json.Marshal(ns)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{`"free_by_runtime"`, `"inside"`, `"mem_free"`} {
+	for _, name := range []string{`"free_by_runtime"`, `"inside"`, `"mem_free"`, `"runtime_guard"`, `"mem_compressed":3221225472`, `"mem_pressure_measured":true`} {
 		if !strings.Contains(string(b), name) {
 			t.Errorf("field %s missing in %s", name, b)
 		}
@@ -67,13 +70,14 @@ func TestRuntimeRoomFieldsAbsentFromOlderWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	rm := ns.Metrics.Runtimes[RuntimeContainer]
-	if rm.Inside != nil || rm.Inside.Good(time.Now()) || ns.FreeByRuntime != nil || ns.Free != old.Free || rm.MemAvailable != 30<<30 {
+	if rm.Inside != nil || rm.Inside.Good(time.Now()) || ns.FreeByRuntime != nil || ns.Free != old.Free || rm.MemAvailable != 30<<30 ||
+		ns.RuntimeGuard != nil || ns.Metrics.MemCompressed != nil || ns.Metrics.MemPressureMeasured {
 		t.Errorf("a newer reader of an older node: %+v", ns)
 	}
 	// A node that reports nothing for a runtime with memory of its own
 	// writes no empty objects either.
 	out, _ := json.Marshal(NodeState{Metrics: NodeMetrics{Runtimes: map[RuntimeKind]RuntimeMetrics{RuntimeContainer: {}}}})
-	for _, name := range []string{"free_by_runtime", "inside"} {
+	for _, name := range []string{"free_by_runtime", "inside", "runtime_guard", "mem_compressed", "mem_pressure_measured"} {
 		if strings.Contains(string(out), name) {
 			t.Errorf("empty %s written: %s", name, out)
 		}
@@ -93,7 +97,8 @@ func TestRuntimeInsideGood(t *testing.T) {
 		{"same moment", in, at, true},
 		{"at the limit", in, at.Add(RuntimeInsideFresh), true},
 		{"past the limit", in, at.Add(RuntimeInsideFresh + time.Nanosecond), false},
-		{"from a clock far ahead of the sample", in, at.Add(-RuntimeInsideFresh - time.Nanosecond), false},
+		{"taken while the sample was made", in, at.Add(-RuntimeInsideAhead), true},
+		{"from a clock ahead of the sample", in, at.Add(-RuntimeInsideAhead - time.Nanosecond), false},
 		{"without a time", &RuntimeInside{MemTotal: 1 << 30}, at, false},
 		{"without a total", &RuntimeInside{Time: at}, at, false},
 	} {
@@ -117,7 +122,7 @@ func TestRuntimeOwnMemory(t *testing.T) {
 		{"native of another size (never a VM)", Runtime{Kind: RuntimeNative, OS: "linux", Mem: 1 << 30}, host, false},
 		{"container on the host's kernel", Runtime{Kind: RuntimeContainer, OS: "linux", Mem: 64 << 30}, host, false},
 		{"container with another total", Runtime{Kind: RuntimeContainer, OS: "linux", Mem: 16 << 30}, host, true},
-		{"container of another OS", Runtime{Kind: RuntimeContainer, OS: "linux", Mem: 96 << 30}, NodeInfo{OS: "darwin", MemTotal: 96 << 30}, true},
+		{"container of another OS", Runtime{Kind: RuntimeContainer, OS: "linux", Mem: 64 << 30}, NodeInfo{OS: "darwin", MemTotal: 64 << 30}, true},
 		{"container not probed yet", Runtime{Kind: RuntimeContainer, OS: "linux"}, host, false},
 		{"host not probed yet", Runtime{Kind: RuntimeContainer, OS: "linux", Mem: 16 << 30}, NodeInfo{OS: "linux"}, false},
 	} {

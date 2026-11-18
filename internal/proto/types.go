@@ -209,14 +209,24 @@ type NodeMetrics struct {
 	MemUsed      int64     `json:"mem_used"`
 	MemAvailable int64     `json:"mem_available"`
 	MemPressure  float64   `json:"mem_pressure,omitempty"` // PSI some avg10 (Linux) / memorystatus level mapped to 0..100 (macOS)
-	SwapUsed     int64     `json:"swap_used"`
-	SwapTotal    int64     `json:"swap_total"`
-	IOPressure   float64   `json:"io_pressure,omitempty"` // PSI some avg10 (Linux)
-	DiskFree     int64     `json:"disk_free"`
-	GPUUtil      float64   `json:"gpu_util,omitempty"` // 0..1
-	GPUMemUsed   int64     `json:"gpu_mem_used,omitempty"`
-	NetRxBps     float64   `json:"net_rx_bps"`
-	NetTxBps     float64   `json:"net_tx_bps"`
+	// MemPressureMeasured: MemPressure was read (0 is then "none", not
+	// "unknown"). A scheduler that needs to know the host is not short of
+	// memory takes an unmeasured pressure as unknown (SPEC §6.3, guard).
+	MemPressureMeasured bool  `json:"mem_pressure_measured,omitempty"`
+	SwapUsed            int64 `json:"swap_used"`
+	SwapTotal           int64 `json:"swap_total"`
+	// MemCompressed is memory the host holds compressed in RAM, as the
+	// extra memory it needs to hold it uncompressed again: (pages stored in
+	// the compressor − pages the compressor occupies) × page size (macOS).
+	// nil: not measured, or a host that does not compress this way (Linux:
+	// zswap and zram show as used swap).
+	MemCompressed *int64  `json:"mem_compressed,omitempty"`
+	IOPressure    float64 `json:"io_pressure,omitempty"` // PSI some avg10 (Linux)
+	DiskFree      int64   `json:"disk_free"`
+	GPUUtil       float64 `json:"gpu_util,omitempty"` // 0..1
+	GPUMemUsed    int64   `json:"gpu_mem_used,omitempty"`
+	NetRxBps      float64 `json:"net_rx_bps"`
+	NetTxBps      float64 `json:"net_tx_bps"`
 	// Per-runtime live availability (container runtime on macOS reflects the VM).
 	Runtimes map[RuntimeKind]RuntimeMetrics `json:"runtimes,omitempty"`
 }
@@ -243,18 +253,27 @@ type RuntimeInside struct {
 	MemFree int64 `json:"mem_free"`
 }
 
-// RuntimeInsideFresh is how old a RuntimeInside may be, against the
-// sample that carries it, to count.
-const RuntimeInsideFresh = 15 * time.Second
+// The age rule of a RuntimeInside (SPEC §6.2). It is combined with the
+// host figures of the sample that carries it, so its age is measured
+// against that sample, on the node's own clock. The node reads every
+// RuntimeInsideEvery, also when overloaded; a reading counts while it is
+// at most RuntimeInsideFresh (three intervals: one failed read does not
+// switch the rule) older than the sample, and at most RuntimeInsideAhead
+// newer (a sample is stamped when it begins and may take that long to
+// complete; anything further ahead is a clock that jumped).
+const (
+	RuntimeInsideEvery = 5 * time.Second
+	RuntimeInsideFresh = 3 * RuntimeInsideEvery
+	RuntimeInsideAhead = RuntimeInsideEvery
+)
 
-// Good reports whether the reading counts for metrics sampled at: taken
-// at most RuntimeInsideFresh before, with a total.
+// Good reports whether the reading counts for metrics sampled at.
 func (in *RuntimeInside) Good(at time.Time) bool {
 	if in == nil || in.Time.IsZero() || in.MemTotal <= 0 {
 		return false
 	}
 	age := at.Sub(in.Time)
-	return age <= RuntimeInsideFresh && age >= -RuntimeInsideFresh
+	return age <= RuntimeInsideFresh && age >= -RuntimeInsideAhead
 }
 
 // OwnMemory reports whether the runtime has memory of its own, apart
@@ -296,9 +315,14 @@ type NodeState struct {
 	// that runtime's room and what the job costs the host (SPEC §6.3).
 	// Runtimes that share the host pool are not listed: Free is theirs.
 	FreeByRuntime map[RuntimeKind]Resources `json:"free_by_runtime,omitempty"`
-	Running       int                       `json:"running"` // kran jobs running here
-	Accepts       bool                      `json:"accepts"` // accept.enabled
-	LastSeen      time.Time                 `json:"last_seen,omitempty"`
+	// RuntimeGuard says, in a few words, why a job in such a runtime must
+	// also fit the host's free memory in full just now (SPEC §6.3, guard):
+	// "not measured from inside", "the host is short of memory", …
+	// Absent while the runtime's own room decides.
+	RuntimeGuard map[RuntimeKind]string `json:"runtime_guard,omitempty"`
+	Running      int                    `json:"running"` // kran jobs running here
+	Accepts      bool                   `json:"accepts"` // accept.enabled
+	LastSeen     time.Time              `json:"last_seen,omitempty"`
 	// config accept.max_jobs (0 = unlimited) so origins
 	// respect a peer's job limit when placing.
 	MaxJobs int `json:"max_jobs,omitempty"`

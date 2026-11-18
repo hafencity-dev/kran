@@ -168,7 +168,10 @@ func hasNvidia(n *simNode) bool {
 }
 
 // freeFor is what node n can still admit for a Linux job (the Docker VM
-// bounds it on a Mac).
+// bounds it on a Mac). A simplified picture for the UI: the host's free
+// room in full and the VM's size less its jobs. No daemon decides by it;
+// the rule (what a job in a VM costs the host, and the guard) lives in
+// internal/scheduler and is not copied here.
 func (s *Sim) freeFor(n *simNode) proto.Resources {
 	f := n.st.Free
 	if n.linuxJobsVia() == proto.RuntimeContainer {
@@ -610,7 +613,8 @@ func (s *Sim) recompute() {
 		n.st.Allocated = a
 		n.st.Free = free
 		n.st.Running = running[n.name()]
-		// A runtime with memory of its own has room of its own.
+		// A runtime with memory of its own has room of its own (freeFor's
+		// simplified figure, see there).
 		n.st.FreeByRuntime = nil
 		if n.ownRuntime() != nil && st.Status != proto.NodeOffline {
 			n.st.FreeByRuntime = map[proto.RuntimeKind]proto.Resources{proto.RuntimeContainer: s.freeFor(n)}
@@ -654,6 +658,12 @@ func (s *Sim) sampleMetrics(n *simNode, now time.Time, dt float64) {
 		m.IOPressure = math.Round(s.jitter(0, 1.5)*10) / 10
 	}
 	m.MemPressure = math.Round(math.Max(0, (float64(m.MemUsed)/float64(n.st.Info.MemTotal)-0.8)*200)*10) / 10
+	m.MemPressureMeasured = true
+	if n.st.Info.OS == "darwin" {
+		// What a Mac holds compressed, like a daemon there reports it.
+		c := int64(math.Max(0, float64(m.MemUsed)/float64(n.st.Info.MemTotal)-0.6) * float64(8*gib))
+		m.MemCompressed = &c
+	}
 	m.SwapTotal = 8 * gib
 	m.SwapUsed = int64(math.Max(0, float64(m.MemUsed)/float64(n.st.Info.MemTotal)-0.75) * float64(m.SwapTotal))
 	m.DiskFree = max(0, m.DiskFree-int64(dt*float64(s.rng.IntN(4_000_000))))

@@ -358,23 +358,50 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
   job is at risk`), then restarts at once.
 * Probes that fork a helper (`nvidia-smi`, the docker CLI) back off
   exponentially after a failure and run at most every 30 s while the node
-  is overloaded (the last reading stands in). The container runtime counts
+  is overloaded (the last reading stands in; the reading inside a runtime,
+  below, is the exception). The container runtime counts
   as unavailable only after 3 consecutive failed probes; engine capacity
   comes from the Engine API when the endpoint is a unix socket.
 * Measuring inside a runtime: when the container runtime has memory of
   its own (§6.3), the node reads that runtime's own kernel every 5 s:
   `cat /proc/meminfo` in kran's sync helper container (the one that
-  writes slots, §6.7; nothing is started for it), giving `MemTotal`,
-  `MemAvailable` and `MemFree`. The reading is published as
-  `RuntimeMetrics.inside` with the time it was taken. It is published only
-  while it is good: taken at most 15 s before the sample, and its
-  `MemTotal` the one the engine reports (a helper that sees another
-  kernel's or a filtered `/proc` proves nothing about the engine's).
-  Without the helper (no container job synced a slot since the engine
-  started, or the runtime keeps its slots on the host), after a failed
-  read, and while the node is overloaded and the probe is paced down,
-  there is no reading and §6.3's guard applies. The daemon logs once per
-  change whether the runtime is measured from inside.
+  writes slots, §6.7; nothing is started for it, and no container listing
+  is needed first), giving `MemTotal`, `MemAvailable` and `MemFree`. The
+  reading is published as `RuntimeMetrics.inside` with the time it was
+  taken, on the node's clock.
+
+  *Age.* The reading is combined with the host's figures of the sample
+  that carries it, so its age is counted against that sample
+  (`RuntimeInside.Good`; the node and the scheduler apply the same test).
+  It counts while it is at most 15 s older than the sample (three reading
+  intervals, so one failed read does not switch the rule) and at most 5 s
+  newer (a sample is stamped when it begins and may take that long), and
+  only with the `MemTotal` the engine reports (a helper that sees another
+  kernel's or a filtered `/proc` proves nothing about the engine's). The
+  read keeps its 5 s interval when the node is overloaded: paced down to
+  30 s like the other probes, a reading that counts for 15 s would count
+  half the time and the node would switch between two admission rules;
+  letting it count for the whole paced period instead would combine a
+  reading up to 45 s old with host figures 2 s old. A read that fails
+  backs off like any probe (5 s, doubling to 2 minutes), and the last
+  reading stands until it is 15 s old.
+
+  Without a reading that counts §6.3's guard applies: the helper is not
+  running (no container job synced a workspace into the runtime since the
+  engine started, or the runtime keeps its slots on the host), reads fail,
+  or the last reading is too old. The daemon logs one line when a reading
+  counts (the first, and again after a gap), one when the last reading
+  stops counting (with its age and why reads fail), and, while none counts,
+  each new reason once.
+* Host figures the rule needs (§6.3). `mem_pressure_measured` says the
+  host's memory pressure was read (Linux: the PSI file is there; macOS:
+  the sysctl answered), so a pressure of 0 means "none", not "unknown". A
+  macOS node reports `mem_compressed`: the memory it holds compressed in
+  RAM, as what it costs to hold it uncompressed again, (`Pages stored in
+  compressor` − `Pages occupied by compressor`) × page size from `vm_stat`,
+  which it runs with every sample (2 s) so the figure is as old as the
+  available memory beside it. A Linux node reports none: what Linux
+  compresses (zswap, zram) shows as used swap.
 * Reaper (every 30 s, and at daemon start): kills scopes/containers/process
   groups labelled kran whose job is not active; deletes job dirs older than
   7 days; trims blob cache (LRU, cap default 20 GiB or 10% of disk) and
@@ -527,64 +554,86 @@ applies to it. A runtime with memory of its own has a pool of its own:
   lazily backed VM) or has got back (ballooning, free page reporting).
   No general measurement tells kran whether free memory inside a VM is
   backed by the host, so all of it counts as new. So does what the host
-  has swapped out (`swap_used`): those may be the runtime's pages, they
-  stay out after a shortage has passed and come back when a job touches
-  them. The jobs in the runtime together are therefore charged to the
-  host's live memory with `min(Σ their memory not yet visible as used,
-  inside.mem_free + the host's swap_used)` instead of all of it, and a new
-  job with what it adds to that. A job that the
-  runtime serves out of memory it already holds costs the host nothing
-  new: the host's available memory, which moves with whatever else runs
-  on the machine, does not gate it: a job charged with nothing is
-  admitted also while the host sits below its reserve. The owner's reserve
-  keeps protecting the host: against native jobs in full, and against the
-  charged share.
+  keeps out of its resident form, swapped out (`swap_used`) or compressed
+  in RAM (`mem_compressed`, §6.2): those may be the runtime's pages, they
+  stay that way after a shortage has passed, and a job that touches them
+  makes the host bring them back. The jobs in the runtime together are
+  therefore charged to the host's live memory with `min(Σ their memory
+  not yet visible as used, inside.mem_free + the host's swap_used +
+  mem_compressed)` instead of all of it, and a new job with what it adds
+  to that. A job that the runtime serves out of memory it already holds
+  costs the host nothing new: the host's available memory, which moves
+  with whatever else runs on the machine, does not gate it, as long as the
+  host stays above its owner's reserve (guard, below). The owner's reserve
+  keeps protecting the host: against native jobs in full, against the
+  charged share, and as the buffer for what kran does not measure.
 
 **Guard.** A job in such a runtime must fit the host's live memory in
 full, exactly like a native job (the rule before this one), whenever kran
-cannot stand behind the charge above: (a) the runtime is not measured
-from inside (no good reading, §6.2; a node running an older kran), or (b)
-the host is short of memory: its memory pressure counts for the score
-(Linux memory PSI ≥ 10 %, macOS memorystatus pressure above 75) or less
-than a tenth of its memory is available. Then pages the runtime holds may
-sit compressed or swapped out on the host, and a job that touches them
-does cost host memory. The wait reason says which: `<node> has 600 MiB
-free (its Linux VM is not measured from inside, so the job must fit
-<node> too)`, `… (<node> is short of memory, so the job must fit it
-too)`; under the charge itself, `<node> has 600 MiB free and its Linux VM
-would take 6.0 GiB more of it`. A runtime that itself lacks room is named
-as such: `<node>'s Linux VM has 2.1 GiB free`.
+cannot stand behind the charge above:
+
+* (a) the runtime is not measured from inside: no reading that counts
+  (§6.2), or a node running an older kran;
+* (b) a host figure the charge rests on is missing: its memory pressure
+  is not measured (unknown is not "not short"), or, on a host OS that
+  compresses memory in RAM (macOS), `mem_compressed` is absent;
+* (c) the host is short of memory: its memory pressure counts for the
+  score (Linux memory PSI ≥ 10 %, macOS memorystatus pressure above 75),
+  less than a tenth of its memory is available, or its available memory
+  is below the owner's reserve. Under pressure the host takes memory back
+  from what is idle, a VM's memory first, and a job that touches it costs
+  the host memory although the VM holds it already. The reserve is what
+  absorbs everything kran does not measure; below it nothing does, so also
+  a job charged with nothing waits.
+
+The wait reason says which: `<node> has 600 MiB free (its Linux VM is
+not measured from inside, so the job must fit <node> too)`, `… (<node>
+does not report its memory pressure, so the job must fit it too)`, `…
+(<node> does not report its compressed memory, so the job must fit it
+too)`, `… (<node> is short of memory, so the job must fit it too)`; under
+the charge itself, `<node> has 600 MiB free and its Linux VM would take
+6.0 GiB more of it`. A runtime that itself lacks room is named as such:
+`<node>'s Linux VM has 2.1 GiB free`.
 
 What this costs: free memory inside the runtime is charged to the host
 even where the hypervisor keeps it backed (a VM without ballooning whose
 job just ended), until the runtime's caches have grown into it; a VM that
-just started is charged almost in full; a host that keeps swap in use
-for other programs is charged with it for good. That is the price of one
-rule for every hypervisor. One part kran does not measure: memory the
-host holds *compressed* in RAM instead of swapped (macOS). Runtime pages
-compressed during an earlier shortage cost the host memory when a job
-touches them, beyond the charge; the guard covers the shortage itself,
-the owner's reserve what remains afterwards. Like every live figure the
-reading has an age (at most 15 s): memory that became free inside the
-runtime after it was taken is charged from the next reading on.
-Admission is decided once: a
-job that was admitted keeps running when the host runs short afterwards
-(kran stops no job for it); it is slowed like everything on that host,
-the score carries the host's contention into the runtime (below), and new
-jobs meet the guard.
+just started is charged almost in full; and a host that keeps memory of
+other programs swapped out or compressed is charged with that for as long
+as it does. When those three together reach what the jobs in the runtime
+still have to take, the rule gives the result of the rule before it. That
+is the price of one rule for every hypervisor that does not depend on
+knowing whose pages the host swapped or compressed. What kran still does
+not measure (a hypervisor's own overhead, pages a host shares between
+guests and must copy when written) is what the owner's reserve is for,
+and why a host below it is guarded. Like every live figure the reading
+has an age (§6.2): memory that became free inside the runtime after it
+was taken is charged from the next reading on. Admission is decided
+once: a job that was admitted keeps running when the host runs short
+afterwards (kran stops no job for it); it is slowed like everything on
+that host, the score carries the host's contention into the runtime
+(below), and new jobs meet the guard.
 
 A node reports its room per pool: `NodeState.free` is the host pool
 (what a native job gets), `NodeState.free_by_runtime` what a job of each
 runtime with memory of its own gets now (the tightest of the bounds
-above; absent for runtimes that share the host pool). `kran status`, `kran
-top` and the dashboard show both for such a node (`600.0 MiB of 96.0 GiB
-mem free · Linux VM: 6 of 24 cpus, 21.0 GiB of 40.0 GiB mem free`) and one
-figure for every other node, as before.
+above; absent for runtimes that share the host pool), and
+`NodeState.runtime_guard` why, in a few words, the host gates such a job
+just now (`not measured from inside`, `the host is short of memory`, …;
+absent while the runtime's own room decides). `kran status`, `kran top`
+and the dashboard show both figures for such a node (`2.0 GiB of 64.0 GiB
+mem free · Linux VM: 6 of 8 cpus, 12.0 GiB of 16.0 GiB mem free`; `kran
+status` adds `(bound by the machine: <why>)` while the guard holds) and
+one figure for every other node, as before. Whoever reads `kran status
+--json` to decide where a container job fits reads
+`free_by_runtime.container` for a node that has it; `free` is the host
+pool.
 
-Mixed versions: `inside` and `free_by_runtime` are additions. A scheduler
-that does not know `inside` ignores it and keeps the old rule (both pools
-in full); a node that does not send it is not measured from inside, so a
-newer scheduler applies the guard to it. Placement (origin) and admission
+Mixed versions: `inside`, `mem_compressed`, `mem_pressure_measured`,
+`free_by_runtime` and `runtime_guard` are additions. A scheduler that
+does not know `inside` ignores it and keeps the old rule (both pools in
+full); a node that does not send it, or not the host figures beside it,
+is not measured, so a newer scheduler applies the guard to it. Placement (origin) and admission
 (target, `Scheduler.Admit`) both decide, so the new rule takes effect for
 a node when the target runs it (it measures and admits) and the origin
 does too (it places); with either side older, jobs in such a runtime
@@ -1132,7 +1181,7 @@ lowercase base32 (job IDs: 10 chars, sortable by time).
 
 | Method | Path | Purpose |
 |---|---|
-| GET | `/api/v1/state` | `proto.State` snapshot |
+| GET | `/api/v1/state` | `proto.State` snapshot (`nodes[].free` is the host pool; for a container job on a node whose runtime has memory of its own read `nodes[].free_by_runtime.container`, §6.3) |
 | GET | `/api/v1/events` | SSE: `proto.Event` stream (`state` first, then deltas) |
 | GET | `/api/v1/jobs?limit=&owner=&node=` | job history |
 | GET | `/api/v1/jobs/{id}` | one job |

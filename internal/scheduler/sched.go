@@ -634,6 +634,7 @@ func (s *sched) Snapshot() Snapshot {
 		Allocated:     make(map[string]proto.Resources, len(s.nodes)),
 		Free:          make(map[string]proto.Resources, len(s.nodes)),
 		FreeByRuntime: map[string]map[proto.RuntimeKind]proto.Resources{},
+		Guard:         map[string]map[proto.RuntimeKind]string{},
 		Running:       make(map[string]int, len(s.nodes)),
 		Jobs:          make(map[string][]string, len(s.nodes)),
 		Unavailable:   map[string]string{},
@@ -650,6 +651,9 @@ func (s *sched) Snapshot() Snapshot {
 		snap.Free[name] = proto.Resources{CPUs: nonNeg(v.host.freeCPU()), Mem: max(0, v.host.freeMem())}
 		if v.vm != nil {
 			snap.FreeByRuntime[name] = map[proto.RuntimeKind]proto.Resources{v.vmRT.rt.Kind: v.room(v.vmRT)}
+			if w := guardWords(v.vmGuard); w != "" {
+				snap.Guard[name] = map[proto.RuntimeKind]string{v.vmRT.rt.Kind: w}
+			}
 		}
 		snap.Running[name] = v.running
 		ids := make([]string, 0, len(v.e.allocs))

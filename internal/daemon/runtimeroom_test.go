@@ -27,6 +27,9 @@ func ownRuntimeCluster(t *testing.T, in *proto.RuntimeInside, containerOnly bool
 		{Kind: proto.RuntimeContainer, OS: "linux", Arch: runtime.GOARCH, CPUs: 8, Mem: 8 << 30, Available: true, Docker: true},
 	}
 	b.prober.m.MemAvailable = 8<<30 + 600<<20
+	// The host figures the rule needs beside the reading: its memory
+	// pressure is measured, and nothing of its memory is compressed.
+	b.prober.m.MemPressureMeasured, b.prober.m.MemCompressed = true, new(int64)
 	b.prober.m.Runtimes = map[proto.RuntimeKind]proto.RuntimeMetrics{
 		proto.RuntimeContainer: {MemAvailable: 7 << 30, Inside: in},
 	}
@@ -67,6 +70,9 @@ func TestRuntimeRoomJobRunsInRuntimeWhileHostIsTight(t *testing.T) {
 		}
 		if by, ok := st.FreeByRuntime[proto.RuntimeContainer]; !ok || by.Mem != 7<<30-512<<20 {
 			t.Errorf("%s: b's room for a container job = %+v (reported %v), want %d", n.name, by, ok, 7<<30-512<<20)
+		}
+		if len(st.RuntimeGuard) != 0 {
+			t.Errorf("%s: b's measured runtime is reported as guarded: %v", n.name, st.RuntimeGuard)
 		}
 	}
 
@@ -120,8 +126,13 @@ func TestRuntimeRoomJobWaitsWithoutInsideReading(t *testing.T) {
 		t.Logf("last reason: %q", last)
 	}
 	// The guarded room is what the host has.
-	if by := nodeOf(a.daemon().State(), "b").FreeByRuntime[proto.RuntimeContainer]; by.Mem != 600<<20 {
+	bst := nodeOf(a.daemon().State(), "b")
+	if by := bst.FreeByRuntime[proto.RuntimeContainer]; by.Mem != 600<<20 {
 		t.Errorf("guarded room for a container job on b = %d, want %d", by.Mem, 600<<20)
+	}
+	// Status carries why, in a few words.
+	if g := bst.RuntimeGuard[proto.RuntimeContainer]; g != "not measured from inside" {
+		t.Errorf("guard of b's runtime = %q, want %q", g, "not measured from inside")
 	}
 	cancel()
 	<-done

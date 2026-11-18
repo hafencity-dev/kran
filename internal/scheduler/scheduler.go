@@ -85,7 +85,11 @@ type Snapshot struct {
 	// (proto.Runtime.OwnMemory) would be admitted with now, node → runtime
 	// → room. Runtimes that share the host pool are not listed.
 	FreeByRuntime map[string]map[proto.RuntimeKind]proto.Resources
-	Running       map[string]int // node → jobs
+	// Guard says, node → runtime → a few words, why a job in such a runtime
+	// must also fit the host's live memory in full just now (SPEC §6.3,
+	// guard). No entry while the runtime's own room decides.
+	Guard   map[string]map[proto.RuntimeKind]string
+	Running map[string]int // node → jobs
 	//
 	// Jobs lists the job IDs counted in Allocated per node (fill
 	// proto.NodeState.AllocatedJobs of the self node from Jobs[self]).

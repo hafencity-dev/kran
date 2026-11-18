@@ -84,12 +84,15 @@ func hostPressure(m proto.NodeMetrics, info proto.NodeInfo) pressure {
 // "some" avg10 in percent, as for a full swap above.
 const shortMemPSI = 10.0
 
-// hostShortOfMemory reports whether the host may be holding pages of its
-// processes compressed or swapped out: its memory pressure is at the level
-// the score counts, or under a tenth of its memory is available. A VM's
-// memory is such pages: a job that touches them then costs the host real
-// memory although the VM holds them already (SPEC §6.3, guard).
-func hostShortOfMemory(m proto.NodeMetrics, info proto.NodeInfo) bool {
+// hostShortOfMemory reports whether the host is taking memory from its
+// processes right now, or has no buffer left: its memory pressure is at the
+// level the score counts, under a tenth of its memory is available, or its
+// available memory is below the owner's reserve. A VM's memory is among
+// what a host takes back first, so a job that touches it then costs the
+// host real memory although the VM holds it already; and the reserve is
+// what absorbs everything kran does not measure, so below it nothing does
+// (SPEC §6.3, guard).
+func hostShortOfMemory(m proto.NodeMetrics, info proto.NodeInfo, reserve int64) bool {
 	if m.Time.IsZero() {
 		return false
 	}
@@ -102,6 +105,9 @@ func hostShortOfMemory(m proto.NodeMetrics, info proto.NodeInfo) bool {
 		if m.MemPressure >= shortMemPSI {
 			return true
 		}
+	}
+	if m.MemAvailable < reserve {
+		return true
 	}
 	return info.MemTotal > 0 && m.MemAvailable < info.MemTotal/10
 }

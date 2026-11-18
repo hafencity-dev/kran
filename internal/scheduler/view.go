@@ -69,10 +69,70 @@ type rtView struct {
 // Why a job in the node's VM must fit the host's live memory in full
 // (SPEC §6.3, guard).
 const (
-	guardNone       = ""
-	guardUnmeasured = "unmeasured" // no good reading from inside the runtime
-	guardHostShort  = "short"      // the host is short of memory
+	guardNone         = ""
+	guardUnmeasured   = "unmeasured"    // no good reading from inside the runtime
+	guardHostShort    = "short"         // the host is short of memory
+	guardNoPressure   = "no-pressure"   // the host's memory pressure is not measured
+	guardNoCompressed = "no-compressed" // a host that compresses memory does not say how much
 )
+
+// guardNote is the guard as a wait reason's clause, after "<node> has …
+// free".
+func guardNote(guard, node string) string {
+	switch guard {
+	case guardUnmeasured:
+		return fmt.Sprintf(" (its Linux VM is not measured from inside, so the job must fit %s too)", node)
+	case guardHostShort:
+		return fmt.Sprintf(" (%s is short of memory, so the job must fit it too)", node)
+	case guardNoPressure:
+		return fmt.Sprintf(" (%s does not report its memory pressure, so the job must fit it too)", node)
+	case guardNoCompressed:
+		return fmt.Sprintf(" (%s does not report its compressed memory, so the job must fit it too)", node)
+	}
+	return ""
+}
+
+// guardWords is the guard in a few words for status (NodeState.RuntimeGuard).
+func guardWords(guard string) string {
+	switch guard {
+	case guardUnmeasured:
+		return "not measured from inside"
+	case guardHostShort:
+		return "the host is short of memory"
+	case guardNoPressure:
+		return "the host's memory pressure is not reported"
+	case guardNoCompressed:
+		return "the host's compressed memory is not reported"
+	}
+	return ""
+}
+
+// hostGuard decides, for a runtime that is measured from inside, whether
+// the host can stand behind a job's light charge (SPEC §6.3, guard): its
+// figures must be there, and it must not be short of memory. grow is what
+// of the host's memory is out of its resident form (swapped, compressed)
+// and comes back when touched.
+func hostGuard(m proto.NodeMetrics, info proto.NodeInfo, reserve int64) (guard string, grow int64) {
+	if !m.MemPressureMeasured {
+		return guardNoPressure, 0
+	}
+	grow = max(0, m.SwapUsed)
+	if hostCompresses(info) {
+		if m.MemCompressed == nil {
+			return guardNoCompressed, 0
+		}
+		grow += max(0, *m.MemCompressed)
+	}
+	if hostShortOfMemory(m, info, reserve) {
+		return guardHostShort, 0
+	}
+	return guardNone, grow
+}
+
+// hostCompresses reports whether the host OS keeps memory compressed in
+// RAM without showing it as used swap (macOS). Linux compresses into swap
+// devices (zram) or a swap cache (zswap): both read as used swap.
+func hostCompresses(info proto.NodeInfo) bool { return info.OS == "darwin" }
 
 type nodeView struct {
 	name    string
@@ -86,9 +146,10 @@ type nodeView struct {
 	allocs  []*allocation // sorted by expected end
 	// vmGuard says why jobs in the VM count against the host's live memory
 	// in full; guardNone: they count with their charge. vmGrow is then the
-	// VM's free memory plus the host's used swap, as far as no admitted job
-	// has claimed it yet: all a further job in the VM can newly take from
-	// the host. vmHeldGrow is the part of it a hold of this pass took.
+	// VM's free memory plus what the host holds swapped out or compressed,
+	// as far as no admitted job has claimed it yet: all a further job in the
+	// VM can newly take from the host. vmHeldGrow is the part of it a hold
+	// of this pass took.
 	vmGuard    string
 	vmGrow     int64
 	vmHeldGrow int64
@@ -209,12 +270,7 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool)
 		}
 		if c.p == &v.host && v.inVM(rt) && c.mem <= ledger && lacks(c.live, live) {
 			// The VM has room; the host's live memory is what is missing.
-			switch v.vmGuard {
-			case guardUnmeasured:
-				sh.note = fmt.Sprintf(" (its Linux VM is not measured from inside, so the job must fit %s too)", v.name)
-			case guardHostShort:
-				sh.note = fmt.Sprintf(" (%s is short of memory, so the job must fit it too)", v.name)
-			default:
+			if sh.note = guardNote(v.vmGuard, v.name); sh.note == "" {
 				sh.note = fmt.Sprintf(" and its Linux VM would take %s more of it", fmtBytes(c.live))
 			}
 		}
@@ -359,11 +415,12 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 				vp.liveMem = min(vp.liveMem, in.MemAvailable-overhead-pending)
 				// What a job there can newly take from the host: memory
 				// free inside (perhaps never handed over), and pages the
-				// host swapped out (perhaps the runtime's; they return
-				// when touched, also long after a shortage has passed).
-				v.vmGuard, v.vmGrow = guardNone, in.MemFree+max(0, m.SwapUsed)
-				if hostShortOfMemory(m, info) {
-					v.vmGuard = guardHostShort
+				// host swapped out or compressed (perhaps the runtime's;
+				// they return when touched, also long after a shortage
+				// has passed).
+				var grow int64
+				if v.vmGuard, grow = hostGuard(m, info, st.Reserve.Mem); v.vmGuard == guardNone {
+					v.vmGrow = in.MemFree + grow
 				}
 			}
 			vp.cpuPenalty = math.Max(0, rm.CPUBusy*float64(rv.rt.CPUs)-visible)

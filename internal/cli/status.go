@@ -44,9 +44,11 @@ func (a *App) statusCommand() *cobra.Command {
 }
 
 // runtimeRoom is the room for a job in each runtime of the node that has
-// memory of its own: " · Linux VM: 6 of 24 cpus, 21.0 GiB of 40.0 GiB mem
-// free". "" for a node whose runtimes share the host's memory, and for a
-// node that does not report room per runtime (an older daemon).
+// memory of its own: " · Linux VM: 6 of 8 cpus, 12.0 GiB of 16.0 GiB mem
+// free", and, while the machine itself gates such a job (SPEC §6.3,
+// guard), why in a few words. "" for a node whose runtimes share the
+// host's memory, and for a node that does not report room per runtime (an
+// older daemon).
 func runtimeRoom(n proto.NodeState) string {
 	out := ""
 	for _, rt := range n.Info.Runtimes {
@@ -55,6 +57,9 @@ func runtimeRoom(n proto.NodeState) string {
 			continue
 		}
 		out += fmt.Sprintf(" · Linux VM: %.0f of %d cpus, %s of %s mem free", free.CPUs, rt.CPUs, humanBytes(free.Mem), humanBytes(rt.Mem))
+		if why := n.RuntimeGuard[rt.Kind]; why != "" {
+			out += " (bound by the machine: " + why + ")"
+		}
 	}
 	return out
 }

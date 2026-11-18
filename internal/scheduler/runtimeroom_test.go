@@ -14,16 +14,17 @@ import (
 // here are "here" (the origin, Linux) and "there" (a peer); a "VM host" is
 // a node whose container runtime has memory of its own.
 
-// vmHost is a peer whose container runtime is a Linux VM: 28 CPUs and
-// 96 GiB on the host, 24 CPUs and 40 GiB in the VM.
+// vmHost is a peer whose container runtime is a Linux VM: 32 CPUs and
+// 100 GiB on the host, 16 CPUs and 40 GiB in the VM (round numbers, nobody's
+// machine).
 func vmHost(now time.Time) proto.NodeState {
 	return proto.NodeState{
 		Info: proto.NodeInfo{
-			Name: "there", OS: "darwin", Arch: "arm64", CPUs: 28, PerfCPUs: 20, MemTotal: 96 * gib,
+			Name: "there", OS: "darwin", Arch: "arm64", CPUs: 32, PerfCPUs: 32, MemTotal: 100 * gib,
 			DiskTotal: 1800 * gib, SingleCoreScore: 1000,
 			Runtimes: []proto.Runtime{
-				{Kind: proto.RuntimeNative, OS: "darwin", Arch: "arm64", CPUs: 28, Mem: 96 * gib, Available: true},
-				{Kind: proto.RuntimeContainer, OS: "linux", Arch: "arm64", CPUs: 24, Mem: 40 * gib, Available: true, Docker: true},
+				{Kind: proto.RuntimeNative, OS: "darwin", Arch: "arm64", CPUs: 32, Mem: 100 * gib, Available: true},
+				{Kind: proto.RuntimeContainer, OS: "linux", Arch: "arm64", CPUs: 16, Mem: 40 * gib, Available: true, Docker: true},
 			},
 		},
 		Status:  proto.NodeOnline,
@@ -68,8 +69,14 @@ func origin(now time.Time) proto.NodeState {
 	}
 }
 
-// inside sets the reading taken inside the node's container runtime.
+// inside sets the reading taken inside the node's container runtime, and
+// the host figures the rule needs beside it: its memory pressure counts as
+// measured, and nothing of its memory is compressed unless the test says so.
 func inside(n *proto.NodeState, total, avail, free int64) {
+	n.Metrics.MemPressureMeasured = true
+	if n.Metrics.MemCompressed == nil {
+		n.Metrics.MemCompressed = new(int64)
+	}
 	rm := n.Metrics.Runtimes[proto.RuntimeContainer]
 	rm.Inside = &proto.RuntimeInside{Time: n.Metrics.Time, MemTotal: total, MemAvailable: avail, MemFree: free}
 	n.Metrics.Runtimes[proto.RuntimeContainer] = rm
@@ -90,7 +97,7 @@ func onNode(name string) jobOpt {
 
 // tightHost puts two running jobs into the VM of "there" (6 and 8 GiB
 // admitted, each using 100 MiB so far) and then lets the host's available
-// memory fall to 22.6 GiB: with the 8 GiB reserve the host has 600 MiB of
+// memory fall to 23 GiB: with the 8 GiB reserve the host has 1.2 GiB of
 // live room once the jobs' unused 13.8 GiB count against it. The VM itself
 // has 26 GiB unallocated. mut edits the node's state as it is then reported.
 func tightHost(t *testing.T, clk *fakeClock, mut func(n *proto.NodeState)) *sched {
@@ -107,7 +114,7 @@ func tightHost(t *testing.T, clk *fakeClock, mut func(n *proto.NodeState)) *sche
 	}
 	clk.Advance(30 * time.Second)
 	n := vmHost(clk.Now())
-	n.Metrics.MemAvailable = fgib(22.6)
+	n.Metrics.MemAvailable = 23 * gib
 	n.Metrics.Runtimes[proto.RuntimeContainer] = proto.RuntimeMetrics{CPUBusy: 0.1, MemAvailable: fgib(38.8)}
 	if mut != nil {
 		mut(&n)
@@ -134,10 +141,10 @@ func TestRoomInRuntimeAdmitOnTargetWhileHostIsTight(t *testing.T) {
 	clk := &fakeClock{t0}
 	n := vmHost(t0)
 	n.Self = true
-	n.Metrics.MemAvailable = fgib(22.6)
+	n.Metrics.MemAvailable = 23 * gib
 	inside(&n, 40*gib, 36*gib, 512*mib)
 	s := schedAt(t, clk, "there", n)
-	// A native job takes 14 of the host's 14.6 GiB of live room.
+	// A native job takes 14 of the host's 15 GiB of live room.
 	if _, err := s.Admit(newJob("n0", "x", 2, 14*gib, 60), proto.RuntimeNative); err != nil {
 		t.Fatal(err)
 	}
@@ -148,9 +155,9 @@ func TestRoomInRuntimeAdmitOnTargetWhileHostIsTight(t *testing.T) {
 	_, err := s.Admit(newJob("n", "x", 2, 8*gib, 60), proto.RuntimeNative)
 	var ae *AdmitError
 	if !errors.As(err, &ae) || ae.Code != "busy" {
-		t.Fatalf("native job on a host with 100 MiB of room: %v", err)
+		t.Fatalf("native job on a host with 512 MiB of room: %v", err)
 	}
-	if want := "there: needs 2 CPUs and 8.0 GiB, has 22 CPUs and 102 MiB free"; ae.Reason != want {
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 26 CPUs and 512 MiB free"; ae.Reason != want {
 		t.Errorf("reason\n got %q\nwant %q", ae.Reason, want)
 	}
 }
@@ -160,21 +167,21 @@ func TestRoomAdmitRefusalNamesThePool(t *testing.T) {
 	clk := &fakeClock{t0}
 	n := vmHost(t0)
 	n.Self = true
-	n.Metrics.MemAvailable = fgib(22.6)
+	n.Metrics.MemAvailable = 23 * gib
 	s := schedAt(t, clk, "there", n)
 	if _, err := s.Admit(newJob("n0", "x", 2, 14*gib, 60), proto.RuntimeNative); err != nil {
 		t.Fatal(err)
 	}
 	var ae *AdmitError
 	_, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
-	if want := "there: needs 2 CPUs and 8.0 GiB, has 24 CPUs and 614 MiB free (its Linux VM is not measured from inside, so the job must fit there too)"; !errors.As(err, &ae) || ae.Reason != want {
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 28 CPUs and 1.0 GiB free (its Linux VM is not measured from inside, so the job must fit there too)"; !errors.As(err, &ae) || ae.Reason != want {
 		t.Errorf("host keeps it out\n got %v\nwant %q", err, want)
 	}
 	// The runtime itself is short (and the host too): the runtime is named.
 	n.Metrics.Runtimes[proto.RuntimeContainer] = proto.RuntimeMetrics{MemAvailable: 6 * gib}
 	s = schedAt(t, clk, "there", n)
 	_, err = s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
-	if want := "there: needs 2 CPUs and 8.0 GiB, its Linux VM has 24 CPUs and 6.0 GiB free"; !errors.As(err, &ae) || ae.Reason != want {
+	if want := "there: needs 2 CPUs and 8.0 GiB, its Linux VM has 16 CPUs and 6.0 GiB free"; !errors.As(err, &ae) || ae.Reason != want {
 		t.Errorf("runtime keeps it out\n got %v\nwant %q", err, want)
 	}
 }
@@ -185,7 +192,7 @@ func TestRoomGuardWhenRuntimeIsNotMeasuredInside(t *testing.T) {
 	clk := &fakeClock{t0}
 	s := tightHost(t, clk, nil)
 	pending(t, s.Submit(newJob("j", "a", 2, 8*gib, 600, onNode("there"))))
-	want := "waiting: needs 8.0 GiB, there has 814 MiB free (its Linux VM is not measured from inside, so the job must fit there too)"
+	want := "waiting: needs 8.0 GiB, there has 1.2 GiB free (its Linux VM is not measured from inside, so the job must fit there too)"
 	if r := reason(s, "j"); r != want {
 		t.Errorf("reason\n got %q\nwant %q", r, want)
 	}
@@ -215,6 +222,9 @@ func TestRoomGuardWhenHostIsShortOfMemory(t *testing.T) {
 		"under a tenth available": func(n *proto.NodeState) {
 			n.Metrics.MemAvailable = 9 * gib
 		},
+		"below the owner's reserve": func(n *proto.NodeState) {
+			n.Reserve.Mem = 24 * gib // available: 23 GiB, well over a tenth
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clk := &fakeClock{t0}
@@ -238,7 +248,7 @@ func TestRoomFreeMemoryInsideIsChargedToHost(t *testing.T) {
 	// come, so those are charged in full and the new job's 8 GiB as well.
 	s := tightHost(t, clk, func(n *proto.NodeState) { inside(n, 40*gib, 36*gib, 30*gib) })
 	pending(t, s.Submit(newJob("j", "a", 2, 8*gib, 600, onNode("there"))))
-	want := "waiting: needs 8.0 GiB, there has 814 MiB free and its Linux VM would take 8.0 GiB more of it"
+	want := "waiting: needs 8.0 GiB, there has 1.2 GiB free and its Linux VM would take 8.0 GiB more of it"
 	if r := reason(s, "j"); r != want {
 		t.Errorf("reason\n got %q\nwant %q", r, want)
 	}
@@ -397,7 +407,7 @@ func TestRoomHostCPUStillGatesRuntime(t *testing.T) {
 	clk := &fakeClock{t0}
 	n := vmHost(t0)
 	n.Self = true
-	n.Metrics.CPUBusy = 1 // all 28 host CPUs busy outside kran
+	n.Metrics.CPUBusy = 1 // every host CPU busy outside kran
 	inside(&n, 40*gib, 38*gib, 0)
 	s := schedAt(t, clk, "there", n)
 	if _, err := s.Admit(newJob("c", "x", 8, 2*gib, 60), proto.RuntimeContainer); err == nil {
@@ -411,8 +421,8 @@ func TestRoomReportedPerRuntime(t *testing.T) {
 	clk := &fakeClock{t0}
 	s := tightHost(t, clk, func(n *proto.NodeState) { inside(n, 40*gib, 36*gib, 1*gib) })
 	snap := s.Snapshot()
-	// Host: 22.6 available - 8 reserve - 1 GiB the VM's jobs may still take.
-	if got, want := snap.Free["there"].Mem, fgib(13.6); got != want {
+	// Host: 23 available - 8 reserve - 1 GiB the VM's jobs may still take.
+	if got, want := snap.Free["there"].Mem, 14*gib; got != want {
 		t.Errorf("host pool free = %d, want %d", got, want)
 	}
 	// VM: 36 available - 2 headroom - 13.8 pending.
@@ -420,18 +430,32 @@ func TestRoomReportedPerRuntime(t *testing.T) {
 	if want := 36*gib - 2*gib - (14*gib - 200*mib); !ok || by.Mem != want {
 		t.Errorf("room for a container job = %d (reported %v), want %d", by.Mem, ok, want)
 	}
-	// 24 in the VM - 4 allocated - 0.4 busy there beyond the jobs' own 2
-	// (the host has 22 free).
-	if math.Abs(by.CPUs-19.6) > 1e-9 {
-		t.Errorf("CPUs for a container job = %v, want 19.6", by.CPUs)
+	// 16 in the VM - 4 allocated (the host has 26 free).
+	if math.Abs(by.CPUs-12) > 1e-9 {
+		t.Errorf("CPUs for a container job = %v, want 12", by.CPUs)
+	}
+	if g := snap.Guard["there"]; len(g) != 0 {
+		t.Errorf("a measured runtime on a host with room is reported as guarded: %v", g)
 	}
 
 	// Under the guard the host's live room bounds a container job too.
 	clk2 := &fakeClock{t0}
 	s2 := tightHost(t, clk2, nil)
 	by2 := s2.Snapshot().FreeByRuntime["there"][proto.RuntimeContainer]
-	if want := fgib(22.6) - 8*gib - (14*gib - 200*mib); by2.Mem != want {
+	if want := 23*gib - 8*gib - (14*gib - 200*mib); by2.Mem != want {
 		t.Errorf("guarded room for a container job = %d, want %d", by2.Mem, want)
+	}
+	// And the snapshot says in a few words why the host gates it.
+	if g := s2.Snapshot().Guard["there"][proto.RuntimeContainer]; g != "not measured from inside" {
+		t.Errorf("guard = %q, want %q", g, "not measured from inside")
+	}
+	clk3 := &fakeClock{t0}
+	s3 := tightHost(t, clk3, func(n *proto.NodeState) {
+		inside(n, 40*gib, 36*gib, 1*gib)
+		n.Metrics.MemPressure = 80
+	})
+	if g := s3.Snapshot().Guard["there"][proto.RuntimeContainer]; g != "the host is short of memory" {
+		t.Errorf("guard = %q, want %q", g, "the host is short of memory")
 	}
 }
 
@@ -466,36 +490,45 @@ func TestRoomHoldForStarvingJobInRuntime(t *testing.T) {
 	}
 }
 
-// A host below its owner's reserve, but not short of memory, takes no
-// native job; a job its VM serves from memory it already holds costs the
-// host nothing new and is admitted, and the room reported for it is the VM's.
-func TestRoomHostBelowItsReserveStillServesFromRuntime(t *testing.T) {
+// The owner's reserve is what absorbs whatever kran does not measure. A
+// host whose available memory is below it has none of that left: a job in
+// its VM must then fit the host in full, also one the VM would serve
+// entirely from memory it already holds.
+func TestRoomHostBelowItsReserveWaits(t *testing.T) {
 	clk := &fakeClock{t0}
 	n := vmHost(t0)
 	n.Self = true
 	n.Reserve.Mem = 12 * gib
-	n.Metrics.MemAvailable = 10 * gib // 2 GiB under the reserve, over a tenth of 96
+	n.Metrics.MemAvailable = 11 * gib // 1 GiB under the reserve, over a tenth of the host
 	inside(&n, 40*gib, 36*gib, 0)
 	s := schedAt(t, clk, "there", n)
-	if by := s.Snapshot().FreeByRuntime["there"][proto.RuntimeContainer]; by.Mem != 34*gib {
-		t.Errorf("room for a container job = %s, want 34.0 GiB (36 available inside less 2 headroom)", fmtBytes(by.Mem))
+	_, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
+	var ae *AdmitError
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 30 CPUs and 0 MiB free (there is short of memory, so the job must fit it too)"; !errors.As(err, &ae) || ae.Reason != want {
+		t.Fatalf("a job charged with nothing on a host below its reserve\n got %v\nwant %q", err, want)
 	}
-	if _, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer); err != nil {
-		t.Fatalf("a job that takes nothing new from the host: %v", err)
+	if by := s.Snapshot().FreeByRuntime["there"][proto.RuntimeContainer]; by.Mem != 0 {
+		t.Errorf("room for a container job = %s, want none", fmtBytes(by.Mem))
 	}
 	if _, err := s.Admit(newJob("n", "x", 2, 1*gib, 60), proto.RuntimeNative); err == nil {
 		t.Fatal("a native job was admitted into a host below its reserve")
 	}
+	// At its reserve the host is not short: the job its VM serves from
+	// memory it already holds is admitted, a native job still is not.
+	n.Metrics.MemAvailable = 12 * gib
+	s = schedAt(t, clk, "there", n)
+	if _, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer); err != nil {
+		t.Fatalf("a job that takes nothing new from a host at its reserve: %v", err)
+	}
+	if _, err := s.Admit(newJob("n", "x", 2, 1*gib, 60), proto.RuntimeNative); err == nil {
+		t.Fatal("a native job was admitted into a host with no room over its reserve")
+	}
 	// With memory free inside, the job would take it from the host: refused.
 	inside(&n, 40*gib, 36*gib, 1*gib)
 	s = schedAt(t, clk, "there", n)
-	_, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
-	var ae *AdmitError
-	if want := "there: needs 2 CPUs and 8.0 GiB, has 26 CPUs and 0 MiB free and its Linux VM would take 1.0 GiB more of it"; !errors.As(err, &ae) || ae.Reason != want {
+	_, err = s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 30 CPUs and 0 MiB free and its Linux VM would take 1.0 GiB more of it"; !errors.As(err, &ae) || ae.Reason != want {
 		t.Errorf("refusal\n got %v\nwant %q", err, want)
-	}
-	if by := s.Snapshot().FreeByRuntime["there"][proto.RuntimeContainer]; by.Mem != 0 {
-		t.Errorf("room for a container job = %s, want none", fmtBytes(by.Mem))
 	}
 }
 
@@ -506,23 +539,99 @@ func TestRoomHostSwapIsChargedToHost(t *testing.T) {
 	clk := &fakeClock{t0}
 	n := vmHost(t0)
 	n.Self = true
-	n.Metrics.MemAvailable = 10 * gib // 2 GiB over the reserve; not short of memory
-	n.Metrics.SwapTotal, n.Metrics.SwapUsed = 8*gib, 4*gib
+	n.Metrics.MemAvailable = 12 * gib // 4 GiB over the reserve; not short of memory
+	n.Metrics.SwapTotal, n.Metrics.SwapUsed = 8*gib, 6*gib
 	inside(&n, 40*gib, 36*gib, 0)
 	s := schedAt(t, clk, "there", n)
 	_, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
 	var ae *AdmitError
-	if want := "there: needs 2 CPUs and 8.0 GiB, has 26 CPUs and 2.0 GiB free and its Linux VM would take 4.0 GiB more of it"; !errors.As(err, &ae) || ae.Reason != want {
-		t.Fatalf("4 GiB of host swap in use, 2 GiB of host room\n got %v\nwant %q", err, want)
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 30 CPUs and 4.0 GiB free and its Linux VM would take 6.0 GiB more of it"; !errors.As(err, &ae) || ae.Reason != want {
+		t.Fatalf("6 GiB of host swap in use, 4 GiB of host room\n got %v\nwant %q", err, want)
 	}
 	// With less swapped out than the host has room for, the job is admitted
 	// and the host's room shrinks by that much.
 	n.Metrics.SwapUsed = 1 * gib
 	s = schedAt(t, clk, "there", n)
 	if _, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer); err != nil {
-		t.Fatalf("1 GiB of host swap in use, 2 GiB of host room: %v", err)
+		t.Fatalf("1 GiB of host swap in use, 4 GiB of host room: %v", err)
 	}
-	if free := s.Snapshot().Free["there"].Mem; free != 1*gib {
-		t.Errorf("host pool free = %s, want 1.0 GiB", fmtBytes(free))
+	if free := s.Snapshot().Free["there"].Mem; free != 3*gib {
+		t.Errorf("host pool free = %s, want 3.0 GiB", fmtBytes(free))
+	}
+}
+
+// Memory the host holds compressed is like swap that stays in RAM: pages
+// of the runtime compressed during a shortage stay compressed when it has
+// passed, and a job that reuses them makes the host unpack them, which
+// costs it memory. It is charged like free memory inside the runtime.
+// The scenario: a native job has taken 14 of the host's 15 GiB of live
+// room, nothing is free inside the runtime, and a job of 16 GiB comes for
+// the runtime.
+func TestRoomCompressedHostMemoryIsChargedToHost(t *testing.T) {
+	scenario := func(compressed *int64) (*sched, error) {
+		clk := &fakeClock{t0}
+		n := vmHost(t0)
+		n.Self = true
+		n.Metrics.MemAvailable = 23 * gib
+		inside(&n, 40*gib, 38*gib, 0)
+		n.Metrics.MemCompressed = compressed
+		s := schedAt(t, clk, "there", n)
+		if _, err := s.Admit(newJob("n0", "x", 2, 14*gib, 60), proto.RuntimeNative); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.Admit(newJob("c", "x", 2, 16*gib, 60), proto.RuntimeContainer)
+		return s, err
+	}
+	var ae *AdmitError
+	ten := 10 * gib
+	_, err := scenario(&ten)
+	if want := "there: needs 2 CPUs and 16.0 GiB, has 28 CPUs and 1.0 GiB free and its Linux VM would take 10.0 GiB more of it"; !errors.As(err, &ae) || ae.Reason != want {
+		t.Errorf("10 GiB compressed on the host, 1 GiB of host room\n got %v\nwant %q", err, want)
+	}
+	// A host that compresses memory and does not report how much is not
+	// measured: the job must fit it in full, and status says why.
+	s, err := scenario(nil)
+	if want := "there: needs 2 CPUs and 16.0 GiB, has 28 CPUs and 1.0 GiB free (there does not report its compressed memory, so the job must fit it too)"; !errors.As(err, &ae) || ae.Reason != want {
+		t.Errorf("no compressed figure from a host that compresses\n got %v\nwant %q", err, want)
+	}
+	if g := s.Snapshot().Guard["there"][proto.RuntimeContainer]; g != "the host's compressed memory is not reported" {
+		t.Errorf("guard = %q", g)
+	}
+	// Nothing compressed, measured: the runtime serves the job from what it holds.
+	zero := int64(0)
+	if _, err := scenario(&zero); err != nil {
+		t.Errorf("nothing compressed on the host: %v", err)
+	}
+}
+
+// A Linux host needs no such figure: what it compresses (zswap, zram)
+// shows as used swap.
+func TestRoomCompressedFigureNotNeededOnLinuxHost(t *testing.T) {
+	clk := &fakeClock{t0}
+	n := linuxPeer(t0)
+	n.Self = true
+	n.Info.Runtimes[1].Mem, n.Info.Runtimes[1].CPUs = 16*gib, 8
+	n.Metrics.MemAvailable = 9 * gib // 1 GiB over the reserve, over a tenth of 64
+	n.Metrics.Runtimes[proto.RuntimeContainer] = proto.RuntimeMetrics{MemAvailable: 15 * gib}
+	inside(&n, 16*gib, 15*gib, 0)
+	n.Metrics.MemCompressed = nil
+	s := schedAt(t, clk, "there", n)
+	if _, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer); err != nil {
+		t.Fatalf("a Linux host without a compressed figure: %v", err)
+	}
+}
+
+// A host whose memory pressure is not measured cannot be known to have
+// room: unknown is not "not short".
+func TestRoomGuardWhenHostPressureIsNotMeasured(t *testing.T) {
+	clk := &fakeClock{t0}
+	s := tightHost(t, clk, func(n *proto.NodeState) {
+		inside(n, 40*gib, 36*gib, 1*gib)
+		n.Metrics.MemPressureMeasured = false
+	})
+	pending(t, s.Submit(newJob("j", "a", 2, 8*gib, 600, onNode("there"))))
+	want := "waiting: needs 8.0 GiB, there has 1.2 GiB free (there does not report its memory pressure, so the job must fit it too)"
+	if r := reason(s, "j"); r != want {
+		t.Errorf("reason\n got %q\nwant %q", r, want)
 	}
 }
