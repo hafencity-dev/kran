@@ -86,9 +86,9 @@ type nodeView struct {
 	allocs  []*allocation // sorted by expected end
 	// vmGuard says why jobs in the VM count against the host's live memory
 	// in full; guardNone: they count with their charge. vmGrow is then the
-	// VM's free memory that no admitted job has claimed yet: all a further
-	// job in it can newly take from the host. vmHeldGrow is the part of it
-	// a hold of this pass took.
+	// VM's free memory plus the host's used swap, as far as no admitted job
+	// has claimed it yet: all a further job in the VM can newly take from
+	// the host. vmHeldGrow is the part of it a hold of this pass took.
 	vmGuard    string
 	vmGrow     int64
 	vmHeldGrow int64
@@ -341,7 +341,11 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 				// The runtime's own kernel is the better witness of what a
 				// job can get there; the other figure still bounds it.
 				vp.liveMem = min(vp.liveMem, in.MemAvailable-overhead-pending)
-				v.vmGuard, v.vmGrow = guardNone, in.MemFree
+				// What a job there can newly take from the host: memory
+				// free inside (perhaps never handed over), and pages the
+				// host swapped out (perhaps the runtime's; they return
+				// when touched, also long after a shortage has passed).
+				v.vmGuard, v.vmGrow = guardNone, in.MemFree+max(0, m.SwapUsed)
 				if hostShortOfMemory(m, info) {
 					v.vmGuard = guardHostShort
 				}

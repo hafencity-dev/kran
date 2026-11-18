@@ -497,3 +497,31 @@ func TestRoomHostBelowItsReserveStillServesFromRuntime(t *testing.T) {
 		t.Errorf("room for a container job = %s, want none", fmtBytes(by.Mem))
 	}
 }
+
+// What the host has swapped out may be the runtime's pages: they stay out
+// after a shortage has passed and come back when a job touches them. The
+// host's used swap is therefore charged like free memory inside the runtime.
+func TestRoomHostSwapIsChargedToHost(t *testing.T) {
+	clk := &fakeClock{t0}
+	n := vmHost(t0)
+	n.Self = true
+	n.Metrics.MemAvailable = 10 * gib // 2 GiB over the reserve; not short of memory
+	n.Metrics.SwapTotal, n.Metrics.SwapUsed = 8*gib, 4*gib
+	inside(&n, 40*gib, 36*gib, 0)
+	s := schedAt(t, clk, "there", n)
+	_, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
+	var ae *AdmitError
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 26 CPUs and 2.0 GiB free and its Linux VM would take 4.0 GiB more of it"; !errors.As(err, &ae) || ae.Reason != want {
+		t.Fatalf("4 GiB of host swap in use, 2 GiB of host room\n got %v\nwant %q", err, want)
+	}
+	// With less swapped out than the host has room for, the job is admitted
+	// and the host's room shrinks by that much.
+	n.Metrics.SwapUsed = 1 * gib
+	s = schedAt(t, clk, "there", n)
+	if _, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer); err != nil {
+		t.Fatalf("1 GiB of host swap in use, 2 GiB of host room: %v", err)
+	}
+	if free := s.Snapshot().Free["there"].Mem; free != 1*gib {
+		t.Errorf("host pool free = %s, want 1.0 GiB", fmtBytes(free))
+	}
+}

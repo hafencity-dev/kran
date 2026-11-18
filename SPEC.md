@@ -526,10 +526,13 @@ applies to it. A runtime with memory of its own has a pool of its own:
   (`inside.mem_free`) can be memory the host has not handed over yet (a
   lazily backed VM) or has got back (ballooning, free page reporting).
   No general measurement tells kran whether free memory inside a VM is
-  backed by the host, so all of it counts as new. The jobs in the runtime
-  together are therefore charged to the host's live memory with
-  `min(Σ their memory not yet visible as used, inside.mem_free)` instead of
-  all of it, and a new job with what it adds to that. A job that the
+  backed by the host, so all of it counts as new. So does what the host
+  has swapped out (`swap_used`): those may be the runtime's pages, they
+  stay out after a shortage has passed and come back when a job touches
+  them. The jobs in the runtime together are therefore charged to the
+  host's live memory with `min(Σ their memory not yet visible as used,
+  inside.mem_free + the host's swap_used)` instead of all of it, and a new
+  job with what it adds to that. A job that the
   runtime serves out of memory it already holds costs the host nothing
   new: the host's available memory, which moves with whatever else runs
   on the machine, does not gate it: a job charged with nothing is
@@ -555,8 +558,13 @@ as such: `<node>'s Linux VM has 2.1 GiB free`.
 What this costs: free memory inside the runtime is charged to the host
 even where the hypervisor keeps it backed (a VM without ballooning whose
 job just ended), until the runtime's caches have grown into it; a VM that
-just started is charged almost in full. That is the price of one rule
-that does not over-admit on any hypervisor. Like every live figure the
+just started is charged almost in full; a host that keeps swap in use
+for other programs is charged with it for good. That is the price of one
+rule for every hypervisor. One part kran does not measure: memory the
+host holds *compressed* in RAM instead of swapped (macOS). Runtime pages
+compressed during an earlier shortage cost the host memory when a job
+touches them, beyond the charge; the guard covers the shortage itself,
+the owner's reserve what remains afterwards. Like every live figure the
 reading has an age (at most 15 s): memory that became free inside the
 runtime after it was taken is charged from the next reading on.
 Admission is decided once: a
