@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -22,11 +23,14 @@ const (
 // helper container is named kran-sync.
 func insideProbe(t *testing.T, fr *fakeRunner, logs *[]string) (*dockerProbe, *time.Time) {
 	t.Helper()
+	var lines []string
 	p := newProberWith(Options{RuntimeHelper: "kran-sync", Logf: func(f string, a ...any) {
 		if logs != nil {
-			*logs = append(*logs, f)
+			*logs = append(*logs, fmt.Sprintf(f, a...))
 		}
+		lines = append(lines, fmt.Sprintf(f, a...))
 	}}, fr.run)
+	probeLines[p.docker] = &lines
 	now := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
 	p.now = func() time.Time { return now }
 	d := p.docker
@@ -70,27 +74,121 @@ func TestInsideReadingOfRuntimeWithOwnMemory(t *testing.T) {
 	}
 }
 
-// No helper container runs (no container job synced a slot yet): nothing
-// is executed for a reading, there is none, and the log says so once.
+// No helper container runs (no container job synced a slot yet): the read
+// fails, there is no reading, the log says so once, and the read is tried
+// again with a growing pause instead of every few seconds.
 func TestInsideReadingNeedsTheHelper(t *testing.T) {
 	var logs []string
-	fr := &fakeRunner{out: map[string]string{
-		"info --format":     insideEngineInfo,
-		"stats --no-stream": "kran-job-abc\t250.00%\t512MiB / 16GiB\n",
-	}}
+	fr := &fakeRunner{
+		out: map[string]string{"info --format": insideEngineInfo, "stats --no-stream": "kran-job-abc\t250.00%\t512MiB / 16GiB\n"},
+		err: map[string]error{"exec kran-sync": errors.New("exit status 1: Error response from daemon: No such container: kran-sync")},
+	}
 	d, now := insideProbe(t, fr, &logs)
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 24; i++ { // two minutes
 		d.refresh(context.Background())
 		*now = now.Add(dockerStatsEvery)
 	}
 	if rm, ok := d.runtimeMetrics(proto.NodeMetrics{Time: *now}); !ok || rm.Inside != nil {
 		t.Fatalf("rm = %+v ok=%v", rm, ok)
 	}
-	if n := fr.count("exec"); n != 0 {
-		t.Fatalf("docker exec ran %d times without a helper", n)
+	if n := fr.count("exec"); n < 2 || n > 6 {
+		t.Fatalf("docker exec ran %d times in two minutes without a helper, want a few (backoff)", n)
 	}
 	if n := countLogs(logs, "not measured from inside"); n != 1 {
 		t.Fatalf("logged %d times: %v", n, logs)
+	}
+	if !strings.Contains(strings.Join(d.logged(), "\n"), "its helper container kran-sync is not running") {
+		t.Fatalf("the log does not name the missing helper: %v", d.logged())
+	}
+}
+
+// The read does not wait for a container listing: a slow or failing
+// `docker stats` does not take the reading away.
+func TestInsideReadingDoesNotNeedTheContainerListing(t *testing.T) {
+	fr := &fakeRunner{
+		out: map[string]string{"info --format": insideEngineInfo, "exec kran-sync cat /proc/meminfo": insideMeminfo},
+		err: map[string]error{"stats --no-stream": errors.New("docker: signal: killed")},
+	}
+	d, now := insideProbe(t, fr, nil)
+	d.refresh(context.Background())
+	if rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: *now}); rm.Inside == nil {
+		t.Fatal("no reading although the helper answers")
+	}
+}
+
+// An overloaded node paces its other probes down to one per 30 s. The
+// reading keeps its interval: it counts for 15 s, so a paced reading would
+// count half the time and the node would switch between the two rules.
+func TestInsideReadingKeepsItsIntervalUnderLoad(t *testing.T) {
+	var logs []string
+	fr := &fakeRunner{out: map[string]string{
+		"info --format":                    insideEngineInfo,
+		"stats --no-stream":                insideStats,
+		"exec kran-sync cat /proc/meminfo": insideMeminfo,
+	}}
+	d, now := insideProbe(t, fr, &logs)
+	d.p.stressed.Store(true)
+	missing := 0
+	for i := 0; i < 48; i++ { // four minutes, a host sample every 5 s
+		d.refresh(context.Background())
+		if rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: *now}); rm.Inside == nil {
+			missing++
+		}
+		*now = now.Add(dockerStatsEvery)
+	}
+	if missing != 0 {
+		t.Fatalf("under load the reading was missing in %d of 48 samples", missing)
+	}
+	if n := fr.count("exec kran-sync"); n != 48 {
+		t.Fatalf("read %d times in 48 intervals", n)
+	}
+	// The container listing, which only feeds a display figure, stays paced.
+	if n := fr.count("stats --no-stream"); n > 9 {
+		t.Fatalf("docker stats ran %d times in four minutes under load", n)
+	}
+	if n := countLogs(logs, "measured from inside"); n != 1 {
+		t.Fatalf("a steady reading logged %d lines: %v", n, logs)
+	}
+}
+
+// When readings stop coming, the last one counts until it is too old; the
+// log says when it stops counting and when a reading counts again, once each.
+func TestInsideReadingAgingIsLogged(t *testing.T) {
+	var logs []string
+	fr := &fakeRunner{out: map[string]string{
+		"info --format":                    insideEngineInfo,
+		"stats --no-stream":                insideStats,
+		"exec kran-sync cat /proc/meminfo": insideMeminfo,
+	}}
+	d, now := insideProbe(t, fr, &logs)
+	sample := func() *proto.RuntimeInside {
+		rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: *now})
+		return rm.Inside
+	}
+	d.refresh(context.Background())
+	if sample() == nil {
+		t.Fatal("no first reading")
+	}
+	// The engine hangs: no refresh comes back, host samples go on every 2 s.
+	for i := 0; i < 10; i++ {
+		*now = now.Add(2 * time.Second)
+		in := sample()
+		if age := now.Sub(d.insideAt()); (age <= proto.RuntimeInsideFresh) != (in != nil) {
+			t.Fatalf("a reading %s old: published=%v", age, in != nil)
+		}
+	}
+	if n := countLogs(logs, "no longer measured from inside"); n != 1 {
+		t.Fatalf("aging out logged %d times: %v", n, logs)
+	}
+	if !strings.Contains(strings.Join(d.logged(), "\n"), "its last reading is 16s old") {
+		t.Fatalf("the log does not say how old the reading is: %v", d.logged())
+	}
+	d.refresh(context.Background())
+	if sample() == nil {
+		t.Fatal("no reading after the engine answers again")
+	}
+	if n := countLogs(logs, "runtime measured from inside"); n != 2 {
+		t.Fatalf("the returning reading logged %d lines in all: %v", n, logs)
 	}
 }
 
@@ -148,8 +246,11 @@ func TestInsideReadingFailureAndRecovery(t *testing.T) {
 	if rm.Inside == nil || !rm.Inside.Time.Equal(*now) {
 		t.Fatalf("no new reading after the read works again: %+v", rm.Inside)
 	}
-	if a, b := countLogs(logs, "not measured from inside"), countLogs(logs, "runtime measured from inside"); a != 1 || b != 2 {
-		t.Fatalf("log lines: %d not measured, %d measured: %v", a, b, logs)
+	if a, b := countLogs(logs, "no longer measured from inside"), countLogs(logs, "runtime measured from inside"); a != 1 || b != 2 {
+		t.Fatalf("log lines: %d no longer measured, %d measured: %v", a, b, logs)
+	}
+	if !strings.Contains(strings.Join(d.logged(), "\n"), "signal: killed") {
+		t.Fatalf("the log does not say why the reading stopped: %v", d.logged())
 	}
 }
 
@@ -199,4 +300,20 @@ func countLogs(logs []string, sub string) int {
 		}
 	}
 	return n
+}
+
+// probeLines holds each test probe's log lines as written.
+var probeLines = map[*dockerProbe]*[]string{}
+
+// logged returns the probe's log lines as written (tests).
+func (d *dockerProbe) logged() []string { return *probeLines[d] }
+
+// insideAt is when the last reading was taken.
+func (d *dockerProbe) insideAt() time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.inside == nil {
+		return time.Time{}
+	}
+	return d.inside.Time
 }

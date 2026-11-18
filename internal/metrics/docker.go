@@ -133,14 +133,16 @@ type dockerProbe struct {
 	idByName map[string]string
 
 	// The reading taken inside the runtime (inside.go).
-	insideGate  *probeGate
-	inside      *proto.RuntimeInside
-	insideState string // "" until the first verdict; else "ok" or why there is no reading
+	insideGate *probeGate
+	inside     *proto.RuntimeInside
+	insideWhy  string // why the last read gave no reading ("" after a good one)
+	insidePub  bool   // the last sample carried a reading
+	insideSaid string // the last "not measured" reason logged
 }
 
 func newDockerProbe(p *prober) *dockerProbe {
 	return &dockerProbe{p: p, vm: runtime.GOOS != "linux", lookup: DockerBinary, statsGate: newProbeGate(dockerStatsEvery, 2*time.Minute),
-		insideGate: newProbeGate(dockerStatsEvery, 2*time.Minute),
+		insideGate: newProbeGate(proto.RuntimeInsideEvery, 2*time.Minute),
 		byName:     map[string]dockerStat{}, idByName: map[string]string{}}
 }
 
@@ -224,7 +226,7 @@ func (d *dockerProbe) refresh(ctx context.Context) {
 			d.store(stats, now)
 		}
 	}
-	d.readInside(ctx, info, now, stressed)
+	d.readInside(ctx, info, now)
 }
 
 // probe asks the engine for its capacity: over the Engine API when the
@@ -339,14 +341,22 @@ func (d *dockerProbe) store(stats []dockerStat, now time.Time) {
 // while that is fresh.
 func (d *dockerProbe) runtimeMetrics(host proto.NodeMetrics) (proto.RuntimeMetrics, bool) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	rm, ok, line := d.runtimeMetricsLocked(host)
+	d.mu.Unlock()
+	if line != "" {
+		d.p.logf("%s", line)
+	}
+	return rm, ok
+}
+
+func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.RuntimeMetrics, ok bool, line string) {
 	if !d.info.Reachable {
-		return proto.RuntimeMetrics{}, false
+		return proto.RuntimeMetrics{}, false, ""
 	}
 	if !d.ownMemory(d.info) {
-		return proto.RuntimeMetrics{CPUBusy: host.CPUBusy, MemAvailable: min(host.MemAvailable, d.info.MemTotal)}, true
+		return proto.RuntimeMetrics{CPUBusy: host.CPUBusy, MemAvailable: min(host.MemAvailable, d.info.MemTotal)}, true, ""
 	}
-	rm := proto.RuntimeMetrics{MemAvailable: d.info.MemTotal}
+	rm = proto.RuntimeMetrics{MemAvailable: d.info.MemTotal}
 	if !d.statsAt.IsZero() && host.Time.Sub(d.statsAt) <= dockerStatsFresh {
 		rm.CPUBusy = clamp01(d.cpus / float64(d.info.CPUs))
 		rm.MemAvailable = max(0, d.info.MemTotal-d.memUsed)
@@ -355,7 +365,7 @@ func (d *dockerProbe) runtimeMetrics(host proto.NodeMetrics) (proto.RuntimeMetri
 		in := *d.inside
 		rm.Inside = &in
 	}
-	return rm, true
+	return rm, true, d.insidePublished(rm.Inside, host.Time)
 }
 
 // containerUsage measures one container. On Linux it reads the container's

@@ -100,16 +100,30 @@ func (d *darwinPlatform) sample(ctx context.Context, m *proto.NodeMetrics, now t
 	if raw, err := unix.SysctlRaw("vm.loadavg"); err == nil {
 		m.Load1 = decodeLoadavg(raw)
 	}
+	// vm_stat with every sample: it is the only place the compressor's
+	// figures come from, and they belong to the same moment as the
+	// available memory they are combined with (SPEC §6.3).
+	pageSize, pages, vmErr := d.vmStat(ctx)
 	if avail, err := sysctlAvailable(); err == nil {
 		m.MemAvailable = min(avail, total)
-	} else if avail, err2 := d.vmStatAvailable(ctx); err2 == nil {
-		m.MemAvailable = min(avail, total)
+	} else if vmErr == nil {
+		m.MemAvailable = min(vmStatAvailable(pageSize, pages), total)
 	} else {
-		p.logOnce("mem", "metrics: available memory unknown: %v; %v", err, err2)
+		p.logOnce("mem", "metrics: available memory unknown: %v; %v", err, vmErr)
 	}
 	m.MemUsed = max(0, total-m.MemAvailable)
+	if c, ok := vmStatCompressed(pageSize, pages); vmErr == nil && ok {
+		m.MemCompressed = &c
+	} else {
+		why := "vm_stat does not report the compressor"
+		if vmErr != nil {
+			why = vmErr.Error()
+		}
+		p.logOnce("compressed", "metrics: compressed memory unknown (%s); a job in this machine's Linux VM must fit the machine's free memory in full while that lasts", why)
+	}
 	if lvl, err := unix.SysctlUint32("kern.memorystatus_level"); err == nil && lvl <= 100 {
 		m.MemPressure = float64(100 - lvl)
+		m.MemPressureMeasured = true
 	}
 	if raw, err := unix.SysctlRaw("vm.swapusage"); err == nil && len(raw) >= 24 {
 		m.SwapTotal = int64(binary.LittleEndian.Uint64(raw[0:]))
@@ -169,16 +183,13 @@ func sysctlAvailable() (int64, error) {
 	return sum * int64(os.Getpagesize()), nil
 }
 
-func (d *darwinPlatform) vmStatAvailable(ctx context.Context) (int64, error) {
+// vmStat runs vm_stat and returns its page size and page counts.
+func (d *darwinPlatform) vmStat(ctx context.Context) (int64, map[string]int64, error) {
 	out, err := d.p.run(ctx, 2*time.Second, "/usr/bin/vm_stat")
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	ps, pages, err := parseVMStat(string(out))
-	if err != nil {
-		return 0, err
-	}
-	return vmStatAvailable(ps, pages), nil
+	return parseVMStat(string(out))
 }
 
 func (d *darwinPlatform) start(ctx context.Context, wg *sync.WaitGroup) {

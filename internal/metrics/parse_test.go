@@ -59,6 +59,34 @@ Pages purgeable:                          20352.
 Pages copy-on-write:                  647817199.
 `
 
+// fixtureVMStatFull is vm_stat's whole output in the format macOS prints
+// (the lines and their order; the counts are made up, not read from a
+// machine): 300000 pages stored in the compressor, which occupies 120000.
+const fixtureVMStatFull = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                              400000.
+Pages active:                           1500000.
+Pages inactive:                         1200000.
+Pages speculative:                        50000.
+Pages throttled:                              0.
+Pages wired down:                        600000.
+Pages purgeable:                          10000.
+"Translation faults":                 900000000.
+Pages copy-on-write:                   20000000.
+Pages zero filled:                    500000000.
+Pages reactivated:                      3000000.
+Pages purged:                            400000.
+File-backed pages:                       900000.
+Anonymous pages:                        1850000.
+Pages stored in compressor:              300000.
+Pages occupied by compressor:            120000.
+Decompressions:                         2000000.
+Compressions:                           5000000.
+Pageins:                               10000000.
+Pageouts:                                 50000.
+Swapins:                                 100000.
+Swapouts:                                200000.
+`
+
 const fixtureNvidiaGB10 = "NVIDIA GB10, [N/A], [N/A], 6\n"
 
 const fixtureNvidiaDiscrete = `NVIDIA GeForce RTX 4090, 24564, 1203, 37
@@ -236,6 +264,35 @@ func TestParseVMStat(t *testing.T) {
 	}
 	if _, _, err := parseVMStat("Pages free: 1.\n"); err == nil {
 		t.Fatal("missing header must be an error")
+	}
+}
+
+// The memory a host holds compressed, as what it costs to hold it
+// uncompressed again: stored pages less the pages the compressor occupies.
+func TestVMStatCompressed(t *testing.T) {
+	ps, pages, err := parseVMStat(fixtureVMStatFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := vmStatCompressed(ps, pages); !ok || got != int64(300000-120000)*16384 {
+		t.Fatalf("compressed = %d (measured %v), want %d", got, ok, int64(300000-120000)*16384)
+	}
+	// A vm_stat without the compressor lines measures nothing: absent, not zero.
+	ps, pages, err = parseVMStat(fixtureVMStat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := vmStatCompressed(ps, pages); ok {
+		t.Fatalf("no compressor lines, yet compressed = %d", got)
+	}
+	// Nothing compressed is a measurement: zero, present.
+	if got, ok := vmStatCompressed(16384, map[string]int64{"Pages stored in compressor": 0, "Pages occupied by compressor": 0}); !ok || got != 0 {
+		t.Fatalf("nothing compressed: %d %v", got, ok)
+	}
+	// A compressor that occupies more than it stores (counters read at
+	// different moments) costs nothing extra, never a negative amount.
+	if got, ok := vmStatCompressed(16384, map[string]int64{"Pages stored in compressor": 10, "Pages occupied by compressor": 12}); !ok || got != 0 {
+		t.Fatalf("occupied > stored: %d %v", got, ok)
 	}
 }
 

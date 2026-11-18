@@ -665,3 +665,16 @@ func clamp01(v float64) float64 {
 	}
 	return v
 }
+
+// vmStatCompressed is the memory macOS holds compressed in RAM, as the
+// extra memory needed to hold it uncompressed again: the pages stored in
+// the compressor need a page each, the pages it occupies are freed. false
+// when vm_stat does not report the compressor.
+func vmStatCompressed(pageSize int64, pages map[string]int64) (int64, bool) {
+	stored, ok1 := pages["Pages stored in compressor"]
+	occupied, ok2 := pages["Pages occupied by compressor"]
+	if !ok1 || !ok2 || pageSize <= 0 {
+		return 0, false
+	}
+	return max(0, stored-occupied) * pageSize, true
+}

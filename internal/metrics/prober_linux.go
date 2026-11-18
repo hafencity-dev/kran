@@ -140,7 +140,13 @@ func (l *linuxPlatform) sample(ctx context.Context, m *proto.NodeMetrics, now ti
 		dst  *float64
 	}{{"pressure/cpu", &m.CPUPressure}, {"pressure/memory", &m.MemPressure}, {"pressure/io", &m.IOPressure}} {
 		if s, err := p.readFile(p.procDir, psi.file); err == nil {
-			*psi.dst, _ = parsePSI(s)
+			var perr error
+			*psi.dst, perr = parsePSI(s)
+			if psi.dst == &m.MemPressure && perr == nil {
+				// Zero is then "no pressure", not "unknown" (a kernel
+				// without PSI has no such file).
+				m.MemPressureMeasured = true
+			}
 		}
 	}
 	var cpu cpuTimes

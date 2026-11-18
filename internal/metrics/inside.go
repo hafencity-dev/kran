@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -11,25 +12,23 @@ import (
 // readInside reads the memory figures of the runtime's own kernel
 // (SPEC §6.2): /proc/meminfo as a container sees it, which is the kernel
 // the engine runs on. It runs in the node's own long-lived helper
-// container and starts nothing: without the helper there is no reading,
-// and the scheduler keeps the host as the gate for jobs in this runtime.
-func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.Time, stressed bool) {
+// container and starts nothing: without the helper the read fails, there
+// is no reading, and the scheduler keeps the host as the gate for jobs in
+// this runtime.
+//
+// The read keeps its interval when the node is overloaded, unlike the
+// other probes that fork a helper: a reading counts for
+// proto.RuntimeInsideFresh against the host sample it travels with, so a
+// read paced down to every 30 s would count half the time and the node
+// would switch between two admission rules. It is one short exec; a read
+// that fails (a timeout on a node too loaded to answer) backs off like any
+// probe, and the log says the runtime is no longer measured.
+func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.Time) {
 	helper := d.p.opts.RuntimeHelper
 	if helper == "" {
 		return
 	}
-	d.mu.Lock()
-	listed := !d.statsAt.IsZero() && now.Sub(d.statsAt) <= dockerStatsFresh
-	_, running := d.byName[helper]
-	d.mu.Unlock()
-	if !listed {
-		return // which containers run is not known right now
-	}
-	if !running {
-		d.insideVerdict(nil, "its helper container "+helper+" is not running (the first container job starts it)")
-		return
-	}
-	if !d.insideGate.allow(now, stressed) {
+	if !d.insideGate.allow(now, false) {
 		return
 	}
 	out, err := d.p.run(ctx, 5*time.Second, info.Binary, hostArgs(info.Host, "exec", helper, "cat", "/proc/meminfo")...)
@@ -38,7 +37,12 @@ func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.
 	}
 	d.insideGate.done(now, err == nil)
 	if err != nil {
-		d.insideVerdict(nil, "reading /proc/meminfo in "+helper+" failed: "+firstLine(err.Error()))
+		msg := firstLine(err.Error())
+		if strings.Contains(msg, "No such container") || strings.Contains(msg, "is not running") {
+			d.insideVerdict(nil, "its helper container "+helper+" is not running (kran starts it with the first container job whose workspace it syncs into the runtime)")
+			return
+		}
+		d.insideVerdict(nil, "reading /proc/meminfo in "+helper+" failed: "+msg)
 		return
 	}
 	mi := parseMeminfo(string(out))
@@ -57,27 +61,50 @@ func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.
 	}
 }
 
-// insideVerdict stores a reading (nil: none; the last one stands until it
-// is too old) and logs when the verdict changes.
+// insideVerdict stores the outcome of a read. A reading replaces the last
+// one; without one the last reading stands until it is too old
+// (insidePublished says so then). While no reading counts, a new reason
+// is logged once.
 func (d *dockerProbe) insideVerdict(in *proto.RuntimeInside, why string) {
-	state := why
-	if in != nil {
-		state = "ok"
-	}
 	d.mu.Lock()
 	if in != nil {
 		d.inside = in
 	}
-	changed := d.insideState != state
-	d.insideState = state
+	d.insideWhy = why
+	say := in == nil && !d.insidePub && d.insideSaid != why
+	if say {
+		d.insideSaid = why
+	}
 	d.mu.Unlock()
-	if !changed {
-		return
+	if say {
+		d.p.logf("metrics: container runtime not measured from inside: %s; a job in it must also fit this machine's free memory", why)
 	}
-	if in != nil {
-		d.p.logf("metrics: container runtime measured from inside: %d of %d MiB free, %d MiB available; a job in it is admitted by the room there",
+}
+
+// insidePublished records whether the sample taken at carries a reading
+// and returns the line to log when that changed, once each way: when a
+// reading counts (again), and when the last one stops counting, with why.
+// Callers hold d.mu and log after releasing it.
+func (d *dockerProbe) insidePublished(in *proto.RuntimeInside, at time.Time) string {
+	pub := in != nil
+	if pub == d.insidePub {
+		return ""
+	}
+	d.insidePub = pub
+	if pub {
+		d.insideSaid = ""
+		return fmt.Sprintf("metrics: container runtime measured from inside: %d of %d MiB free, %d MiB available; a job in it is admitted by the room there",
 			in.MemFree>>20, in.MemTotal>>20, in.MemAvailable>>20)
-		return
 	}
-	d.p.logf("metrics: container runtime not measured from inside: %s; a job in it must also fit this machine's free memory", why)
+	why := d.insideWhy
+	if d.inside != nil {
+		old := fmt.Sprintf("its last reading is %s old (it counts for %s)", at.Sub(d.inside.Time).Round(time.Second), proto.RuntimeInsideFresh)
+		if why == "" {
+			why = old
+		} else {
+			why = old + ": " + why
+		}
+	}
+	d.insideSaid = d.insideWhy
+	return fmt.Sprintf("metrics: container runtime no longer measured from inside: %s; a job in it must also fit this machine's free memory", why)
 }

@@ -152,3 +152,25 @@ func TestOwnCgroupUsage(t *testing.T) {
 		t.Fatalf("implausible: %+v %+v", r, u)
 	}
 }
+
+// A memory pressure of zero is a measurement only when the kernel reports
+// pressure at all: without PSI it is unknown, and says so.
+func TestLinuxMemPressureMeasuredFixture(t *testing.T) {
+	p, root := fixtureProber(t)
+	var m proto.NodeMetrics
+	p.plat.sample(context.Background(), &m, time.Unix(100, 0))
+	if !m.MemPressureMeasured {
+		t.Fatal("PSI is there, yet the memory pressure reads as not measured")
+	}
+	if m.MemCompressed != nil {
+		t.Fatalf("a Linux host reports compressed memory (%d): its compression shows as used swap", *m.MemCompressed)
+	}
+	if err := os.Remove(filepath.Join(root, "proc", "pressure", "memory")); err != nil {
+		t.Fatal(err)
+	}
+	m = proto.NodeMetrics{}
+	p.plat.sample(context.Background(), &m, time.Unix(102, 0))
+	if m.MemPressureMeasured || m.MemPressure != 0 {
+		t.Fatalf("no PSI file: measured=%v pressure=%v", m.MemPressureMeasured, m.MemPressure)
+	}
+}
