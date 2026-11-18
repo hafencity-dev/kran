@@ -101,11 +101,14 @@ func firstLine(s string) string {
 	return s
 }
 
-// dockerProbe tracks engine capacity and (on macOS, where containers run in
-// a VM) aggregated container usage.
+// dockerProbe tracks engine capacity and, for an engine with memory of its
+// own (containers run in a VM), aggregated container usage and the VM
+// kernel's own memory figures.
 type dockerProbe struct {
-	p      *prober
-	vm     bool // containers run in a VM: live usage comes from docker stats
+	p *prober
+	// vm: the engine cannot be on the host's kernel (the host is not
+	// Linux). On Linux ownMemory decides from what the engine reports.
+	vm     bool
 	lookup func() string
 	// api asks the Engine API on a unix socket for (NCPU, MemTotal); nil:
 	// always use the CLI (tests).
@@ -113,6 +116,9 @@ type dockerProbe struct {
 	// exists reports whether a socket exists (nil: the real filesystem).
 	exists    func(string) bool
 	statsGate *probeGate
+	// hostMem returns the host's total memory as its own kernel reports
+	// it (0: unknown); nil in tests that fix vm.
+	hostMem func() int64
 
 	mu       sync.Mutex
 	info     DockerInfo
@@ -125,11 +131,32 @@ type dockerProbe struct {
 	memUsed  int64   // Σ container memory
 	byName   map[string]dockerStat
 	idByName map[string]string
+
+	// The reading taken inside the runtime (inside.go).
+	insideGate  *probeGate
+	inside      *proto.RuntimeInside
+	insideState string // "" until the first verdict; else "ok" or why there is no reading
 }
 
 func newDockerProbe(p *prober) *dockerProbe {
-	return &dockerProbe{p: p, vm: runtime.GOOS == "darwin", lookup: DockerBinary, statsGate: newProbeGate(dockerStatsEvery, 2*time.Minute),
-		byName: map[string]dockerStat{}, idByName: map[string]string{}}
+	return &dockerProbe{p: p, vm: runtime.GOOS != "linux", lookup: DockerBinary, statsGate: newProbeGate(dockerStatsEvery, 2*time.Minute),
+		insideGate: newProbeGate(dockerStatsEvery, 2*time.Minute),
+		byName:     map[string]dockerStat{}, idByName: map[string]string{}}
+}
+
+// ownMemory reports whether the engine has memory of its own, apart from
+// the host's: it does not run on the host's kernel (SPEC §6.3,
+// proto.Runtime.OwnMemory). An engine on the host's kernel reads the same
+// /proc/meminfo as the host and reports the same total, to the byte.
+func (d *dockerProbe) ownMemory(info DockerInfo) bool {
+	if d.vm {
+		return true
+	}
+	if d.hostMem == nil {
+		return false
+	}
+	host := d.hostMem()
+	return host > 0 && info.MemTotal > 0 && info.MemTotal != host
 }
 
 func (d *dockerProbe) loop(ctx context.Context) {
@@ -182,19 +209,22 @@ func (d *dockerProbe) refresh(ctx context.Context) {
 	d.mu.Lock()
 	info := d.info
 	d.mu.Unlock()
-	if !info.Reachable || !d.vm || !d.statsGate.allow(now, stressed) {
+	if !info.Reachable || !d.ownMemory(info) {
 		return
 	}
-	stats, err := d.stats(ctx, info.Binary, info.Host)
-	if ctx.Err() != nil {
-		return
+	if d.statsGate.allow(now, stressed) {
+		stats, err := d.stats(ctx, info.Binary, info.Host)
+		if ctx.Err() != nil {
+			return
+		}
+		d.statsGate.done(now, err == nil)
+		if err != nil {
+			d.p.logOnce("docker-stats", "metrics: docker stats failed: %v (retrying less often)", err)
+		} else {
+			d.store(stats, now)
+		}
 	}
-	d.statsGate.done(now, err == nil)
-	if err != nil {
-		d.p.logOnce("docker-stats", "metrics: docker stats failed: %v (retrying less often)", err)
-		return
-	}
-	d.store(stats, now)
+	d.readInside(ctx, info, now, stressed)
 }
 
 // probe asks the engine for its capacity: over the Engine API when the
@@ -303,21 +333,27 @@ func (d *dockerProbe) store(stats []dockerStat, now time.Time) {
 	d.mu.Unlock()
 }
 
-// runtimeMetrics returns live availability of the container runtime. On
-// Linux containers share the host, so host values apply.
+// runtimeMetrics returns live availability of the container runtime. An
+// engine on the host's kernel shares the host, so host values apply; one
+// with memory of its own reports its own, and the reading from inside it
+// while that is fresh.
 func (d *dockerProbe) runtimeMetrics(host proto.NodeMetrics) (proto.RuntimeMetrics, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.info.Reachable {
 		return proto.RuntimeMetrics{}, false
 	}
-	if !d.vm {
+	if !d.ownMemory(d.info) {
 		return proto.RuntimeMetrics{CPUBusy: host.CPUBusy, MemAvailable: min(host.MemAvailable, d.info.MemTotal)}, true
 	}
 	rm := proto.RuntimeMetrics{MemAvailable: d.info.MemTotal}
 	if !d.statsAt.IsZero() && host.Time.Sub(d.statsAt) <= dockerStatsFresh {
 		rm.CPUBusy = clamp01(d.cpus / float64(d.info.CPUs))
 		rm.MemAvailable = max(0, d.info.MemTotal-d.memUsed)
+	}
+	if d.inside.Good(host.Time) && d.inside.MemTotal == d.info.MemTotal {
+		in := *d.inside
+		rm.Inside = &in
 	}
 	return rm, true
 }

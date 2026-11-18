@@ -104,7 +104,6 @@ func run(ctx context.Context, opts Options) error {
 	}
 	defer st.Close()
 
-	prober := metrics.New(metrics.Options{StateDir: dirs.State, Logf: logf})
 	// The estimator's speed prior reads nodes' benchmark scores from the
 	// daemon, which exists only after the estimator: late-bound.
 	var dref atomic.Pointer[Daemon]
@@ -120,6 +119,9 @@ func run(ctx context.Context, opts Options) error {
 	// prefixes the systemd slice and scopes and the Docker resources so the
 	// two never touch each other's.
 	ns, slice := namespace(logf)
+	// The prober reads a runtime with memory of its own from inside the
+	// sync helper the executor keeps there (SPEC §6.2).
+	prober := metrics.New(metrics.Options{StateDir: dirs.State, Logf: logf, RuntimeHelper: execenv.SyncHelperName(ns)})
 	self, err := selfexe.Path()
 	if err != nil {
 		logf("execenv: %v", err)

@@ -507,6 +507,16 @@ func nativeArgv(argv []string, path string, tp toolPlan, mise string) []string {
 	return out
 }
 
+// capAvailable is the available memory that bounds a job's cap: the
+// runtime's own when the daemon passes one (a runtime with memory of its
+// own, SPEC §6.3), else the host's.
+func capAvailable(runtimeAvail int64) int64 {
+	if runtimeAvail > 0 {
+		return runtimeAvail
+	}
+	return memAvailable()
+}
+
 // memCap derives the job's memory cap (proto.MemCap).
 func memCap(alloc, avail int64, explicit bool) int64 { return proto.MemCap(alloc, avail, explicit) }
 

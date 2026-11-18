@@ -240,6 +240,28 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 	return nil
 }
 
+// runtimeMemAvailable is the memory available in a runtime that has
+// memory of its own (SPEC §6.3): what bounds the memory cap of a job
+// started there (proto.MemCap). The smallest of the runtime's size, its
+// live figure and a good reading from inside it. 0 for a runtime that
+// shares the host's memory: the host's available memory applies.
+func runtimeMemAvailable(info proto.NodeInfo, kind proto.RuntimeKind, m proto.NodeMetrics) int64 {
+	rt := runtimeInfo(info, kind)
+	if rt == nil || !rt.OwnMemory(info) {
+		return 0
+	}
+	avail := rt.Mem
+	if rm, ok := m.Runtimes[kind]; ok {
+		if rm.MemAvailable > 0 {
+			avail = min(avail, rm.MemAvailable)
+		}
+		if rm.Inside.Good(m.Time) {
+			avail = min(avail, rm.Inside.MemAvailable)
+		}
+	}
+	return max(avail, 0)
+}
+
 func runtimeInfo(info proto.NodeInfo, rt proto.RuntimeKind) *proto.Runtime {
 	for i := range info.Runtimes {
 		if info.Runtimes[i].Kind == rt {
@@ -338,6 +360,7 @@ func (t *targetSide) status() peerStatus {
 		AllocatedJobs: append([]string{}, snap.Jobs[d.self]...),
 		Running:       snap.Running[d.self],
 		Free:          snap.Free[d.self],
+		FreeByRuntime: snap.FreeByRuntime[d.self],
 		Guests:        t.guests(),
 	}
 	t.mu.Lock()

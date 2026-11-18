@@ -32,6 +32,11 @@ type UsageRef struct {
 type Options struct {
 	StateDir string // volume used for disk metrics
 	Logf     func(format string, args ...any)
+	// RuntimeHelper names a long-lived container of this node's own in
+	// the container runtime (kran's sync helper). When that runtime has
+	// memory of its own, the prober reads its kernel's /proc/meminfo in
+	// there (SPEC §6.2); "" or not running: no reading from inside.
+	RuntimeHelper string
 }
 
 func New(opts Options) Prober { return newProber(opts) }

@@ -350,6 +350,19 @@ func (p *fakeProber) Sample() proto.NodeMetrics {
 	defer p.mu.Unlock()
 	m := p.m
 	m.Time = time.Now()
+	// A reading taken inside a runtime is as fresh as the sample.
+	if m.Runtimes != nil {
+		rts := make(map[proto.RuntimeKind]proto.RuntimeMetrics, len(m.Runtimes))
+		for k, rm := range m.Runtimes {
+			if rm.Inside != nil {
+				in := *rm.Inside
+				in.Time = m.Time
+				rm.Inside = &in
+			}
+			rts[k] = rm
+		}
+		m.Runtimes = rts
+	}
 	return m
 }
 func (p *fakeProber) JobUsage(ref metrics.UsageRef) (proto.Resources, error) {
@@ -449,8 +462,10 @@ type fakeExec struct {
 	putBlobs int
 	acquires int
 	releases int
-	runtimes []proto.Runtime   // nil: one native runtime
-	diffed   []*proto.Manifest // manifests Diff was called with
+	runtimes []proto.Runtime // nil: one native runtime
+	// startMemAvail: StartRequest.MemAvailable of the last Start.
+	startMemAvail int64
+	diffed        []*proto.Manifest // manifests Diff was called with
 }
 
 func newFakeExec(node, dir string, lease time.Duration) *fakeExec {
@@ -588,6 +603,7 @@ func (x *fakeExec) ReleaseSlot(slot proto.SlotRef) {
 func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv.Process, error) {
 	x.mu.Lock()
 	x.starting++
+	x.startMemAvail = req.MemAvailable
 	gate := x.startGate
 	x.mu.Unlock()
 	if gate != nil {

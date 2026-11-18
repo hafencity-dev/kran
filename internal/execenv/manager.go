@@ -539,7 +539,9 @@ func (m *manager) Start(ctx context.Context, req StartRequest) (Process, error) 
 	// A native job goes into its own scope under kran.slice when systemd
 	// user scopes work here (below); a container job never does.
 	inSlice := (req.Runtime == proto.RuntimeNative || req.Runtime == "") && m.systemdRun != ""
-	spec.MemMax, spec.MemDefault = jobMemCap(req.Alloc.Mem, memAvailable(), req.Spec.Req.Mem > 0, req.Runtime, inSlice)
+	// "Free at start" is the runtime's own available memory where it has
+	// memory of its own (the daemon passes it), else the host's.
+	spec.MemMax, spec.MemDefault = jobMemCap(req.Alloc.Mem, capAvailable(req.MemAvailable), req.Spec.Req.Mem > 0, req.Runtime, inSlice)
 	if m.tun.memMax > 0 {
 		spec.MemMax = m.tun.memMax
 	}

@@ -179,7 +179,11 @@ type peerStatus struct {
 	AllocatedJobs []string        `json:"allocated_jobs"`
 	Running       int             `json:"running"`
 	Free          proto.Resources `json:"free"`
-	Guests        []proto.JobRef  `json:"guests,omitempty"`
+	// FreeByRuntime: the node's own room per runtime with memory of its
+	// own (proto.NodeState.FreeByRuntime). An origin places by its own
+	// view of the node; this is what the node would admit.
+	FreeByRuntime map[proto.RuntimeKind]proto.Resources `json:"free_by_runtime,omitempty"`
+	Guests        []proto.JobRef                        `json:"guests,omitempty"`
 	// Allocs are the remote jobs running here (for live usage).
 	Allocs []allocInfo `json:"allocs,omitempty"`
 }

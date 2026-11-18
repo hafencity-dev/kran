@@ -810,6 +810,7 @@ func (p *peer) nodeState() proto.NodeState {
 	ns.AllocatedJobs = append([]string{}, st.AllocatedJobs...)
 	ns.Running = st.Running
 	ns.Free = st.Free
+	ns.FreeByRuntime = st.FreeByRuntime
 	ns.MaxJobs = st.MaxJobs
 	for _, g := range st.Guests {
 		if g.Origin != d.self {

@@ -228,7 +228,16 @@ func checkFile(p string) error {
 }
 
 func (m *manager) volume(kind string) string { return m.ns + "-" + kind }
-func (m *manager) syncName() string          { return m.ns + "-sync" }
+func (m *manager) syncName() string          { return SyncHelperName(m.ns) }
+
+// SyncHelperName is the name of the long-lived helper container a node
+// keeps in its container runtime for the given namespace ("": the default).
+func SyncHelperName(namespace string) string {
+	if namespace == "" {
+		namespace = "kran"
+	}
+	return namespace + "-sync"
+}
 
 func (m *manager) dockerfile() string {
 	if m.tun.runnerDockerfile != "" {

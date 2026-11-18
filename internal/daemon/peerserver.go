@@ -598,9 +598,12 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		Slot:    *slot,
 		Runtime: j.Runtime,
 		Alloc:   j.Alloc,
-		Nice:    t.d.cfg.Accept.Nice,
-		Origin:  ps.name(),
-		OnPhase: j.setPhase,
+		// The cap of a job in a runtime with memory of its own is bounded
+		// by that runtime's memory, not the host's.
+		MemAvailable: runtimeMemAvailable(t.d.nodeInfo(), j.Runtime, t.d.deps.Prober.Sample()),
+		Nice:         t.d.cfg.Accept.Nice,
+		Origin:       ps.name(),
+		OnPhase:      j.setPhase,
 	})
 	cancel()
 	if err != nil {

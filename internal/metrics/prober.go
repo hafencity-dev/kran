@@ -79,6 +79,9 @@ type prober struct {
 	mu       sync.RWMutex
 	last     proto.NodeMetrics
 	stressed atomic.Bool // the last sample showed an overloaded node
+	// hostMem is the host's total memory from the last static probe (0
+	// before the first): what an engine on the host's kernel reports too.
+	hostMem atomic.Int64
 
 	logMu  sync.Mutex
 	logged map[string]bool
@@ -87,6 +90,7 @@ type prober struct {
 func newProber(opts Options) Prober {
 	p := newProberWith(opts, execRunner)
 	p.docker.api = dockerAPIInfo
+	p.docker.hostMem = p.hostMem.Load
 	return p
 }
 
@@ -180,6 +184,7 @@ func (p *prober) probeLocked(ctx context.Context) error {
 	info.SingleCoreScore = p.score
 	p.info = info
 	p.haveInfo = true
+	p.hostMem.Store(info.MemTotal)
 	return nil
 }
 
@@ -212,6 +217,10 @@ func cloneMetrics(m proto.NodeMetrics) proto.NodeMetrics {
 	if m.Runtimes != nil {
 		rt := make(map[proto.RuntimeKind]proto.RuntimeMetrics, len(m.Runtimes))
 		for k, v := range m.Runtimes {
+			if v.Inside != nil {
+				in := *v.Inside
+				v.Inside = &in
+			}
 			rt[k] = v
 		}
 		m.Runtimes = rt

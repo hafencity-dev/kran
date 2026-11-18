@@ -24,6 +24,9 @@ func (d *Daemon) State() proto.State {
 		ns := p.nodeState()
 		if f, ok := snap.Free[ns.Info.Name]; ok {
 			ns.Free = f
+			// This scheduler's view of the peer, like Free: it knows of
+			// placements the peer's own report does not show yet.
+			ns.FreeByRuntime = snap.FreeByRuntime[ns.Info.Name]
 		}
 		if r := snap.Unavailable[ns.Info.Name]; r != "" && ns.Status == proto.NodeOnline {
 			ns.Reason = r
@@ -101,6 +104,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Allocated:     snap.Allocated[d.self],
 		AllocatedJobs: append([]string{}, snap.Jobs[d.self]...),
 		Free:          snap.Free[d.self],
+		FreeByRuntime: snap.FreeByRuntime[d.self],
 		Running:       snap.Running[d.self],
 		Guests:        d.target.guests(),
 	}

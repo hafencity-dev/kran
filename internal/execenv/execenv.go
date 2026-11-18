@@ -53,8 +53,12 @@ type StartRequest struct {
 	Slot    proto.SlotRef
 	Runtime proto.RuntimeKind
 	Alloc   proto.Resources // admitted resources; caps derive from it (SPEC §6.8)
-	Nice    int
-	Origin  string // origin node name (KRAN_ORIGIN)
+	// MemAvailable is the memory available in the job's runtime when that
+	// runtime has memory of its own (SPEC §6.3): it bounds the job's memory
+	// cap. 0: the host's available memory applies (measured at start).
+	MemAvailable int64
+	Nice         int
+	Origin       string // origin node name (KRAN_ORIGIN)
 	// OnPhase is called on setup/running transitions.
 	OnPhase func(proto.Phase)
 }
