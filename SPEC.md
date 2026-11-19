@@ -985,6 +985,20 @@ pass, anything that holds the memory is stopped).
   the manifest, except dependency and cache dirs that setup or the tools
   maintain themselves (`keep`, default: `node_modules/`, `.next/cache/`,
   `target/`, `.venv/`, `.turbo/`, `.pnpm-store/`). Then set modes + mtimes.
+  A file whose size and mtime (ns) already match is kept, unless the
+  slot's last committed manifest has another hash for it (or lacks it): a
+  slot that passes from one worktree to another may hold a file of the
+  same size and time with other content (trees copied with their times,
+  pinned mtimes). That costs two passes over the manifest's entries per
+  sync, a few milliseconds for 30k files, and no file read. When that
+  manifest is not known (after a restart) and another worktree held the
+  slot last, the matching files are hashed once.
+* Each acquisition of a slot has its own number (`SlotRef.gen`): a ref of
+  an earlier one (its slot released meanwhile, e.g. by the reaper after
+  30 minutes unused, and acquired again) acts on nothing, so a late
+  commit, start or release never touches the next holder's slot. A ref
+  without one (an older node) and a slot re-established after a restart
+  are taken as before.
 * **Slots per repository follow the machine.** A node may hold
   `accept.slots_per_repo` slots of one repository per location (its own
   disk; the Docker volume on macOS); 0, the default, means one per two
