@@ -1494,9 +1494,11 @@ is a no-op.
   this one (within `accept.*`), read its state and metrics and those of the
   machines it links (§6.10), follow and stop the jobs it placed there, and
   drain or resume this machine and, through it, a machine it links (§6.9,
-  §6.10). A link
+  §6.10): one hop, so linking two machines with a common one lets each pause
+  the other. A machine linked with neither cannot. A link
   is the trust of one owner's machines in each other; there is no shell,
-  no file access outside a job's slot, and no relaying to third machines.
+  no file access outside a job's slot, and nothing is relayed further than
+  that one hop (jobs are never relayed at all).
 * Secrets never synced (§6.7) nor forwarded (§6.5) by default.
 * Jobs run as the node's user, never root; the daemon refuses to run as
   root (`kran daemon --allow-root` overrides) and `kran service install`
