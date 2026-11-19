@@ -801,6 +801,12 @@ func TestSlotPool(t *testing.T) {
 	}
 }
 
+// TestConcurrentSlotsRunJobs: four worktrees commit a file of the same size
+// and mtime with different content, concurrently. A slot one of them
+// released may go to another (review round 2 (i)): it must read its own
+// content however the goroutines interleave, since a commit writes a file
+// whose hash differs from the slot's last commit even when size and mtime
+// match.
 func TestConcurrentSlotsRunJobs(t *testing.T) {
 	te := newTestEnv(t)
 	var wg sync.WaitGroup

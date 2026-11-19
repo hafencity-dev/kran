@@ -65,6 +65,9 @@ type applyReq struct {
 	Manifest *proto.Manifest `json:"manifest,omitempty"`
 	// Compact: the manifest follows in 'M' frames instead of Manifest.
 	Compact bool `json:"compact,omitempty"`
+	// Stale and HashAll: the quick check's exceptions (quickCheck).
+	Stale   []string `json:"stale,omitempty"`
+	HashAll bool     `json:"hash_all,omitempty"`
 }
 
 // maxManifestEntries bounds a decoded manifest.
@@ -220,7 +223,7 @@ func handleApply(base string, req *applyReq, r io.Reader, w io.Writer, res *appl
 	if req.Manifest == nil {
 		return errors.New("request without manifest")
 	}
-	p, err := planSlot(root, req.Manifest, false)
+	p, err := planSlot(root, req.Manifest, false, quickCheck{stale: staleSet(req.Stale), hashAll: req.HashAll})
 	if err != nil {
 		return err
 	}

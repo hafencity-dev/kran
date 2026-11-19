@@ -63,6 +63,10 @@ type slot struct {
 	// charges such slots as full (roomLocked).
 	created time.Time
 	fresh   bool
+	// crossed: another worktree (hint) than the one before acquired it, so
+	// with no manifest known (after a restart) a file whose size and mtime
+	// match is not trusted (quickCheck).
+	crossed bool
 	// removing: the reaper took the slot to delete its files. It stays in
 	// the pool, never handed out, its index taken, until forget drops it
 	// (or unremove gives it back when the deletion failed).
@@ -211,6 +215,7 @@ func (p *slotPool) acquire(ctx context.Context, repo, hint string, loc slotLoc) 
 			// releases it (daemon restart, crash) must not look unused
 			// since year one to the next reaper.
 			pick.meta.LastUsed = pick.touched
+			pick.crossed = pick.meta.Hint != hint
 			if hint != "" {
 				pick.meta.Hint = hint
 			}
@@ -434,6 +439,15 @@ func (p *slotPool) jobOf(s *slot) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return s.job
+}
+
+// quickCheck is what a commit of m into s may trust of size and mtime
+// (quickCheckFor).
+func (p *slotPool) quickCheck(s *slot, m *proto.Manifest) quickCheck {
+	p.mu.Lock()
+	prev, crossed := s.manifest, s.crossed
+	p.mu.Unlock()
+	return quickCheckFor(prev, m, crossed)
 }
 
 func (p *slotPool) setManifest(s *slot, m *proto.Manifest) {
