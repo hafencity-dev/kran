@@ -11,6 +11,7 @@ enabled = true
 reserve_cpus = 2              # never scheduled: your own headroom (kran reserve <machine> sets it from anywhere)
 reserve_mem = "8GiB"
 max_jobs = 0                  # 0 = limited only by resources; kran doctor says when a limit is below what the machine would take
+measured_booking = true       # false: book a job's --cpus/--mem flag here, not what kran measured for it (kran run --firm does that per job)
 slots_per_repo = 0            # jobs of one repository that may run here at once; 0 = one per two CPUs, at least 4
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained, take no job until `kran resume`

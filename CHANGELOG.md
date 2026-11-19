@@ -16,6 +16,8 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 - A caller's `--cpus`/`--mem` (or a rule's) is a ceiling once kran has measured the job (its own runs, else its family in the repository): the job is booked at the measured estimate, capped by the flag (`Estimate.source` says `learned, capped by flag`). The memory cap and a container's `--cpus` still come from the flag. With nothing measured, or on a machine running an older kran, the flag is booked as before.
 - Commands kran does not know (family "other", mostly wrapper scripts) learn per wrapper in each repository (`other:bash check.sh`), and an unknown wrapper starts from what the repository's other wrappers needed.
 - `kran status` shows per running job what it asked for, what it is booked at and what it uses now.
+- The flag is a ceiling only over the job's own history (its runs, its family's runs in the repository, its own wrapper's runs): a wrapper that has never run is booked at its flag, never at the figure of the repository's other wrappers.
+- `kran run --firm` (or a rule's `firm = true`) books the flag whatever was measured. `accept.measured_booking = false` turns measured booking off on a machine.
 
 ### Workspace slots follow the machine
 

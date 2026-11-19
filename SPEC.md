@@ -188,6 +188,7 @@ reserve_mem = "8GiB"
 disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB
 slots_per_repo = 0            # workspace slots one repository may have here per location; 0 = one per two CPUs, at least 4 (§6.7)
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
+measured_booking = true       # false: book a job's --cpus/--mem flag here, not its measured need (§6.6)
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained until `kran resume` (§6.9)
 pause_from = []               # who may drain, resume or set the reserve of this machine; [] = every linked machine (§6.9, §6.13)
@@ -961,7 +962,12 @@ from the constant 1 CPU / 1 GiB.
 
 **Measure, do not declare.** A caller's `--cpus`/`--mem` (or a rule's) is
 a *ceiling*, not the booking, once kran has measured anything for the
-job: its own runs, else its repo-family tier (3 runs or more). The job is
+job: its own runs, else its own repo-family tier (3 runs or more: for a
+known family the family's runs in the repository, for a wrapper its own
+wrapper's, `other:<wrapper>`). The repository's whole `other` group,
+which an unknown wrapper starts from, informs only a job without a flag:
+for a wrapper that has never run, the caller's flag is the only word about
+that command, and it is booked. The job is
 then booked at that measured estimate, capped by the flag, CPUs and
 memory each on its own; with nothing measured, the flag is booked as
 before. In the record, 119 of 126 jobs gave a flag and so were booked
@@ -976,6 +982,15 @@ estimator like any other run. A node says it books this way
 (`NodeState.measured_booking`); on a node that does not (older), whose
 cap would come from the booking, the job is placed and booked at its flag
 as before, so its cap there never drops.
+
+A caller who knows a run will need more than its history says (another
+package set, a gate run with a new suite) books the flag with
+`kran run --firm` (or a rule's `firm = true`): with `--cpus`/`--mem` or a
+rule's figures, the flag is booked, whatever was measured (`Estimate.source`
+`flag, firm`); without them `--firm` changes nothing here. A machine turns
+measured booking off with `accept.measured_booking = false` (default on):
+it then says `measured_booking: false`, and every scheduler, its own
+included, books flagged jobs there at their flags, as before.
 
 Explicit flags and rules set what they give (`--cpus`, `--mem`) as
 above; everything else still comes from history and defaults.
