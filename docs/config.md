@@ -8,13 +8,13 @@ Everything is optional. kran works with no files at all.
 name = "server"               # node name; default: short hostname, lowercased
 [accept]                      # what this machine offers to others
 enabled = true
-reserve_cpus = 2              # never scheduled: your own headroom
+reserve_cpus = 2              # never scheduled: your own headroom (kran reserve <machine> sets it from anywhere)
 reserve_mem = "8GiB"
 max_jobs = 0                  # 0 = limited only by resources
 slots_per_repo = 0            # jobs of one repository that may run here at once; 0 = one per two CPUs, at least 4
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained, take no job until `kran resume`
-pause_from = []               # who may pause or resume this machine; [] = every linked machine (guards against mistakes, not against a program that holds a link key)
+pause_from = []               # who may pause, resume or set the reserve of this machine; [] = every linked machine (guards against mistakes, not against a program that holds a link key)
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>)
 refuse = []                   # e.g. ["class=ci"]: never take a job with that label
 take = []                     # when set, take only jobs that match one of these
@@ -35,6 +35,8 @@ enabled = "auto"              # auto | true | false
 `start_drained = true` suits a machine that is not always free (a laptop): it joins drained and takes no job until someone types `kran resume <it>` on any linked machine (or uses the dashboard). From then on the last drain or resume holds across restarts. An older kran does not know the key and refuses the file, so write it only once the machine runs this version.
 
 `pinned_only`, `refuse` and `take` say which jobs of other machines this one takes (its own jobs are never judged). A term is `key` or `key=value` (a label: `kran run --label key=value`) or `owner:<kind|id>` (`owner:ci`, or the owner ID that `KRAN_OWNER` sets). Every scheduler skips a machine whose rule refuses a job, and the machine itself refuses it too, so an older kran elsewhere cannot place it there either. A job pinned to a machine that refuses it fails at once and says why. For example, a laptop that should take every job except those its callers label `class=ci` (say, jobs that must not be cut short when the lid closes): `refuse = ["class=ci"]`, and everything else still goes there automatically. Like `start_drained`, these keys are refused by an older kran: write them after the upgrade.
+
+`reserve_cpus` and `reserve_mem` are the default of what the machine keeps free from kran's jobs. `kran reserve <machine> --cpus N --mem SIZE`, typed on any linked machine (or the dashboard, beside Drain), changes it for every machine until `kran reserve <machine> --clear` returns to these values; it is kept in the machine's state and survives restarts. Running jobs keep running: on Linux, kran.slice's limit never falls below what the jobs in it use when the reserve rises, and follows down as they end; new jobs meet the new reserve at once. A reserve as large as the machine is refused. `pause_from` names who may do that, as for a drain.
 
 `[accept.hold]` lets everyone use a machine while room stays ready for one class of jobs that must start at once (say, a build machine that serves CI jobs as they come and anything else in between): a job of the class may use the whole machine, any other job (the machine's own too) only while the held room stays free after it. Running jobs are never stopped for it. `kran status` shows the hold and what is free for other jobs. Like the other new keys, write it after the upgrade.
 

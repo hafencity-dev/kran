@@ -183,14 +183,14 @@ asked, it spawns `kran daemon` itself, as the only way to serve.
 name = "server"               # node name; default: short hostname, lowercased
 [accept]                      # what this node offers to others
 enabled = true
-reserve_cpus = 2              # never scheduled; owner's headroom
+reserve_cpus = 2              # never scheduled; owner's headroom (`kran reserve` sets it from any linked machine, §6.13)
 reserve_mem = "8GiB"
 disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB
 slots_per_repo = 0            # workspace slots one repository may have here per location; 0 = one per two CPUs, at least 4 (§6.7)
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained until `kran resume` (§6.9)
-pause_from = []               # who may drain or resume this machine; [] = every linked machine (§6.9)
+pause_from = []               # who may drain, resume or set the reserve of this machine; [] = every linked machine (§6.9, §6.13)
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>) (§6.11)
 refuse = []                   # never take a job that matches one of these: "key", "key=value" (labels), "owner:<kind|id>"
 take = []                     # when set, take only jobs that match one of these (same terms)
@@ -501,11 +501,22 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
   `kran-tools` only grow as jobs use them, so once an hour (when no
   container job of the node runs or starts) the reaper runs `kran internal
   cache-trim`. A node that always runs a container job would never trim:
-  when the trim is 15 minutes overdue and the Docker disk keeps less than
-  its reserve free, the container runtime reports itself unavailable
-  ("kran is trimming its caches …"; jobs queue or go elsewhere, jobs that
-  already hold a slot still start) until the running container jobs ended
-  and the trim ran, at most 15 minutes, then it tries again an hour later.
+  when the trim is 15 minutes overdue, the Docker disk keeps less than its
+  reserve free and the last trim left entries it may delete (a trim that
+  could delete nothing more cannot help, so it is not waited for; that
+  judgement lapses after an hour, or as soon as the caches grew past what
+  that trim left), the
+  container runtime reports itself unavailable (jobs queue or go
+  elsewhere, jobs that already hold a slot still start) until the running
+  container jobs ended and the trim ran, at most 15 minutes in all,
+  waiting and trimming together; then container jobs start again (one that
+  starts stops a trim still running; a trim is safe to interrupt) and the
+  next pause comes an hour later at the earliest. Any end of the trim
+  (done, failed, timed out, stopped) ends the pause. The runtime's reason
+  says since when, what it waits for and until when at most: `kran is
+  trimming its caches on the Docker disk (21.0 GiB free, it keeps 25.0 GiB):
+  since 14:42 container jobs wait for 2 running container jobs to end, at
+  most until 14:57`, or `… the trim runs since 14:50, at most until 14:57`.
   The trim runs in a container of the runner image with both volumes, as the
   node user, without network. It measures them (hard links once) and the
   Docker disk; under the budget (`runtime.container.cache_budget`, default
@@ -590,6 +601,11 @@ that left the group. Memory is never overcommitted. A job larger than
 any node's total schedulable memory is admitted alone on the largest node
 (reason shown) rather than queued forever.
 
+A node reports beside `allocated` (what its kran jobs were admitted with)
+`in_use`: what they use now, as measured (§6.2). `kran status`, `kran
+top` and the dashboard show `booked 6 cpus, 12.0 GiB · using 1.2 cpus,
+3.4 GiB`.
+
 **Room is judged in the runtime the job runs in.** A runtime *has memory
 of its own* when it does not run on the host's kernel: a container
 runtime whose engine reports another OS than the host's, or another total
@@ -663,10 +679,12 @@ cannot stand behind the charge above:
   compresses memory in RAM (macOS), `mem_compressed` is absent;
 * (c) the host is short of memory: its memory pressure counts for the
   score (Linux memory PSI ≥ 10 %, macOS memorystatus pressure above 75),
-  less than a tenth of its memory is available, or its available memory,
-  less what admitted jobs will still take from it (jobs on the host
-  itself: all they have not used yet; jobs in the runtime: their charge),
-  is below the owner's reserve. Under pressure the host takes memory back
+  less than a tenth of its memory is available, or its available memory
+  is below the owner's reserve; or (c') placed jobs would take it below
+  its reserve: its available memory, less what admitted jobs will still
+  take from it (jobs on the host itself: all they have not used yet;
+  jobs in the runtime: their charge), is below the
+  owner's reserve. Under pressure the host takes memory back
   from what is idle, a VM's memory first, and a job that touches it costs
   the host memory although the VM holds it already. The reserve is what
   absorbs everything kran does not measure; below it nothing does, so also
@@ -681,7 +699,9 @@ out. The wait reason says which: `<node> has 600 MiB free (its Linux VM is
 not measured from inside, so the job must fit <node> too)`, `… (<node>
 does not report its memory pressure, so the job must fit it too)`, `…
 (<node> does not report its compressed memory, so the job must fit it
-too)`, `… (<node> is short of memory, so the job must fit it too)`; under
+too)`, `… (<node> is short of memory, so the job must fit it too)`, `… (jobs
+placed on <node> would take it below its reserve, so the job must fit it
+too)`; under
 the charge itself, `<node> has 600 MiB free and its Linux VM would take
 6.0 GiB more of it`, and, while the node does not read what the host holds
 for the VM, `… more of it (what the VM holds is not measured: <why>)`. A
@@ -720,7 +740,8 @@ A node reports its room per pool: `NodeState.free` is the host pool
 runtime with memory of its own gets now (the tightest of the bounds
 above; absent for runtimes that share the host pool), and
 `NodeState.runtime_guard` why, in a few words, the host gates such a job
-just now (`not measured from inside`, `the host is short of memory`, …,
+just now (`not measured from inside`, `the host is short of memory`,
+`placed jobs would take the host below its reserve`, …,
 and, while what the VM holds is not measured and the host's live memory
 bounds the room, `what its VM holds is not measured: <why>`; absent while
 the runtime's own room decides). `kran status`, `kran top`
@@ -878,8 +899,15 @@ home directory, time zone (IANA name) and native toolchain versions.
 Fingerprint = sha256(repo ID + normalized argv) where normalization drops
 values that vary per run (`-count=N` kept, `-run REGEX` kept, temp paths and
 numbers > 6 digits replaced). Per fingerprint store EWMA of cpu-seconds,
-wall seconds, p90 peak memory (last 20 runs), and per (fingerprint, node)
-speed ratio. Unknown job defaults: by command family (`go test`: cpu = min(8,
+wall seconds, peak memory (last 20 runs), and per (fingerprint, node)
+speed ratio. The fingerprint's memory estimate follows the repo-family
+rule below: the largest peak (p90 from 10 runs) × 1.25, and while it rests
+on fewer than 10 runs the estimate it replaces (repo family, else family
+default) is blended in, raising only (the record showed a p90 without
+headroom booking a 12.9 GiB peak with 13.4 GiB, and a single 0.1 GiB run
+booking a 3.1 GiB job with 0.1 GiB). Booking a little high delays the
+next job; booking low starts it beside too much and, where kran caps it,
+lowers its cap. Unknown job defaults: by command family (`go test`: cpu = min(8,
 cores), mem 4 GiB; `go build`/`go vet`: 4/2 GiB; `next build`: 4/6 GiB;
 `vitest`/`jest`: 4/4 GiB; `tsc`: 2/3 GiB; `pytest`: 2/2 GiB; `docker build`:
 4/4 GiB; `cargo`: 8/4 GiB; other: 1/1 GiB).
@@ -1603,6 +1631,46 @@ it. One hold per machine; nothing running is ever stopped for it.
   free for other jobs)`.
 * A machine older than this version holds nothing back.
 
+### 6.13 Room a machine keeps free (`kran reserve`)
+
+`accept.reserve_cpus` and `accept.reserve_mem` are a machine's own
+headroom: no kran job is ever placed into it (§6.3). They are the
+default; `kran reserve <machine> --cpus N --mem SIZE`, typed on any
+machine linked with it, sets the machine's reserve for every machine
+(either flag alone changes only that part), and `kran reserve <machine>
+--clear` returns it to its configuration. Say someone works on a laptop
+beside the jobs: `kran reserve laptop --cpus 4 --mem 12G`.
+
+It travels like a drain (§6.9, §6.10): its own name, the daemon sets
+it; a linked peer's, the daemon asks the peer over the link
+(`node.reserve`, body `{cpus?, mem?, clear}`), which sets its OWN reserve
+and records who asked and when; a machine seen through a peer, the peer
+passes it on once (`mesh.reserve`), recorded as `a through c`. Who may:
+`accept.pause_from`, the same rule as for a drain (one rule for who may
+change how a machine serves others); anyone else gets `pause_refused`
+and nothing changes. The machine keeps it in its store, so it survives
+its restarts; it changes its capacity and its status reserve at once,
+so new jobs meet it at once. Running jobs are never stopped for it: on
+Linux, kran.slice's limit (what the machine can spare less the reserve,
+§6.8) never falls below what the jobs in it use when the reserve rises;
+from there it follows their use down as they end, until it reaches the
+new figure. A machine that cannot be asked (offline, or older and answering
+`bad_request`) changes nothing anywhere: the command says why and exits
+1 (`laptop runs kran 0.1.12, which does not know this yet …; nothing
+changed`). A reserve is the machine's own: there is no "here only"
+meaning. A reserve of all the machine's CPUs or memory, or more, is
+refused with its figures (`laptop has 12 CPUs and 48.0 GiB; a reserve of
+64.0 GiB would leave kran nothing; nothing changed`); to take a machine
+out, drain it (§6.9).
+
+`NodeState.reserve` is the reserve in force, `reserve_by` and
+`reserve_at` who set it and when (absent: from the configuration).
+`kran status` shows `keeps 4 cpus, 12.0 GiB free (set from desktop at
+Nov 19 14:03; kran reserve laptop --clear)`; `kran top` and the
+dashboard show it on the machine's row, and the dashboard changes it
+beside the Drain button. An older machine shows its configured reserve,
+as before.
+
 ## 7. Public types (`internal/proto`)
 
 See `internal/proto/*.go` — the source of truth. JSON field names are
@@ -1692,8 +1760,8 @@ is a no-op.
 * What a link allows, and nothing more: a linked machine may place jobs on
   this one (within `accept.*`), read its state and metrics and those of the
   machines it links (§6.10), follow and stop the jobs it placed there, and
-  drain or resume this machine and, through it, a machine it links (§6.9,
-  §6.10): one hop, so linking two machines with a common one lets each pause
+  drain or resume this machine or set its reserve, and, through it, those
+  of a machine it links (§6.9, §6.10, §6.13): one hop, so linking two machines with a common one lets each pause
   the other. A machine linked with neither cannot. A link
   is the trust of one owner's machines in each other; there is no shell,
   no file access outside a job's slot, and nothing is relayed further than
@@ -1740,6 +1808,7 @@ kran top                   live terminal view
 kran ui [--print-url]      open the web dashboard
 kran jobs [--json] [-a] [--why]   recent jobs (--why: the scheduler's reason); kran logs <id> [-f]; kran cancel <id>
 kran drain [--here] <node> / kran resume [--here] <node>   pause / resume a machine for every linked machine (§6.9)
+kran reserve <node> --cpus N --mem SIZE | --clear   room a machine keeps free from kran's jobs (§6.13)
 kran doctor [--fix] [node]
 kran agents install|uninstall|status
 kran service install|uninstall|start|stop|restart|status

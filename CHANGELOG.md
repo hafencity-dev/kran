@@ -8,6 +8,20 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 - A machine runs as many jobs of one repository at once as it has room for, not four: `accept.slots_per_repo` (0 = one slot per two CPUs, at least 4), bounded by the disk (beyond 4, a new slot only while the disk keeps its reserve after it; extra slots idle for a day are deleted). The scheduler counts slots: a machine whose slots of a repository are all in use is not chosen for another job of it, the job waits and says `all N workspace slots of this repository on <machine> are in use`, and the machine's admission refuses it as busy. A job that still loses the race for a slot goes back to the queue instead of failing (before: `no free workspace slot … for 1m0s`, then exit 125 with `--remote`). An older machine keeps its four and does not report slots.
 
+### Seeing what machines do
+
+- `kran status`, `kran top` and the dashboard show per machine what its kran jobs booked and what they use now (`NodeState.in_use`, new; `allocated` keeps its meaning, the sum of what the jobs were admitted with).
+- kran's memory estimate from a command's own runs gets the same headroom as the repo-family estimate (×1.25 on the largest peak, p90 from 10 runs), blended upward with the estimate it replaces while it rests on few runs.
+- A VM job's wait reason no longer says the host "is short of memory" when it is not: when what placed jobs have not used yet would take the host below its reserve, it says that.
+
+### Room a machine keeps free
+
+- `kran reserve <machine> --cpus N --mem SIZE` and `kran reserve <machine> --clear` set a machine's reserve from any linked machine (peer methods `node.reserve`, `mesh.reserve`; `accept.pause_from` decides who may), kept across its restarts and shown with who set it in `kran status`, `kran top` and the dashboard, which can change it beside the Drain button. Raising it never stops a running job: kran.slice's limit never falls below what the jobs in it use when the reserve rises, and follows down as they end. A reserve as large as the machine (or larger) is refused with the machine's figures. An older machine is not changed, and the command says so and exits 1.
+
+### Cache trim
+
+- The pause of container jobs for a starved cache trim is bounded at 15 minutes in all (waiting and trimming), ends whenever the trim ends (before, a trim that timed out kept the pause and started again), is not started when the last trim had nothing more it may delete (that judgement lapses after an hour, or as soon as the caches grew), and its reason says since when, what it waits for and until when at most.
+
 ### Pausing a machine
 
 - `kran drain <machine>` and `kran resume <machine>` (and `kran top`'s `d`, and the dashboard's Drain/Resume button) take effect on the machine they name, typed on any machine linked with it: the machine drains or resumes ITSELF, so every linked machine sees it draining, with who drained it and when, and none places a job there (before, a drain typed on X for Y stopped only X's own sends, and `kran resume Y` typed on X for a Y that had drained itself printed "accepts jobs again" and changed nothing; the dashboard's button did the same). A resume reports the machine's real state afterwards and exits 1 when it still takes no jobs. When the machine cannot be asked (offline, or it runs an older kran), the drain holds on this machine only, and the command says so and exits 1. `--here` keeps the old meaning on purpose. The drain survives restarts of the drained machine. `accept.start_drained = true` makes a machine join drained until its first resume (from anywhere); after that the last drain or resume holds across restarts. `kran pause` is an alias of `kran drain`. The API answers drain and resume with the machine's state (`proto.DrainResult`, 200) or 409 with the reason; the new peer method is `node.drain`. Mixed versions: an older machine named is drained from the asker only (said so); an older asker keeps its old local meaning.
