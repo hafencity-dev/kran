@@ -219,18 +219,15 @@ func TestLocalBorrowerGoesFirst(t *testing.T) {
 
 // TestLocalLenderRanksAfterKransOtherJobs (SPEC §6.3): a local job that may
 // lend memory runs with oom_score_adj 100: after every other kran job,
-// before the owner's own processes. A score is only ever raised (lowering
-// needs privilege): where the test itself inherits more (it runs inside a
-// kran job), the lender keeps that.
+// before the owner's own processes. A score is only ever raised: where the
+// test itself inherits more (it runs inside a kran job), the lender keeps
+// that.
 func TestLocalLenderRanksAfterKransOtherJobs(t *testing.T) {
 	inherited := 0
 	if b, err := os.ReadFile("/proc/self/oom_score_adj"); err == nil {
 		inherited, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
-	ok := map[string]bool{"100": true}
-	if inherited > 100 {
-		ok[strconv.Itoa(inherited)] = true // not lowered without the privilege to
-	}
+	want := strconv.Itoa(max(inherited, 100)) // only ever raised
 	fakeSystemd(t, "success")
 	inR, inW, err := os.Pipe()
 	if err != nil {
@@ -248,7 +245,7 @@ func TestLocalLenderRanksAfterKransOtherJobs(t *testing.T) {
 	inW.Close()
 	<-p.Done()
 	b, _ := os.ReadFile(out.Name())
-	if !ok[strings.TrimSpace(string(b))] {
-		t.Fatalf("the lender ran with oom_score_adj %q, want 100 (or the %d it inherited)", b, inherited)
+	if strings.TrimSpace(string(b)) != want {
+		t.Fatalf("the lender ran with oom_score_adj %q, want %s (100, or the higher score it inherited)", b, want)
 	}
 }

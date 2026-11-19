@@ -52,3 +52,23 @@ func TestFor(t *testing.T) {
 		t.Errorf("borrower %d, lender %d, the owner's own 0: out of order", Borrower, Lender)
 	}
 }
+
+// Raise never lowers a score, also where privilege would allow it: a
+// process that has more keeps it.
+func TestRaiseNeverLowers(t *testing.T) {
+	cmd := exec.Command("sleep", "5")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	if err := Raise(cmd.Process.Pid, Borrower); err != nil {
+		t.Fatal(err)
+	}
+	if err := Raise(cmd.Process.Pid, Lender); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/oom_score_adj")
+	if strings.TrimSpace(string(b)) != "1000" {
+		t.Fatalf("a borrower raised to 1000 and then asked for 100 has %q", b)
+	}
+}

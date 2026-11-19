@@ -676,8 +676,7 @@ that does not say (older) never has a booking lent, by any scheduler.
   the node lends memory, the job has a learned need, it is not firm, not
   of the hold class, has no Docker socket) 100, a native one too (raised
   just after its start, as a borrower's is; only ever raised: a process
-  that inherited a higher score keeps it, since lowering one needs
-  privilege). The order is borrower, then
+  that inherited a higher score keeps it). The order is borrower, then
   lender, then the owner's own processes (0). A borrower's badness is at
   least the whole memory; a lender's is its size plus a tenth of the
   memory, so the kernel ends a borrower first unless the lender alone
