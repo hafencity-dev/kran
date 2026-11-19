@@ -217,6 +217,8 @@ type peerStatus struct {
 	// view of the node; this is what the node would admit.
 	FreeByRuntime map[proto.RuntimeKind]proto.Resources `json:"free_by_runtime,omitempty"`
 	Guests        []proto.JobRef                        `json:"guests,omitempty"`
+	// MeasuredBooking: proto.NodeState.MeasuredBooking (SPEC §6.6).
+	MeasuredBooking bool `json:"measured_booking,omitempty"`
 	// InUse: what this node's kran jobs use now (proto.NodeState.InUse);
 	// absent from an older node.
 	InUse *proto.Resources `json:"in_use,omitempty"`

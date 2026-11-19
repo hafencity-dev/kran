@@ -239,15 +239,26 @@ func TestLearnedEstimate(t *testing.T) {
 		t.Errorf("reload: %+v vs %+v", est2, est)
 	}
 
-	// Explicit flags beat learned values; a rule label changes the source.
+	// A flag caps what was measured (SPEC §6.6): --mem 12G over a learned
+	// 11.25 GiB books 11.25 GiB; --mem 8G books 8 GiB. A rule label
+	// changes the source's words.
 	spec.Req.Mem = 12 * gib
-	if est := e.Estimate(&spec, fp, 20); est.Mem != 12*gib || est.Source != "flag" || est.CPUs != 6 {
-		t.Errorf("flag: %+v", est)
+	if est := e.Estimate(&spec, fp, 20); est.Mem != 9*gib*5/4 || est.Source != "learned, capped by flag" || est.CPUs != 6 {
+		t.Errorf("flag above the measured need: %+v", est)
+	}
+	spec.Req.Mem = 8 * gib
+	if est := e.Estimate(&spec, fp, 20); est.Mem != 8*gib || est.Source != "learned, capped by flag" {
+		t.Errorf("flag below the measured need: %+v", est)
 	}
 	spec.Labels = map[string]string{LabelReqSource: "rule"}
 	spec.Req.CPUs = 3
-	if est := e.Estimate(&spec, fp, 20); est.CPUs != 3 || est.Source != "rule" {
+	if est := e.Estimate(&spec, fp, 20); est.CPUs != 3 || est.Source != "learned, capped by rule" {
 		t.Errorf("rule: %+v", est)
+	}
+	// Nothing measured: the flag is the booking, as before.
+	fresh := proto.JobSpec{Argv: []string{"./never-ran.sh"}, Workspace: proto.Workspace{RepoID: "elsewhere"}, Req: proto.Requirements{CPUs: 4, Mem: 6 * gib}}
+	if est := e.Estimate(&fresh, e.Fingerprint(&fresh), 20); est.CPUs != 4 || est.Mem != 6*gib || est.Source != "flag" {
+		t.Errorf("unmeasured: %+v", est)
 	}
 }
 

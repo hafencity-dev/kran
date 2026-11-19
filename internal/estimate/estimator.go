@@ -182,7 +182,11 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 		}
 		return c
 	}
+	// What was measured for this job, CPUs and memory each: a flag is a
+	// ceiling over it (SPEC §6.6, measure, do not declare).
+	measuredCPU, measuredMem := false, false
 	if ge.duration > 0 || ge.cpus > 0 || ge.mem > 0 {
+		measuredCPU, measuredMem = ge.cpus > 0, ge.mem > 0
 		est.Source = "repo:" + variant
 		est.RepoSamples = ge.runs
 		if ge.duration > 0 {
@@ -203,27 +207,43 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 			est.Duration = learned.duration
 			durSource = "learned"
 			est.CPUs = capCPUs(learned.cpus)
+			measuredCPU = true
 		}
 		if m := learnedMem(learned.peaks, est.Mem); m > 0 {
 			est.Mem = m
+			measuredMem = true
 		}
 	}
 	est.DurationSource = durSource
 
-	explicit := false
+	// A caller's --cpus/--mem (or a rule's) caps what was measured; with
+	// nothing measured it is the booking, as before.
+	flag := "flag"
+	if spec.Labels[LabelReqSource] == "rule" {
+		flag = "rule"
+	}
+	explicit, capped := false, false
 	if spec.Req.CPUs > 0 {
-		est.CPUs = spec.Req.CPUs
 		explicit = true
+		if measuredCPU {
+			est.CPUs, capped = math.Min(est.CPUs, spec.Req.CPUs), true
+		} else {
+			est.CPUs = spec.Req.CPUs
+		}
 	}
 	if spec.Req.Mem > 0 {
-		est.Mem = spec.Req.Mem
 		explicit = true
-	}
-	if explicit {
-		est.Source = "flag"
-		if spec.Labels[LabelReqSource] == "rule" {
-			est.Source = "rule"
+		if measuredMem {
+			est.Mem, capped = min(est.Mem, spec.Req.Mem), true
+		} else {
+			est.Mem = spec.Req.Mem
 		}
+	}
+	switch {
+	case capped:
+		est.Source += ", capped by " + flag
+	case explicit:
+		est.Source = flag
 	}
 	est.CPUs = math.Max(minCPUs, roundTo(est.CPUs, 0.1))
 	if est.Mem < minMem {

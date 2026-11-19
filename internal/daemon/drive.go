@@ -443,7 +443,7 @@ func (d *Daemon) finishCanceledBeforeStart(e *jobEntry) {
 
 func (d *Daemon) localEnvelope(e *jobEntry, p scheduler.Placement) *proto.LocalEnvelope {
 	env := &proto.LocalEnvelope{
-		CPUs: p.Alloc.CPUs,
+		CPUs: e.snapshot().Spec.Req.LimitsFor(p.Alloc).CPUs,
 		Env: map[string]string{
 			"KRAN_JOB_ID": e.id,
 			"KRAN_NODE":   d.self,
@@ -454,14 +454,17 @@ func (d *Daemon) localEnvelope(e *jobEntry, p scheduler.Placement) *proto.LocalE
 	// default cap from its estimate (proto.DefaultMemCap).
 	e.mu.Lock()
 	explicit := e.job.Spec.Req.Mem > 0
+	// The cap's base: the booking, or the caller's --mem where that is more
+	// (SPEC §6.6, §6.8).
+	base := e.job.Spec.Req.LimitsFor(p.Alloc).Mem
 	e.mu.Unlock()
 	avail := d.deps.Prober.Sample().MemAvailable
-	env.MemMax = proto.MemCap(p.Alloc.Mem, avail, explicit)
+	env.MemMax = proto.MemCap(base, avail, explicit)
 	if s := d.deps.Slice; s != nil && s.Available() {
 		env.Slice = s.Name()
 		s.Refresh()
 	} else if !explicit {
-		env.MemMax = proto.DefaultMemCap(p.Alloc.Mem, avail)
+		env.MemMax = proto.DefaultMemCap(base, avail)
 	}
 	return env
 }

@@ -30,3 +30,14 @@ func TestReserveSummary(t *testing.T) {
 		t.Errorf("%q", s)
 	}
 }
+
+// A job booked below its flag keeps the limits its flag gives (SPEC §6.6).
+func TestLimitsFor(t *testing.T) {
+	r := Requirements{CPUs: 8, Mem: 12 << 30}
+	if got := r.LimitsFor(Resources{CPUs: 2, Mem: 3 << 30}); got != (Resources{CPUs: 8, Mem: 12 << 30}) {
+		t.Errorf("flag above the booking: %+v", got)
+	}
+	if got := (Requirements{}).LimitsFor(Resources{CPUs: 2, Mem: 3 << 30}); got != (Resources{CPUs: 2, Mem: 3 << 30}) {
+		t.Errorf("no flag: %+v", got)
+	}
+}

@@ -3,7 +3,10 @@
 // output depend on them); change them only together with every consumer.
 package proto
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // APIVersion is the local HTTP API and run-session version. Peers compare
 // ProtocolMajor in hello; a mismatch refuses the connection with a reason.
@@ -391,6 +394,11 @@ type NodeState struct {
 	// a class of jobs (SPEC §6.12): what any job outside that class may
 	// use. nil when the machine holds nothing back.
 	FreeOutsideHold *Resources `json:"free_outside_hold,omitempty"`
+	// MeasuredBooking: the node books a flagged job at its measured
+	// estimate capped by the flag, and derives the job's limits from the
+	// flag (SPEC §6.6). false (older): a flagged job is placed and booked
+	// there at its flag, as before, so its cap there never drops.
+	MeasuredBooking bool `json:"measured_booking,omitempty"`
 	// InUse is what the kran jobs admitted here use now, as measured
 	// (beside Allocated, what they were admitted with). nil from a node
 	// that does not say (older).
@@ -566,6 +574,14 @@ type Requirements struct {
 	// docker = false, --no-docker). The socket is root-equivalent on
 	// rootful Docker.
 	NoDocker bool `json:"no_docker,omitempty"`
+}
+
+// LimitsFor is what a job's limits (its memory cap, a container's --cpus)
+// are derived from: its booking, or what the caller asked for where that
+// is more. A job booked below its flag (SPEC §6.6: the flag caps what was
+// measured) keeps the limits the flag gives, never lower than before.
+func (r Requirements) LimitsFor(alloc Resources) Resources {
+	return Resources{CPUs: math.Max(alloc.CPUs, r.CPUs), Mem: max(alloc.Mem, r.Mem)}
 }
 
 type Workspace struct {

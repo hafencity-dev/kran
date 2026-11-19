@@ -35,8 +35,10 @@ func TestFlagsKeepLearnedDuration(t *testing.T) {
 	run(proto.JobFailed, 336, 3*gib)
 
 	est := e.Estimate(&spec, fp, 20)
-	if est.CPUs != 8 || est.Mem != 12*gib || est.Source != "flag" {
-		t.Errorf("flags must set cpu and memory: %+v", est)
+	// The flags cap what these runs measured (SPEC §6.6): the largest
+	// peak 9 GiB × 1.25 under --mem 12G, their CPU use under --cpus 8.
+	if est.CPUs >= 8 || est.Mem != 9*gib*5/4 || est.Source != "learned, capped by flag" {
+		t.Errorf("flags cap what was measured: %+v", est)
 	}
 	if est.Samples == 0 || est.DurationSource != "learned" {
 		t.Errorf("duration should be learned: %+v", est)
