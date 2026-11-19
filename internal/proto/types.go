@@ -395,6 +395,14 @@ type NodeState struct {
 	// flag (SPEC §6.6). false (older): a flagged job is placed and booked
 	// there at its flag, as before, so its cap there never drops.
 	MeasuredBooking bool `json:"measured_booking,omitempty"`
+	// Bookings says how the node books its running jobs (SPEC §6.3):
+	// BookingsUse when it lends what a job booked and does not use to other
+	// jobs, BookingsAsk when every job keeps its ask. "" (a node older than
+	// that) never lends: no scheduler shrinks a booking there.
+	Bookings string `json:"bookings,omitempty"`
+	// Lent is what the jobs admitted here asked for and do not count now
+	// (their asks less Allocated). nil from a node that does not say.
+	Lent *Resources `json:"lent,omitempty"`
 	// InUse is what the kran jobs admitted here use now, as measured
 	// (beside Allocated, what they were admitted with). nil from a node
 	// that does not say (older).
@@ -405,6 +413,12 @@ type NodeState struct {
 	ReserveBy string    `json:"reserve_by,omitempty"`
 	ReserveAt time.Time `json:"reserve_at,omitempty"`
 }
+
+// How a node books its running jobs (NodeState.Bookings, accept.bookings).
+const (
+	BookingsUse = "use"
+	BookingsAsk = "ask"
+)
 
 // ReserveRequest is the body of POST /api/v1/nodes/{name}/reserve (SPEC
 // §6.13): what the named machine keeps free from kran's jobs. A nil field
@@ -570,6 +584,10 @@ type Requirements struct {
 	// docker = false, --no-docker). The socket is root-equivalent on
 	// rootful Docker.
 	NoDocker bool `json:"no_docker,omitempty"`
+	// Firm: the job books its ask for its whole run; nothing of it is lent
+	// to other jobs while it does not use it (kran run --firm, a rule's
+	// firm = true; SPEC §6.3).
+	Firm bool `json:"firm,omitempty"`
 }
 
 // LimitsFor is what a job's limits (its memory cap, a container's --cpus)
