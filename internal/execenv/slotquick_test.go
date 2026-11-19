@@ -92,3 +92,45 @@ func TestQuickCheckFor(t *testing.T) {
 	}
 }
 
+// A slot the reaper released (acquired and unused for too long) and that
+// was acquired again: the first holder's ref acts on nothing, so its late
+// commit, start or release never touches the new holder's slot (review
+// round 2 (i), the second path). A ref without a generation (an older
+// node's) is taken as before.
+func TestStaleSlotRefActsOnNothing(t *testing.T) {
+	ctx := context.Background()
+	te := newTestEnv(t)
+	repo := testRepo
+	first, err := te.m.AcquireSlot(ctx, repo, "wt-a", proto.RuntimeNative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := te.m.pool.lookup(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	te.m.pool.release(s) // what the reaper does
+	second, err := te.m.AcquireSlot(ctx, repo, "wt-b", proto.RuntimeNative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Path != first.Path || second.Gen == first.Gen || first.Gen == 0 {
+		t.Fatalf("refs %+v and %+v", first, second)
+	}
+	mf := &proto.Manifest{RepoID: repo}
+	if err := te.m.Commit(ctx, first, mf); err == nil {
+		t.Fatal("the first holder's commit went into the second holder's slot")
+	}
+	if _, err := te.m.Start(ctx, StartRequest{Spec: proto.JobSpec{ID: newJobID(), Argv: []string{"true"}}, Slot: first, Runtime: proto.RuntimeNative}); err == nil {
+		t.Fatal("the first holder's job started in the second holder's slot")
+	}
+	te.m.ReleaseSlot(first)
+	if _, err := te.m.pool.lookup(second); err != nil {
+		t.Fatalf("the first holder's release freed the second's slot: %v", err)
+	}
+	old := second
+	old.Gen = 0
+	if err := te.m.Commit(ctx, old, mf); err != nil {
+		t.Fatalf("a ref without a generation: %v", err)
+	}
+}
