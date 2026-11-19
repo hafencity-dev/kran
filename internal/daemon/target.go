@@ -402,7 +402,8 @@ func (t *targetSide) status() peerStatus {
 		Guests:          t.guests(),
 		Slots:           d.slotState(),
 		InUse:           resourcesPtr(snap.InUse[d.self]),
-		MeasuredBooking: true,
+		HoldInUse:       holdInUse(snap, d.self),
+		MeasuredBooking: d.cfg.Accept.measuredBooking(),
 		Lends:           d.cfg.Accept.lends(),
 		Booked:          resourcesPtr(snap.Booked[d.self]),
 	}

@@ -38,7 +38,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	}
 	v := s.view(self, now)
 	if lim := st.MaxJobs; lim > 0 && v.running >= lim {
-		return Placement{}, &AdmitError{Code: "max_jobs", Reason: fmt.Sprintf("%s: at its limit of %d jobs", self, lim)}
+		return Placement{}, &AdmitError{Code: "max_jobs", Reason: fmt.Sprintf("%s: at its limit of %d jobs (its accept.max_jobs)", self, lim)}
 	}
 	rv, ok := s.selfRuntime(v, kind)
 	if !ok {
@@ -51,7 +51,10 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	normalizeEstimate(&est)
 	res := proto.Resources{CPUs: math.Min(est.CPUs, v.capCPU(rv)), Mem: est.Mem}
 	facts := proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner}
-	held := st.AcceptRule.HeldFrom(facts)
+	// Held back from it: the hold less the class's bookings here (SPEC
+	// §6.12), exact in the CPU check (cpuFits), as on every origin.
+	held := v.heldFrom(facts)
+	outside := st.AcceptRule.HeldFrom(facts) != (proto.Resources{})
 	ak := ask{cpu: res.CPUs, mem: res.Mem, held: held}
 	// Booked at its learned need from admission where this node lends it
 	// memory (SPEC §6.3); its ask stays its alloc.
@@ -60,7 +63,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	reason := "admitted"
 	switch {
 	case res.Mem > v.capMem(rv):
-		if held != (proto.Resources{}) {
+		if outside {
 			return Placement{}, &AdmitError{Code: "busy", Reason: fmt.Sprintf("%s: needs %s, more than it has, and it %s",
 				self, fmtBytes(res.Mem), st.AcceptRule.Hold.Back())}
 		}
@@ -79,7 +82,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		if sh.p == v.vm && v.vm != nil {
 			has = "its Linux VM has"
 		}
-		if held != (proto.Resources{}) {
+		if outside {
 			// Room held back for a class of jobs (SPEC §6.12) is not this
 			// job's: refused as busy, so any origin places it elsewhere.
 			sh.note += ", but it " + st.AcceptRule.Hold.Back()

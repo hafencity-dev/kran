@@ -159,3 +159,31 @@ func (c *checker) wifiInterface() string {
 	}
 	return ""
 }
+
+// A typical job, for checkMaxJobs: what most jobs book (2 CPUs, 4 GiB).
+const (
+	typicalJobCPUs = 2
+	typicalJobMem  = 4 << 30
+)
+
+// checkMaxJobs points out a machine whose accept.max_jobs is below what its
+// CPUs and memory would take of typical jobs: jobs wait for that number
+// while the machine has room, and only its configuration says why.
+func (c *checker) checkMaxJobs() {
+	if c.state == nil {
+		return
+	}
+	for _, n := range c.state.Nodes {
+		if n.MaxJobs <= 0 || (c.o.Node != "" && n.Info.Name != c.o.Node) {
+			continue
+		}
+		room := int(min(n.Capacity.CPUs/typicalJobCPUs, float64(n.Capacity.Mem/typicalJobMem)))
+		if n.MaxJobs >= room {
+			continue
+		}
+		c.add(Result{ID: "max_jobs", Title: "max_jobs on " + n.Info.Name, Level: Info, Node: n.Info.Name,
+			Detail: fmt.Sprintf("at most %d jobs run there at once (accept.max_jobs), though its %.0f CPUs and %s would take about %d jobs of %d CPUs and %s; jobs beyond it wait with \"the machine's max_jobs\"",
+				n.MaxJobs, n.Capacity.CPUs, gib(n.Capacity.Mem), room, typicalJobCPUs, gib(typicalJobMem)),
+			Fix: "raise or remove accept.max_jobs in " + n.Info.Name + "'s config.toml, unless the limit is meant"})
+	}
+}

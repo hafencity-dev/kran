@@ -10,7 +10,8 @@ name = "server"               # node name; default: short hostname, lowercased
 enabled = true
 reserve_cpus = 2              # never scheduled: your own headroom (kran reserve <machine> sets it from anywhere)
 reserve_mem = "8GiB"
-max_jobs = 0                  # 0 = limited only by resources
+max_jobs = 0                  # 0 = limited only by resources; kran doctor says when a limit is below what the machine would take
+measured_booking = true       # false: book a job's --cpus/--mem flag here, not what kran measured for it (kran run --firm does that per job)
 slots_per_repo = 0            # jobs of one repository that may run here at once; 0 = one per two CPUs, at least 4
 lend = ["cpus"]               # lent to other jobs what running jobs book and do not use: [] nothing, ["cpus"], ["cpus", "mem"]
 cpu_asks = 2.0                # CPUs jobs here may ask for together, × the CPUs kran may use
@@ -43,7 +44,7 @@ enabled = "auto"              # auto | true | false
 
 `lend` says what this machine lends to other jobs of what its running jobs booked and do not use. CPUs are lent by default: after two minutes of measurements a job's CPU booking shrinks to half again what it used in the last five minutes (at least one CPU more), and grows back at the next reading. The CPUs jobs ask for here together stay at most `cpu_asks` × the CPUs kran may use, so a machine whose jobs all wake at once runs at most that loaded. Memory is lent only with `lend = ["cpus", "mem"]`, and then only by jobs whose command has run here or elsewhere at least three times, never below what those runs needed (their peak with a quarter more), and never by a container job that has the Docker socket (its sibling containers are not measured). The memory jobs ask for together stays at most `mem_asks` × kran's memory. A job that starts on lent memory is the first the kernel ends when the machine runs short, and its end reason says so. Nothing is lent by a job of this machine's hold class, while the machine (or, for a job in its Linux VM, the VM) is short of memory, or by a job run with `kran run --firm` (or a rule's `firm = true`). A container job that may lend memory ranks in the kernel's kill order like the owner's own containers, after every job on lent memory. Write these keys after the upgrade (an older kran refuses them).
 
-`[accept.hold]` lets everyone use a machine while room stays ready for one class of jobs that must start at once (say, a build machine that serves CI jobs as they come and anything else in between): a job of the class may use the whole machine, any other job (the machine's own too) only while the held room stays free after it. Running jobs are never stopped for it. `kran status` shows the hold and what is free for other jobs. Like the other new keys, write it after the upgrade.
+`[accept.hold]` lets everyone use a machine while room stays ready for one class of jobs that must start at once (say, a build machine that serves CI jobs as they come and anything else in between): a job of the class may use the whole machine, any other job (the machine's own too) only while the held room stays free after it. Running jobs are never stopped for it. The held room is exact (kran's CPU overcommit never applies to it), and the class's own running jobs count against it: the hold and the class together keep the larger of the two from other jobs, not their sum. Size the hold for what the class needs at once. `kran status` shows the hold and what is free for other jobs. Like the other new keys, write it after the upgrade.
 
 Unknown keys and bad values are reported with file, line and what to change. kran writes only `name` here (during `kran setup --name`); the rest stays yours.
 

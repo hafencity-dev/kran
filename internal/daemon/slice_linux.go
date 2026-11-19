@@ -38,13 +38,15 @@ type systemdSlice struct {
 	mu        sync.Mutex
 	available bool
 	last      int64
-	// floor keeps MemoryMax at or above what the slice's jobs used when the
-	// reserve last rose (SPEC §6.13: a raised reserve never stops a running
-	// job), lowered to what they use at every refresh as they end; 0: none.
-	floor int64
-	// raised: the reserve rose since the last refresh; it takes the floor
-	// from the slice's use then.
+	// floor keeps MemoryMax where it was when the reserve last rose (SPEC
+	// §6.13: a raised reserve never stops a running job, nor keeps it from
+	// growing), lowered at every refresh only to what the jobs use plus
+	// their headroom (head, at most as much again as they use); 0: none.
+	floor, head int64
+	// raised: the reserve rose since the last refresh; before is the limit
+	// in force then.
 	raised bool
+	before int64
 	failed bool
 	cgroup string // the slice's cgroup path, asked once (a systemctl fork)
 }
@@ -102,15 +104,17 @@ func (s *systemdSlice) compute(ctx context.Context) (int64, error) {
 		}
 	}
 	m := sliceMax(cur, avail, total, s.reserve)
-	// What the jobs in the slice use when the reserve rises is never cut:
-	// the floor starts there and only follows their use down.
+	// When the reserve rises, the jobs in the slice keep the limit they had
+	// and the room it left them to grow. It falls only as they end: to their
+	// use plus that room, at most as much again as they use.
 	if s.raised {
-		s.floor, s.raised = max(s.floor, cur), false
+		s.head = max(0, s.before-cur)
+		s.floor, s.raised = max(s.floor, cur+min(s.head, cur)), false
 	} else if s.floor > 0 {
-		s.floor = min(s.floor, cur)
+		s.floor = min(s.floor, cur+min(s.head, cur))
 	}
 	if s.floor <= m {
-		s.floor = 0
+		s.floor, s.head = 0, 0
 	}
 	return max(m, s.floor), nil
 }
@@ -132,6 +136,9 @@ func (s *systemdSlice) SetReserve(r int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r > s.reserve {
+		if !s.raised {
+			s.before = s.last
+		}
 		s.raised = true
 	}
 	s.reserve = r

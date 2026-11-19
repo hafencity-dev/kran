@@ -25,13 +25,13 @@ func BenchmarkCommit30k(b *testing.B) {
 	b.Run("initial", func(b *testing.B) {
 		for i := 0; b.Loop(); i++ {
 			slot := fmt.Sprintf("%s/slot%d", b.TempDir(), i)
-			if _, err := commitLocal(slot, m, bs, 8, false); err != nil {
+			if _, err := commitLocal(slot, m, bs, 8, false, quickCheck{}); err != nil {
 				b.Fatal(err)
 			}
 		}
 	})
 	slot := b.TempDir() + "/slot"
-	if _, err := commitLocal(slot, m, bs, 8, false); err != nil {
+	if _, err := commitLocal(slot, m, bs, 8, false, quickCheck{}); err != nil {
 		b.Fatal(err)
 	}
 	b.Run("noop-diff", func(b *testing.B) {

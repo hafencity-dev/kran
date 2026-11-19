@@ -354,4 +354,15 @@ func TestOtherLearnsPerWrapperAndRepo(t *testing.T) {
 	if est := e.Estimate(&other, e.Fingerprint(&other), 20); est.Source != "repo:other" {
 		t.Fatalf("a new wrapper: %+v", est)
 	}
+	// With a flag it is booked at the flag (review round 2 M1): the other
+	// wrappers' runs are no measurement of this command.
+	other.Req = proto.Requirements{Mem: 32 * gib, CPUs: 6}
+	if est := e.Estimate(&other, e.Fingerprint(&other), 20); est.Mem != 32*gib || est.CPUs != 6 || est.Source != "flag" {
+		t.Fatalf("a new wrapper with --mem 32G --cpus 6: %+v", est)
+	}
+	// --firm books the flag over the wrapper's own history too (M2).
+	next.Req = proto.Requirements{Mem: 12 * gib, Firm: true}
+	if est := e.Estimate(&next, e.Fingerprint(&next), 20); est.Mem != 12*gib || est.Source != "flag, firm" {
+		t.Fatalf("the wrapper with --mem 12G --firm: %+v", est)
+	}
 }

@@ -80,9 +80,11 @@ func TestSliceFollowsTheReserve(t *testing.T) {
 	var _ reserveSlice = s
 }
 
-// Review B3: a raised reserve never sets kran.slice's MemoryMax below what
-// the jobs in it use at that moment; the limit follows their use down as
-// they end, until the new reserve's figure is reached.
+// Review B3 and round 2 R1: a raised reserve never lowers kran.slice's
+// MemoryMax under the jobs in it: it stays at the limit in force before the
+// rise, so they can still grow (here from 20 to 24 GiB), and falls only as
+// they end, to their use plus as much again at most, until the new
+// reserve's figure is reached.
 func TestSliceRaisedReserveNeverCutsRunningJobs(t *testing.T) {
 	var calls []string
 	cur, avail := int64(20<<30), int64(16<<30)
@@ -102,12 +104,14 @@ func TestSliceRaisedReserveNeverCutsRunningJobs(t *testing.T) {
 	want := func(g int64) string { return fmt.Sprintf("MemoryMax=%d", g) }
 	s.Refresh() // 20 + 16 - 8
 	s.SetReserve(32 << 30)
-	s.Refresh() // 20 + 16 - 32 = 4 GiB, but the jobs use 20
+	s.Refresh() // 20 + 16 - 32 = 4 GiB, but the jobs use 20: the limit stays 28
+	cur, avail = 24<<30, 12<<30
+	s.Refresh() // they grow to 24: still 28 (review R1: room to grow)
 	cur, avail = 10<<30, 26<<30
-	s.Refresh() // they ended down to 10
+	s.Refresh() // they ended down to 10: 10 + its 8 of headroom = 18
 	cur, avail = 2<<30, 34<<30
-	s.Refresh() // 2 + 34 - 32 = 4 is above their 2 GiB: the new figure
-	exp := []string{want(28 << 30), want(20 << 30), want(10 << 30), want(4 << 30)}
+	s.Refresh() // 2 + 2 = 4, the new figure (2 + 34 - 32)
+	exp := []string{want(28 << 30), want(28 << 30), want(18 << 30), want(4 << 30)}
 	if strings.Join(calls, " ") != strings.Join(exp, " ") {
 		t.Fatalf("MemoryMax %q, want %q", calls, exp)
 	}

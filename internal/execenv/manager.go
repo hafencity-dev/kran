@@ -447,9 +447,10 @@ func (m *manager) Diff(ctx context.Context, ref proto.SlotRef, mf *proto.Manifes
 		return true
 	}
 	var needed []string
+	q := m.pool.quickCheck(s, mf)
 	if s.loc == locHost {
 		root := m.pool.hostPath(s)
-		p, err := planSlot(root, mf, runtime.GOOS == "darwin")
+		p, err := planSlot(root, mf, runtime.GOOS == "darwin", q)
 		if err != nil {
 			return plan, err
 		}
@@ -461,7 +462,7 @@ func (m *manager) Diff(ctx context.Context, ref proto.SlotRef, mf *proto.Manifes
 			plan.Committed = true
 		}
 	} else {
-		need, done, err := m.volumeSync(ctx, ref.Path, mf, func(n applyNeed) bool { return stored(n.Needed) })
+		need, done, err := m.volumeSync(ctx, ref.Path, mf, q, func(n applyNeed) bool { return stored(n.Needed) })
 		if err != nil {
 			return plan, err
 		}
@@ -501,13 +502,14 @@ func (m *manager) Commit(ctx context.Context, ref proto.SlotRef, mf *proto.Manif
 	if m.pool.syncedTo(s) == mf {
 		return nil // Diff carried it out already
 	}
+	q := m.pool.quickCheck(s, mf)
 	if s.loc == locHost {
-		if _, err := commitLocal(m.pool.hostPath(s), mf, m.blobs, max(2, runtime.NumCPU()/2), runtime.GOOS == "darwin"); err != nil {
+		if _, err := commitLocal(m.pool.hostPath(s), mf, m.blobs, max(2, runtime.NumCPU()/2), runtime.GOOS == "darwin", q); err != nil {
 			return fmt.Errorf("sync to %s: %w", m.opts.NodeName, err)
 		}
 	} else {
 		m.blobs.trimMu.RLock()
-		_, err := m.volumeApply(ctx, applyReq{Op: "commit", Slot: ref.Path, Manifest: mf}, m.openBlob)
+		_, err := m.volumeApply(ctx, applyReq{Op: "commit", Slot: ref.Path, Manifest: mf, Stale: q.staleList(), HashAll: q.hashAll}, m.openBlob)
 		m.blobs.trimMu.RUnlock()
 		if err != nil {
 			return fmt.Errorf("sync to %s: %w", m.opts.NodeName, err)

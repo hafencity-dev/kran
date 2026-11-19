@@ -191,6 +191,7 @@ lend = ["cpus"]               # what running jobs book and do not use, lent to o
 cpu_asks = 2.0                # the CPUs jobs here asked for stay at most this × the CPUs kran may use
 mem_asks = 1.25               # the memory jobs here asked for stays at most this × kran's memory (matters with "mem")
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
+measured_booking = true       # false: book a job's --cpus/--mem flag here, not its measured need (§6.6)
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained until `kran resume` (§6.9)
 pause_from = []               # who may drain, resume or set the reserve of this machine; [] = every linked machine (§6.9, §6.13)
@@ -379,6 +380,12 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
   and exits 1 naming what it waited for. `--force` first prints what it
   puts at risk (`kran: --force restarts now without waiting: …` or `no
   job is at risk`), then restarts at once.
+* Node info (the runtimes and their sizes) is probed again every 10
+  minutes, every 30 s while a runtime is unavailable, and at once when a
+  runtime becomes available again or the reading inside a runtime (below)
+  reports another memory total than the info has: a VM resized while kran
+  ran is booked at its new size from the next reading, not 10 to 20
+  minutes later.
 * Probes that fork a helper (`nvidia-smi`, the docker CLI) back off
   exponentially after a failure and run at most every 30 s while the node
   is overloaded (the last reading stands in; the reading inside a runtime,
@@ -909,7 +916,12 @@ CPUs free, est. 1m3s vs 2m32s here (slowed ~2.5x by memory pressure 40%,
 full swap)".
 Tie-break: origin first, then lowest load. Jobs with estimated duration under
 5 s or sync cost greater than estimated savings stay local; another node
-wins only when it finishes at least 5% (and 1 s) sooner.
+wins only when it finishes at least 5% (and 1 s) sooner. Only a measured
+duration (the command's own runs, or its repository's family) makes a job
+that short: a family default never does (unknown is not short, §6.6). A
+short job needs only memory on the origin (its CPUs may be overcommitted
+twice), except a job the origin holds room back from (§6.12): it must fit
+beside the held room by the ordinary rule.
 
 **Relieving a busy origin.** The score asks only which node finishes this
 job first, so a busy origin keeps jobs another node runs about as fast, and
@@ -1030,7 +1042,12 @@ next job; booking low starts it beside too much and, where kran caps it,
 lowers its cap. Unknown job defaults: by command family (`go test`: cpu = min(8,
 cores), mem 4 GiB; `go build`/`go vet`: 4/2 GiB; `next build`: 4/6 GiB;
 `vitest`/`jest`: 4/4 GiB; `tsc`: 2/3 GiB; `pytest`: 2/2 GiB; `docker build`:
-4/4 GiB; `cargo`: 8/4 GiB; other: 1/1 GiB).
+4/4 GiB; `cargo`: 8/4 GiB; other: 1/1 GiB). A command of family other
+with no history at all (a wrapper script, mostly) is estimated to run 10
+minutes, not seconds: unknown is not short. Every rule that asks whether
+a job is short (the short-job rule, passing a held job first, the wait
+estimates) would otherwise treat a 40-minute script as a 3-second one;
+its first run teaches its real duration.
 
 Between the two sits a learned **repo-family tier**: agents rarely repeat a
 command exactly, but "go test in this repo" has plenty of history. Per (repo
@@ -1065,7 +1082,12 @@ from the constant 1 CPU / 1 GiB.
 
 **Measure, do not declare.** A caller's `--cpus`/`--mem` (or a rule's) is
 a *ceiling*, not the booking, once kran has measured anything for the
-job: its own runs, else its repo-family tier (3 runs or more). The job is
+job: its own runs, else its own repo-family tier (3 runs or more: for a
+known family the family's runs in the repository, for a wrapper its own
+wrapper's, `other:<wrapper>`). The repository's whole `other` group,
+which an unknown wrapper starts from, informs only a job without a flag:
+for a wrapper that has never run, the caller's flag is the only word about
+that command, and it is booked. The job is
 then booked at that measured estimate, capped by the flag, CPUs and
 memory each on its own; with nothing measured, the flag is booked as
 before. In the record, 119 of 126 jobs gave a flag and so were booked
@@ -1080,6 +1102,15 @@ estimator like any other run. A node says it books this way
 (`NodeState.measured_booking`); on a node that does not (older), whose
 cap would come from the booking, the job is placed and booked at its flag
 as before, so its cap there never drops.
+
+A caller who knows a run will need more than its history says (another
+package set, a gate run with a new suite) books the flag with
+`kran run --firm` (or a rule's `firm = true`): with `--cpus`/`--mem` or a
+rule's figures, the flag is booked, whatever was measured (`Estimate.source`
+`flag, firm`); without them `--firm` only keeps the job from lending (§6.3). A machine turns
+measured booking off with `accept.measured_booking = false` (default on):
+it then says `measured_booking: false`, and every scheduler, its own
+included, books flagged jobs there at their flags, as before.
 
 Explicit flags and rules set what they give (`--cpus`, `--mem`) as
 above; everything else still comes from history and defaults.
@@ -1116,6 +1147,20 @@ pass, anything that holds the memory is stopped).
   the manifest, except dependency and cache dirs that setup or the tools
   maintain themselves (`keep`, default: `node_modules/`, `.next/cache/`,
   `target/`, `.venv/`, `.turbo/`, `.pnpm-store/`). Then set modes + mtimes.
+  A file whose size and mtime (ns) already match is kept, unless the
+  slot's last committed manifest has another hash for it (or lacks it): a
+  slot that passes from one worktree to another may hold a file of the
+  same size and time with other content (trees copied with their times,
+  pinned mtimes). That costs two passes over the manifest's entries per
+  sync, a few milliseconds for 30k files, and no file read. When that
+  manifest is not known (after a restart) and another worktree held the
+  slot last, the matching files are hashed once.
+* Each acquisition of a slot has its own number (`SlotRef.gen`): a ref of
+  an earlier one (its slot released meanwhile, e.g. by the reaper after
+  30 minutes unused, and acquired again) acts on nothing, so a late
+  commit, start or release never touches the next holder's slot. A ref
+  without one (an older node) and a slot re-established after a restart
+  are taken as before.
 * **Slots per repository follow the machine.** A node may hold
   `accept.slots_per_repo` slots of one repository per location (its own
   disk; the Docker volume on macOS); 0, the default, means one per two
@@ -1771,9 +1816,27 @@ it. One hold per machine; nothing running is ever stopped for it.
 
 * How it is counted: in every check of whether a job outside the class
   fits (placement, the wait estimate, the short-job rule, passing a
-  waiting job, the room of a VM runtime and the host memory it charges),
-  its need counts as its own plus the held room; it is booked with its own
-  size. A job larger than any machine never runs alone on one that holds
+  waiting job, the room of a VM runtime and the host memory it charges,
+  the machine's own admission), its need counts as its own plus the held
+  room; it is booked with its own size. The held room is exact: the CPU
+  overcommit (§6.1, × 1.25) applies to the job's own CPUs and never to the
+  held part, so a job outside the class fits only while `own ≤ (free −
+  held) × 1.25` (CPUs) and `own ≤ free − held` (memory). On a machine with
+  22 free CPUs and 12 held, jobs outside the class get at most 10 × 1.25
+  booked CPUs, never the 14 that overcommitting the held room let in. The
+  short-job rule's double CPU overcommit (§6.3) never applies to a job the
+  machine holds room back from. A job of the class fits against the whole
+  free room, as any job does.
+* What is held while the class runs: the held room is the hold less what
+  the class's jobs already booked on the machine, never below nothing
+  (`held = max(0, hold − class bookings)`, CPUs and memory each). So the
+  hold and the class's running jobs together keep `max(hold, class
+  bookings)` from other jobs, not their sum: a hold sized for the class's
+  whole need does not double while the class runs. The machine counts its
+  class bookings (every origin's jobs, by the facts each admission
+  carries) and says them (`hold_in_use`); a scheduler adds its own jobs
+  there that the report does not list yet. Against a machine that does
+  not say it (older), a scheduler counts only its own class jobs there. A job larger than any machine never runs alone on one that holds
   room back from it.
 * Enforced twice, like §6.11: by every scheduler (the hold travels in the
   machine's `accept_rule`) and by the machine's own admission, which
@@ -1786,7 +1849,8 @@ it. One hold per machine; nothing running is ever stopped for it.
 * What others see: `free` stays the machine's whole free room (what a job
   of the class gets); `free_outside_hold` is what any other job may use.
   `kran status`: `… · 12 CPUs, 10.0 GiB held for class=ci (6 cpus, 30.0 GiB
-  free for other jobs)`.
+  free for other jobs)`, where "free for other jobs" is the free room
+  less what is still held (above).
 * A machine older than this version holds nothing back.
 
 ### 6.13 Room a machine keeps free (`kran reserve`)
@@ -1813,9 +1877,12 @@ the relay, and for that machine only as far as the relay is trusted
 its restarts; it changes its capacity and its status reserve at once,
 so new jobs meet it at once. Running jobs are never stopped for it: on
 Linux, kran.slice's limit (what the machine can spare less the reserve,
-§6.8) never falls below what the jobs in it use when the reserve rises;
-from there it follows their use down as they end, until it reaches the
-new figure. A machine that cannot be asked (offline, or older and answering
+§6.8) stays where it was when the reserve rises, so the jobs in it keep
+the room they had to grow; from there it falls only as they end: to what
+they use plus as much again, at most the room they had before the rise,
+until it reaches the new figure. A job that is still compiling or linking
+when the owner raises the reserve keeps growing; only new jobs meet the
+reserve at once. A machine that cannot be asked (offline, or older and answering
 `bad_request`) changes nothing anywhere: the command says why and exits
 1 (`laptop runs kran 0.1.12, which does not know this yet …; nothing
 changed`). A reserve is the machine's own: there is no "here only"

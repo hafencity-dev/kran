@@ -46,6 +46,14 @@ type AcceptConfig struct {
 	// MemAsks accept.cpu_asks and mem_asks (0: the defaults).
 	Lend             *[]string
 	CPUAsks, MemAsks float64
+	// MeasuredBooking is accept.measured_booking (nil: on; SPEC §6.6).
+	MeasuredBooking *bool
+}
+
+// measuredBooking reports whether this node books flagged jobs by
+// measurement (proto.NodeState.MeasuredBooking): on unless turned off.
+func (a AcceptConfig) measuredBooking() bool {
+	return a.MeasuredBooking == nil || *a.MeasuredBooking
 }
 
 // Defaults of what a node lends and how much may be asked for together
@@ -108,12 +116,13 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			MaxJobs:     c.Accept.MaxJobs,
 			Nice:        c.Accept.Nice,
 
-			StartDrained: c.Accept.StartDrained,
-			Rule:         proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take},
-			PauseFrom:    c.Accept.PauseFrom,
-			Lend:         c.Accept.Lend,
-			CPUAsks:      c.Accept.CPUAsks,
-			MemAsks:      c.Accept.MemAsks,
+			StartDrained:    c.Accept.StartDrained,
+			Rule:            proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take},
+			PauseFrom:       c.Accept.PauseFrom,
+			MeasuredBooking: c.Accept.MeasuredBooking,
+			Lend:            c.Accept.Lend,
+			CPUAsks:         c.Accept.CPUAsks,
+			MemAsks:         c.Accept.MemAsks,
 		},
 		Prefer:           c.Submit.Prefer,
 		SlotsPerRepo:     c.Accept.SlotsPerRepo,

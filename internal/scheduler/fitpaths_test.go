@@ -173,7 +173,7 @@ var fitPaths = []fitPath{
 			e.s.mu.Lock()
 			defer e.s.mu.Unlock()
 			sj, c := e.cand(sc)
-			w := c.v.waitFor(c.rt, c.needCPU, c.needMem, c.ak, e.clk.Now())
+			w := c.v.waitFor(c.rt, c.cpu, c.mem, c.hold, c.ak, e.clk.Now())
 			if c.noSlot != "" {
 				w = max(w, c.v.slotWait(sj.repo, c.rt, e.clk.Now()))
 			}

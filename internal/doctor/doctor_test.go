@@ -352,3 +352,27 @@ func TestCacheResult(t *testing.T) {
 		t.Errorf("%+v", low)
 	}
 }
+
+// A max_jobs below what a machine's CPUs and memory would take of typical
+// jobs (2 CPUs, 4 GiB) is pointed out, with the machine and the setting:
+// jobs wait for it while the machine has room. One at or above it, or none,
+// is not.
+func TestMaxJobsBelowWhatTheMachineWouldTake(t *testing.T) {
+	for _, tc := range []struct {
+		max  int
+		hint bool
+	}{{2, true}, {4, false}, {0, false}} {
+		c := &checker{o: baseOpts(t), state: &proto.State{Nodes: []proto.NodeState{{
+			Info: proto.NodeInfo{Name: "box"}, Status: proto.NodeOnline, MaxJobs: tc.max,
+			Capacity: proto.Resources{CPUs: 8, Mem: 24 << 30},
+		}}}}
+		c.checkMaxJobs()
+		r := find(c.results, "max_jobs")
+		if (r != nil) != tc.hint {
+			t.Fatalf("max_jobs %d on 8 CPUs, 24 GiB: %+v", tc.max, c.results)
+		}
+		if r != nil && (!strings.Contains(r.Detail, "about 4 jobs") || !strings.Contains(r.Fix, "accept.max_jobs in box's config.toml")) {
+			t.Fatalf("%+v", r)
+		}
+	}
+}

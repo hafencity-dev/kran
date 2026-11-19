@@ -890,7 +890,7 @@ func TestMaxJobs(t *testing.T) {
 	placed(t, s.Submit(newJob("a", "a", 1, gib, 60)))
 	placed(t, s.Submit(newJob("b", "a", 1, gib, 60)))
 	pending(t, s.Submit(newJob("c", "a", 1, gib, 60)))
-	if r := reason(s, "c"); r != "waiting: gx10 is at its limit of 2 jobs" {
+	if r := reason(s, "c"); r != "waiting: gx10 is at its limit of 2 jobs (its accept.max_jobs)" {
 		t.Errorf("reason %q", r)
 	}
 }

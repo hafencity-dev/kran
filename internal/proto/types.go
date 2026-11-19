@@ -357,6 +357,10 @@ type NodeState struct {
 	// config accept.max_jobs (0 = unlimited) so origins
 	// respect a peer's job limit when placing.
 	MaxJobs int `json:"max_jobs,omitempty"`
+	// HoldInUse is what the jobs of the node's hold class booked there
+	// (SPEC §6.12): the hold is held only beyond it. Absent: no hold, or
+	// an older node.
+	HoldInUse *Resources `json:"hold_in_use,omitempty"`
 	// jobs other origins run on this node.
 	Guests []JobRef `json:"guests,omitempty"`
 	// IDs of the jobs counted in Allocated (from the node's own
@@ -599,9 +603,9 @@ type Requirements struct {
 	// docker = false, --no-docker). The socket is root-equivalent on
 	// rootful Docker.
 	NoDocker bool `json:"no_docker,omitempty"`
-	// Firm: the job books its ask for its whole run; nothing of it is lent
-	// to other jobs while it does not use it (kran run --firm, a rule's
-	// firm = true; SPEC §6.3).
+	// Firm: the job is booked at its --cpus/--mem (or a rule's) whatever
+	// kran measured for it (kran run --firm, a rule's firm = true; SPEC
+	// §6.6).
 	Firm bool `json:"firm,omitempty"`
 }
 

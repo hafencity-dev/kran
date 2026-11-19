@@ -4,11 +4,20 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Room held for a class (`[accept.hold]`), fixed in live use
+- The held room is exact: the 25 % CPU overcommit applies to a job's own CPUs, never to the held part (before, jobs outside the class could book 14 CPUs beside a 12-CPU hold on 22). The machine's own admission uses the same rule.
+- While the class's own jobs run, what is held is the hold less what they booked: the hold and the class together keep the larger of the two from other jobs, not the sum. Status gains `hold_in_use`; "free for other jobs" follows it.
+- A machine re-reads its runtimes at once when one comes back or the reading inside it reports another memory total (a resized VM was booked at its old size for up to 20 minutes).
+- An unmeasured command of family other (a wrapper script) is estimated at 10 minutes instead of 3 seconds, so it is never taken for a short job.
+- `kran doctor` points out an `accept.max_jobs` below what a machine's CPUs and memory would take.
+
 ### Measure, do not declare
 
 - A caller's `--cpus`/`--mem` (or a rule's) is a ceiling once kran has measured the job (its own runs, else its family in the repository): the job is booked at the measured estimate, capped by the flag (`Estimate.source` says `learned, capped by flag`). The memory cap and a container's `--cpus` still come from the flag. With nothing measured, or on a machine running an older kran, the flag is booked as before.
 - Commands kran does not know (family "other", mostly wrapper scripts) learn per wrapper in each repository (`other:bash check.sh`), and an unknown wrapper starts from what the repository's other wrappers needed.
 - `kran status` shows per running job what it asked for, what it is booked at and what it uses now.
+- The flag is a ceiling only over the job's own history (its runs, its family's runs in the repository, its own wrapper's runs): a wrapper that has never run is booked at its flag, never at the figure of the repository's other wrappers.
+- `kran run --firm` (or a rule's `firm = true`) books the flag whatever was measured. `accept.measured_booking = false` turns measured booking off on a machine.
 
 ### Workspace slots follow the machine
 

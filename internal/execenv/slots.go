@@ -63,6 +63,13 @@ type slot struct {
 	// charges such slots as full (roomLocked).
 	created time.Time
 	fresh   bool
+	// gen is this acquisition's number (proto.SlotRef.Gen); 0: from before
+	// this process (re-established after a restart), not checked.
+	gen uint64
+	// crossed: another worktree (hint) than the one before acquired it, so
+	// with no manifest known (after a restart) a file whose size and mtime
+	// match is not trusted (quickCheck).
+	crossed bool
 	// removing: the reaper took the slot to delete its files. It stays in
 	// the pool, never handed out, its index taken, until forget drops it
 	// (or unremove gives it back when the deletion failed).
@@ -83,6 +90,7 @@ type slotPool struct {
 	mu     sync.Mutex
 	repos  map[string][]*slot // key: repo + "|" + loc
 	loaded map[string]bool
+	gens   uint64        // the last acquisition's number (slot.gen)
 	free   chan struct{} // closed and replaced whenever a slot is released
 }
 
@@ -111,7 +119,7 @@ func (p *slotPool) hostPath(s *slot) string {
 }
 
 func (p *slotPool) ref(s *slot) proto.SlotRef {
-	r := proto.SlotRef{Node: p.node, RepoID: s.repo, Index: s.index}
+	r := proto.SlotRef{Node: p.node, RepoID: s.repo, Index: s.index, Gen: s.gen}
 	if s.loc == locHost {
 		r.Path = p.hostPath(s)
 	} else {
@@ -211,6 +219,9 @@ func (p *slotPool) acquire(ctx context.Context, repo, hint string, loc slotLoc) 
 			// releases it (daemon restart, crash) must not look unused
 			// since year one to the next reaper.
 			pick.meta.LastUsed = pick.touched
+			pick.crossed = pick.meta.Hint != hint
+			p.gens++
+			pick.gen = p.gens
 			if hint != "" {
 				pick.meta.Hint = hint
 			}
@@ -391,6 +402,12 @@ func (p *slotPool) lookup(ref proto.SlotRef) (*slot, error) {
 			if !s.busy {
 				return nil, fmt.Errorf("slot %s/%d is not acquired; acquire it first", short(ref.RepoID), ref.Index)
 			}
+			if ref.Gen != 0 && s.gen != 0 && ref.Gen != s.gen {
+				// Released meanwhile (the reaper frees a slot acquired and
+				// unused for too long) and handed out again: not this
+				// holder's any more.
+				return nil, fmt.Errorf("slot %s/%d was released and acquired again; acquire a slot again", short(ref.RepoID), ref.Index)
+			}
 			s.touched = p.now()
 			return s, nil
 		}
@@ -434,6 +451,15 @@ func (p *slotPool) jobOf(s *slot) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return s.job
+}
+
+// quickCheck is what a commit of m into s may trust of size and mtime
+// (quickCheckFor).
+func (p *slotPool) quickCheck(s *slot, m *proto.Manifest) quickCheck {
+	p.mu.Lock()
+	prev, crossed := s.manifest, s.crossed
+	p.mu.Unlock()
+	return quickCheckFor(prev, m, crossed)
 }
 
 func (p *slotPool) setManifest(s *slot, m *proto.Manifest) {

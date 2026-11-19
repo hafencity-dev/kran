@@ -499,9 +499,9 @@ func (m *manager) volumeApply(ctx context.Context, req applyReq, open blobOpener
 // volumeSync runs op sync: one scan of the slot in the volume, then a
 // commit in the same helper run when proceed approves the need list (the
 // blob store holds everything). The caller holds blobs.trimMu (shared).
-func (m *manager) volumeSync(ctx context.Context, slot string, mf *proto.Manifest, proceed func(applyNeed) bool) (applyNeed, bool, error) {
+func (m *manager) volumeSync(ctx context.Context, slot string, mf *proto.Manifest, q quickCheck, proceed func(applyNeed) bool) (applyNeed, bool, error) {
 	committed := false
-	need, err := m.volumeRun(ctx, applyReq{Op: "sync", Slot: slot, Manifest: mf}, m.openBlob, func(n applyNeed) bool {
+	need, err := m.volumeRun(ctx, applyReq{Op: "sync", Slot: slot, Manifest: mf, Stale: q.staleList(), HashAll: q.hashAll}, m.openBlob, func(n applyNeed) bool {
 		committed = proceed(n)
 		return committed
 	})

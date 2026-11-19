@@ -439,9 +439,19 @@ func (d *Daemon) loadNodeID() {
 // usual causes (Docker or Colima not started yet, the Linux kran binary
 // arriving with `kran link`) are fixed from outside, and the node should
 // offer the runtime again right away rather than up to 10 minutes later.
+// It re-probes at once when a runtime has come back since, and every 30 s
+// while the reading inside a runtime reports another memory total than
+// the info (a VM resized while kran ran; the engine may report the new
+// size only a little later): SPEC §6.2.
 func (d *Daemon) refreshInfo(force bool) proto.NodeInfo {
+	m := d.deps.Prober.Sample()
+	var now []proto.Runtime
+	if d.deps.Exec != nil {
+		now = d.deps.Exec.Runtimes(d.lifetime())
+	}
 	d.infoMu.Lock()
-	fresh := !force && !d.infoTime.IsZero() && d.now().Sub(d.infoTime) < infoTTL(d.info.Runtimes)
+	fresh := !force && !d.infoTime.IsZero() && d.now().Sub(d.infoTime) < infoTTL(d.info.Runtimes, m) &&
+		!cameBack(d.info.Runtimes, now)
 	info := d.info
 	d.infoMu.Unlock()
 	if fresh {
@@ -476,14 +486,47 @@ func (d *Daemon) refreshInfo(force bool) proto.NodeInfo {
 	return ni
 }
 
-// infoTTL is how long probed node info stays fresh (see refreshInfo).
-func infoTTL(rts []proto.Runtime) time.Duration {
+// infoTTL is how long probed node info stays fresh (see refreshInfo):
+// 30 s while a runtime is unavailable or its size disagrees with the
+// reading inside it, else 10 minutes.
+func infoTTL(rts []proto.Runtime, m proto.NodeMetrics) time.Duration {
 	for _, rt := range rts {
-		if !rt.Available {
+		if !rt.Available || sizeDisagrees(rt, m) {
 			return 30 * time.Second
 		}
 	}
 	return 10 * time.Minute
+}
+
+// cameBack reports whether a runtime that was unavailable when the info
+// was probed is available now (the executor's own view).
+func cameBack(probed, now []proto.Runtime) bool {
+	for _, p := range probed {
+		if p.Available {
+			continue
+		}
+		for _, n := range now {
+			if n.Kind == p.Kind && n.Available {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sizeDisagrees reports whether a good reading inside the runtime reports
+// a memory total more than 5 % (at least 512 MiB) away from the runtime's
+// size in the info.
+func sizeDisagrees(rt proto.Runtime, m proto.NodeMetrics) bool {
+	rm, ok := m.Runtimes[rt.Kind]
+	if !ok || rt.Mem <= 0 || !rm.Inside.Good(m.Time) {
+		return false
+	}
+	d := rm.Inside.MemTotal - rt.Mem
+	if d < 0 {
+		d = -d
+	}
+	return d > max(rt.Mem/20, 512<<20)
 }
 
 func (d *Daemon) nodeInfo() proto.NodeInfo {

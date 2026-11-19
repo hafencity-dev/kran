@@ -99,6 +99,11 @@ type SlotRef struct {
 	RepoID string `json:"repo_id"`
 	Index  int    `json:"index"`
 	Path   string `json:"path"` // target-local path (native) or volume subpath (container)
+	// Gen is the acquisition this ref was handed out for (SPEC §6.7): a
+	// ref of an earlier one (its slot released meanwhile, e.g. by the
+	// reaper, and acquired again) acts on nothing. 0: not checked (an older
+	// node, or a slot from before the node's restart).
+	Gen uint64 `json:"gen,omitempty"`
 }
 
 // SyncPlan is the target's answer to a manifest diff.

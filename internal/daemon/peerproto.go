@@ -209,6 +209,9 @@ type peerStatus struct {
 	// AcceptRule: what this node takes from others (SPEC §6.11).
 	AcceptRule *proto.AcceptRule `json:"accept_rule,omitempty"`
 	MaxJobs    int               `json:"max_jobs,omitempty"`
+	// HoldInUse: what the jobs of this node's hold class booked here
+	// (SPEC §6.12).
+	HoldInUse *proto.Resources `json:"hold_in_use,omitempty"`
 	// The node's own scheduler totals (its local jobs and admitted
 	// guests); AllocatedJobs lists what Allocated counts.
 	Allocated     proto.Resources `json:"allocated"`

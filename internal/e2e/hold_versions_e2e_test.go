@@ -72,15 +72,25 @@ func TestE2EHeldRoomAcrossVersions(t *testing.T) {
 					t.Fatalf("a job of the class on b: %s", r)
 				}
 			} else {
-				// An older origin does not say the job's labels: b judges it
-				// as outside the class and refuses it as busy; pinned, it
-				// waits for room and says why, as on a full machine.
+				// An origin older than §6.11 does not say the job's labels:
+				// b judges it as outside the class and refuses it as busy;
+				// pinned, it waits for room and says why, as on a full
+				// machine. An older origin that already says them (the
+				// KRAN_E2E_OLD_BIN of this round does) has its class job
+				// admitted, as a newer one does. Either is right; anything
+				// else is not.
 				p := a.startKran(runOpts{dir: repo, timeout: 90 * time.Second}, args...)
-				ok := poll(30*time.Second, func() bool { return strings.Contains(p.stderr.String(), "back for jobs with class=ci") })
+				waited := poll(30*time.Second, func() bool {
+					return strings.Contains(p.stderr.String(), "back for jobs with class=ci") || p.exited()
+				}) && !p.exited()
 				p.cmd.Process.Signal(syscall.SIGINT)
 				r := p.wait()
-				t.Logf("a (older): class=ci -n b: waited and was interrupted: exit %d\n%s", r.code, r.stderr)
-				if !ok || ran(r) != "" {
+				switch {
+				case waited && ran(r) == "":
+					t.Logf("a (older, no labels): class=ci -n b: waited and was interrupted: exit %d\n%s", r.code, r.stderr)
+				case !waited && r.code == 0 && ran(r) == "b":
+					t.Logf("a (older, says labels): class=ci -n b: ran on b as a job of the class\n%s", r.stderr)
+				default:
 					t.Fatalf("an older origin's pinned job on b: %s", r)
 				}
 			}

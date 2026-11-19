@@ -100,13 +100,6 @@ func noMemLendOn(st proto.NodeState, rt proto.RuntimeKind, noDocker bool) bool {
 	return st.Info.OS == "darwin"
 }
 
-// inHoldClass reports whether the job is of the node's hold class (it may
-// use the held room; SPEC §6.12): such a job never lends there.
-func inHoldClass(st proto.NodeState, j proto.AcceptJob) bool {
-	r := st.AcceptRule
-	return r != nil && r.Hold != nil && r.HeldFrom(j) == (proto.Resources{})
-}
-
 // admissionMem is the memory a job is booked at when it is placed: its
 // ask, or its learned need where the node lends memory to it and it asked
 // for more (SPEC §6.3: the room is free before the job starts; the ask

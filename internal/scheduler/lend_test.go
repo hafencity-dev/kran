@@ -427,12 +427,12 @@ func TestLendWaitEstimateReadsBookings(t *testing.T) {
 	// Memory: 60 GiB ledger, a books 6, d 6: 48 free; 55 GiB fits once d
 	// ends too (were a counted by its ask, its end would free 48 and
 	// d's end would not be needed). The live part: 56 − 4 − pending.
-	if wait := v.waitFor(rt, 1, 55*gib, ask{cpu: 1, mem: 55 * gib}, e.clk.Now()); math.IsInf(wait, 1) || math.Abs(wait-dEnd) > 1 {
+	if wait := v.waitFor(rt, 1, 55*gib, proto.Resources{}, ask{cpu: 1, mem: 55 * gib}, e.clk.Now()); math.IsInf(wait, 1) || math.Abs(wait-dEnd) > 1 {
 		t.Fatalf("55 GiB waits %.0f s, want d's end in %.0f s (a's end frees only its booking)", wait, dEnd)
 	}
 	// CPUs: a books 2, d 2: 10 free (× 1.25). 16 CPUs fit once d ends
 	// too (15 once a ends, 17.5 once d ends).
-	if wait := v.waitFor(rt, 16, gib, ask{cpu: 16, mem: gib}, e.clk.Now()); math.IsInf(wait, 1) || math.Abs(wait-dEnd) > 1 {
+	if wait := v.waitFor(rt, 16, gib, proto.Resources{}, ask{cpu: 16, mem: gib}, e.clk.Now()); math.IsInf(wait, 1) || math.Abs(wait-dEnd) > 1 {
 		t.Fatalf("16 CPUs wait %.0f s, want d's end in %.0f s", wait, dEnd)
 	}
 }
@@ -450,7 +450,7 @@ func TestLendLookAheadsReadLiveBookings(t *testing.T) {
 	v := e.s.view("there", e.clk.Now())
 	dEnd := e.s.jobs["d"].alloc.end.Sub(e.clk.Now()).Seconds()
 	need := proto.Resources{CPUs: 1, Mem: 41 * gib}
-	if wait := v.waitFor(v.rts[0], need.CPUs, need.Mem, ask{cpu: need.CPUs, mem: need.Mem}, e.clk.Now()); math.IsInf(wait, 1) || math.Abs(wait-dEnd) > 1 {
+	if wait := v.waitFor(v.rts[0], need.CPUs, need.Mem, proto.Resources{}, ask{cpu: need.CPUs, mem: need.Mem}, e.clk.Now()); math.IsInf(wait, 1) || math.Abs(wait-dEnd) > 1 {
 		t.Errorf("the wait estimate: %.0f s, want d's end in %.0f s", wait, dEnd)
 	}
 	if sh := v.shadowOf(hold{job: "h", res: need, ask: need}, e.clk.Now()); math.IsInf(sh.start, 1) || math.Abs(sh.start-dEnd) > 1 {

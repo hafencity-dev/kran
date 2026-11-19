@@ -34,16 +34,17 @@ func holding(t *testing.T) (*sched, *fakeClock) {
 }
 
 // TestHeldRoomKeepsRoomForTheClass: jobs outside the class fill devmac only
-// while 12 CPUs and 10 GiB stay free after them (CPUs counted with the
-// scheduler's overcommit of 1.25: 16 CPUs admit 20); the next one waits
+// while 12 CPUs and 10 GiB stay free after them. The scheduler's CPU
+// overcommit of 1.25 applies to the room beside the hold only: the 3.8
+// free CPUs beside it (15.8 free in the VM) admit 4.8; the next one waits
 // and says why, and a job of the class still starts at once.
 func TestHeldRoomKeepsRoomForTheClass(t *testing.T) {
 	s, _ := holding(t)
-	a := placed(t, s.Submit(newJob("a", "x", 6, 2*gib, 600, remoteOnly())))
+	a := placed(t, s.Submit(newJob("a", "x", 4, 2*gib, 600, remoteOnly())))
 	if a.Node != "devmac" {
 		t.Fatalf("a on %s", a.Node)
 	}
-	b := s.Submit(newJob("b", "y", 3, 2*gib, 600, remoteOnly()))
+	b := s.Submit(newJob("b", "y", 1, 2*gib, 600, remoteOnly()))
 	pending(t, b)
 	if r := reason(s, "b"); !strings.Contains(r, "but holds 12 CPUs and 10.0 GiB back for jobs with class=ci") {
 		t.Fatalf("b's reason: %q", r)
@@ -69,7 +70,9 @@ func TestHeldRoomMatchingJobUsesTheWholeMachine(t *testing.T) {
 // TestHeldRoomInAdmission: the machine's own admission counts the hold too,
 // whatever the origin's scheduler decided: a job outside the class that
 // would eat into the held room is refused as busy; one of the class is
-// admitted.
+// admitted. While it runs, the hold is held only beyond its 8 CPUs: 4 more
+// (SPEC §6.12), so a small job outside the class fits beside them again
+// and a larger one does not.
 func TestHeldRoomInAdmission(t *testing.T) {
 	clk := &fakeClock{t: t0}
 	dm := self(devmac(t0))
@@ -84,8 +87,11 @@ func TestHeldRoomInAdmission(t *testing.T) {
 	if _, err := s.Admit(newJob("ci", "x", 8, 2*gib, 600, withLabel("class", "ci")), proto.RuntimeContainer); err != nil {
 		t.Fatalf("the class: %v", err)
 	}
-	if _, err := s.Admit(newJob("small", "y", 1, gib, 600), proto.RuntimeContainer); err == nil {
-		t.Fatal("a small job outside the class fits only while 12 CPUs stay free: 16 - 8 - 1 < 12")
+	if _, err := s.Admit(newJob("larger", "y", 6, gib, 600), proto.RuntimeContainer); err == nil {
+		t.Fatal("6 CPUs outside the class fit beside 4 still held: 16 - 8 = 8 free, (8 - 4) × 1.25 = 5")
+	}
+	if _, err := s.Admit(newJob("small", "y", 1, gib, 600), proto.RuntimeContainer); err != nil {
+		t.Fatalf("1 CPU outside the class beside the 4 still held: %v", err)
 	}
 }
 
@@ -134,12 +140,13 @@ func TestHeldRoomOutsideJobNeverReservesTheHoldingMachine(t *testing.T) {
 
 // TestHeldRoomBackfillPassesOnlyBesideTheHeldRoom: the replay of a held
 // machine (heldGX10's numbers) with the class's jobs labelled and gx10
-// holding 4 GiB back for them. A long job outside the class that would
-// fit beside the waiting job (5 GiB of 6 spare) may not pass: its need
-// counts the held room (9 GiB).
+// holding 44 GiB back for them, 4 GiB beyond the 40 its two running class
+// jobs booked (SPEC §6.12). A long job outside the class that would fit
+// beside the waiting job (5 GiB of 6 spare) may not pass: its need counts
+// the room still held (9 GiB).
 func TestHeldRoomBackfillPassesOnlyBesideTheHeldRoom(t *testing.T) {
 	clk := &fakeClock{t0}
-	g := holdOn(self(gx10(t0)), 0, 4*gib)
+	g := holdOn(self(gx10(t0)), 0, 44*gib)
 	g.Metrics.MemAvailable = 64 * gib
 	s := newTestSched(t, clk, g)
 	local := withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferLocal })
@@ -160,10 +167,12 @@ func TestHeldRoomBackfillPassesOnlyBesideTheHeldRoom(t *testing.T) {
 }
 
 // TestHeldRoomWaitEstimateCountsTheHeldRoom: gx10 holds 16 CPUs back for
-// the class and is full with a class job that ends in ~3 s. A job outside
-// the class would fit there then by its own size, but never beside the
-// held room: it does not wait for gx10 and goes to devmac at once
-// (TestDeferForBetterNode waits ~5 s without the hold).
+// the class and is full with a class job that ends in ~3 s. While it runs
+// it uses the hold; when it ends the hold is held again (the wait
+// estimate gives it back). A job outside the class would fit there then by
+// its own size, but never beside the held room: it does not wait for gx10
+// and goes to devmac at once (TestDeferForBetterNode waits ~5 s without
+// the hold).
 func TestHeldRoomWaitEstimateCountsTheHeldRoom(t *testing.T) {
 	clk := &fakeClock{t0}
 	d := devmac(t0)

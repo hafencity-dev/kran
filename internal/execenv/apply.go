@@ -1,8 +1,11 @@
 package execenv
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -282,7 +285,74 @@ func kindOf(m fs.FileMode) proto.EntryKind {
 	return 255 // fifo/socket/device: always an extra
 }
 
-func computePlan(m *proto.Manifest, ix *manifestIndex, state map[string]existing) *plan {
+// quickCheck says which files whose size and mtime match the manifest are
+// still written (SPEC §6.7): stale, those whose hash in the slot's last
+// committed manifest differs from the new one (or which it did not have);
+// with hashAll, when that manifest is not known (after a restart) and
+// another worktree held the slot last, every such file is hashed once.
+// The zero value trusts size and mtime, as a slot this worktree left.
+type quickCheck struct {
+	stale   map[string]bool
+	hashAll bool
+}
+
+// quickCheckFor compares the new manifest with the slot's last one: two
+// passes over the entries, no file read.
+func quickCheckFor(prev, m *proto.Manifest, crossed bool) quickCheck {
+	if prev == nil {
+		return quickCheck{hashAll: crossed}
+	}
+	known := make(map[string]string, len(prev.Entries))
+	for _, e := range prev.Entries {
+		if e.Kind == proto.EntryFile {
+			known[e.Path] = e.Hash
+		}
+	}
+	stale := map[string]bool{}
+	for _, e := range m.Entries {
+		if e.Kind == proto.EntryFile && known[e.Path] != e.Hash {
+			stale[e.Path] = true
+		}
+	}
+	return quickCheck{stale: stale}
+}
+
+// staleList and staleSet carry quickCheck.stale through an apply request.
+func (q quickCheck) staleList() []string {
+	out := make([]string, 0, len(q.stale))
+	for p := range q.stale {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func staleSet(l []string) map[string]bool {
+	if l == nil {
+		return nil
+	}
+	s := make(map[string]bool, len(l))
+	for _, p := range l {
+		s[p] = true
+	}
+	return s
+}
+
+// hashFile is the sha256 of the file at p, as the manifest has it.
+func hashFile(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func computePlan(m *proto.Manifest, ix *manifestIndex, state map[string]existing, stale map[string]bool) *plan {
 	p := &plan{m: m}
 	seenHash := map[string]bool{}
 	for i, e := range m.Entries {
@@ -299,7 +369,7 @@ func computePlan(m *proto.Manifest, ix *manifestIndex, state map[string]existing
 		switch e.Kind {
 		case proto.EntryFile:
 			switch {
-			case !ok || ex.size != e.Size || ex.mtime != e.MTime:
+			case !ok || ex.size != e.Size || ex.mtime != e.MTime || stale[e.Path]:
 				p.writes = append(p.writes, i)
 				if !seenHash[e.Hash] {
 					seenHash[e.Hash] = true
@@ -335,7 +405,7 @@ func computePlan(m *proto.Manifest, ix *manifestIndex, state map[string]existing
 
 // planSlot validates m and computes what it takes to turn the slot at
 // root into it, with one scan of the slot.
-func planSlot(root string, m *proto.Manifest, caseInsensitive bool) (*plan, error) {
+func planSlot(root string, m *proto.Manifest, caseInsensitive bool, q quickCheck) (*plan, error) {
 	ix, err := checkManifest(m, caseInsensitive)
 	if err != nil {
 		return nil, err
@@ -347,7 +417,21 @@ func planSlot(root string, m *proto.Manifest, caseInsensitive bool) (*plan, erro
 	if err != nil {
 		return nil, err
 	}
-	return computePlan(m, ix, state), nil
+	stale := q.stale
+	if q.hashAll {
+		// Size and mtime match but the slot's content is not known: read it.
+		stale = map[string]bool{}
+		for _, e := range m.Entries {
+			ex, ok := state[e.Path]
+			if e.Kind != proto.EntryFile || !ok || ex.kind != proto.EntryFile || ex.size != e.Size || ex.mtime != e.MTime {
+				continue
+			}
+			if h, err := hashFile(filepath.Join(root, filepath.FromSlash(e.Path))); err != nil || h != e.Hash {
+				stale[e.Path] = true
+			}
+		}
+	}
+	return computePlan(m, ix, state, stale), nil
 }
 
 // slotFS performs fd-relative operations below a slot root.
@@ -695,8 +779,8 @@ func (s *slotFS) writeGroup(p *plan, dir string, idx []int, blobPath func(string
 
 // commitLocal materializes m into the host directory root using blobs from
 // bs. It returns the executed plan.
-func commitLocal(root string, m *proto.Manifest, bs *blobStore, workers int, caseInsensitive bool) (*plan, error) {
-	p, err := planSlot(root, m, caseInsensitive)
+func commitLocal(root string, m *proto.Manifest, bs *blobStore, workers int, caseInsensitive bool, q quickCheck) (*plan, error) {
+	p, err := planSlot(root, m, caseInsensitive, q)
 	if err != nil {
 		return nil, err
 	}
@@ -729,7 +813,7 @@ func applyPlanLocal(root string, p *plan, bs *blobStore, workers int) error {
 
 // diffLocal computes the plan for root without changing anything.
 func diffLocal(root string, m *proto.Manifest, caseInsensitive bool) (*plan, error) {
-	return planSlot(root, m, caseInsensitive)
+	return planSlot(root, m, caseInsensitive, quickCheck{})
 }
 
 // chmodAt sets the mode of name below dirfd without following a symlink

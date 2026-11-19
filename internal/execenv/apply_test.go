@@ -58,7 +58,7 @@ func (f *fixture) link(p, target string) proto.ManifestEntry {
 
 func (f *fixture) commit(m *proto.Manifest) *plan {
 	f.t.Helper()
-	p, err := commitLocal(f.slot, m, f.bs, 4, false)
+	p, err := commitLocal(f.slot, m, f.bs, 4, false, quickCheck{})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -198,23 +198,23 @@ func TestCommitRejectsUnsafeManifests(t *testing.T) {
 	}
 	for _, e := range bad {
 		m := &proto.Manifest{Entries: []proto.ManifestEntry{e}}
-		if _, err := commitLocal(f.slot, m, f.bs, 1, false); !errors.Is(err, ErrBadManifest) {
+		if _, err := commitLocal(f.slot, m, f.bs, 1, false, quickCheck{}); !errors.Is(err, ErrBadManifest) {
 			t.Errorf("%+v: err = %v, want ErrBadManifest", e, err)
 		}
 	}
 	dup := &proto.Manifest{Entries: []proto.ManifestEntry{good, good}}
-	if _, err := commitLocal(f.slot, dup, f.bs, 1, false); !errors.Is(err, ErrBadManifest) {
+	if _, err := commitLocal(f.slot, dup, f.bs, 1, false, quickCheck{}); !errors.Is(err, ErrBadManifest) {
 		t.Error("duplicate paths must be rejected")
 	}
 	conflict := &proto.Manifest{Entries: []proto.ManifestEntry{good, f.file("ok/child", "y", 0o644)}}
-	if _, err := commitLocal(f.slot, conflict, f.bs, 1, false); !errors.Is(err, ErrBadManifest) {
+	if _, err := commitLocal(f.slot, conflict, f.bs, 1, false, quickCheck{}); !errors.Is(err, ErrBadManifest) {
 		t.Error("file/dir conflict must be rejected")
 	}
 	ci := &proto.Manifest{Entries: []proto.ManifestEntry{f.file("Readme", "a", 0o644), f.file("README", "b", 0o644)}}
-	if _, err := commitLocal(f.slot, ci, f.bs, 1, true); !errors.Is(err, ErrBadManifest) {
+	if _, err := commitLocal(f.slot, ci, f.bs, 1, true, quickCheck{}); !errors.Is(err, ErrBadManifest) {
 		t.Error("case collisions must be rejected on case-insensitive targets")
 	}
-	if _, err := commitLocal(f.slot, ci, f.bs, 1, false); err != nil {
+	if _, err := commitLocal(f.slot, ci, f.bs, 1, false, quickCheck{}); err != nil {
 		t.Errorf("case collisions are fine on case-sensitive targets: %v", err)
 	}
 }
@@ -256,14 +256,14 @@ func TestCommitMissingAndTornBlobs(t *testing.T) {
 	f := newFixture(t)
 	e := f.file("a", "content", 0o644)
 	missing := proto.ManifestEntry{Path: "b", Kind: proto.EntryFile, Mode: 0o644, Size: 3, Hash: hashOf("zzz")}
-	if _, err := commitLocal(f.slot, &proto.Manifest{Entries: []proto.ManifestEntry{e, missing}}, f.bs, 1, false); !errors.Is(err, ErrMissingBlob) {
+	if _, err := commitLocal(f.slot, &proto.Manifest{Entries: []proto.ManifestEntry{e, missing}}, f.bs, 1, false, quickCheck{}); !errors.Is(err, ErrMissingBlob) {
 		t.Fatalf("err = %v, want ErrMissingBlob", err)
 	}
 	// Torn blob: right name, wrong size.
 	p := f.bs.path(e.Hash)
 	os.Chmod(p, 0o600)
 	os.WriteFile(p, []byte("con"), 0o600)
-	if _, err := commitLocal(f.slot, &proto.Manifest{Entries: []proto.ManifestEntry{e}}, f.bs, 1, false); !errors.Is(err, ErrMissingBlob) {
+	if _, err := commitLocal(f.slot, &proto.Manifest{Entries: []proto.ManifestEntry{e}}, f.bs, 1, false, quickCheck{}); !errors.Is(err, ErrMissingBlob) {
 		t.Fatalf("err = %v, want ErrMissingBlob for torn blob", err)
 	}
 	if f.bs.has(e.Hash) {
@@ -404,6 +404,24 @@ func TestStreamApplyMatchesLocal(t *testing.T) {
 		t.Fatalf("sync go: %v %+v", err, res)
 	}
 	verifySlot(t, filepath.Join(base, repo, "0"), m)
+	// Same size and mtime, other content (review round 2 (i)): kept by the
+	// quick check alone, written when the request names the file stale or
+	// asks for every matching file to be hashed.
+	mt := time.Unix(0, m.Entries[0].MTime)
+	for _, req := range []applyReq{
+		{Op: "commit", Slot: repo + "/0", Manifest: m, Stale: []string{"a.txt"}},
+		{Op: "commit", Slot: repo + "/0", Manifest: m, HashAll: true},
+	} {
+		os.WriteFile(slotA, []byte("alphX"), 0o644)
+		os.Chtimes(slotA, mt, mt)
+		if need, _, _ := run("check", m); need.Changed != 0 {
+			t.Fatalf("the quick check alone sees a change: %+v", need)
+		}
+		if _, res, err := runReq(req, nil); err != nil || res.Changed != 1 {
+			t.Fatalf("stale %v, hash all %v: %v %+v", req.Stale, req.HashAll, err, res)
+		}
+		verifySlot(t, filepath.Join(base, repo, "0"), m)
+	}
 	// Host cannot provide a blob: abort with a clear error.
 	m2 := &proto.Manifest{Entries: []proto.ManifestEntry{{Path: "x", Kind: proto.EntryFile, Mode: 0o644, Size: 1, Hash: hashOf("q"), MTime: 1}}}
 	if _, _, err := run("commit", m2); err == nil || !strings.Contains(err.Error(), "no such file") {

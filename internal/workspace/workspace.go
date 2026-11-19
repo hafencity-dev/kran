@@ -96,8 +96,8 @@ type Rule struct {
 	OS       proto.OSPolicy `toml:"os"`
 	GPU      bool           `toml:"gpu"`
 	Priority proto.Priority `toml:"priority"`
-	// Firm: matching jobs book their cpus/mem for the whole run; nothing of
-	// it is lent while they do not use it (SPEC §6.3).
+	// Firm: matching jobs are booked at the rule's cpus/mem whatever kran
+	// measured for them (SPEC §6.6).
 	Firm bool `toml:"firm"`
 }
 
