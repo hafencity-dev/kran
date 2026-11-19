@@ -303,7 +303,7 @@ const (
 // shapeKey identifies jobs that admission and reasons treat identically.
 func (j *sjob) shapeKey() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%g|%d|%t|%s|%s|%t|%s|%t|%s|%s", j.est.CPUs, j.est.Mem, j.est.Duration < shortJobSeconds,
+	fmt.Fprintf(&b, "%g|%d|%t|%s|%s|%t|%s|%t|%s|%s", j.est.CPUs, j.est.Mem, isShort(j.est),
 		j.req.Prefer, j.req.Node, j.req.GPU, j.req.OS, j.req.OriginOnly, j.req.OriginOnlyReason, j.prio)
 	// What an accept rule or a held room judges (SPEC §6.11, §6.12): two
 	// jobs that differ there may get different verdicts on one machine.
@@ -376,11 +376,17 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 
 	// Short jobs stay on the origin: sending them costs more than it saves.
 	// They need only memory to start: run locally without kran they would
-	// share the CPUs too, for a few seconds.
-	if selfCand != nil && j.est.Duration < shortJobSeconds && j.req.Node == "" && !selfCand.oversize {
-		ok := selfCand.fits || selfCand.v.fitsShort(selfCand.rt, selfCand.needCPU, selfCand.held.CPUs, selfCand.needMem, false)
+	// share the CPUs too, for a few seconds. Only a measured duration makes
+	// a job short (unknown is not short), and a job the origin holds room
+	// back from (SPEC §6.12) gets no CPU overcommit beyond the ordinary
+	// rule: it must fit beside the held room.
+	if selfCand != nil && isShort(j.est) && j.req.Node == "" && !selfCand.oversize {
+		short := func(ignoreHolds bool) bool {
+			return !selfCand.outside && selfCand.v.fitsShort(selfCand.rt, selfCand.needCPU, selfCand.needMem, ignoreHolds)
+		}
+		ok := selfCand.fits || short(false)
 		if !ok {
-			ok = s.mayPass(j, selfCand, holds, now, selfCand.v.fitsShort(selfCand.rt, selfCand.needCPU, selfCand.held.CPUs, selfCand.needMem, true))
+			ok = s.mayPass(j, selfCand, holds, now, selfCand.fitsNoHold || short(true))
 		}
 		if ok {
 			s.place(j, selfCand, now, fmt.Sprintf("here: est. %s, too short to send elsewhere", fmtDur(j.est.Duration)))

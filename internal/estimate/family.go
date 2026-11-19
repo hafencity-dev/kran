@@ -41,7 +41,7 @@ var families = map[string]familyDefault{
 	"vllm":     {CPUs: 4, Mem: 24 * gib, Duration: 600},
 	// Unknown commands: below the 5 s offload threshold, so they run
 	// locally until a measured run says they are worth moving.
-	"other": {CPUs: 1, Mem: 1 * gib, Duration: 3},
+	"other": {CPUs: 1, Mem: 1 * gib, Duration: 600}, // unknown is not short (SPEC §6.6)
 }
 
 // familyRank orders families by weight; in a shell pipeline the heaviest

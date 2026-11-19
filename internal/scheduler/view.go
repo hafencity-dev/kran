@@ -810,7 +810,7 @@ const shortCPUOvercommit = 2.0
 // fitsShort is the admission check for short local jobs: memory must fit,
 // CPU only within shortCPUOvercommit × capacity. ignoreHolds leaves room
 // held for a starving job out (backfill.go decides whether that is fine).
-func (v *nodeView) fitsShort(rt rtView, cpu, heldCPU float64, mem int64, ignoreHolds bool) bool {
+func (v *nodeView) fitsShort(rt rtView, cpu float64, mem int64, ignoreHolds bool) bool {
 	for _, c := range v.charges(rt, mem, ignoreHolds) {
 		p := c.p
 		ledger, live, holdCPU := p.ledgerFree(), p.liveFree(), p.holdCPU
@@ -819,8 +819,7 @@ func (v *nodeView) fitsShort(rt rtView, cpu, heldCPU float64, mem int64, ignoreH
 			live += p.holdLive
 			holdCPU = 0
 		}
-		// Overcommitted is only the room beside the hold (SPEC §6.12).
-		if c.mem > ledger || lacks(c.live, live) || p.allocCPU+holdCPU+cpu-heldCPU > shortCPUOvercommit*(p.capCPU-heldCPU)+1e-9 {
+		if c.mem > ledger || lacks(c.live, live) || p.allocCPU+holdCPU+cpu > shortCPUOvercommit*p.capCPU+1e-9 {
 			return false
 		}
 	}

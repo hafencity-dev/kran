@@ -183,9 +183,12 @@ func TestFamilyDefaultsScaledToNode(t *testing.T) {
 	if est := e.Estimate(gpu, "", 20); est.Mem != 8*gib || est.CPUs != 2 {
 		t.Errorf("gpu other: %+v", est)
 	}
-	short := e.Estimate(&proto.JobSpec{Argv: []string{"ls"}}, "", 20)
-	if short.Duration >= 5 {
-		t.Errorf("unknown commands must default below the 5 s offload threshold: %v", short.Duration)
+	// Unknown is not short (SPEC §6.6): a command kran has never seen,
+	// often a wrapper script that runs for many minutes, is estimated at 10
+	// minutes and says its duration is a family default.
+	unknown := e.Estimate(&proto.JobSpec{Argv: []string{"bash", "scripts/whole.sh"}}, "", 20)
+	if unknown.Duration != 600 || unknown.DurationSource != "family:other" {
+		t.Errorf("an unknown command: %v s from %q, want 600 s from family:other", unknown.Duration, unknown.DurationSource)
 	}
 }
 

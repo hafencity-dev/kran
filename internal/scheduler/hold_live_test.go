@@ -74,22 +74,22 @@ var heldPaths = []heldPath{
 		_, c := s.boxCand(j)
 		return c.v.shortage(c.rt, c.needCPU, c.held.CPUs, c.needMem, true).p == nil
 	}},
-	// The short-job rule overcommits CPUs twice (shortCPUOvercommit), and
-	// only the 10 CPUs beside the hold.
-	{name: "the short-job rule", self: true, beside: 20, fits: func(s *sched, j *proto.Job) bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		_, c := s.boxCand(j)
-		return c.fits || c.v.fitsShort(c.rt, c.needCPU, c.held.CPUs, c.needMem, false)
+	// A 3-second job on the holding machine itself (review round 2 (ii)):
+	// the short-job rule's double CPU overcommit never applies to a job
+	// the machine holds room back from, so it gets what every path gives.
+	{name: "the short-job rule", self: true, beside: 12.5, fits: func(s *sched, j *proto.Job) bool {
+		pl, ok := isPlaced(s.Submit(j))
+		return ok && pl.Node == "box"
 	}},
 }
 
 // TestHeldRoomIsExactInEveryPath (the live finding): the CPU overcommit
 // applies to a job's own CPUs, never to the held room. Beside 12 held of 22
 // free, a job outside the class gets (22 − 12) × 1.25 = 12.5 CPUs in every
-// path (20 in the short-job rule's): exactly that fits, half a CPU more
-// does not, though the old rule (own + held ≤ free × 1.25) let in up to
-// 15.5. A job of the class gets the whole machine with its overcommit.
+// path, the short-job rule's too: exactly that fits, half a CPU more does
+// not, though the old rules let in up to 15.5 (own + held ≤ free × 1.25)
+// and 32 (the short-job rule's 2 × capacity). A job of the class gets the
+// whole machine with its overcommit.
 func TestHeldRoomIsExactInEveryPath(t *testing.T) {
 	for _, p := range heldPaths {
 		for _, tc := range []struct {
@@ -114,7 +114,7 @@ func TestHeldRoomIsExactInEveryPath(t *testing.T) {
 				opts := []jobOpt{onBox()}
 				dur := 600.0
 				if p.name == "the short-job rule" {
-					opts, dur = nil, 3
+					opts, dur = nil, 3 // unpinned, measured (newJob's source is "test")
 				}
 				if tc.class {
 					opts = append(opts, classJob())
@@ -246,5 +246,36 @@ func TestHoldWaitEstimateGivesTheHoldBack(t *testing.T) {
 	_, c = s.boxCand(newJob("o2", "z", 5, gib, 600, onBox()))
 	if w := c.v.waitFor(c.rt, c.cpu, c.mem, c.hold, clk.Now()); w < 500 || w > 700 {
 		t.Fatalf("5 CPUs wait %.0f s, want the class job's end (~600 s)", w)
+	}
+}
+
+// TestUnknownIsNotShort (SPEC §6.6): only a measured duration makes a job
+// too short to send elsewhere. The origin here has no room; a peer has. A
+// job measured at 3 s waits on its own machine; one whose 3 s is a family
+// default (a wrapper kran has never seen) goes to the peer.
+func TestUnknownIsNotShort(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		short  bool
+	}{{"learned", true}, {"repo:other", true}, {"family:other", false}} {
+		t.Run(tc.source, func(t *testing.T) {
+			clk := &fakeClock{t0}
+			full := origin(t0)
+			full.Metrics.MemAvailable = 8 * gib // all of it the reserve
+			s := schedAt(t, clk, "here", full, holdBox(t0, 0, 0))
+			j := newJob("w", "x", 1, gib, 3)
+			j.Estimate.DurationSource = tc.source
+			tk := s.Submit(j)
+			if !tc.short {
+				if pl := placed(t, tk); pl.Node != "box" {
+					t.Fatalf("placed %+v", pl)
+				}
+				return
+			}
+			pending(t, tk)
+			if r := reason(s, "w"); !strings.Contains(r, "too short to send elsewhere") {
+				t.Fatalf("reason %q", r)
+			}
+		})
 	}
 }

@@ -37,6 +37,14 @@ const (
 	rampRemote = 60 * time.Second
 )
 
+// isShort reports whether a job is too short to send elsewhere: its
+// duration is under shortJobSeconds and measured (its own runs or its
+// repository's family). A family default never makes a job short: unknown
+// is not short (SPEC §6.6).
+func isShort(est proto.Estimate) bool {
+	return est.Duration < shortJobSeconds && !strings.HasPrefix(est.DurationSource, "family:")
+}
+
 var prioWeight = map[proto.Priority]float64{
 	proto.PriorityHigh:   4,
 	proto.PriorityNormal: 2,
