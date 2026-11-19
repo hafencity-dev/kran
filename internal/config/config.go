@@ -29,6 +29,10 @@ type AcceptConfig struct {
 	Enabled     bool   `toml:"enabled"`
 	ReserveCPUs int    `toml:"reserve_cpus"`
 	ReserveMem  string `toml:"reserve_mem"`
+	// Bookings is "use" (default: what a running job booked and does not
+	// use is lent to other jobs, SPEC §6.3) or "ask" (every job keeps its
+	// whole booking on this machine).
+	Bookings string `toml:"bookings"`
 	// DiskReserve is the free space kran keeps on the disks it fills
 	// (this machine's, and the Docker disk) by trimming its caches and
 	// idle slots, e.g. "30GiB"; "" = max(25 GiB, 20%), at most 50 GiB.
@@ -51,7 +55,8 @@ type AcceptConfig struct {
 	Refuse     []string `toml:"refuse"`
 	Take       []string `toml:"take"`
 	// PauseFrom names the linked machines that may drain or resume this
-	// one (SPEC §6.9); empty: every linked machine. Its own user always may.
+	// one or set its reserve (SPEC §6.9, §6.13); empty: every linked
+	// machine. Its own user always may.
 	PauseFrom []string `toml:"pause_from"`
 	// Hold keeps room back for a class of jobs (SPEC §6.12).
 	Hold HoldConfig `toml:"hold"`
@@ -198,6 +203,11 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("accept.hold.for: %q is not a term; use \"key\", \"key=value\" (a job label) or \"owner:<kind or id>\"", t))
 			}
 		}
+	}
+	switch c.Accept.Bookings {
+	case "", proto.BookingsUse, proto.BookingsAsk:
+	default:
+		errs = append(errs, fmt.Errorf("accept.bookings = %q; use \"use\" (lend what a running job does not use) or \"ask\" (every job keeps its whole booking)", c.Accept.Bookings))
 	}
 	if _, err := ParseSize(c.Accept.ReserveMem); err != nil {
 		errs = append(errs, fmt.Errorf("accept.reserve_mem: %w", err))

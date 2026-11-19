@@ -381,6 +381,8 @@ func (t *targetSide) status() peerStatus {
 		Slots:           d.slotState(),
 		InUse:           resourcesPtr(snap.InUse[d.self]),
 		MeasuredBooking: true,
+		Bookings:        d.cfg.Accept.bookings(),
+		Lent:            resourcesPtr(snap.Lent[d.self]),
 	}
 	if on, by, at := d.peers.selfDrain(); on {
 		st.DrainedBy, st.DrainedAt = by, at

@@ -246,3 +246,14 @@ func TestHeldRoomKeysLoad(t *testing.T) {
 		t.Fatalf("%+v", h)
 	}
 }
+
+// accept.bookings takes "use" or "ask" and nothing else.
+func TestAcceptBookings(t *testing.T) {
+	for v, ok := range map[string]bool{"": true, "use": true, "ask": true, "lend": false} {
+		c := Defaults()
+		c.Accept.Bookings = v
+		if err := c.Validate(); (err == nil) != ok {
+			t.Errorf("bookings = %q: %v", v, err)
+		}
+	}
+}

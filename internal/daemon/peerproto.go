@@ -221,6 +221,10 @@ type peerStatus struct {
 	InUse *proto.Resources `json:"in_use,omitempty"`
 	// Slots: the node's workspace slots (proto.NodeState.Slots, SPEC §6.7).
 	Slots *proto.SlotState `json:"slots,omitempty"`
+	// Bookings, Lent: how this node books its jobs and what they
+	// lend and use (proto.NodeState, SPEC §6.3); absent from an older node.
+	Bookings string           `json:"bookings,omitempty"`
+	Lent     *proto.Resources `json:"lent,omitempty"`
 	// Allocs are the remote jobs running here (for live usage).
 	Allocs []allocInfo `json:"allocs,omitempty"`
 }

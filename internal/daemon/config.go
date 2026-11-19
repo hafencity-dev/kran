@@ -39,9 +39,20 @@ type AcceptConfig struct {
 	StartDrained bool
 	// Rule is accept.pinned_only, refuse and take (SPEC §6.11).
 	Rule proto.AcceptRule
-	// PauseFrom is accept.pause_from (SPEC §6.9): who may drain or resume
-	// this machine; empty: every linked machine.
+	// PauseFrom is accept.pause_from (SPEC §6.9, §6.13): who may drain or
+	// resume this machine or set its reserve; empty: every linked machine.
 	PauseFrom []string
+	// Bookings is accept.bookings: "ask" keeps every job's whole booking;
+	// anything else ("use", "") lends what a running job does not use.
+	Bookings string
+}
+
+// bookings is how this node books its jobs (proto.NodeState.Bookings).
+func (a AcceptConfig) bookings() string {
+	if a.Bookings == proto.BookingsAsk {
+		return proto.BookingsAsk
+	}
+	return proto.BookingsUse
 }
 
 // DefaultUIListen is the default UI address.
@@ -78,6 +89,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			StartDrained: c.Accept.StartDrained,
 			Rule:         proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take},
 			PauseFrom:    c.Accept.PauseFrom,
+			Bookings:     c.Accept.Bookings,
 		},
 		Prefer:           c.Submit.Prefer,
 		SlotsPerRepo:     c.Accept.SlotsPerRepo,

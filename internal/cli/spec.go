@@ -18,10 +18,10 @@ import (
 
 // RunFlags are the parsed flags of `kran run`.
 type RunFlags struct {
-	Local, Remote, AnyOS, Stdin, Quiet, JSONEvents, NoFallback, GPU, NoDocker bool
-	Node, Mem, Priority, Sh                                                   string
-	CPUs                                                                      float64
-	Labels, ExtraEnv                                                          []string
+	Local, Remote, AnyOS, Stdin, Quiet, JSONEvents, NoFallback, GPU, NoDocker, Firm bool
+	Node, Mem, Priority, Sh                                                         string
+	CPUs                                                                            float64
+	Labels, ExtraEnv                                                                []string
 }
 
 // SpecInput is everything BuildSpec needs, injectable for tests.
@@ -117,6 +117,7 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 		req.CPUs = rule.CPUs
 		memStr = rule.Mem
 		req.GPU = rule.GPU
+		req.Firm = rule.Firm
 		if rule.Local {
 			req.OriginOnly, req.OriginOnlyReason = true, "a rule in .kran.toml keeps this command local"
 		}
@@ -127,6 +128,9 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	}
 	if f.GPU {
 		req.GPU = true
+	}
+	if f.Firm {
+		req.Firm = true
 	}
 	if f.CPUs > 0 {
 		req.CPUs = f.CPUs

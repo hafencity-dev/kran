@@ -62,6 +62,7 @@ found; 128+n killed by signal n; 2 usage error.`,
 	fs.BoolVar(&f.GPU, "gpu", false, "needs a GPU")
 	fs.Float64Var(&f.CPUs, "cpus", 0, "CPU cores to reserve (default: learned estimate)")
 	fs.StringVar(&f.Mem, "mem", "", "memory to reserve, e.g. 6G (default: learned estimate)")
+	fs.BoolVar(&f.Firm, "firm", false, "keep the whole booking for the run: never lend what the job does not use to other jobs")
 	fs.BoolVar(&f.AnyOS, "any-os", false, "allow running natively on a different OS than this one")
 	fs.BoolVarP(&f.Stdin, "stdin", "i", false, "forward stdin to a remote job")
 	fs.BoolVarP(&f.Quiet, "quiet", "q", false, "hide kran's informational messages (errors still show)")

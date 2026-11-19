@@ -231,6 +231,25 @@ func TestBuildSpecNoDocker(t *testing.T) {
 	}
 }
 
+// --firm, or a rule's firm = true, keeps a job's whole booking (SPEC §6.3).
+func TestBuildSpecFirm(t *testing.T) {
+	in := testInput("go", "test", "./...")
+	if spec, _ := BuildSpec(context.Background(), in); spec.Req.Firm {
+		t.Fatal("a job is firm by default")
+	}
+	in.Flags.Firm = true
+	if spec, _ := BuildSpec(context.Background(), in); !spec.Req.Firm {
+		t.Fatal("--firm ignored")
+	}
+	in = testInput("go", "test", "./...")
+	in.Project = func(string) (*workspace.ProjectConfig, error) {
+		return &workspace.ProjectConfig{Rules: []workspace.Rule{{Match: "go test*", Mem: "6GiB", Firm: true}}}, nil
+	}
+	if spec, _ := BuildSpec(context.Background(), in); !spec.Req.Firm || spec.Req.Mem != 6<<30 {
+		t.Fatalf("a rule's firm = true ignored: %+v", spec.Req)
+	}
+}
+
 // A repo's .kran.toml may forward secrets (its choice), but the user hears
 // about it on every run; --env is the user's own choice and stays silent.
 func TestBuildSpecNoticesForwardedSecrets(t *testing.T) {
