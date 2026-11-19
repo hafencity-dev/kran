@@ -215,8 +215,11 @@ func TestLendOnlyWhereAndWhenAllowed(t *testing.T) {
 		{"hold class", func(n *proto.NodeState) { *n = holdOn(*n, 1, gib) }, []jobOpt{classJob()}, askA},
 		{"host short of memory", func(n *proto.NodeState) { n.Metrics.MemPressure = 30 }, nil, askA},
 		{"below the reserve", func(n *proto.NodeState) {
+			// A 10-GiB reserve, above a tenth of the machine: below it
+			// though not under a tenth available (review P17).
+			n.Reserve.Mem = 10 * gib
 			if n.Metrics.Time.After(t0) {
-				n.Metrics.MemAvailable = 3 * gib // after a was placed
+				n.Metrics.MemAvailable = 8 * gib // after a was placed
 			}
 		}, nil, askA},
 		{"no metrics", func(n *proto.NodeState) { n.Metrics.Time = time.Time{} }, nil, askA},
@@ -281,12 +284,24 @@ func TestLendGrowsBackAndKeepsMemoryPeak(t *testing.T) {
 }
 
 // The memory margin: a job using little books at least 1 GiB more than its
-// peak (review P14). a's learned need is below it here.
-func TestLendMemoryMarginForSmallJobs(t *testing.T) {
-	e := lendSetupUse(t, nil, proto.Resources{CPUs: 0.2, Mem: gib}, learned(gib/2))
-	e.step(lendWarmup, proto.Resources{CPUs: 0.2, Mem: gib})
-	if b := e.booked(); b.Mem != 2*gib {
-		t.Fatalf("a books %s using 1 GiB, want 2 GiB (its peak and the 1-GiB margin)", fmtBytes(b.Mem))
+// peak (review P14), and never less than its learned need (review B1 ii).
+func TestLendMemoryFloorAndMargin(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		learned int64
+		want    int64
+	}{
+		{"the margin, the learned need below it", gib / 2, 2 * gib},
+		{"the learned need, above peak and margin", 10 * gib, 10 * gib},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			use := proto.Resources{CPUs: 0.2, Mem: gib}
+			e := lendSetupUse(t, nil, use, learned(tc.learned))
+			e.step(lendWarmup, use)
+			if b := e.booked(); b.Mem != tc.want {
+				t.Fatalf("a books %s using 1 GiB, want %s", fmtBytes(b.Mem), fmtBytes(tc.want))
+			}
+		})
 	}
 }
 
@@ -419,6 +434,27 @@ func TestLendWaitEstimateReadsBookings(t *testing.T) {
 	// too (15 once a ends, 17.5 once d ends).
 	if wait := v.waitFor(rt, 16, gib, ask{cpu: 16, mem: gib}, e.clk.Now()); math.IsInf(wait, 1) || math.Abs(wait-dEnd) > 1 {
 		t.Fatalf("16 CPUs wait %.0f s, want d's end in %.0f s", wait, dEnd)
+	}
+}
+
+// The live part of the look-aheads (review P7, P8): with 40 GiB available
+// the live bound binds (40 − 4 reserve − a's 2 GiB unused = 34 GiB), not
+// the ledger (48 GiB). a's end gives back what it holds live, its booking
+// (6 GiB: 40 GiB), so 41 GiB fit only once d ends too.
+func TestLendLookAheadsReadLiveBookings(t *testing.T) {
+	e := lendSetup(t, func(n *proto.NodeState) { n.Metrics.MemAvailable = 40 * gib })
+	placedOn(t, e, "d", 2, 6*gib, 7200)
+	e.step(lendWarmup, useA)
+	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	v := e.s.view("there", e.clk.Now())
+	dEnd := e.s.jobs["d"].alloc.end.Sub(e.clk.Now()).Seconds()
+	need := proto.Resources{CPUs: 1, Mem: 41 * gib}
+	if wait := v.waitFor(v.rts[0], need.CPUs, need.Mem, ask{cpu: need.CPUs, mem: need.Mem}, e.clk.Now()); math.IsInf(wait, 1) || math.Abs(wait-dEnd) > 1 {
+		t.Errorf("the wait estimate: %.0f s, want d's end in %.0f s", wait, dEnd)
+	}
+	if sh := v.shadowOf(hold{job: "h", res: need, ask: need}, e.clk.Now()); math.IsInf(sh.start, 1) || math.Abs(sh.start-dEnd) > 1 {
+		t.Errorf("the backfill shadow: %.0f s, want d's end in %.0f s", sh.start, dEnd)
 	}
 }
 

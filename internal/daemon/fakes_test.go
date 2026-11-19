@@ -44,6 +44,8 @@ type fakeSched struct {
 	rej      map[string]map[string]bool
 	foreign  map[string]scheduler.Placement
 	usage    map[string]proto.Resources
+	// admitBorrows: Admit places guests on lent memory (SPEC §6.3).
+	admitBorrows bool
 }
 
 type fticket struct {
@@ -164,6 +166,12 @@ func (s *fakeSched) Snapshot() scheduler.Snapshot {
 		snap.Reasons[t.job.Spec.ID] = t.reason
 	}
 	snap.Jobs = map[string][]string{}
+	snap.Placements = map[string]scheduler.Placement{}
+	for id, p := range s.alloc {
+		// Booked at half its alloc, as if it lent the rest (SPEC §6.3).
+		p.Booked = proto.Resources{CPUs: p.Alloc.CPUs / 2, Mem: p.Alloc.Mem / 2}
+		snap.Placements[id] = p
+	}
 	for _, m := range []map[string]scheduler.Placement{s.alloc, s.foreign} {
 		for _, p := range m {
 			a := snap.Allocated[p.Node]
@@ -220,7 +228,7 @@ func (s *fakeSched) Admit(job *proto.Job, rt proto.RuntimeKind) (scheduler.Place
 		return scheduler.Placement{}, &scheduler.AdmitError{Code: "busy",
 			Reason: fmt.Sprintf("%s: needs %s, has %s free", s.origin, humanBytes(res.Mem), humanBytes(capMem-used))}
 	}
-	p := scheduler.Placement{JobID: id, Node: s.origin, Runtime: rt, Alloc: res, Reason: "admitted"}
+	p := scheduler.Placement{JobID: id, Node: s.origin, Runtime: rt, Alloc: res, Reason: "admitted", Borrows: s.admitBorrows}
 	s.foreign[id] = p
 	return p, nil
 }
@@ -468,6 +476,8 @@ type fakeExec struct {
 	runtimes     []proto.Runtime // nil: one native runtime
 	// startMemAvail: StartRequest.MemAvailable of the last Start.
 	startMemAvail int64
+	// startBorrower: StartRequest.Borrower of the last Start.
+	startBorrower bool
 	diffed        []*proto.Manifest // manifests Diff was called with
 }
 
@@ -608,6 +618,7 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 	x.mu.Lock()
 	x.starting++
 	x.startMemAvail = req.MemAvailable
+	x.startBorrower = req.Borrower
 	gate := x.startGate
 	x.mu.Unlock()
 	if gate != nil {

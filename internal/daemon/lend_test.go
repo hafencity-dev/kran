@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -172,5 +173,85 @@ func TestGuestLendingFactsReachTheTargetAndSurviveARestart(t *testing.T) {
 	}
 	if res.exit == nil || res.exit.Code != 0 {
 		t.Fatalf("exit %+v", res.exit)
+	}
+}
+
+// A job the target's admission placed on lent memory starts there as a
+// borrower (first in the kernel's kill order, SPEC §6.3); one it did not,
+// as before. A local job's envelope says the same to the CLI.
+func TestBorrowerReachesTheStart(t *testing.T) {
+	for _, borrows := range []bool{true, false} {
+		t.Run(fmt.Sprint("borrows=", borrows), func(t *testing.T) {
+			_, a, b := twoNodes(t)
+			b.sched.mu.Lock()
+			b.sched.admitBorrows = borrows
+			b.sched.mu.Unlock()
+			ws := workspaceDir(t, map[string]string{"f": "x"})
+			ctx, cancel := testContext(30 * time.Second)
+			defer cancel()
+			res, err := runCLI(ctx, a.sock(), shSpec(ws, "echo x"), cliOpts{})
+			if err != nil || res.exit == nil || res.exit.Node != "b" {
+				t.Fatalf("%v %+v", err, res)
+			}
+			b.exec.mu.Lock()
+			got := b.exec.startBorrower
+			b.exec.mu.Unlock()
+			if got != borrows {
+				t.Fatalf("started as a borrower: %v, want %v", got, borrows)
+			}
+		})
+	}
+	c := newCluster(t, "a")
+	d := c.nodes["a"].start()
+	for _, borrows := range []bool{true, false} {
+		env := d.localEnvelope(&jobEntry{d: d, id: "j"}, scheduler.Placement{JobID: "j", Node: "a", Local: true,
+			Alloc: proto.Resources{CPUs: 1, Mem: 1 << 30}, Borrows: borrows})
+		if env.Borrower != borrows {
+			t.Fatalf("local envelope: borrower %v, want %v", env.Borrower, borrows)
+		}
+	}
+}
+
+// The job list says what a placed job is booked at now (SPEC §6.3), from
+// the scheduler's placements: here half its alloc.
+func TestJobsShowTheirBookingNow(t *testing.T) {
+	c := newCluster(t, "a")
+	a := c.nodes["a"]
+	a.start()
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(30 * time.Second)
+	defer cancel()
+	var once sync.Once
+	seen := make(chan string, 1)
+	_, err := runCLI(ctx, a.sock(), shSpec(ws, "echo x"), cliOpts{
+		hook: func(rs client.RunSession, ft proto.FrameType, p []byte, r *cliResult) error {
+			if ft != proto.FrameDecision {
+				return nil
+			}
+			once.Do(func() {
+				rec := httptest.NewRecorder()
+				a.daemon().handleJobs(rec, httptest.NewRequest("GET", "/api/v1/jobs", nil))
+				var jobs []proto.Job
+				json.Unmarshal(rec.Body.Bytes(), &jobs)
+				why := fmt.Sprintf("no running job with its booking: %s", rec.Body.String())
+				for _, j := range jobs {
+					if !j.State.Terminal() && j.Booked != nil && j.Alloc.Mem > 0 && j.Booked.Mem == j.Alloc.Mem/2 {
+						why = ""
+					}
+				}
+				seen <- why
+			})
+			return nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case why := <-seen:
+		if why != "" {
+			t.Fatal(why)
+		}
+	default:
+		t.Fatal("the CLI saw no decision")
 	}
 }
