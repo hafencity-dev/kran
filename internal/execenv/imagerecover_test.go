@@ -173,7 +173,34 @@ func TestRunnerImageBuildDoesNotRetryAFailedStep(t *testing.T) {
 	if bs := builds(t, dir); len(bs) != 1 {
 		t.Fatalf("%d builds, want 1", len(bs))
 	}
+	// Nor a step whose command ran on top of cached layers and failed.
+	os.WriteFile(filepath.Join(dir, "fail2"), []byte(ranThenFailedOutput), 0o600)
+	if err := m.buildImageLocked(context.Background(), dk); err == nil || !strings.Contains(err.Error(), "returned a non-zero code: 1") {
+		t.Fatalf("error %v", err)
+	}
+	if bs := builds(t, dir); len(bs) != 2 || strings.Contains(bs[1], "--no-cache") {
+		t.Fatalf("builds %q, want no build without the cache", bs)
+	}
 }
+
+// ranThenFailedOutput is a real legacy builder's output (Docker 29, this
+// project's probe of 19.11.2026): every earlier step a cache hit, then a
+// RUN whose command ran and failed. The cached chain carried a container,
+// so it is not what failed.
+const ranThenFailedOutput = `Sending build context to Docker daemon  10.24kB
+Step 1/4 : FROM alpine:3.20
+ ---> ab3fe4defd29
+Step 2/4 : RUN echo one > /one
+ ---> Using cache
+ ---> 30107df2daed
+Step 3/4 : LABEL probe="1"
+ ---> Using cache
+ ---> e3aa1e498da1
+Step 4/4 : RUN echo ran-then-failed; false
+ ---> Running in ebdfb73195dc
+ran-then-failed
+The command '/bin/sh -c echo ran-then-failed; false' returned a non-zero code: 1
+`
 
 func TestCacheSuspect(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -182,6 +209,7 @@ func TestCacheSuspect(t *testing.T) {
 	}{
 		"every step before the failing one cached":      {brokenCacheOutput, true},
 		"a step ran before the failure":                 {stepFailedOutput, false},
+		"the failing step ran its command":              {ranThenFailedOutput, false},
 		"no step was cached":                            {"Step 1/2 : FROM x\n ---> aaaa\nStep 2/2 : RUN false\n ---> Running in bbbb\nThe command returned a non-zero code: 1\n", false},
 		"no output":                                     {"", false},
 		"the engine not reachable":                      {"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n", false},

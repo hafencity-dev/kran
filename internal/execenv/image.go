@@ -410,7 +410,8 @@ func buildFailure(err error, out string) string {
 
 // cacheSuspect reports whether a failed build's output shows that the
 // build cache may be what failed: the failure came at the first step that
-// was not a cache hit, after at least one that was. A legacy builder fails
+// was not a cache hit, after at least one that was, and before that step
+// ran a command of its own. A legacy builder fails
 // so when a cached layer's parent image is gone ("unknown parent image
 // ID"): every later build finds the same cache and fails the same way,
 // and only a build without the cache gets past it. A step that ran before
@@ -449,8 +450,10 @@ func cacheSuspect(out string) bool {
 		}
 	}
 	if legacy {
-		// The last step is the failing one: it does not count as one that ran.
-		return hits > 0 && ran == 0 && !stepHit
+		// The last step is the failing one. When its own command ran (a
+		// container started on the cached layers), the cache carried it:
+		// the failure is the command's.
+		return hits > 0 && ran == 0 && !stepHit && !stepRan
 	}
 	for _, l := range lines {
 		if strings.HasSuffix(strings.TrimSpace(l), " CACHED") {

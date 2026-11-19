@@ -1006,13 +1006,14 @@ pass, anything that holds the memory is stopped).
   that have only the other. **A build that fails on cached layers is built
   once more without the cache.** The class is read from the failed build's
   own output, by its step markers only: the failure came at the first step
-  that was not a cache hit, after at least one that was (a legacy
-  builder's `Step n/m` blocks with `Using cache`, none with `Running in`
-  before the failing one; for another builder, a step marked `CACHED`). A
+  that was not a cache hit, after at least one that was, and before that
+  step ran a command of its own (a legacy builder's `Step n/m` blocks with
+  `Using cache`, and no `Running in` up to and in the failing one; for
+  another builder, a step marked `CACHED`). A
   legacy builder fails so when a cached layer's parent image is gone, and
   then every later build finds the same cache and fails the same way; a
-  step that ran before the failing one shows the cache could be built on,
-  so the failure is the step's own and is not retried. The retry is
+  step whose command ran, the failing one included, shows the cache
+  could be built on, so the failure is the command's and is not retried. The retry is
   `docker build --no-cache`, once per failed build and at most once per 5
   minutes on a node (jobs start builds at once). It needs the network like
   a first build: the base image if the engine does not hold it, the Debian
