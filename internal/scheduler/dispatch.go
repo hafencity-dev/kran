@@ -287,6 +287,19 @@ func (j *sjob) shapeKey() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%g|%d|%t|%s|%s|%t|%s|%t|%s|%s", j.est.CPUs, j.est.Mem, j.est.Duration < shortJobSeconds,
 		j.req.Prefer, j.req.Node, j.req.GPU, j.req.OS, j.req.OriginOnly, j.req.OriginOnlyReason, j.prio)
+	// What an accept rule or a held room judges (SPEC §6.11, §6.12): two
+	// jobs that differ there may get different verdicts on one machine.
+	fmt.Fprintf(&b, "|%s:%s", j.accept.Owner.Kind, j.accept.Owner.ID)
+	if len(j.accept.Labels) > 0 {
+		keys := make([]string, 0, len(j.accept.Labels))
+		for k := range j.accept.Labels {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			b.WriteString("|l:" + k + "=" + j.accept.Labels[k])
+		}
+	}
 	if len(j.req.Toolchains) > 0 {
 		keys := make([]string, 0, len(j.req.Toolchains))
 		for k := range j.req.Toolchains {
@@ -479,7 +492,11 @@ func (s *sched) maybeHold(j *sjob, cands []*cand, starving bool, holds map[strin
 	}
 	var target *cand
 	for _, c := range cands {
-		if c.oversize {
+		// Never a machine that holds room back from this job (SPEC §6.12):
+		// it starts there only once its need plus that room is free, and
+		// keeping the machine for it meanwhile would keep the class's own
+		// jobs off the room held for them.
+		if c.oversize || c.held != (proto.Resources{}) {
 			continue
 		}
 		if _, taken := holds[c.v.name]; taken {
