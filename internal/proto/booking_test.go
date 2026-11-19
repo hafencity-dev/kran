@@ -1,0 +1,32 @@
+package proto
+
+import (
+	"testing"
+	"time"
+)
+
+func TestBookingSummary(t *testing.T) {
+	n := NodeState{Info: NodeInfo{Name: "laptop"}, Allocated: Resources{CPUs: 6, Mem: 12 << 30}}
+	if s := n.BookingSummary(); s != "" {
+		t.Errorf("an older node: %q", s)
+	}
+	n.InUse = &Resources{CPUs: 1.2, Mem: 3 << 30}
+	if s, want := n.BookingSummary(), "booked 6 cpus, 12.0 GiB · using 1.2 cpus, 3.0 GiB"; s != want {
+		t.Errorf("%q, want %q", s, want)
+	}
+	n.Allocated = Resources{}
+	if s := n.BookingSummary(); s != "" {
+		t.Errorf("nothing booked: %q", s)
+	}
+}
+
+func TestReserveSummary(t *testing.T) {
+	n := NodeState{Info: NodeInfo{Name: "laptop"}, Reserve: Resources{CPUs: 2, Mem: 8 << 30}}
+	if s := n.ReserveSummary(); s != "keeps 2 cpus, 8.0 GiB free" {
+		t.Errorf("%q", s)
+	}
+	n.ReserveBy, n.ReserveAt = "desktop", time.Date(2026, 11, 19, 14, 3, 0, 0, time.Local)
+	if s := n.ReserveSummary(); s != "keeps 2 cpus, 8.0 GiB free (set from desktop at Nov 19 14:03; kran reserve laptop --clear)" {
+		t.Errorf("%q", s)
+	}
+}

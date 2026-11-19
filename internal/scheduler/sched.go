@@ -636,6 +636,7 @@ func (s *sched) Snapshot() Snapshot {
 		Queue:         append([]string(nil), s.order...),
 		Reasons:       make(map[string]string, len(s.order)),
 		Allocated:     make(map[string]proto.Resources, len(s.nodes)),
+		InUse:         make(map[string]proto.Resources, len(s.nodes)),
 		Free:          make(map[string]proto.Resources, len(s.nodes)),
 		FreeByRuntime: map[string]map[proto.RuntimeKind]proto.Resources{},
 		Guard:         map[string]map[proto.RuntimeKind]string{},
@@ -666,6 +667,14 @@ func (s *sched) Snapshot() Snapshot {
 			}
 		}
 		snap.Running[name] = v.running
+		var use proto.Resources
+		for _, a := range v.e.allocs {
+			if a.live != nil {
+				use.CPUs += a.live.CPUs
+				use.Mem += a.live.Mem
+			}
+		}
+		snap.InUse[name] = use
 		ids := make([]string, 0, len(v.e.allocs))
 		for id := range v.e.allocs {
 			ids = append(ids, id)

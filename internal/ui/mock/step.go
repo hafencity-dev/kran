@@ -588,10 +588,17 @@ func (s *Sim) spawn(now time.Time) {
 // for the ones that changed.
 func (s *Sim) recompute() {
 	alloc := map[string]proto.Resources{}
+	use := map[string]proto.Resources{}
 	running := map[string]int{}
 	for _, j := range s.jobs {
 		if j.job.State.Terminal() || j.job.State == proto.JobQueued {
 			continue
+		}
+		if l := j.job.Live; l != nil {
+			u := use[j.job.Node]
+			u.CPUs += l.CPUs
+			u.Mem += l.Mem
+			use[j.job.Node] = u
 		}
 		a := alloc[j.job.Node]
 		a.CPUs += j.job.Alloc.CPUs
@@ -611,6 +618,8 @@ func (s *Sim) recompute() {
 			free = proto.Resources{}
 		}
 		n.st.Allocated = a
+		u := use[n.name()]
+		n.st.InUse = &u
 		n.st.Free = free
 		n.st.Running = running[n.name()]
 		// A runtime with memory of its own has room of its own (freeFor's

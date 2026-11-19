@@ -448,7 +448,16 @@ func (m *Model) detail(W int) []string {
 		if !ok {
 			return nil
 		}
-		text = n.Info.Name + ": " + m.nodeSpecs(n)
+		text = n.Info.Name + ": "
+		// What is booked, used and lent there, and what it keeps free
+		// (SPEC §6.3, §6.13), before the hardware.
+		if b := n.BookingSummary(); b != "" {
+			text += b + "; "
+		}
+		if n.Status != proto.NodeOffline {
+			text += n.ReserveSummary() + "; "
+		}
+		text += m.nodeSpecs(n)
 		if n.Reason != "" {
 			text += ". " + n.Reason
 		}

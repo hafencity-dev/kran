@@ -486,3 +486,20 @@ func TestStatusShowsTheHeldRoom(t *testing.T) {
 		t.Fatal(code, out.String(), errb.String())
 	}
 }
+
+// TestStatusShowsBookingsAndReserve: per machine what its jobs booked and
+// use, and what it keeps free, with who set it (SPEC §6.3, §6.13).
+func TestStatusShowsBookingsAndReserve(t *testing.T) {
+	st := sampleState()
+	at := time.Date(2026, 11, 19, 14, 3, 0, 0, time.Local)
+	st.Nodes = append(st.Nodes, proto.NodeState{Info: proto.NodeInfo{Name: "laptop", CPUs: 12, MemTotal: 48 << 30}, Status: proto.NodeOnline, Accepts: true,
+		Free: proto.Resources{CPUs: 4, Mem: 20 << 30}, Allocated: proto.Resources{CPUs: 6, Mem: 12 << 30},
+		InUse:   &proto.Resources{CPUs: 1.2, Mem: 3 << 30},
+		Reserve: proto.Resources{CPUs: 4, Mem: 12 << 30}, ReserveBy: "desktop", ReserveAt: at})
+	a, out, errb := testApp(&stateClient{st: st})
+	if code := a.Execute(context.Background(), []string{"status"}); code != 0 ||
+		!strings.Contains(out.String(), "booked 6 cpus, 12.0 GiB · using 1.2 cpus, 3.0 GiB") ||
+		!strings.Contains(out.String(), "keeps 4 cpus, 12.0 GiB free (set from desktop at Nov 19 14:03; kran reserve laptop --clear)") {
+		t.Fatal(code, out.String(), errb.String())
+	}
+}

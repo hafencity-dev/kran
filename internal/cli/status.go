@@ -92,6 +92,14 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			// memory of its own has room of its own (SPEC §6.3).
 			detail = fmt.Sprintf("%.0f of %d cpus free · %s of %s mem free%s · %d running",
 				n.Free.CPUs, n.Info.CPUs, humanBytes(n.Free.Mem), humanBytes(n.Info.MemTotal), runtimeRoom(n), n.Running)
+			// What is booked, used and lent there, and what it keeps free
+			// (SPEC §6.3, §6.13).
+			if b := n.BookingSummary(); b != "" {
+				detail += " · " + b
+			}
+			if n.Via == "" || n.ReserveBy != "" {
+				detail += " · " + n.ReserveSummary()
+			}
 			if !n.Self && n.Link.Connected {
 				detail += fmt.Sprintf(" · rtt %.0f ms", n.Link.RTTMillis)
 				if n.Link.BandwidthBps > 0 {

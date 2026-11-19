@@ -120,6 +120,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Running:       snap.Running[d.self],
 		Guests:        d.target.guests(),
 		Slots:         d.slotState(),
+		InUse:         resourcesPtr(snap.InUse[d.self]),
 	}
 	ns.AcceptRule = d.acceptRule()
 	ns.ReserveBy, ns.ReserveAt = d.reserveSetBy()
@@ -134,6 +135,9 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 	}
 	return ns
 }
+
+// resourcesPtr is r as a field that is present (proto.NodeState.InUse).
+func resourcesPtr(r proto.Resources) *proto.Resources { return &r }
 
 // publishSelf pushes this node to the scheduler and the UI.
 func (d *Daemon) publishSelf() {

@@ -40,3 +40,26 @@ func TestSpecsShowRoomPerRuntime(t *testing.T) {
 		t.Errorf("specs of a Linux host with an engine in a VM: %q", got)
 	}
 }
+
+// The selected machine's detail line says what its jobs booked and use, and what it keeps free, with who set it (SPEC §6.3, §6.13).
+func TestDetailShowsBookingsAndReserve(t *testing.T) {
+	m, sim := newTest(t, 200, 40)
+	name := sim.State().Nodes[1].Info.Name
+	c, g := 4.0, int64(12)<<30
+	if _, err := sim.SetReserve(name, proto.ReserveRequest{CPUs: &c, Mem: &g}); err != nil {
+		t.Fatal(err)
+	}
+	m.d.applyState(sim.State())
+	m.pane = paneMachines
+	m.sel[paneMachines] = 1
+	text := strings.Join(m.detail(400), " ")
+	if !strings.Contains(text, "keeps 4 cpus, 12.0 GiB free (set from") || !strings.Contains(text, "kran reserve "+name+" --clear") {
+		t.Fatalf("detail %q", text)
+	}
+	n := sim.State().Nodes[1]
+	n.Allocated, n.InUse = proto.Resources{CPUs: 12, Mem: 48 << 30}, &proto.Resources{CPUs: 1, Mem: 4 << 30}
+	m.d.applyState(&proto.State{Self: sim.State().Self, Nodes: append([]proto.NodeState{sim.State().Nodes[0]}, n)})
+	if text := strings.Join(m.detail(400), " "); !strings.Contains(text, "booked 12 cpus, 48.0 GiB · using 1 cpus, 4.0 GiB") {
+		t.Fatalf("detail %q", text)
+	}
+}

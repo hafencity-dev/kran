@@ -80,7 +80,10 @@ type Snapshot struct {
 	Queue     []string                   // job IDs in dispatch order
 	Reasons   map[string]string          // job ID → why waiting
 	Allocated map[string]proto.Resources // node → Σ allocations
-	Free      map[string]proto.Resources // node → admissible now (the host pool)
+	// InUse is node → what the jobs this scheduler counts there use, as
+	// last measured.
+	InUse map[string]proto.Resources
+	Free  map[string]proto.Resources // node → admissible now (the host pool)
 	// FreeByRuntime is what a job of a runtime with memory of its own
 	// (proto.Runtime.OwnMemory) would be admitted with now, node → runtime
 	// → room. Runtimes that share the host pool are not listed.

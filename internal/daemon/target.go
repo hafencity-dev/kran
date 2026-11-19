@@ -379,6 +379,7 @@ func (t *targetSide) status() peerStatus {
 		FreeByRuntime: snap.FreeByRuntime[d.self],
 		Guests:        t.guests(),
 		Slots:         d.slotState(),
+		InUse:         resourcesPtr(snap.InUse[d.self]),
 	}
 	if on, by, at := d.peers.selfDrain(); on {
 		st.DrainedBy, st.DrainedAt = by, at
