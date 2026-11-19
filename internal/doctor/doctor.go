@@ -117,6 +117,7 @@ func Run(ctx context.Context, o Options) []Result {
 	c.checkPipeLimits(ctx)
 	c.checkToolchains(ctx)
 	c.checkPeers(ctx)
+	c.checkMaxJobs()
 	if o.Fix {
 		for i := range c.results {
 			r := &c.results[i]

@@ -783,7 +783,7 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		case sh.noSlot != "":
 			parts = append(parts, sh.noSlot)
 		case sh.maxJobs:
-			parts = append(parts, fmt.Sprintf("%s is at its limit of %d jobs", sh.label, sh.limit))
+			parts = append(parts, fmt.Sprintf("%s is at its limit of %d jobs (its accept.max_jobs)", sh.label, sh.limit))
 		case sh.held:
 			parts = append(parts, sh.label+" is held for a job that has waited longer")
 		case sh.mem && sh.cpu:

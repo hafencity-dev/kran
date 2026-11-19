@@ -38,7 +38,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	}
 	v := s.view(self, now)
 	if lim := st.MaxJobs; lim > 0 && v.running >= lim {
-		return Placement{}, &AdmitError{Code: "max_jobs", Reason: fmt.Sprintf("%s: at its limit of %d jobs", self, lim)}
+		return Placement{}, &AdmitError{Code: "max_jobs", Reason: fmt.Sprintf("%s: at its limit of %d jobs (its accept.max_jobs)", self, lim)}
 	}
 	rv, ok := s.selfRuntime(v, kind)
 	if !ok {
