@@ -30,3 +30,15 @@ func TestCapComesFromTheFlagNotTheBooking(t *testing.T) {
 		t.Fatalf("no flag: CPUs %g, want the booking's 2", env.CPUs)
 	}
 }
+
+// A node says it books by measurement, across the link (SPEC §6.6).
+func TestMeasuredBookingTravels(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	b.start()
+	a.start()
+	waitFor(t, 10e9, "b says it books by measurement", func() bool {
+		ns := viewOf(a, "b")
+		return ns.Status == proto.NodeOnline && ns.MeasuredBooking
+	})
+}
