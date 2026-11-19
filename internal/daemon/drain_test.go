@@ -433,3 +433,26 @@ func TestPauseFromLimitsWhoMayPause(t *testing.T) {
 	}
 	waitView(t, b, "b", proto.NodeOnline, "")
 }
+
+// TestMeshDrainNeverDrainsTheRelayItself: a mesh.drain that names the
+// relay itself (no stock kran sends one) is refused, so it cannot get
+// past the relay's pause_from (review R2).
+func TestMeshDrainNeverDrainsTheRelayItself(t *testing.T) {
+	cl := newCluster(t, "a", "b", "c")
+	b, c := cl.nodes["b"], cl.nodes["c"]
+	b.cfg.Accept.PauseFrom = []string{"a"}
+	startAll(cl, "a", "b", "c")
+	sess, err := c.daemon().peers.session("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := testContext(10 * time.Second)
+	defer cancel()
+	err = peerOneShot(ctx, sess, proto.PeerMeshDrain, "", meshDrainBody{On: true, Node: "b"}, nil)
+	if peerCode(err) != codeDrainRefused || !strings.Contains(err.Error(), "is not passed on") {
+		t.Fatalf("mesh.drain naming the relay: %v", err)
+	}
+	if on, _, _ := b.daemon().peers.selfDrain(); on {
+		t.Fatal("b drained itself on a mesh.drain from c")
+	}
+}

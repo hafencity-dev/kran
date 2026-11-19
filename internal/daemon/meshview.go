@@ -246,6 +246,13 @@ func (d *Daemon) handleMeshDrain(ps *peerSession, pc *peerConn, req rawPeerReque
 		pc.fail(codeBadRequest, "malformed mesh.drain")
 		return
 	}
+	if b.Node == d.self {
+		// A relay passes requests on to machines it links; a request for
+		// the relay itself is node.drain, which checks pause_from (no stock
+		// kran sends this; review R2).
+		pc.fail(codeDrainRefused, "%s is linked with %s directly: a drain or resume of it is not passed on", d.self, ps.name())
+		return
+	}
 	ctx, cancel := context.WithTimeout(d.lifetime(), drainAskTimeout+5*time.Second)
 	defer cancel()
 	res, err := d.drainAs(ctx, b.Node, b.On, false, ps.name(), false)
