@@ -404,6 +404,24 @@ func TestStreamApplyMatchesLocal(t *testing.T) {
 		t.Fatalf("sync go: %v %+v", err, res)
 	}
 	verifySlot(t, filepath.Join(base, repo, "0"), m)
+	// Same size and mtime, other content (review round 2 (i)): kept by the
+	// quick check alone, written when the request names the file stale or
+	// asks for every matching file to be hashed.
+	mt := time.Unix(0, m.Entries[0].MTime)
+	for _, req := range []applyReq{
+		{Op: "commit", Slot: repo + "/0", Manifest: m, Stale: []string{"a.txt"}},
+		{Op: "commit", Slot: repo + "/0", Manifest: m, HashAll: true},
+	} {
+		os.WriteFile(slotA, []byte("alphX"), 0o644)
+		os.Chtimes(slotA, mt, mt)
+		if need, _, _ := run("check", m); need.Changed != 0 {
+			t.Fatalf("the quick check alone sees a change: %+v", need)
+		}
+		if _, res, err := runReq(req, nil); err != nil || res.Changed != 1 {
+			t.Fatalf("stale %v, hash all %v: %v %+v", req.Stale, req.HashAll, err, res)
+		}
+		verifySlot(t, filepath.Join(base, repo, "0"), m)
+	}
 	// Host cannot provide a blob: abort with a clear error.
 	m2 := &proto.Manifest{Entries: []proto.ManifestEntry{{Path: "x", Kind: proto.EntryFile, Mode: 0o644, Size: 1, Hash: hashOf("q"), MTime: 1}}}
 	if _, _, err := run("commit", m2); err == nil || !strings.Contains(err.Error(), "no such file") {
