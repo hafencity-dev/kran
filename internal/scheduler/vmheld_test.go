@@ -185,3 +185,21 @@ func TestVMHeldNoVMUnchanged(t *testing.T) {
 		t.Error("a node without a VM reports a VM room")
 	}
 }
+
+// The hypervisor's share of a placed job's new pages is charged in every
+// pass until its pages show, not only in the pass that placed it.
+func TestVMHeldShareChargedInEveryPass(t *testing.T) {
+	clk := &fakeClock{t0}
+	fresh := func(now time.Time) proto.NodeState { return smallMac(now, 8*gib, fgib(5.0), 1399900968, 0, "") }
+	s := schedAt(t, clk, "here", origin(t0), fresh(t0))
+	placed(t, s.Submit(newJob("j", "a", 2, 2*gib, 600, onNode("there"))))
+	want := 8*gib - 2*gib - (2*gib + 2*gib/128) // available, reserve, the job and its share
+	if got := s.Snapshot().Free["there"].Mem; got != want {
+		t.Errorf("host free in the placing pass = %d, want %d", got, want)
+	}
+	clk.Advance(2 * time.Second)
+	s.UpdateNode(fresh(clk.Now())) // the next sample: the job has not touched its pages yet
+	if got := s.Snapshot().Free["there"].Mem; got != want {
+		t.Errorf("host free in the next pass = %d, want %d", got, want)
+	}
+}

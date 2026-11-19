@@ -526,7 +526,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			}
 			visibleCPU += visibleCPUOf(a, m.Time)
 		}
-		if v.vmGuard == guardNone && m.MemAvailable-pending-min(pendingVM, v.vmGrow) < st.Reserve.Mem {
+		if v.vmGuard == guardNone && m.MemAvailable-pending-withVMMOverhead(min(pendingVM, v.vmGrow), v.vmMeasured) < st.Reserve.Mem {
 			// What admitted jobs have not used yet will come off the host's
 			// available memory: jobs on the host with all of it, jobs in
 			// the VM with what they claimed of the host. With that the
@@ -537,7 +537,9 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		if v.vmGuard == guardNone {
 			claimed := min(pendingVM, v.vmGrow)
 			v.vmGrow -= claimed
-			pendingVM = claimed
+			// The hypervisor's share for those pages, as in the pass that
+			// placed them.
+			pendingVM = withVMMOverhead(claimed, v.vmMeasured)
 		}
 		v.host.liveMem = m.MemAvailable - st.Reserve.Mem - pending - pendingVM
 		v.host.liveAvail, v.host.liveReserve, v.host.livePending = m.MemAvailable, st.Reserve.Mem, pending+pendingVM
