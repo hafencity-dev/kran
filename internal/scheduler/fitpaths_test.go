@@ -211,7 +211,7 @@ var fitPaths = []fitPath{
 			e.s.mu.Lock()
 			defer e.s.mu.Unlock()
 			_, c := e.cand(sc)
-			return c.fits && c.v.keepsSpare(c.rt, c.needCPU, c.needMem, c.ak, 0)
+			return c.fits && c.v.keepsSpare(c.rt, c.needCPU, c.needMem, 0)
 		}},
 	{name: "why it waits (the reason's shortage)", callers: []string{"resourceReason", "Admit"}, setup: peerEnv,
 		probe: func(e *fitEnv, sc fitScenario) bool {
