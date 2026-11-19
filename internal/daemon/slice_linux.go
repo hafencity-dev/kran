@@ -34,15 +34,20 @@ type systemdSlice struct {
 	run      func(ctx context.Context, args ...string) (string, error)
 	meminfo  func() (total, avail int64, err error)
 	readFile func(string) ([]byte, error)
+	// jobs lists the jobs in the slice: its child cgroups (one scope per
+	// native job).
+	jobs func(dir string) []string
 
 	mu        sync.Mutex
 	available bool
 	last      int64
 	// floor keeps MemoryMax where it was when the reserve last rose (SPEC
 	// §6.13: a raised reserve never stops a running job, nor keeps it from
-	// growing), lowered at every refresh only to what the jobs use plus
-	// their headroom (head, at most as much again as they use); 0: none.
+	// growing), lowered at every refresh only to what the jobs use plus the
+	// whole room the old limit left them (head), and dropped once none of
+	// the jobs that ran at the rise (atRise) is left; 0: none.
 	floor, head int64
+	atRise      map[string]bool
 	// raised: the reserve rose since the last refresh; before is the limit
 	// in force then.
 	raised bool
@@ -54,7 +59,7 @@ type systemdSlice struct {
 const sliceStep = 64 << 20 // don't bother systemd for smaller changes
 
 func newSliceController(name string, reserve int64, logf func(string, ...any)) SliceController {
-	s := &systemdSlice{name: name, reserve: reserve, logf: logf, run: systemctl, meminfo: procMeminfo, readFile: os.ReadFile}
+	s := &systemdSlice{name: name, reserve: reserve, logf: logf, run: systemctl, meminfo: procMeminfo, readFile: os.ReadFile, jobs: childDirs}
 	s.available = s.detect()
 	if !s.available {
 		logf("kran.slice: no systemd user session; local jobs run in a plain process group")
@@ -105,18 +110,53 @@ func (s *systemdSlice) compute(ctx context.Context) (int64, error) {
 	}
 	m := sliceMax(cur, avail, total, s.reserve)
 	// When the reserve rises, the jobs in the slice keep the limit they had
-	// and the room it left them to grow. It falls only as they end: to their
-	// use plus that room, at most as much again as they use.
+	// and all the room it left them to grow (a compile followed by a link).
+	// It falls only as their use falls, to their use plus that room, and
+	// goes once none of them is left: new jobs meet the reserve.
+	var now []string
+	if s.cgroup != "" && s.jobs != nil {
+		now = s.jobs("/sys/fs/cgroup" + s.cgroup)
+	}
 	if s.raised {
-		s.head = max(0, s.before-cur)
-		s.floor, s.raised = max(s.floor, cur+min(s.head, cur)), false
+		s.raised = false
+		if len(now) > 0 {
+			s.head = max(0, s.before-cur)
+			s.floor = max(s.floor, cur+s.head)
+			s.atRise = map[string]bool{}
+			for _, j := range now {
+				s.atRise[j] = true
+			}
+		}
 	} else if s.floor > 0 {
-		s.floor = min(s.floor, cur+min(s.head, cur))
+		left := false
+		for _, j := range now {
+			left = left || s.atRise[j]
+		}
+		if left {
+			s.floor = min(s.floor, cur+s.head)
+		} else {
+			s.floor = 0
+		}
 	}
 	if s.floor <= m {
-		s.floor, s.head = 0, 0
+		s.floor, s.head, s.atRise = 0, 0, nil
 	}
 	return max(m, s.floor), nil
+}
+
+// childDirs lists the child cgroups of dir: the slice's jobs.
+func childDirs(dir string) []string {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() {
+			out = append(out, e.Name())
+		}
+	}
+	return out
 }
 
 func sliceMax(cur, avail, total, reserve int64) int64 {
