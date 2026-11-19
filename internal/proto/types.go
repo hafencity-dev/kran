@@ -336,7 +336,7 @@ type NodeState struct {
 	Link      LinkInfo    `json:"link"`      // zero for Self
 	Capacity  Resources   `json:"capacity"`  // schedulable after reserve
 	Reserve   Resources   `json:"reserve"`   // owner headroom
-	Allocated Resources   `json:"allocated"` // Σ admitted kran jobs
+	Allocated Resources   `json:"allocated"` // Σ admitted kran jobs (what they were admitted with)
 	Free      Resources   `json:"free"`      // what the scheduler would admit now (the host pool: a native job)
 	// FreeByRuntime is what the scheduler would admit now for a job of a
 	// runtime with memory of its own (Runtime.OwnMemory): the tightest of
@@ -387,6 +387,36 @@ type NodeState struct {
 	// a class of jobs (SPEC §6.12): what any job outside that class may
 	// use. nil when the machine holds nothing back.
 	FreeOutsideHold *Resources `json:"free_outside_hold,omitempty"`
+	// InUse is what the kran jobs admitted here use now, as measured
+	// (beside Allocated, what they were admitted with). nil from a node
+	// that does not say (older).
+	InUse *Resources `json:"in_use,omitempty"`
+	// ReserveBy and ReserveAt say who set Reserve and when (`kran reserve`,
+	// SPEC §6.13; its own clock): the machine's name, a linked machine,
+	// or "a through c". Empty: the reserve is the machine's configuration.
+	ReserveBy string    `json:"reserve_by,omitempty"`
+	ReserveAt time.Time `json:"reserve_at,omitempty"`
+}
+
+// ReserveRequest is the body of POST /api/v1/nodes/{name}/reserve (SPEC
+// §6.13): what the named machine keeps free from kran's jobs. A nil field
+// keeps that part as it is; Clear returns to the machine's configuration
+// (and is given alone).
+type ReserveRequest struct {
+	CPUs  *float64 `json:"cpus,omitempty"`
+	Mem   *int64   `json:"mem,omitempty"`
+	Clear bool     `json:"clear,omitempty"`
+}
+
+// ReserveResult answers POST /api/v1/nodes/{name}/reserve (SPEC §6.13):
+// the named machine's reserve afterwards. A call that could not change it
+// is answered with HTTP 409 and an APIError that says why.
+type ReserveResult struct {
+	Node    string    `json:"node"`
+	Reserve Resources `json:"reserve"`
+	// By and At: who set it and when; empty when it is the configuration.
+	By string    `json:"by,omitempty"`
+	At time.Time `json:"at,omitempty"`
 }
 
 // DrainScope says where a drain or resume took effect.

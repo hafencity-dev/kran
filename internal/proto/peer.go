@@ -54,6 +54,14 @@ const (
 	// An older peer answers code bad_request (unknown method) to both.
 	PeerMeshNodes = "mesh.nodes"
 	PeerMeshDrain = "mesh.drain"
+	// PeerNodeReserve asks the peer to set ITS OWN reserve (body {"cpus",
+	// "mem", "clear"}, SPEC §6.13); it answers with its ReserveResult.
+	// PeerMeshReserve (body {"node", "cpus", "mem", "clear"}) asks it to
+	// do that for a machine it links, on the asker's behalf (one hop). Who
+	// may is accept.pause_from, as for a drain. An older peer answers code
+	// bad_request (unknown method).
+	PeerNodeReserve = "node.reserve"
+	PeerMeshReserve = "mesh.reserve"
 	// the peer's current time (body {"time"}), to measure the
 	// clock offset over the live session.
 	PeerClock = "clock"
