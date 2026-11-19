@@ -174,10 +174,13 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 		// than the static default.
 		variant, ge = base, e.groups[e.groupIDOf(spec, fam, base)].estimate(prior)
 	}
+	others := false
 	if fam == "other" && variant != "other" && ge.duration == 0 && ge.cpus == 0 && ge.mem == 0 {
 		// A wrapper without runs of its own yet starts from what this
-		// repository's other wrappers needed, not from the constant.
+		// repository's other wrappers needed, not from the constant. That
+		// is no measurement of this command: it never caps a flag.
 		variant, ge = "other", e.groups[e.groupIDOf(spec, fam, "other")].estimate(prior)
+		others = true
 	}
 	e.mu.Unlock()
 
@@ -191,7 +194,7 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 	// ceiling over it (SPEC §6.6, measure, do not declare).
 	measuredCPU, measuredMem := false, false
 	if ge.duration > 0 || ge.cpus > 0 || ge.mem > 0 {
-		measuredCPU, measuredMem = ge.cpus > 0, ge.mem > 0
+		measuredCPU, measuredMem = ge.cpus > 0 && !others, ge.mem > 0 && !others
 		est.Source = "repo:" + variant
 		est.RepoSamples = ge.runs
 		if ge.duration > 0 {
@@ -226,6 +229,11 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 	flag := "flag"
 	if spec.Labels[LabelReqSource] == "rule" {
 		flag = "rule"
+	}
+	if spec.Req.Firm {
+		// The caller knows better than the history: the flag is booked.
+		measuredCPU, measuredMem = false, false
+		flag += ", firm"
 	}
 	explicit, capped := false, false
 	if spec.Req.CPUs > 0 {

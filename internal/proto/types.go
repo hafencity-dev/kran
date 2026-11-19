@@ -574,6 +574,10 @@ type Requirements struct {
 	// docker = false, --no-docker). The socket is root-equivalent on
 	// rootful Docker.
 	NoDocker bool `json:"no_docker,omitempty"`
+	// Firm: the job is booked at its --cpus/--mem (or a rule's) whatever
+	// kran measured for it (kran run --firm, a rule's firm = true; SPEC
+	// §6.6).
+	Firm bool `json:"firm,omitempty"`
 }
 
 // LimitsFor is what a job's limits (its memory cap, a container's --cpus)

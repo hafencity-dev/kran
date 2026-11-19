@@ -259,3 +259,23 @@ func TestBuildSpecNoticesForwardedSecrets(t *testing.T) {
 		t.Fatalf("--env must stay silent: %q", got)
 	}
 }
+
+// --firm, or a rule's firm = true, books the flag whatever was measured
+// (SPEC §6.6).
+func TestBuildSpecFirm(t *testing.T) {
+	in := testInput("go", "test", "./...")
+	if spec, _ := BuildSpec(context.Background(), in); spec.Req.Firm {
+		t.Fatal("a job is firm by default")
+	}
+	in.Flags.Firm = true
+	if spec, _ := BuildSpec(context.Background(), in); !spec.Req.Firm {
+		t.Fatal("--firm ignored")
+	}
+	in = testInput("go", "test", "./...")
+	in.Project = func(string) (*workspace.ProjectConfig, error) {
+		return &workspace.ProjectConfig{Rules: []workspace.Rule{{Match: "go test*", Mem: "6GiB", Firm: true}}}, nil
+	}
+	if spec, _ := BuildSpec(context.Background(), in); !spec.Req.Firm || spec.Req.Mem != 6<<30 {
+		t.Fatalf("a rule's firm = true ignored: %+v", spec.Req)
+	}
+}

@@ -96,6 +96,9 @@ type Rule struct {
 	OS       proto.OSPolicy `toml:"os"`
 	GPU      bool           `toml:"gpu"`
 	Priority proto.Priority `toml:"priority"`
+	// Firm: matching jobs are booked at the rule's cpus/mem whatever kran
+	// measured for them (SPEC §6.6).
+	Firm bool `toml:"firm"`
 }
 
 // LoadProjectConfig reads `.kran.toml` from root (missing file = zero config).
