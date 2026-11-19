@@ -102,7 +102,10 @@ type Options struct {
 	// (Docker disk: caches, then idle slots; this machine's disk: idle
 	// slots), bytes; 0 = max(25 GiB, 20%), at most 50 GiB.
 	DiskReserve int64
-	Logf        func(format string, args ...any)
+	// SlotsPerRepo is how many workspace slots one repository may have per
+	// location (SPEC §6.7); 0 = SlotsPerRepo(CPUs).
+	SlotsPerRepo int
+	Logf         func(format string, args ...any)
 
 	// Container is config runtime.container.enabled: "auto" (default:
 	// offered when Docker is reachable), "true"/"on" or "false"/"off".

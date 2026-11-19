@@ -146,6 +146,9 @@ type Runtime struct {
 	// runtime unavailable and that an operator fixes by hand. Reason carries
 	// the same thing as one sentence.
 	Problem *RuntimeProblem `json:"problem,omitempty"`
+	// SlotLoc says where this runtime's jobs get their workspace slots
+	// (SlotLocHost, SlotLocVolume; SPEC §6.7); "" from an older node.
+	SlotLoc string `json:"slot_loc,omitempty"`
 	// PipeUserPagesSoft is fs.pipe-user-pages-soft of the Linux kernel this
 	// runtime's jobs run under (the host's, or on macOS the Docker VM's as
 	// last read through the sync helper); 0 = unknown or not Linux. kran
@@ -377,6 +380,9 @@ type NodeState struct {
 	// AcceptRule is what the machine takes from other machines (SPEC
 	// §6.11); nil: everything (also every machine older than that).
 	AcceptRule *AcceptRule `json:"accept_rule,omitempty"`
+	// Slots: the node's workspace slots (SPEC §6.7); nil from a node that
+	// does not report them (older: 4 per repository, not counted).
+	Slots *SlotState `json:"slots,omitempty"`
 	// FreeOutsideHold is Free without the room the machine holds back for
 	// a class of jobs (SPEC §6.12): what any job outside that class may
 	// use. nil when the machine holds nothing back.

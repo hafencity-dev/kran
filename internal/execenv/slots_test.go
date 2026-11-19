@@ -22,7 +22,7 @@ func TestFreshSlotSurvivesRestart(t *testing.T) {
 	clock := func() time.Time { return now }
 	repo := strings.Repeat("ab", 32)
 
-	p := newSlotPool(l, "n", clock)
+	p := newSlotPool(l, "n", clock, proto.BaseSlotsPerRepo)
 	s, err := p.acquire(context.Background(), repo, "/w", locHost)
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestFreshSlotSurvivesRestart(t *testing.T) {
 	// The daemon dies here: no release.
 
 	now = now.Add(time.Hour)
-	p2 := newSlotPool(l, "n", clock)
+	p2 := newSlotPool(l, "n", clock, proto.BaseSlotsPerRepo)
 	if gone := p2.stale(3 * 24 * time.Hour); len(gone) != 0 {
 		t.Fatalf("reaper removed a slot acquired an hour ago: %s/%d", gone[0].repo, gone[0].index)
 	}
@@ -67,7 +67,7 @@ func TestSlotWithoutLastUsedUsesFileTimes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p := newSlotPool(l, "n", clock)
+	p := newSlotPool(l, "n", clock, proto.BaseSlotsPerRepo)
 	gone := p.stale(3 * 24 * time.Hour)
 	if len(gone) != 1 || gone[0].index != 1 {
 		var idx []int
@@ -143,5 +143,86 @@ func TestDiffCommitsWhenNothingIsMissing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(ref.Path, "d/b.txt")); !os.IsNotExist(err) {
 		t.Fatal("Commit of another manifest skipped")
+	}
+}
+
+// The slots per repository follow the machine (SPEC §6.7): one per two
+// CPUs, at least 4.
+func TestSlotsPerRepoFollowsCPUs(t *testing.T) {
+	for cpus, want := range map[int]int{1: 4, 8: 4, 10: 5, 20: 10, 28: 14} {
+		if got := SlotsPerRepo(cpus); got != want {
+			t.Errorf("%d CPUs: %d slots, want %d", cpus, got, want)
+		}
+	}
+}
+
+// A pool of six hands out six slots of one repository, the seventh waits;
+// beyond the base four a new slot is made only while the disk keeps its
+// reserve after a slot as large as the repository's files; the report
+// says so; slots beyond four go after a day unused, the first four after
+// the long idle time.
+func TestSlotPoolPerMachineAndDisk(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	clock := func() time.Time { return now }
+	repo := strings.Repeat("ab", 32)
+	p := newSlotPool(layout{state: dir}, "n", clock, 6)
+	free, reserve := int64(100<<30), int64(25<<30)
+	p.room = func(slotLoc) (int64, int64, bool) { return free, reserve, true }
+	ctx := context.Background()
+	var held []*slot
+	take := func() *slot {
+		t.Helper()
+		s, err := p.acquire(ctx, repo, "", locHost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, s)
+		return s
+	}
+	for i := 0; i < 4; i++ {
+		take()
+	}
+	// Each slot holds 10 GiB of files: 100 GiB free less 10 keeps 25.
+	p.setManifest(held[0], &proto.Manifest{Entries: []proto.ManifestEntry{{Path: "f", Size: 10 << 30}}})
+	take()
+	// 30 GiB free less 10 leaves less than the 25 GiB reserve: no sixth.
+	free = 30 << 30
+	if rep := p.report(); len(rep.Repos) != 1 || rep.Repos[0].Busy != 5 || rep.Repos[0].Max != 5 || rep.PerRepo != 6 {
+		t.Fatalf("report on a tight disk: %+v", rep)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	if _, err := p.acquire(wctx, repo, "", locHost); err == nil {
+		t.Fatal("a sixth slot made although the disk would fall below its reserve")
+	}
+	cancel()
+	// Room again: the sixth, then all six in use.
+	free = 100 << 30
+	take()
+	if rep := p.report(); rep.Repos[0].Busy != 6 || rep.Repos[0].Max != 6 || rep.FreeFor(repo, "host") != 0 {
+		t.Fatalf("report with all six in use: %+v", rep)
+	}
+	wctx, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
+	if _, err := p.acquire(wctx, repo, "", locHost); err == nil || !strings.Contains(err.Error(), "all 6 slots") {
+		t.Fatalf("a seventh: %v", err)
+	}
+	cancel()
+	// A disk that keeps no room beyond the base: an unseen repository may
+	// have four.
+	free = 20 << 30
+	if rep := p.report(); rep.FreeFor(strings.Repeat("cd", 32), "host") != 4 {
+		t.Fatalf("tight disk: %+v", rep)
+	}
+	for _, s := range held {
+		p.release(s)
+	}
+	now = now.Add(25 * time.Hour)
+	gone := p.stale(3 * 24 * time.Hour)
+	var idx []int
+	for _, s := range gone {
+		idx = append(idx, s.index)
+	}
+	if len(gone) != 2 || gone[0].index < 4 || gone[1].index < 4 {
+		t.Fatalf("after a day unused removed %v, want slots 4 and 5", idx)
 	}
 }

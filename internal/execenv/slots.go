@@ -23,7 +23,19 @@ const (
 	locVolume slotLoc = "volume" // a subpath of the kran-slots Docker volume
 )
 
-const maxSlotsPerRepo = 4
+// SlotsPerRepo is the default number of slots one repository may have
+// per location on a node with cpus CPUs (SPEC §6.7): one per two CPUs, at
+// least proto.BaseSlotsPerRepo. A job uses one slot from sync to end, so
+// this is how many jobs of one repository run here at once.
+func SlotsPerRepo(cpus int) int { return max(proto.BaseSlotsPerRepo, cpus/2) }
+
+// maxSlotIndex bounds the slot indexes read from disk.
+const maxSlotIndex = 1024
+
+// extraSlotIdle: slots beyond the first proto.BaseSlotsPerRepo of a
+// repository that nobody used this long are deleted (the first ones after
+// the manager's slotMaxIdle).
+const extraSlotIdle = 24 * time.Hour
 
 type slotMeta struct {
 	Hint string `json:"hint"` // worktree that used the slot last
@@ -53,7 +65,11 @@ type slotPool struct {
 	l    layout
 	node string
 	now  func() time.Time
-	max  int
+	max  int // slots per repository and location
+	// room says, for a location, the free space of the disk its slots
+	// live on and the reserve kran keeps there; ok is false when unknown.
+	// nil: no disk bound (tests).
+	room func(loc slotLoc) (free, reserve int64, ok bool)
 
 	mu     sync.Mutex
 	repos  map[string][]*slot // key: repo + "|" + loc
@@ -61,8 +77,8 @@ type slotPool struct {
 	free   chan struct{} // closed and replaced whenever a slot is released
 }
 
-func newSlotPool(l layout, node string, now func() time.Time) *slotPool {
-	return &slotPool{l: l, node: node, now: now, max: maxSlotsPerRepo,
+func newSlotPool(l layout, node string, now func() time.Time, perRepo int) *slotPool {
+	return &slotPool{l: l, node: node, now: now, max: max(1, perRepo),
 		repos: map[string][]*slot{}, loaded: map[string]bool{}, free: make(chan struct{})}
 }
 
@@ -108,7 +124,7 @@ func (p *slotPool) load(repo string) {
 	seen := map[string]bool{}
 	add := func(idx int, loc slotLoc) {
 		k := fmt.Sprintf("%s%d", loc, idx)
-		if seen[k] || idx < 0 || idx >= p.max {
+		if seen[k] || idx < 0 || idx >= maxSlotIndex {
 			return
 		}
 		seen[k] = true
@@ -163,7 +179,7 @@ func (p *slotPool) acquire(ctx context.Context, repo, hint string, loc slotLoc) 
 				pick = s
 			}
 		}
-		if pick == nil && len(p.repos[key]) < p.max {
+		if pick == nil && p.mayAddLocked(key, loc) {
 			used := map[int]bool{}
 			for _, s := range p.repos[key] {
 				used[s.index] = true
@@ -200,10 +216,80 @@ func (p *slotPool) acquire(ctx context.Context, repo, hint string, loc slotLoc) 
 		p.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("waiting for a free slot (all %d slots of this repo are busy): %w", p.max, ctx.Err())
+			return nil, fmt.Errorf("waiting for a free slot (all %d slots of this repo are busy): %w", p.countLocked(key), ctx.Err())
 		case <-wait:
 		}
 	}
+}
+
+// mayAddLocked reports whether the pool may make one more slot for key
+// (caller holds mu): below the per-repository count, and beyond the base
+// only while the disk keeps its reserve free after a slot as large as the
+// repository's files (SPEC §6.7).
+func (p *slotPool) mayAddLocked(key string, loc slotLoc) bool {
+	n := len(p.repos[key])
+	if n >= p.max {
+		return false
+	}
+	return n < proto.BaseSlotsPerRepo || p.roomLocked(key, loc)
+}
+
+// roomLocked: the disk of loc keeps its reserve after one more slot of key.
+func (p *slotPool) roomLocked(key string, loc slotLoc) bool {
+	if p.room == nil {
+		return true
+	}
+	free, reserve, ok := p.room(loc)
+	if !ok {
+		return false // unknown: no more than the base
+	}
+	var size int64
+	for _, s := range p.repos[key] {
+		size = max(size, s.manifest.Size())
+	}
+	return free-size >= reserve
+}
+
+func (p *slotPool) countLocked(key string) int {
+	n := len(p.repos[key])
+	return n
+}
+
+// report is the pool as the node tells others (proto.SlotState).
+func (p *slotPool) report() proto.SlotState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := proto.SlotState{PerRepo: p.max}
+	for _, loc := range []slotLoc{locHost, locVolume} {
+		if p.max > proto.BaseSlotsPerRepo && !p.roomLocked("", loc) {
+			st.Tight = append(st.Tight, string(loc))
+		}
+	}
+	keys := make([]string, 0, len(p.repos))
+	for k := range p.repos {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		ss := p.repos[k]
+		if len(ss) == 0 {
+			continue
+		}
+		repo, loc, _ := strings.Cut(k, "|")
+		r := proto.RepoSlots{Repo: repo, Loc: loc, Slots: len(ss), Max: p.max}
+		for _, s := range ss {
+			if s.busy {
+				r.Busy++
+			}
+		}
+		if r.Slots >= proto.BaseSlotsPerRepo && r.Slots < p.max && !p.roomLocked(k, slotLoc(loc)) {
+			r.Max = r.Slots
+		} else if r.Slots < proto.BaseSlotsPerRepo && p.max > proto.BaseSlotsPerRepo && !p.roomLocked(k, slotLoc(loc)) {
+			r.Max = proto.BaseSlotsPerRepo
+		}
+		st.Repos = append(st.Repos, r)
+	}
+	return st
 }
 
 func (p *slotPool) release(s *slot) {
@@ -327,8 +413,10 @@ func (p *slotPool) abandoned(idle time.Duration) []*slot {
 	return out
 }
 
-// stale removes and returns free slots unused for longer than idle (slot
-// GC); the caller deletes their files.
+// stale removes and returns free slots unused for longer than idle, or
+// than extraSlotIdle (at most idle) for slots beyond the first
+// proto.BaseSlotsPerRepo of a repository (slot GC); the caller deletes
+// their files.
 func (p *slotPool) stale(idle time.Duration) []*slot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -342,10 +430,15 @@ func (p *slotPool) stale(idle time.Duration) []*slot {
 	}
 	var out []*slot
 	cut := p.now().Add(-idle)
+	extraCut := p.now().Add(-min(idle, extraSlotIdle))
 	for key, ss := range p.repos {
 		kept := ss[:0]
 		for _, s := range ss {
-			if !s.busy && p.lastUsed(s).Before(cut) {
+			c := cut
+			if s.index >= proto.BaseSlotsPerRepo {
+				c = extraCut
+			}
+			if !s.busy && p.lastUsed(s).Before(c) {
 				out = append(out, s)
 				continue
 			}

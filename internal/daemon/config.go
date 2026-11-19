@@ -26,6 +26,7 @@ type NodeConfig struct {
 	ContainerEnabled string // auto | true | false
 	CacheBudget      int64  // runtime.container.cache_budget in bytes (0 = automatic)
 	DiskReserve      int64  // accept.disk_reserve in bytes (0 = automatic)
+	SlotsPerRepo     int    // accept.slots_per_repo (0 = one per two CPUs, at least 4)
 }
 
 type AcceptConfig struct {
@@ -79,6 +80,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			PauseFrom:    c.Accept.PauseFrom,
 		},
 		Prefer:           c.Submit.Prefer,
+		SlotsPerRepo:     c.Accept.SlotsPerRepo,
 		UIListen:         c.UI.Listen,
 		ContainerEnabled: c.Runtime.Container.Enabled,
 	}

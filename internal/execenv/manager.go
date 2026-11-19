@@ -139,7 +139,12 @@ func newManagerWith(opts Options, tun tunables) (*manager, error) {
 	if m.blobs, err = newBlobStore(l, opts.Logf); err != nil {
 		return nil, err
 	}
-	m.pool = newSlotPool(l, opts.NodeName, m.now)
+	perRepo := opts.SlotsPerRepo
+	if perRepo <= 0 {
+		perRepo = SlotsPerRepo(runtime.NumCPU())
+	}
+	m.pool = newSlotPool(l, opts.NodeName, m.now, perRepo)
+	m.pool.room = m.slotRoom
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -239,6 +244,7 @@ func (m *manager) Runtimes(ctx context.Context) []proto.Runtime {
 	vmPipes := m.ct.vmPipePages
 	m.ct.mu.Unlock()
 	for i := range rts {
+		rts[i].SlotLoc = string(m.slotLocFor(rts[i].Kind))
 		if rts[i].OS == "linux" {
 			rts[i].PipeUserPagesSoft = host // the host's kernel (Linux)
 			if m.useVolume() && rts[i].Kind == proto.RuntimeContainer {
@@ -326,6 +332,32 @@ func (m *manager) slotLocFor(rt proto.RuntimeKind) slotLoc {
 	}
 	return locHost
 }
+
+// slotRoom is the free space of the disk a location's slots live on and
+// the reserve kran keeps there (SPEC §6.7); ok is false when not known:
+// the Docker disk is measured by the cache trim and the slot check, and a
+// reading older than two checks does not count.
+func (m *manager) slotRoom(loc slotLoc) (free, reserve int64, ok bool) {
+	var total int64
+	if loc == locVolume {
+		m.ct.mu.Lock()
+		free, total = m.ct.diskFree, m.ct.diskTotal
+		fresh := m.now().Sub(m.ct.diskAt) <= 2*volumeDiskEvery
+		m.ct.mu.Unlock()
+		if total <= 0 || !fresh {
+			return 0, 0, false
+		}
+	} else {
+		var err error
+		if free, total, err = diskSpace(m.l.state); err != nil || total <= 0 {
+			return 0, 0, false
+		}
+	}
+	return free, m.reserveFor(total), true
+}
+
+// Slots reports the workspace slots (SPEC §6.7) for the node's status.
+func (m *manager) Slots() proto.SlotState { return m.pool.report() }
 
 func (m *manager) checkDiskFloor() error {
 	free, total, err := diskSpace(m.l.state)

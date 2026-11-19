@@ -203,6 +203,8 @@ type peerStatus struct {
 	// view of the node; this is what the node would admit.
 	FreeByRuntime map[proto.RuntimeKind]proto.Resources `json:"free_by_runtime,omitempty"`
 	Guests        []proto.JobRef                        `json:"guests,omitempty"`
+	// Slots: the node's workspace slots (proto.NodeState.Slots, SPEC §6.7).
+	Slots *proto.SlotState `json:"slots,omitempty"`
 	// Allocs are the remote jobs running here (for live usage).
 	Allocs []allocInfo `json:"allocs,omitempty"`
 }

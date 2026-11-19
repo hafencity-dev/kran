@@ -119,6 +119,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		RuntimeGuard:  snap.Guard[d.self],
 		Running:       snap.Running[d.self],
 		Guests:        d.target.guests(),
+		Slots:         d.slotState(),
 	}
 	ns.AcceptRule = d.acceptRule()
 	withHoldFree(&ns)

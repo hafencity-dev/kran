@@ -28,6 +28,74 @@ type ManifestEntry struct {
 	Target string    `json:"l,omitempty"` // symlink target (relative, never escapes root)
 }
 
+// Size is the bytes of the files the manifest lists.
+func (m *Manifest) Size() int64 {
+	if m == nil {
+		return 0
+	}
+	var n int64
+	for _, e := range m.Entries {
+		n += e.Size
+	}
+	return n
+}
+
+// Where a node keeps the workspace slots of a runtime's jobs
+// (Runtime.SlotLoc, SPEC §6.7).
+const (
+	SlotLocHost   = "host"   // a directory on the node's own disk
+	SlotLocVolume = "volume" // the kran-slots Docker volume (on the Docker disk)
+)
+
+// BaseSlotsPerRepo is how many slots a repository may always have per
+// location, whatever the disk says, and all an older node has.
+const BaseSlotsPerRepo = 4
+
+// SlotState is what a node says about its workspace slots (SPEC §6.7).
+type SlotState struct {
+	// PerRepo is how many slots one repository may have per location.
+	PerRepo int `json:"per_repo"`
+	// Tight lists the locations whose disk has no room now for a slot
+	// beyond the first BaseSlotsPerRepo of a repository.
+	Tight []string `json:"tight,omitempty"`
+	// Repos: per repository and location, the slots there are, those in
+	// use (acquired for a job), and the most it may have now.
+	Repos []RepoSlots `json:"repos,omitempty"`
+}
+
+type RepoSlots struct {
+	Repo  string `json:"repo"`
+	Loc   string `json:"loc"`
+	Slots int    `json:"slots"`
+	Busy  int    `json:"busy"`
+	Max   int    `json:"max"`
+}
+
+// FreeFor is how many more jobs of repo can get a slot at loc now.
+func (s *SlotState) FreeFor(repo, loc string) int {
+	for _, r := range s.Repos {
+		if r.Repo == repo && r.Loc == loc {
+			return max(0, r.Max-r.Busy)
+		}
+	}
+	for _, t := range s.Tight {
+		if t == loc {
+			return min(s.PerRepo, BaseSlotsPerRepo)
+		}
+	}
+	return s.PerRepo
+}
+
+// CapFor is how many slots repo may have at loc now (for a reason).
+func (s *SlotState) CapFor(repo, loc string) int {
+	for _, r := range s.Repos {
+		if r.Repo == repo && r.Loc == loc {
+			return r.Max
+		}
+	}
+	return s.FreeFor(repo, loc)
+}
+
 // SlotRef identifies an acquired slot on a target.
 type SlotRef struct {
 	Node   string `json:"node"`

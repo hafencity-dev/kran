@@ -74,7 +74,7 @@ func newTestEnv(t *testing.T, opts ...mgrOpt) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	lg := &syncLog{}
-	o := Options{StateDir: dir, NodeName: "testnode", Self: testBinary(t), Namespace: "kran-test", Logf: lg.logf, DiskFloor: 1, DiskReserve: 1}
+	o := Options{StateDir: dir, NodeName: "testnode", Self: testBinary(t), Namespace: "kran-test", Logf: lg.logf, DiskFloor: 1, DiskReserve: 1, SlotsPerRepo: proto.BaseSlotsPerRepo}
 	tun := testTunables()
 	for _, f := range opts {
 		f(&o, &tun)
@@ -738,7 +738,7 @@ func TestSlotPool(t *testing.T) {
 	te := newTestEnv(t)
 	ctx := context.Background()
 	var refs []proto.SlotRef
-	for i := 0; i < maxSlotsPerRepo; i++ {
+	for i := 0; i < proto.BaseSlotsPerRepo; i++ {
 		r, err := te.m.AcquireSlot(ctx, testRepo, fmt.Sprintf("wt%d", i), proto.RuntimeNative)
 		if err != nil {
 			t.Fatal(err)
@@ -804,7 +804,7 @@ func TestSlotPool(t *testing.T) {
 func TestConcurrentSlotsRunJobs(t *testing.T) {
 	te := newTestEnv(t)
 	var wg sync.WaitGroup
-	for i := 0; i < maxSlotsPerRepo; i++ {
+	for i := 0; i < proto.BaseSlotsPerRepo; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()

@@ -172,6 +172,16 @@ func (t *targetSide) selfCapacity() proto.Resources {
 	return c
 }
 
+// slotState is this node's workspace slots (SPEC §6.7), nil when its
+// executor does not report them.
+func (d *Daemon) slotState() *proto.SlotState {
+	if s, ok := d.deps.Exec.(interface{ Slots() proto.SlotState }); ok && s != nil {
+		st := s.Slots()
+		return &st
+	}
+	return nil
+}
+
 func (t *targetSide) diskFloorReason() string {
 	info := t.d.nodeInfo()
 	m := t.d.deps.Prober.Sample()
@@ -368,6 +378,7 @@ func (t *targetSide) status() peerStatus {
 		Free:          snap.Free[d.self],
 		FreeByRuntime: snap.FreeByRuntime[d.self],
 		Guests:        t.guests(),
+		Slots:         d.slotState(),
 	}
 	if on, by, at := d.peers.selfDrain(); on {
 		st.DrainedBy, st.DrainedAt = by, at

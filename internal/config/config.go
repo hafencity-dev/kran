@@ -34,7 +34,10 @@ type AcceptConfig struct {
 	// idle slots, e.g. "30GiB"; "" = max(25 GiB, 20%), at most 50 GiB.
 	DiskReserve string `toml:"disk_reserve"`
 	MaxJobs     int    `toml:"max_jobs"`
-	Nice        int    `toml:"nice"`
+	// SlotsPerRepo is how many workspace slots one repository may have
+	// here per location (SPEC §6.7); 0 = one per two CPUs, at least 4.
+	SlotsPerRepo int `toml:"slots_per_repo"`
+	Nice         int `toml:"nice"`
 	// StartDrained: a machine whose pause state was never set (by
 	// `kran drain` or `kran resume`, from anywhere) starts drained, so it
 	// joins the mesh without taking a job until it is resumed. After that
@@ -150,6 +153,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Accept.ReserveCPUs < 0 {
 		errs = append(errs, errors.New("accept.reserve_cpus must be 0 or more"))
+	}
+	if c.Accept.SlotsPerRepo < 0 {
+		errs = append(errs, errors.New("accept.slots_per_repo must be 0 (one per two CPUs, at least 4) or more"))
 	}
 	if c.Accept.MaxJobs < 0 {
 		errs = append(errs, errors.New("accept.max_jobs must be 0 (unlimited) or more"))
