@@ -70,6 +70,20 @@ func (s *Sim) Handler(token string) http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST /api/v1/nodes/{name}/reserve", func(w http.ResponseWriter, r *http.Request) {
+		var body proto.ReserveRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		res, err := s.SetReserve(r.PathValue("name"), body)
+		if err != nil {
+			writeErr(w, err, "node "+r.PathValue("name"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(res)
+	})
 	mux.HandleFunc("POST /api/v1/nodes/{name}/resume", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Resume(r.PathValue("name")); err != nil {
 			writeErr(w, err, "node "+r.PathValue("name"))

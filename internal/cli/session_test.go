@@ -161,6 +161,10 @@ func (c *fakeClient) Cancel(context.Context, string) error               { retur
 func (c *fakeClient) SetPriority(context.Context, string, proto.Priority) error {
 	return nil
 }
+func (c *fakeClient) SetReserve(context.Context, string, proto.ReserveRequest) (proto.ReserveResult, error) {
+	return proto.ReserveResult{}, errors.New("fake")
+}
+
 func (c *fakeClient) SetDrain(context.Context, string, bool, bool) (proto.DrainResult, error) {
 	return proto.DrainResult{}, nil
 }

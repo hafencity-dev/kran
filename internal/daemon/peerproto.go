@@ -194,6 +194,9 @@ type peerStatus struct {
 	DrainedBy string    `json:"drained_by,omitempty"`
 	DrainedAt time.Time `json:"drained_at,omitempty"`
 	Degraded  string    `json:"degraded,omitempty"`
+	// Who set Reserve and when (proto.NodeState.ReserveBy, SPEC §6.13).
+	ReserveBy string    `json:"reserve_by,omitempty"`
+	ReserveAt time.Time `json:"reserve_at,omitempty"`
 	// AcceptRule: what this node takes from others (SPEC §6.11).
 	AcceptRule *proto.AcceptRule `json:"accept_rule,omitempty"`
 	MaxJobs    int               `json:"max_jobs,omitempty"`

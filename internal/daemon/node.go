@@ -174,7 +174,11 @@ type Daemon struct {
 	token     string
 
 	draining atomic.Bool
-	hold     holdState // new jobs kept out of the queue while a restart waits (hold.go)
+	// resRec is the reserve `kran reserve` set (nil: the configured one;
+	// reserve.go).
+	resMu  sync.Mutex
+	resRec *selfReserveRecord
+	hold   holdState // new jobs kept out of the queue while a restart waits (hold.go)
 
 	startedAt time.Time
 	stopOnce  sync.Once
@@ -271,6 +275,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	d.loadNodeID()
 	d.loadDrains()
+	d.loadReserve()
 	d.refreshInfo(true)
 
 	// Restore before listening: a CLI or origin reattaching right after a

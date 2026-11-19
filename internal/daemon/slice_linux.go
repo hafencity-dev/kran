@@ -108,6 +108,15 @@ func sliceMax(cur, avail, total, reserve int64) int64 {
 	return max
 }
 
+// SetReserve changes the memory the slice leaves the machine (`kran
+// reserve`, SPEC §6.13); the next Refresh applies it.
+func (s *systemdSlice) SetReserve(r int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reserve = r
+	s.last = 0 // apply at the next refresh, however small the change
+}
+
 func (s *systemdSlice) Refresh() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

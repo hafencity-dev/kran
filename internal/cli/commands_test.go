@@ -40,6 +40,23 @@ func (c *stateClient) Cancel(_ context.Context, id string) error {
 	c.got = append(c.got, "cancel:"+id)
 	return nil
 }
+func (c *stateClient) SetReserve(_ context.Context, n string, r proto.ReserveRequest) (proto.ReserveResult, error) {
+	c.got = append(c.got, "reserve:"+n)
+	if c.drainErr != nil {
+		return proto.ReserveResult{}, c.drainErr
+	}
+	res := proto.ReserveResult{Node: n, Reserve: proto.Resources{CPUs: 2, Mem: 8 << 30}}
+	if !r.Clear {
+		if r.CPUs != nil {
+			res.Reserve.CPUs = *r.CPUs
+		}
+		if r.Mem != nil {
+			res.Reserve.Mem = *r.Mem
+		}
+		res.By = "here"
+	}
+	return res, nil
+}
 func (c *stateClient) SetDrain(_ context.Context, n string, on, here bool) (proto.DrainResult, error) {
 	verb := map[bool]string{true: "drain", false: "resume"}[on]
 	if here {
@@ -342,6 +359,34 @@ func TestDaemonRefusesRoot(t *testing.T) {
 // the named machine's state afterwards; a call whose outcome is not what
 // was asked (the daemon's 409, or a daemon too old to say) exits 1 with
 // the reason, never "accepts jobs again" while it does not (SPEC §6.9).
+// kran reserve sends the parts given, says what the machine keeps free,
+// refuses a request that says nothing or mixes --clear with a size, and
+// exits 1 with the daemon's reason when nothing changed (SPEC §6.13).
+func TestReserveCommand(t *testing.T) {
+	cl := &stateClient{}
+	a, out, errb := testApp(cl)
+	if code := a.Execute(context.Background(), []string{"reserve", "laptop", "--cpus", "4", "--mem", "12G"}); code != 0 || cl.got[len(cl.got)-1] != "reserve:laptop" ||
+		!strings.Contains(out.String(), "laptop keeps 4 CPUs and 12.0 GiB free from kran's jobs, for every machine") ||
+		!strings.Contains(out.String(), "kran reserve laptop --clear") {
+		t.Fatal(code, cl.got, out.String(), errb.String())
+	}
+	out.Reset()
+	if code := a.Execute(context.Background(), []string{"reserve", "laptop", "--clear"}); code != 0 || !strings.Contains(out.String(), "free from kran's jobs again") {
+		t.Fatal(code, out.String(), errb.String())
+	}
+	for _, args := range [][]string{{"reserve", "laptop"}, {"reserve", "laptop", "--clear", "--cpus", "1"}, {"reserve", "laptop", "--mem", "lots"}, {"reserve", "laptop", "--cpus", "-1"}} {
+		n := len(cl.got)
+		if code := a.Execute(context.Background(), args); code != 2 || len(cl.got) != n {
+			t.Errorf("%q: exit %d, sent %v", args, code, cl.got[n:])
+		}
+	}
+	errb.Reset()
+	cl.drainErr = &client.APIError{Status: 409, Message: "laptop runs kran 0.1.12, which does not know this yet (…); nothing changed"}
+	if code := a.Execute(context.Background(), []string{"reserve", "laptop", "--cpus", "4"}); code != 1 || !strings.Contains(errb.String(), "nothing changed") {
+		t.Fatal(code, errb.String())
+	}
+}
+
 func TestDrainAndResumeSayWhatHappened(t *testing.T) {
 	cl := &stateClient{}
 	a, out, errb := testApp(cl)

@@ -55,3 +55,26 @@ func TestParseMeminfo(t *testing.T) {
 		t.Fatalf("%d %d %v", total, avail, err)
 	}
 }
+
+// A reserve set with `kran reserve` (SPEC §6.13) changes the slice's limit
+// at the next refresh, however small the change.
+func TestSliceFollowsTheReserve(t *testing.T) {
+	var calls []string
+	s := &systemdSlice{reserve: 8 << 30, logf: t.Logf, available: true,
+		run: func(ctx context.Context, args ...string) (string, error) {
+			if args[0] == "set-property" {
+				calls = append(calls, args[3])
+			}
+			return "", nil
+		},
+		readFile: func(string) ([]byte, error) { return []byte("0\n"), nil },
+	}
+	s.meminfo = func() (int64, int64, error) { return 64 << 30, 40 << 30, nil }
+	s.Refresh()
+	s.SetReserve(8<<30 + 1<<20)
+	s.Refresh()
+	if len(calls) != 2 || calls[0] != "MemoryMax=34359738368" || calls[1] != "MemoryMax=34358689792" {
+		t.Fatalf("calls %q", calls)
+	}
+	var _ reserveSlice = s
+}

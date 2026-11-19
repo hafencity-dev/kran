@@ -26,6 +26,10 @@ type Client interface {
 	// The result is the machine's state afterwards; an *APIError with
 	// Status 409 says it is not the state asked for, and why.
 	SetDrain(ctx context.Context, node string, on, here bool) (proto.DrainResult, error)
+	// SetReserve sets what the named machine keeps free from kran's jobs,
+	// SPEC §6.13: the machine itself, for every machine. An *APIError with
+	// Status 409 says nothing changed, and why.
+	SetReserve(ctx context.Context, node string, r proto.ReserveRequest) (proto.ReserveResult, error)
 	// Run opens a run session (SPEC §8.2). The returned session is driven
 	// by the CLI's run command.
 	Run(ctx context.Context) (RunSession, error)

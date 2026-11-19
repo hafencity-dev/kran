@@ -107,7 +107,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Status:        proto.NodeOnline,
 		Self:          true,
 		Capacity:      d.target.selfCapacity(),
-		Reserve:       proto.Resources{CPUs: d.cfg.Accept.ReserveCPUs, Mem: d.cfg.Accept.ReserveMem},
+		Reserve:       d.reserve(),
 		Accepts:       d.cfg.Accept.Enabled,
 		LastSeen:      d.now(),
 		Link:          proto.LinkInfo{Connected: true},
@@ -122,6 +122,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Slots:         d.slotState(),
 	}
 	ns.AcceptRule = d.acceptRule()
+	ns.ReserveBy, ns.ReserveAt = d.reserveSetBy()
 	withHoldFree(&ns)
 	if on, by, at := d.peers.selfDrain(); on {
 		ns.Status, ns.Reason = proto.NodeDraining, drainReason(d.self, by, at)

@@ -310,6 +310,31 @@ func (s *Sim) SetPriority(id string, p proto.Priority) error {
 	return nil
 }
 
+// SetReserve changes what a node keeps free (SPEC §6.13); Clear returns
+// to the 2 CPUs and 8 GiB the mock nodes are configured with.
+func (s *Sim) SetReserve(name string, r proto.ReserveRequest) (proto.ReserveResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.node(name)
+	if n == nil {
+		return proto.ReserveResult{}, ErrNotFound
+	}
+	if r.Clear {
+		n.st.Reserve, n.st.ReserveBy, n.st.ReserveAt = proto.Resources{CPUs: 2, Mem: 8 << 30}, "", time.Time{}
+	} else {
+		if r.CPUs != nil {
+			n.st.Reserve.CPUs = *r.CPUs
+		}
+		if r.Mem != nil {
+			n.st.Reserve.Mem = *r.Mem
+		}
+		n.st.ReserveBy, n.st.ReserveAt = s.self().name(), s.now().UTC()
+	}
+	s.emit(proto.EventNode, n.st)
+	s.recompute()
+	return proto.ReserveResult{Node: name, Reserve: n.st.Reserve, By: n.st.ReserveBy, At: n.st.ReserveAt}, nil
+}
+
 // Drain stops new placements on a node; Resume undoes it.
 func (s *Sim) Drain(name string) error  { return s.setDrain(name, true) }
 func (s *Sim) Resume(name string) error { return s.setDrain(name, false) }

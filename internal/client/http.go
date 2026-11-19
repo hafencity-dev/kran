@@ -260,6 +260,12 @@ func (c *httpClient) SetDrain(ctx context.Context, node string, on, here bool) (
 	return res, nil
 }
 
+func (c *httpClient) SetReserve(ctx context.Context, node string, r proto.ReserveRequest) (proto.ReserveResult, error) {
+	var res proto.ReserveResult
+	err := c.do(ctx, http.MethodPost, "/api/v1/nodes/"+url.PathEscape(node)+"/reserve", r, &res)
+	return res, err
+}
+
 // DaemonInfo says which process serves the API (not part of the Client
 // interface; reach it with a type assertion).
 func (c *httpClient) DaemonInfo(ctx context.Context) (proto.DaemonInfo, error) {

@@ -126,6 +126,10 @@ func (d *Daemon) servePeerStream(ps *peerSession, c net.Conn) {
 		d.handleMeshNodes(pc)
 	case proto.PeerMeshDrain:
 		d.handleMeshDrain(ps, pc, req)
+	case proto.PeerNodeReserve:
+		d.handleNodeReserve(ps, pc, req)
+	case proto.PeerMeshReserve:
+		d.handleMeshReserve(ps, pc, req)
 	case proto.PeerClock:
 		pc.respond(clockBody{Time: time.Now()})
 	case proto.PeerAdmit:

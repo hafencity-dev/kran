@@ -160,8 +160,8 @@ func (t *targetSide) restore() {
 func (t *targetSide) selfCapacity() proto.Resources {
 	info := t.d.nodeInfo()
 	c := proto.Resources{
-		CPUs: float64(info.CPUs) - t.d.cfg.Accept.ReserveCPUs,
-		Mem:  info.MemTotal - t.d.cfg.Accept.ReserveMem,
+		CPUs: float64(info.CPUs) - t.d.reserve().CPUs,
+		Mem:  info.MemTotal - t.d.reserve().Mem,
 	}
 	if c.CPUs < 0 {
 		c.CPUs = 0
@@ -367,7 +367,7 @@ func (t *targetSide) status() peerStatus {
 		Info:          d.nodeInfo(),
 		Metrics:       d.deps.Prober.Sample(),
 		Capacity:      t.selfCapacity(),
-		Reserve:       proto.Resources{CPUs: d.cfg.Accept.ReserveCPUs, Mem: d.cfg.Accept.ReserveMem},
+		Reserve:       d.reserve(),
 		Accepts:       d.cfg.Accept.Enabled && d.deps.Exec != nil,
 		Draining:      d.draining.Load(),
 		Degraded:      t.diskFloorReason(),
@@ -383,6 +383,7 @@ func (t *targetSide) status() peerStatus {
 	if on, by, at := d.peers.selfDrain(); on {
 		st.DrainedBy, st.DrainedAt = by, at
 	}
+	st.ReserveBy, st.ReserveAt = d.reserveSetBy()
 	st.AcceptRule = d.acceptRule()
 	t.mu.Lock()
 	for _, j := range t.jobs {

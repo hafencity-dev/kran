@@ -88,6 +88,10 @@ func (c Client) SetPriority(_ context.Context, id string, p proto.Priority) erro
 	return c.S.SetPriority(id, p)
 }
 
+func (c Client) SetReserve(_ context.Context, node string, r proto.ReserveRequest) (proto.ReserveResult, error) {
+	return c.S.SetReserve(node, r)
+}
+
 func (c Client) SetDrain(_ context.Context, node string, on, _ bool) (proto.DrainResult, error) {
 	err := c.S.Resume(node)
 	if on {

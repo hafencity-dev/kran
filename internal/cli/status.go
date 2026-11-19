@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hafencity-dev/kran/internal/client"
+	"github.com/hafencity-dev/kran/internal/config"
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
@@ -451,3 +452,72 @@ func drainSentence(name string, on, here bool, res proto.DrainResult) string {
 	}
 	return fmt.Sprintf("%s takes jobs again.", name)
 }
+
+// reserveCommand is `kran reserve <machine> --cpus N --mem SIZE | --clear`
+// (SPEC §6.13).
+func (a *App) reserveCommand() *cobra.Command {
+	var cpus float64
+	var mem string
+	var clear bool
+	cmd := &cobra.Command{
+		Use:   "reserve <machine> (--cpus N | --mem SIZE | --clear)",
+		Short: "Set what a machine keeps free from kran's jobs, from any linked machine",
+		Long: "Sets the room the machine named keeps free from kran's jobs (its accept.reserve_cpus and\n" +
+			"reserve_mem), for every machine, typed on any machine linked with it: say, while someone works on\n" +
+			"that laptop. Either flag alone changes only that part. It survives restarts until --clear returns\n" +
+			"the machine to its configuration. Running jobs keep running; new ones meet the reserve. When the\n" +
+			"machine cannot be asked (offline, or an older kran there), nothing changes, the command says why\n" +
+			"and exits 1.",
+		Example:           "  kran reserve laptop --cpus 4 --mem 12G\n  kran reserve laptop --clear",
+		Args:              oneArg("machine", "machine names are in `kran status`"),
+		ValidArgsFunction: completeNodes,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			var req proto.ReserveRequest
+			req.Clear = clear
+			if cmd.Flags().Changed("cpus") {
+				if cpus < 0 {
+					return usagef("--cpus must be 0 or more")
+				}
+				req.CPUs = &cpus
+			}
+			if mem != "" {
+				n, err := config.ParseSize(mem)
+				if err != nil {
+					return usagef("--mem: %v", err)
+				}
+				req.Mem = &n
+			}
+			switch {
+			case clear && (req.CPUs != nil || req.Mem != nil):
+				return usagef("--clear returns %s to its configured reserve; give it alone", name)
+			case !clear && req.CPUs == nil && req.Mem == nil:
+				return usagef("say what %s keeps free: --cpus N, --mem SIZE, or --clear", name)
+			}
+			return a.withClient(cmd.Context(), func(cl client.Client) error {
+				res, err := cl.SetReserve(cmd.Context(), name, req)
+				if err != nil {
+					return &ExitError{Code: 1, Msg: fmt.Sprintf("cannot set the reserve of %s: %v", name, err)}
+				}
+				fmt.Fprintln(a.Out, reserveSentence(name, clear, res))
+				return nil
+			})
+		},
+	}
+	cmd.Flags().Float64Var(&cpus, "cpus", 0, "CPUs the machine keeps free from kran's jobs")
+	cmd.Flags().StringVar(&mem, "mem", "", "memory the machine keeps free from kran's jobs, e.g. 12G")
+	cmd.Flags().BoolVar(&clear, "clear", false, "return to the reserve in the machine's config.toml")
+	return cmd
+}
+
+// reserveSentence says what a reserve change did (SPEC §6.13).
+func reserveSentence(name string, clear bool, res proto.ReserveResult) string {
+	what := fmt.Sprintf("%s CPUs and %s", fmtCPUs(res.Reserve.CPUs), humanBytes(res.Reserve.Mem))
+	if clear {
+		return fmt.Sprintf("%s keeps %s free from kran's jobs again, as its configuration says.", name, what)
+	}
+	return fmt.Sprintf("%s keeps %s free from kran's jobs, for every machine. Undo from any linked machine with `kran reserve %s --clear`.", name, what, name)
+}
+
+// fmtCPUs is a CPU count without a needless ".0".
+func fmtCPUs(c float64) string { return strings.TrimSuffix(fmt.Sprintf("%.1f", c), ".0") }
