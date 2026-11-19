@@ -66,7 +66,7 @@ func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.
 		d.insideVerdict(&proto.RuntimeInside{Time: now.UTC(), MemTotal: total, MemAvailable: avail, MemFree: free,
 			VMTouched: held.touched, VMCompressed: held.compressed, VMWhy: held.why}, "")
 		if held.why != "" {
-			d.p.logOnce("vm-held:"+held.why, "metrics: what this machine holds for its container runtime's VM is not measured: %s; all free memory inside the VM counts as new to the machine", held.why)
+			d.p.logOnce("vm-held:"+held.kind, "metrics: what this machine holds for its container runtime's VM is not measured: %s; all free memory inside the VM counts as new to the machine", held.why)
 		}
 	}
 }

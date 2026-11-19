@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -118,5 +119,33 @@ func TestVMHeldNotReadOffMacOS(t *testing.T) {
 	}
 	if n := fr.count("footprint"); n != 0 {
 		t.Errorf("footprint ran %d times off macOS", n)
+	}
+}
+
+// A check that keeps failing with moving figures is logged once, and the
+// log's memory of what it said does not grow with the figures.
+func TestVMHeldLogKeyHasNoFigures(t *testing.T) {
+	d, fr, logs := vmHeldProbe(t, map[string]string{"footprint -p 4242": strings.NewReplacer("25769803776 B  2147483648", "20000000000 B  2147483648", "25770770432", "20000000000").Replace(vzFootprint)})
+	for i := 0; i < 5; i++ {
+		// The VM's use moves, so the sentence's figures move.
+		fr.mu.Lock()
+		fr.out["exec kran-sync cat /proc/meminfo"] = fmt.Sprintf("MemTotal:       33554432 kB\nMemFree:        %d kB\nMemAvailable:   20971520 kB\n", 10485760-i*262144)
+		fr.mu.Unlock()
+		d.insideGate = newProbeGate(0, 0)
+		d.refresh(context.Background())
+	}
+	if n := countLogs(*logs, "is not measured: the hypervisor process holds"); n != 1 {
+		t.Errorf("%d log lines for one kind of refusal: %q", n, *logs)
+	}
+	d.p.logMu.Lock()
+	keys := 0
+	for k := range d.p.logged {
+		if strings.HasPrefix(k, "vm-held:") {
+			keys++
+		}
+	}
+	d.p.logMu.Unlock()
+	if keys != 1 {
+		t.Errorf("%d log keys for one kind of refusal", keys)
 	}
 }

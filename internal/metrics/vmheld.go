@@ -30,8 +30,13 @@ func isHypervisor(comm string) bool {
 // and of it what the host compressed or swapped out.
 type vmHeld struct {
 	touched, compressed int64
-	why                 string // no reading: why
+	why                 string // no reading: why, with the figures
+	// kind names the check that refused it, without figures: the log says
+	// each kind once, however the figures in why move.
+	kind string
 }
+
+func refused(kind, why string) vmHeld { return vmHeld{why: why, kind: kind} }
 
 // readVMHeld reads the footprint of the machine's one hypervisor process
 // with macOS's footprint tool. It reads nothing, and says why, on another
@@ -39,19 +44,19 @@ type vmHeld struct {
 // disagree with each other.
 func (d *dockerProbe) readVMHeld(ctx context.Context) vmHeld {
 	if d.goos != "darwin" {
-		return vmHeld{why: "kran reads what a VM holds only on macOS"}
+		return refused("os", "kran reads what a VM holds only on macOS")
 	}
 	out, err := d.p.run(ctx, 3*time.Second, psPath(), "-A", "-o", "pid=,comm=")
 	if err != nil {
-		return vmHeld{why: "ps failed: " + firstLine(err.Error())}
+		return refused("ps", "ps failed: "+firstLine(err.Error()))
 	}
 	pid, why := oneHypervisor(string(out))
 	if why != "" {
-		return vmHeld{why: why}
+		return refused("process", why)
 	}
 	out, err = d.p.run(ctx, 5*time.Second, "/usr/bin/footprint", "-p", strconv.Itoa(pid), "-f", "bytes", "--swapped")
 	if err != nil {
-		return vmHeld{why: "footprint failed: " + firstLine(err.Error())}
+		return refused("footprint", "footprint failed: "+firstLine(err.Error()))
 	}
 	return parseFootprint(string(out))
 }
@@ -105,11 +110,11 @@ func parseFootprint(s string) vmHeld {
 	}
 	switch {
 	case dirty <= 0 || swapped < 0 || phys <= 0:
-		return vmHeld{why: "footprint did not report the hypervisor process's dirty, swapped and physical memory"}
+		return refused("unreadable", "footprint did not report the hypervisor process's dirty, swapped and physical memory")
 	case swapped > dirty:
-		return vmHeld{why: "footprint reports more swapped than dirty memory"}
+		return refused("swapped", "footprint reports more swapped than dirty memory")
 	case absDiff(dirty, phys) > max(64<<20, phys/50):
-		return vmHeld{why: fmt.Sprintf("footprint's dirty memory (%d MiB) and phys_footprint (%d MiB) disagree", dirty>>20, phys>>20)}
+		return refused("disagree", fmt.Sprintf("footprint's dirty memory (%d MiB) and phys_footprint (%d MiB) disagree", dirty>>20, phys>>20))
 	}
 	return vmHeld{touched: dirty, compressed: swapped}
 }
@@ -122,10 +127,10 @@ func checkVMHeld(h vmHeld, total, free int64) vmHeld {
 		return h
 	}
 	if used := total - free; h.touched < used-256<<20 {
-		return vmHeld{why: fmt.Sprintf("the hypervisor process holds %d MiB, less than the %d MiB its VM uses: not this VM's", h.touched>>20, used>>20)}
+		return refused("less", fmt.Sprintf("the hypervisor process holds %d MiB, less than the %d MiB its VM uses: not this VM's", h.touched>>20, used>>20))
 	}
 	if h.touched > total+max(1<<30, total/10) {
-		return vmHeld{why: fmt.Sprintf("the hypervisor process holds %d MiB, more than the VM's %d MiB: not this VM's", h.touched>>20, total>>20)}
+		return refused("more", fmt.Sprintf("the hypervisor process holds %d MiB, more than the VM's %d MiB: not this VM's", h.touched>>20, total>>20))
 	}
 	return h
 }
