@@ -80,6 +80,11 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		return Placement{}, &AdmitError{Code: "busy", Reason: fmt.Sprintf("%s: needs %s and %s, %s %s and %s free%s",
 			self, fmtCPUs(res.CPUs), fmtBytes(res.Mem), has, fmtCPUs(nonNeg(sh.freeCPU)), fmtBytes(sh.freeMem), sh.note)}
 	}
+	if free, capacity := v.slotsFree(job.Spec.Workspace.RepoID, rv); free <= 0 {
+		// Its workspace slots of the repository are all in use (SPEC
+		// §6.7): busy, so the origin places the job elsewhere or waits.
+		return Placement{}, &AdmitError{Code: "busy", Reason: self + ": " + noSlotReason(self, capacity)}
+	}
 	pl := Placement{JobID: id, Node: self, Runtime: kind, Alloc: res, Reason: reason}
 	a := &allocation{
 		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, at: now,

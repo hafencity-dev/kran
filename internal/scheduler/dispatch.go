@@ -34,6 +34,9 @@ type cand struct {
 	// it cannot delay it.
 	passes, passNote string
 	passFirst        bool
+	// noSlot: the node has no free workspace slot for the job's
+	// repository (slots.go); the reason's words.
+	noSlot string
 }
 
 func (c *cand) total() float64 { return c.run + c.overhead }
@@ -236,6 +239,12 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 		c.fits = v.fits(rt, c.needCPU, c.needMem, false)
 		c.fitsNoHold = c.fits || v.fits(rt, c.needCPU, c.needMem, true)
 	}
+	if !v.self {
+		if free, capacity := v.slotsFree(j.repo, rt); free <= 0 {
+			// No free workspace slot: not a candidate until one frees.
+			c.fits, c.fitsNoHold, c.noSlot = false, false, noSlotReason(v.name, capacity)
+		}
+	}
 	// A job squeezed onto fewer cores than it would use runs longer, and
 	// so does one on a node thrashing on memory or I/O.
 	c.press = noPressure()
@@ -248,6 +257,8 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	case c.fits:
 	case c.oversize:
 		c.wait = math.Inf(1)
+	case c.noSlot != "":
+		c.wait = math.Max(v.slotWait(j.repo, rt, now), v.waitFor(rt, c.needCPU, c.needMem, now))
 	default:
 		c.wait = v.waitFor(rt, c.needCPU, c.needMem, now)
 	}
@@ -694,6 +705,7 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		note           string // after "… free": why this pool gates a job in the node's VM
 		held, maxJobs  bool
 		running, limit int
+		noSlot         string
 		holdText       string // the room the node keeps from this job (SPEC §6.12)
 	}
 	var shorts []short
@@ -705,6 +717,11 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		}
 		seen[c.v.name] = true
 		sh := short{label: c.v.name}
+		if c.noSlot != "" {
+			sh.noSlot = c.noSlot
+			shorts = append(shorts, sh)
+			continue
+		}
 		if lim := c.v.e.st.MaxJobs; lim > 0 && c.v.running >= lim {
 			sh.maxJobs, sh.running, sh.limit = true, c.v.running, lim
 			shorts = append(shorts, sh)
@@ -747,6 +764,8 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		switch {
 		case sh.holdText != "":
 			parts = append(parts, fmt.Sprintf("%s has %s and %s free%s, but %s", sh.label, fmtCPUs(nonNeg(sh.freeCPU)), fmtBytes(sh.freeMem), sh.note, sh.holdText))
+		case sh.noSlot != "":
+			parts = append(parts, sh.noSlot)
 		case sh.maxJobs:
 			parts = append(parts, fmt.Sprintf("%s is at its limit of %d jobs", sh.label, sh.limit))
 		case sh.held:
