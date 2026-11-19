@@ -916,7 +916,7 @@ Between the two sits a learned **repo-family tier**: agents rarely repeat a
 command exactly, but "go test in this repo" has plenty of history. Per (repo
 ID, family; `-race` is its own variant of `go test`/`go build`, and so is
 `-run` of `go test`, which falls back to the unfiltered group until it has
-runs of its own; not for "other") the last 24 runs are kept (at most 64 groups, least recently
+runs of its own) the last 24 runs are kept (at most 64 groups, least recently
 updated dropped, persisted in the store's KV). From 3 runs on, each quantity
 replaces the family default, blended with it in log space (the default
 counts as 2 runs, 5 for memory):
@@ -934,10 +934,37 @@ best estimate available: fingerprint, then repo-family, then default) —
 and, for the repo-family tier, at most 4 × its usual duration (a hang);
 canceled and lost runs only memory, at most.
 
-Explicit flags and rules set only what they give (`--cpus`, `--mem`);
-everything else still comes from history and defaults. `Estimate.Source`
-says where cpu/mem came from (`learned`, `repo:<family>`,
-`family:<family>`, `flag`, `rule`), `duration_source` where the duration
+Family "other" (a command kran does not know, most often a wrapper:
+`bash scripts/check.sh`, `make lint`, `./run.sh`) has repo tiers too: one
+per wrapper, keyed by the program and the script it runs (`other:bash
+check.sh`; a `--sh` string by its first command), falling back to the
+repository's "other" group as a whole until the wrapper has runs of its
+own. So "this script in this repo" learns like any family, and an unknown
+wrapper starts from what this repository's other wrappers needed, not
+from the constant 1 CPU / 1 GiB.
+
+**Measure, do not declare.** A caller's `--cpus`/`--mem` (or a rule's) is
+a *ceiling*, not the booking, once kran has measured anything for the
+job: its own runs, else its repo-family tier (3 runs or more). The job is
+then booked at that measured estimate, capped by the flag, CPUs and
+memory each on its own; with nothing measured, the flag is booked as
+before. In the record, 119 of 126 jobs gave a flag and so were booked
+from it without any measurement: 233 GiB and 138 CPUs asked by 39
+finished jobs whose peaks were 117 GiB and who used 37 CPUs. The flag
+keeps every other meaning: the memory cap (§6.8) and the container's
+`--cpus` are derived from it, never lower than before; `--node`,
+`--local` and the rest are untouched. `Estimate.Source` says both
+(`learned, capped by flag`, `repo:go-test, capped by flag`); `Job.alloc`
+is the booking, `spec.req` keeps the flag. Flagged runs teach the
+estimator like any other run. A node says it books this way
+(`NodeState.measured_booking`); on a node that does not (older), whose
+cap would come from the booking, the job is placed and booked at its flag
+as before, so its cap there never drops.
+
+Explicit flags and rules set what they give (`--cpus`, `--mem`) as
+above; everything else still comes from history and defaults.
+`Estimate.Source` says where cpu/mem came from (`learned`, `repo:<family>`,
+`family:<family>`, `flag`, `rule`, or a measured source `capped by flag`), `duration_source` where the duration
 came from, `repo_samples` how many runs a `repo:` estimate rests on.
 Usage is measured per job: Linux cgroup (`memory.peak`, `cpu.stat`),
 container (`docker stats` sampling / cgroup), macOS (1 s sampling of the
@@ -1321,8 +1348,9 @@ pass, anything that holds the memory is stopped).
   next reaper pass trims caches and idle slots at once.
 * Resource caps (`proto.MemCap`, `proto.DefaultMemCap`), by job kind:
   * any job with memory asked for explicitly (`--mem`, or a `.kran.toml`
-    rule's `mem`): cap = that × 2, at least 2 GiB, at most free memory at
-    start, never below what was asked;
+    rule's `mem`): cap = what was asked × 2, at least 2 GiB, at most free
+    memory at start, never below what was asked (when the job is booked
+    at less, §6.6, the cap still comes from what was asked);
   * without `--mem`, a job that kran.slice bounds together with every other
     kran job gets **no cap**: a Linux local job in its scope while the
     daemon names kran.slice (its `MemoryMax` follows what the machine can
