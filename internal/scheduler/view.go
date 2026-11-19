@@ -92,7 +92,9 @@ func (p *pool) asksFit(ak ask, backCPU float64, backMem int64) bool {
 	if cpu+ak.cpu > p.askCapCPU+1e-9 || mem+ak.mem > p.askCapMem {
 		return false
 	}
-	if ak.held != (proto.Resources{}) && (mem+ak.mem+ak.held.Mem > p.capMem || cpu+ak.cpu+ak.held.CPUs > p.capCPU*cpuOvercommit+1e-9) {
+	// The held room by asks, exact: the overcommit applies to the asks
+	// beside it, never to the held CPUs (SPEC §6.12; review round 2 L2b).
+	if ak.held != (proto.Resources{}) && (mem+ak.mem+ak.held.Mem > p.capMem || !cpuFits(cpu+ak.cpu+ak.held.CPUs, ak.held.CPUs, p.capCPU)) {
 		return false
 	}
 	return true

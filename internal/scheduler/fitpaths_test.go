@@ -46,6 +46,13 @@ var fitScenarios = []fitScenario{
 		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }, bOpts: []jobOpt{classJob()}, want: true},
 	{dim: "hold", name: "lent room never counts into the held room",
 		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }},
+	// A CPU hold (review round 2 L2b): 4 of 14 CPUs held. b (1 CPU) fits by
+	// bookings (1 ≤ (12 − 4) × 1.25), but not by asks: a asked 12, and
+	// 12 + 1 > (14 − 4) × 1.25. Overcommitting the held CPUs too would let
+	// it in (12 + 1 + 4 ≤ 14 × 1.25).
+	{dim: "hold", name: "the held CPUs count exactly by asks",
+		mut:   func(n *proto.NodeState) { *n = holdOn(*n, 4, 0) },
+		bOpts: []jobOpt{func(j *proto.Job) { j.Estimate.CPUs, j.Estimate.Mem = 1, gib }}},
 	{dim: "reserve", name: "the live bound keeps the reserve",
 		// 29 GiB available: 29 − 4 (reserve) − 2 (a's unused booking) = 23
 		// GiB live, b needs 24.
