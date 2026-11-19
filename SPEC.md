@@ -674,11 +674,16 @@ that does not say (older) never has a booking lent, by any scheduler.
   machine's (or VM's) memory. kran gives a borrower the highest score,
   1000, and a container job that may lend memory there (a *lender*:
   the node lends memory, the job has a learned need, it is not firm, not
-  of the hold class, has no Docker socket) the score its owner's own
-  containers have, 0; a native lender keeps the score it inherits (0 on
-  a usual machine; lowering it needs privilege). A borrower's badness is
-  then at least the whole memory, a lender's at most the whole memory, so
-  the kernel ends every borrower before any lender, of any size. Other
+  of the hold class, has no Docker socket) 100, a native one too (raised
+  just after its start, as a borrower's is). The order is borrower, then
+  lender, then the owner's own processes (0). A borrower's badness is at
+  least the whole memory; a lender's is its size plus a tenth of the
+  memory, so the kernel ends a borrower first unless the lender alone
+  holds more than 90 % of the machine's memory beyond the borrower's
+  size, which the ask bound (`mem_asks`) and the lender's own learned
+  need make the exception. Against the owner's own processes a lender
+  still goes first, as every kran job did before lending, unless the
+  owner's process is larger by more than a tenth of the memory. Other
   container jobs keep 900 without `--mem` and 500 with it (§6.8). Its end
   reason says so: `kran: job ended because mac ran short of memory it
   had borrowed (jobs there grew back into what they had lent); rerun it,
@@ -687,9 +692,11 @@ that does not say (older) never has a booking lent, by any scheduler.
   by its own admission. kran does not
   rerun it by itself: a job that started runs at most once (§6.1 step 8),
   its output has been shown. What "never worse than local" means here: a
-  lender, a job that got its room first, is never the one ended for
-  lending; a borrower is a job that would otherwise have waited, and the
-  worst it meets is to be ended and rerun.
+  lender, a job that got its room first, is not the one ended for
+  lending (unless it alone fills nearly the whole machine, above); a
+  borrower is a job that would otherwise have waited, and the worst it
+  meets is to be ended and rerun. The owner's own processes keep the
+  place they had before lending: after kran's jobs.
 * *A booking grows back* at the next reading when the job uses more,
   never above its ask, and later checks of room read the grown figure.
 
@@ -701,7 +708,8 @@ job is charged with. (The backfill shadow and the wait estimate look
 ahead to what running jobs give back when they end; each has its own
 test of that.) A job outside a node's hold class needs its ask plus
 the held room free beside the others' *asks* too, so lent room never
-counts into the held room. One table-driven test (`TestFitPathsTable`)
+counts into the held room; there too the held CPUs count exactly, the
+overcommit applying only to the asks beside them (§6.12). One table-driven test (`TestFitPathsTable`)
 holds each of these paths against each dimension (booking or ask, hold,
 reserve, slots, firm), and a census in it fails when a fit path appears
 in the code without a row.
@@ -1557,15 +1565,14 @@ pass, anything that holds the memory is stopped).
   thousandths of the VM's or host's memory. kran starts every job container
   (and its setup container) with `--oom-score-adj`: 1000 for a job that
   runs on lent memory (a borrower, §6.3), 900 for a job without `--mem`,
-  500 for one with `--mem`, and 0 for a job that may lend memory where
-  memory is lent (a lender, §6.3: as its owner's own containers, so
-  lending never puts it in more danger than running it by hand)
-  (`ctrLimitArgs`). The machine's own containers sit at Docker's 0, so
+  500 for one with `--mem`, and 100 for a job that may lend memory where
+  memory is lent (a lender, §6.3: after every other kran job, still
+  before the owner's own containers) (`ctrLimitArgs`). The machine's own containers sit at Docker's 0, so
   kran's jobs go first, a borrower before every other process of any size,
   a job without `--mem` before one that asked for its memory. In a
   39.1 GiB VM, 1000 adds 39.1 GiB, 900 adds 35.2 GiB and 500 adds
   19.6 GiB to a job's own size. A native Linux job that is a borrower has
-  its `oom_score_adj` set to 1000 just after it started (the supervisor's
+  its `oom_score_adj` set to 1000 just after it started, a lender to 100 (the supervisor's
   `runStep`, the CLI's `startLocal`, through `oomscore.Raise`, the only
   place kran writes one; raising it needs no privilege; what it starts
   afterwards inherits it); the kernel's memory-cgroup OOM inside
