@@ -677,7 +677,12 @@ that does not say (older) never has a booking lent, by any scheduler.
   of the hold class, has no Docker socket) 100, a native one too (raised
   just after its start, as a borrower's is; only ever raised: a process
   that inherited a higher score keeps it). The order is borrower, then
-  lender, then the owner's own processes (0). A borrower's badness is at
+  kran's other jobs, then a lender, then the owner's own processes (0): a
+  lender gave room away, so it is the last of kran's jobs to pay for it.
+  Container jobs that neither borrow nor lend have 900 or 500 (§6.8); on a
+  machine that lends memory a native one gets 500 just after its start,
+  which it otherwise does not need (without memory lending there are no
+  lenders to rank above). A borrower's badness is at
   least the whole memory; a lender's is its size plus a tenth of the
   memory, so the kernel ends a borrower first unless the lender alone
   holds more than 90 % of the machine's memory beyond the borrower's
@@ -1573,7 +1578,8 @@ pass, anything that holds the memory is stopped).
   a job without `--mem` before one that asked for its memory. In a
   39.1 GiB VM, 1000 adds 39.1 GiB, 900 adds 35.2 GiB and 500 adds
   19.6 GiB to a job's own size. A native Linux job that is a borrower has
-  its `oom_score_adj` set to 1000 just after it started, a lender to 100 (the supervisor's
+  its `oom_score_adj` set to 1000 just after it started, a lender to 100,
+  and, on a machine that lends memory, every other native kran job to 500 (the supervisor's
   `runStep`, the CLI's `startLocal`, through `oomscore.Raise`, the only
   place kran writes one; raising it needs no privilege; what it starts
   afterwards inherits it); the kernel's memory-cgroup OOM inside
