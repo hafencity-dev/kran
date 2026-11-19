@@ -957,8 +957,9 @@ pass, anything that holds the memory is stopped).
   `state` is `none` (this node has no container runtime: switched off, no
   engine, or one kran cannot use; nothing to prepare, nothing to lose),
   `lazy` (the engine holds no runner image of any version, so the node
-  never ran a container job: the first one builds it, as before),
-  `exists`, `built`, or `failed` with the engine's error as one bounded
+  never ran a container job: the first one builds it, as before; with
+  `--build`, which an operator gives to prepare a node ahead by hand, it
+  is built there too), `exists`, `built`, or `failed` with the engine's error as one bounded
   line (exit 1). Only after `none`, `lazy`, `exists` or `built` is the
   binary replaced and the service restarted; the new daemon then finds its
   image and its container runtime is available at once. After `failed`

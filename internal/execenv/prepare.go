@@ -53,7 +53,9 @@ type PrepareResult struct {
 // this node, as the daemon of this version would at its start, without a
 // daemon and without touching one that runs. find, when set, only asks
 // whether the image of that other version is there (nothing is built).
-func PrepareRuntime(ctx context.Context, opts Options, find string) (PrepareResult, error) {
+// build builds it also on a node that holds no runner image of any version
+// (otherwise PrepareLazy): an operator preparing a node ahead by hand.
+func PrepareRuntime(ctx context.Context, opts Options, find string, build bool) (PrepareResult, error) {
 	m, err := bareManager(ctx, opts)
 	if err != nil {
 		return PrepareResult{State: PrepareFailed, Version: version.Version, Error: err.Error()}, err
@@ -62,7 +64,7 @@ func PrepareRuntime(ctx context.Context, opts Options, find string) (PrepareResu
 	if find != "" {
 		return m.findImage(ctx, dk, reason, find), nil
 	}
-	res, err := m.prepareAhead(ctx, dk, reason)
+	res, err := m.prepareAhead(ctx, dk, reason, build)
 	if err != nil {
 		res = PrepareResult{State: PrepareFailed, Version: version.Version, Image: m.imageTag(), Error: err.Error()}
 	}
@@ -106,7 +108,7 @@ func bareManager(ctx context.Context, opts Options) (*manager, error) {
 
 // prepareAhead is PrepareRuntime on a probed engine (dk nil: none, for
 // reason).
-func (m *manager) prepareAhead(ctx context.Context, dk *dockerEnv, reason string) (PrepareResult, error) {
+func (m *manager) prepareAhead(ctx context.Context, dk *dockerEnv, reason string, build bool) (PrepareResult, error) {
 	res := PrepareResult{Version: version.Version, Image: m.imageTag()}
 	if dk == nil {
 		res.State, res.Image, res.Detail = PrepareNone, "", reason
@@ -129,7 +131,7 @@ func (m *manager) prepareAhead(ctx context.Context, dk *dockerEnv, reason string
 		res.State = PrepareExists
 		return res, nil
 	}
-	if !m.runnerImagesThere(ctx, dk) {
+	if !build && !m.runnerImagesThere(ctx, dk) {
 		res.State, res.Detail = PrepareLazy, "no runner image of any kran version is here: the first container job builds it"
 		return res, nil
 	}

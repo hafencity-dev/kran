@@ -18,27 +18,33 @@ import (
 	"github.com/hafencity-dev/kran/internal/paths"
 )
 
-// prepareRuntimeCommand is `kran internal prepare-runtime [--find V]`
+// prepareRuntimeCommand is `kran internal prepare-runtime [--find V | --build]`
 // (SPEC §6.8): this kran finds or builds the runner image of its own
 // version on this node, as its daemon would at its start, without a daemon
 // and without touching one that runs. An upgrade runs it from the new
 // version's binary before it switches the node; it can be run by hand for
-// the same purpose. It prints one JSON object (execenv.PrepareResult) and
-// exits 1 when the runtime could not be prepared.
+// the same purpose; --build then builds the image also on a node that
+// never ran a container job (which the upgrade leaves to the first one).
+// It prints one JSON object (execenv.PrepareResult) and exits 1 when the
+// runtime could not be prepared.
 func (a *App) prepareRuntimeCommand() *cobra.Command {
 	var find string
+	var build bool
 	cmd := &cobra.Command{
 		Use:    "prepare-runtime",
 		Short:  "Find or build this version's runner image on this node (no daemon is touched)",
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if find != "" && build {
+				return &ExitError{Code: 2, Msg: "--find and --build do not go together: --find only looks"}
+			}
 			if find != "" {
 				if err := link.ValidVersion(find); err != nil {
 					return &ExitError{Code: 2, Msg: err.Error()}
 				}
 			}
-			res, err := execenv.PrepareRuntime(cmd.Context(), a.prepareOptions(), find)
+			res, err := execenv.PrepareRuntime(cmd.Context(), a.prepareOptions(), find, build)
 			if jerr := json.NewEncoder(a.Out).Encode(res); jerr != nil && err == nil {
 				err = jerr
 			}
@@ -49,6 +55,7 @@ func (a *App) prepareRuntimeCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&find, "find", "", "only say whether the runner image of this other kran version is here")
+	cmd.Flags().BoolVar(&build, "build", false, "build the image also when no runner image of any version is here (no lazy answer)")
 	return cmd
 }
 
@@ -93,7 +100,7 @@ func (a *App) prepareRuntimeHere(ctx context.Context, bin, target string, force 
 	if ans, ok := askPrepare(ctx, bin, a.Err); ok {
 		own = &ans
 	} else {
-		res, _ := execenv.PrepareRuntime(ctx, a.prepareOptions(), target)
+		res, _ := execenv.PrepareRuntime(ctx, a.prepareOptions(), target, false)
 		found = &link.PrepareAnswer{State: res.State, Version: res.Version, Image: res.Image, Detail: res.Detail, Error: res.Error}
 	}
 	return link.PrepareVerdict("this machine", target, own, found, force)

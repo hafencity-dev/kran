@@ -124,3 +124,22 @@ echo '{"state":"built","version":"9","image":"kran-runner:9","detail":"built in 
 		t.Fatal("a failed prepare passed")
 	}
 }
+
+// --find only looks; --build only builds: together they are a usage error
+// that touches no engine.
+func TestPrepareRuntimeFindAndBuildDoNotGoTogether(t *testing.T) {
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	cmd := a.prepareRuntimeCommand()
+	cmd.SetArgs([]string{"--find", "0.1.0", "--build"})
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	err := cmd.ExecuteContext(context.Background())
+	var ee *ExitError
+	if !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "--find and --build do not go together") {
+		t.Fatalf("%v", err)
+	}
+	if strings.Contains(out.String(), "{") {
+		t.Fatalf("an answer was printed: %q", out.String())
+	}
+}
