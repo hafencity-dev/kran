@@ -86,14 +86,21 @@ func oneHypervisor(s string) (int, string) {
 // phys_footprint the same output reports.
 func parseFootprint(s string) vmHeld {
 	var dirty, swapped, phys int64 = -1, -1, -1
+	// A figure that does not parse is no figure: never 0.
+	num := func(s string) int64 {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return -1
+		}
+		return n
+	}
 	for _, line := range strings.Split(s, "\n") {
 		f := strings.Fields(line)
 		switch {
 		case len(f) >= 7 && f[len(f)-1] == "TOTAL" && f[1] == "B" && f[3] == "B":
-			dirty, _ = strconv.ParseInt(f[0], 10, 64)
-			swapped, _ = strconv.ParseInt(f[2], 10, 64)
+			dirty, swapped = num(f[0]), num(f[2])
 		case len(f) == 3 && f[0] == "phys_footprint:" && f[2] == "B":
-			phys, _ = strconv.ParseInt(f[1], 10, 64)
+			phys = num(f[1])
 		}
 	}
 	switch {

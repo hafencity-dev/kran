@@ -83,6 +83,8 @@ func TestVMHeldRefusedWhenItCannotBeTrusted(t *testing.T) {
 		"tool disagrees": {map[string]string{"footprint -p 4242": strings.Replace(vzFootprint, "phys_footprint: 25770770432 B", "phys_footprint: 20000000000 B", 1)},
 			"footprint's dirty memory (24576 MiB) and phys_footprint (19073 MiB) disagree"},
 		"no TOTAL": {map[string]string{"footprint -p 4242": "Footprint: 1 B\n"}, "footprint did not report the hypervisor process's dirty, swapped and physical memory"},
+		"swapped unparsable": {map[string]string{"footprint -p 4242": strings.Replace(vzFootprint, "25769803776 B  2147483648 B", "25769803776 B  2.0G B", 1)},
+			"footprint did not report the hypervisor process's dirty, swapped and physical memory"},
 		"larger than the VM": {map[string]string{"footprint -p 4242": strings.NewReplacer("25769803776 B  2147483648", "40000000000 B  2147483648", "25770770432", "40000000000").Replace(vzFootprint)},
 			"the hypervisor process holds 38146 MiB, more than the VM's 32768 MiB: not this VM's"},
 		"less than the VM uses": {map[string]string{"footprint -p 4242": strings.NewReplacer("25769803776 B  2147483648", "20000000000 B  2147483648", "25770770432", "20000000000").Replace(vzFootprint)},
