@@ -127,6 +127,8 @@ type testNode struct {
 	// methodsOff: peer methods this node answers as unknown, as a kran
 	// older than them does.
 	methodsOff map[string]bool
+	// admitHidesLabels: this node's admit leaves the job's labels out.
+	admitHidesLabels bool
 
 	mu     sync.Mutex
 	d      *Daemon
@@ -235,6 +237,7 @@ func (n *testNode) start() *Daemon {
 		n.t.Fatal(err)
 	}
 	d.peerMethodsOff = n.methodsOff
+	d.admitHidesLabels = n.admitHidesLabels
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- d.Run(ctx) }()

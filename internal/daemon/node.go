@@ -151,6 +151,10 @@ type Daemon struct {
 	peerMethodsOff map[string]bool
 	// mesh: the machines linked peers link (one hop, meshview.go).
 	mesh *meshView
+	// admitHidesLabels: admit says it sends the job's facts but leaves the
+	// labels out, as a misbehaving origin could (tests of the job-start
+	// check; set before Run).
+	admitHidesLabels bool
 
 	deps   Deps
 	cfg    NodeConfig

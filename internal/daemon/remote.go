@@ -58,7 +58,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	actx, cancel := rpc(30 * time.Second)
 	err = peerOneShot(actx, sess, proto.PeerAdmit, e.id, admitBody{Origin: d.self, Alloc: p.Alloc, Runtime: p.Runtime,
 		Duration: job.Estimate.Duration, RepoID: spec.Workspace.RepoID, Owner: spec.Owner, Argv: spec.Argv,
-		Facts: true, Labels: spec.Labels, Node: spec.Req.Node}, nil)
+		Facts: true, Labels: admitLabels(d, spec.Labels), Node: spec.Req.Node}, nil)
 	cancel()
 	if peerCode(err) == codeJobStarted {
 		// Restarted before we persisted the start: it runs; follow it.
@@ -579,4 +579,13 @@ func (d *Daemon) onRemotePhase(e *jobEntry, node string, ph proto.Phase) {
 	case proto.JobSetup:
 		e.setState(proto.JobSetup, firstNonEmpty(ph.Message, "setup on "+node))
 	}
+}
+
+// admitLabels are the labels admit sends (all of them, except in tests of
+// a misbehaving origin).
+func admitLabels(d *Daemon, l map[string]string) map[string]string {
+	if d.admitHidesLabels {
+		return nil
+	}
+	return l
 }

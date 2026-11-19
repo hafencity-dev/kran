@@ -61,6 +61,8 @@ type nodeOpts struct {
 	Links []string
 	// AcceptExtra is added to the [accept] section (e.g. a refuse rule).
 	AcceptExtra string
+	// Drained: the node is expected to come up draining (start_drained).
+	Drained bool
 }
 
 // linked reports whether n lists other in its peers.toml.
@@ -490,7 +492,8 @@ func (c *cluster) waitMesh(d time.Duration) {
 					continue
 				}
 				ns, ok := nodeView(st, b.name)
-				status := ns.Status == proto.NodeOnline || b.opts.Degraded && ns.Status == proto.NodeDegraded
+				status := ns.Status == proto.NodeOnline || b.opts.Degraded && ns.Status == proto.NodeDegraded ||
+					b.opts.Drained && ns.Status == proto.NodeDraining
 				if !ok || !status || !ns.Link.Connected || !runtimeAvailable(ns) || ns.Info.CPUs == 0 {
 					why = fmt.Sprintf("%s sees %s as %+v (connected %v)", a.name, b.name, ns.Status, ns.Link.Connected)
 					return false

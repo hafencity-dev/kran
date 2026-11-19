@@ -228,3 +228,29 @@ func TestAcceptRuleRemoteOnlyToRefusersFailsAtOnce(t *testing.T) {
 		t.Fatalf("b had to refuse %d jobs\n%s", n, b.logs.all())
 	}
 }
+
+// TestAcceptRuleRefusedAtJobStart: an origin whose admit hides the job's
+// labels (b admits it) is caught at job.start, from the spec the job runs
+// with: b refuses before anything starts, and the job runs elsewhere.
+func TestAcceptRuleRefusedAtJobStart(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	b.cfg.Accept.Rule = proto.AcceptRule{Refuse: []string{ciLabel}}
+	b.logs = &logCapture{}
+	b.real = true
+	a.place = preferRemote("b")
+	a.admitHidesLabels = true
+	b.start()
+	a.start()
+	waitFor(t, 10*time.Second, "b online at a", func() bool { return viewOf(a, "b").Status == proto.NodeOnline })
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(30 * time.Second)
+	defer cancel()
+	res, err := runCLI(ctx, a.sock(), labelled(shSpec(ws, "echo ran")), cliOpts{})
+	if err != nil || res.exit == nil || res.exit.Node == "b" || res.out() != "ran\n" {
+		t.Fatalf("labelled job: %v %+v", err, res)
+	}
+	if b.logs.count("accept: refused job") == 0 || b.logs.count("at its start") == 0 || b.logs.count("at admission") != 0 {
+		t.Fatalf("b's log:\n%s", b.logs.all())
+	}
+}
