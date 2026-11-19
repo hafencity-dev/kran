@@ -4,6 +4,13 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Room held for a class (`[accept.hold]`), fixed in live use
+- The held room is exact: the 25 % CPU overcommit applies to a job's own CPUs, never to the held part (before, jobs outside the class could book 14 CPUs beside a 12-CPU hold on 22). The machine's own admission uses the same rule.
+- While the class's own jobs run, what is held is the hold less what they booked: the hold and the class together keep the larger of the two from other jobs, not the sum. Status gains `hold_in_use`; "free for other jobs" follows it.
+- A machine re-reads its runtimes at once when one comes back or the reading inside it reports another memory total (a resized VM was booked at its old size for up to 20 minutes).
+- An unmeasured command of family other (a wrapper script) is estimated at 10 minutes instead of 3 seconds, so it is never taken for a short job.
+- `kran doctor` points out an `accept.max_jobs` below what a machine's CPUs and memory would take.
+
 ### Workspace slots follow the machine
 
 - A machine runs as many jobs of one repository at once as it has room for, not four: `accept.slots_per_repo` (0 = one slot per two CPUs, at least 4), bounded by the disk (beyond 4, a new slot only while the disk keeps its reserve after it; extra slots idle for a day are deleted). The scheduler counts slots: a machine whose slots of a repository are all in use is not chosen for another job of it, the job waits and says `all N workspace slots of this repository on <machine> are in use`, and the machine's admission refuses it as busy. A job that still loses the race for a slot goes back to the queue instead of failing (before: `no free workspace slot … for 1m0s`, then exit 125 with `--remote`). An older machine keeps its four and does not report slots.

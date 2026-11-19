@@ -375,6 +375,12 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
   and exits 1 naming what it waited for. `--force` first prints what it
   puts at risk (`kran: --force restarts now without waiting: …` or `no
   job is at risk`), then restarts at once.
+* Node info (the runtimes and their sizes) is probed again every 10
+  minutes, every 30 s while a runtime is unavailable, and at once when a
+  runtime becomes available again or the reading inside a runtime (below)
+  reports another memory total than the info has: a VM resized while kran
+  ran is booked at its new size from the next reading, not 10 to 20
+  minutes later.
 * Probes that fork a helper (`nvidia-smi`, the docker CLI) back off
   exponentially after a failure and run at most every 30 s while the node
   is overloaded (the last reading stands in; the reading inside a runtime,
@@ -910,7 +916,12 @@ next job; booking low starts it beside too much and, where kran caps it,
 lowers its cap. Unknown job defaults: by command family (`go test`: cpu = min(8,
 cores), mem 4 GiB; `go build`/`go vet`: 4/2 GiB; `next build`: 4/6 GiB;
 `vitest`/`jest`: 4/4 GiB; `tsc`: 2/3 GiB; `pytest`: 2/2 GiB; `docker build`:
-4/4 GiB; `cargo`: 8/4 GiB; other: 1/1 GiB).
+4/4 GiB; `cargo`: 8/4 GiB; other: 1/1 GiB). A command of family other
+with no history at all (a wrapper script, mostly) is estimated to run 10
+minutes, not seconds: unknown is not short. Every rule that asks whether
+a job is short (the short-job rule, passing a held job first, the wait
+estimates) would otherwise treat a 40-minute script as a 3-second one;
+its first run teaches its real duration.
 
 Between the two sits a learned **repo-family tier**: agents rarely repeat a
 command exactly, but "go test in this repo" has plenty of history. Per (repo
@@ -1613,9 +1624,25 @@ it. One hold per machine; nothing running is ever stopped for it.
 
 * How it is counted: in every check of whether a job outside the class
   fits (placement, the wait estimate, the short-job rule, passing a
-  waiting job, the room of a VM runtime and the host memory it charges),
-  its need counts as its own plus the held room; it is booked with its own
-  size. A job larger than any machine never runs alone on one that holds
+  waiting job, the room of a VM runtime and the host memory it charges,
+  the machine's own admission), its need counts as its own plus the held
+  room; it is booked with its own size. The held room is exact: the CPU
+  overcommit (§6.1, × 1.25) applies to the job's own CPUs and never to the
+  held part, so a job outside the class fits only while `own ≤ (free −
+  held) × 1.25` (CPUs) and `own ≤ free − held` (memory). On a machine with
+  22 free CPUs and 12 held, jobs outside the class get at most 10 × 1.25
+  booked CPUs, never the 14 that overcommitting the held room let in. A
+  job of the class fits against the whole free room, as any job does.
+* What is held while the class runs: the held room is the hold less what
+  the class's jobs already booked on the machine, never below nothing
+  (`held = max(0, hold − class bookings)`, CPUs and memory each). So the
+  hold and the class's running jobs together keep `max(hold, class
+  bookings)` from other jobs, not their sum: a hold sized for the class's
+  whole need does not double while the class runs. The machine counts its
+  class bookings (every origin's jobs, by the facts each admission
+  carries) and says them (`hold_in_use`); a scheduler adds its own jobs
+  there that the report does not list yet. Against a machine that does
+  not say it (older), a scheduler counts only its own class jobs there. A job larger than any machine never runs alone on one that holds
   room back from it.
 * Enforced twice, like §6.11: by every scheduler (the hold travels in the
   machine's `accept_rule`) and by the machine's own admission, which
@@ -1628,7 +1655,8 @@ it. One hold per machine; nothing running is ever stopped for it.
 * What others see: `free` stays the machine's whole free room (what a job
   of the class gets); `free_outside_hold` is what any other job may use.
   `kran status`: `… · 12 CPUs, 10.0 GiB held for class=ci (6 cpus, 30.0 GiB
-  free for other jobs)`.
+  free for other jobs)`, where "free for other jobs" is the free room
+  less what is still held (above).
 * A machine older than this version holds nothing back.
 
 ### 6.13 Room a machine keeps free (`kran reserve`)
