@@ -24,24 +24,27 @@ import (
 
 // tunables are the manager's timing and policy knobs; tests shrink them.
 type tunables struct {
-	leaseTTL         time.Duration
-	killGrace        time.Duration
-	sampleEvery      time.Duration
-	watchEvery       time.Duration // job watcher poll
-	livenessEvery    time.Duration // supervisor liveness check
-	readyTimeout     time.Duration
-	reapEvery        time.Duration
-	trimEvery        time.Duration
-	cacheTrimEvery   time.Duration // container cache trim (ctrtrim.go)
-	jobMaxAge        time.Duration // finished job dirs are deleted after this
-	slotMaxIdle      time.Duration // free slots unused this long are deleted
-	slotHoldIdle     time.Duration // acquired but unused slots are released after this
-	scope            *bool         // nil: probe systemd-run; tests force a mode
-	probe            bool          // probe the login shell and toolchains
-	probeDocker      bool          // look for a Docker daemon
-	forceVolume      bool          // tests: keep container slots in the volume on Linux too
-	runnerDockerfile string        // tests: a lighter image
-	memMax           int64         // tests: force this memory cap
+	leaseTTL       time.Duration
+	killGrace      time.Duration
+	sampleEvery    time.Duration
+	watchEvery     time.Duration // job watcher poll
+	livenessEvery  time.Duration // supervisor liveness check
+	readyTimeout   time.Duration
+	reapEvery      time.Duration
+	trimEvery      time.Duration
+	cacheTrimEvery time.Duration // container cache trim (ctrtrim.go)
+	jobMaxAge      time.Duration // finished job dirs are deleted after this
+	slotMaxIdle    time.Duration // free slots unused this long are deleted
+	slotHoldIdle   time.Duration // acquired but unused slots are released after this
+	// beforeRemoveSlot runs before the reaper deletes a slot's files
+	// (tests: interleave an acquisition with the deletion).
+	beforeRemoveSlot func(*slot)
+	scope            *bool  // nil: probe systemd-run; tests force a mode
+	probe            bool   // probe the login shell and toolchains
+	probeDocker      bool   // look for a Docker daemon
+	forceVolume      bool   // tests: keep container slots in the volume on Linux too
+	runnerDockerfile string // tests: a lighter image
+	memMax           int64  // tests: force this memory cap
 	// prepare builds the runner image when the daemon starts on a node
 	// that ran container jobs before (image.go); tests build on demand.
 	prepare bool
@@ -337,23 +340,24 @@ func (m *manager) slotLocFor(rt proto.RuntimeKind) slotLoc {
 // the reserve kran keeps there (SPEC §6.7); ok is false when not known:
 // the Docker disk is measured by the cache trim and the slot check, and a
 // reading older than two checks does not count.
-func (m *manager) slotRoom(loc slotLoc) (free, reserve int64, ok bool) {
+func (m *manager) slotRoom(loc slotLoc) (free, reserve int64, at time.Time, ok bool) {
 	var total int64
 	if loc == locVolume {
 		m.ct.mu.Lock()
-		free, total = m.ct.diskFree, m.ct.diskTotal
+		free, total, at = m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt
 		fresh := m.now().Sub(m.ct.diskAt) <= 2*volumeDiskEvery
 		m.ct.mu.Unlock()
 		if total <= 0 || !fresh {
-			return 0, 0, false
+			return 0, 0, time.Time{}, false
 		}
 	} else {
 		var err error
 		if free, total, err = diskSpace(m.l.state); err != nil || total <= 0 {
-			return 0, 0, false
+			return 0, 0, time.Time{}, false
 		}
+		at = m.now()
 	}
-	return free, m.reserveFor(total), true
+	return free, m.reserveFor(total), at, true
 }
 
 // Slots reports the workspace slots (SPEC §6.7) for the node's status.

@@ -142,6 +142,7 @@ func (m *manager) reclaimSlots(ctx context.Context, loc slotLoc, disk string, sp
 		m.logf("disk: removing idle slot %s/%d (last used %s): %s has %s free, kran keeps %s free",
 			short(s.repo), s.index, m.slotLastUsed(s).Format(time.DateTime), disk, fmtGiB(free), fmtGiB(reserve))
 		if err := m.removeSlot(ctx, s); err != nil {
+			m.pool.unremove(s)
 			m.logf("disk: removing slot %s/%d: %v", short(s.repo), s.index, err)
 			return
 		}

@@ -951,9 +951,16 @@ pass, anything that holds the memory is stopped).
   (`clonefile`/`FICLONE`, else copied), plus what its setup installs
   (`node_modules`, `.venv`) and the build caches kept in it. So beyond 4
   slots a new one is made only while the disk it lives on keeps its
-  reserve (§6.2) free after it, counting the new slot as large as the
-  repository's files (the manifest's size); below that the repository
-  keeps the slots it has. A new slot is seeded from the blob store,
+  reserve (§6.2) free after it and after every slot not on the disk's
+  last reading yet: each slot made and not filled yet, and, where the
+  disk was read before now (the Docker disk, every few minutes), each
+  slot made after that reading. Each counts as large as its repository's
+  files (the largest manifest synced into one of its slots since the
+  daemon started); while that is not known (after a restart, a
+  repository new here) the repository gets no more than 4. This is a
+  lower estimate of a slot: what setup installs and the build caches kept
+  in it are not counted, which the reserve has to cover; below that the
+  repository keeps the slots it has. A new slot is seeded from the blob store,
   which already holds every file of the repository after its first sync
   there: nothing but the manifest crosses the link, and the setup step
   runs once for that slot. (Copying a warm sibling with its installed
@@ -963,7 +970,9 @@ pass, anything that holds the memory is stopped).
   jobs of the repository run at once than ever before; the reaper deletes
   slots beyond the first 4 that nobody used for a day (the first 4 after
   3 days, as before), and idle slots first whenever the disk keeps less
-  than its reserve (§6.2). A node reports its slots (`NodeState.slots`:
+  than its reserve (§6.2). A slot the reaper deletes stays in the pool,
+  never handed out, its index taken, until its files are gone (a
+  deletion that fails gives it back). A node reports its slots (`NodeState.slots`:
   slots per repository, per repository and location how many exist and
   how many are in use, and where no new slot can be made now) and each
   runtime where its jobs' slots live (`Runtime.slot_loc`).

@@ -55,8 +55,8 @@ const BaseSlotsPerRepo = 4
 type SlotState struct {
 	// PerRepo is how many slots one repository may have per location.
 	PerRepo int `json:"per_repo"`
-	// Tight lists the locations whose disk has no room now for a slot
-	// beyond the first BaseSlotsPerRepo of a repository.
+	// Tight lists the locations whose disk keeps less than its reserve
+	// once the slots made since its last reading are filled.
 	Tight []string `json:"tight,omitempty"`
 	// Repos: per repository and location, the slots there are, those in
 	// use (acquired for a job), and the most it may have now.
@@ -71,19 +71,16 @@ type RepoSlots struct {
 	Max   int    `json:"max"`
 }
 
-// FreeFor is how many more jobs of repo can get a slot at loc now.
+// FreeFor is how many more jobs of repo can get a slot at loc now. A
+// repository the node has no slots of yet gets the base: the node does
+// not know its size, and makes no more until it does (SPEC §6.7).
 func (s *SlotState) FreeFor(repo, loc string) int {
 	for _, r := range s.Repos {
 		if r.Repo == repo && r.Loc == loc {
 			return max(0, r.Max-r.Busy)
 		}
 	}
-	for _, t := range s.Tight {
-		if t == loc {
-			return min(s.PerRepo, BaseSlotsPerRepo)
-		}
-	}
-	return s.PerRepo
+	return min(s.PerRepo, BaseSlotsPerRepo)
 }
 
 // CapFor is how many slots repo may have at loc now (for a reason).

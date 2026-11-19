@@ -168,7 +168,7 @@ func TestSlotPoolPerMachineAndDisk(t *testing.T) {
 	repo := strings.Repeat("ab", 32)
 	p := newSlotPool(layout{state: dir}, "n", clock, 6)
 	free, reserve := int64(100<<30), int64(25<<30)
-	p.room = func(slotLoc) (int64, int64, bool) { return free, reserve, true }
+	p.room = func(slotLoc) (int64, int64, time.Time, bool) { return free, reserve, now, true }
 	ctx := context.Background()
 	var held []*slot
 	take := func() *slot {
@@ -183,9 +183,12 @@ func TestSlotPoolPerMachineAndDisk(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		take()
 	}
-	// Each slot holds 10 GiB of files: 100 GiB free less 10 keeps 25.
-	p.setManifest(held[0], &proto.Manifest{Entries: []proto.ManifestEntry{{Path: "f", Size: 10 << 30}}})
-	take()
+	// Each slot holds 10 GiB of files, all four filled (on the disk's
+	// reading): 100 GiB free less 10 keeps 25.
+	for _, s := range held {
+		p.setManifest(s, tenGiB)
+	}
+	p.setManifest(take(), tenGiB)
 	// 30 GiB free less 10 leaves less than the 25 GiB reserve: no sixth.
 	free = 30 << 30
 	if rep := p.report(); len(rep.Repos) != 1 || rep.Repos[0].Busy != 5 || rep.Repos[0].Max != 5 || rep.PerRepo != 6 {
@@ -198,7 +201,7 @@ func TestSlotPoolPerMachineAndDisk(t *testing.T) {
 	cancel()
 	// Room again: the sixth, then all six in use.
 	free = 100 << 30
-	take()
+	p.setManifest(take(), tenGiB)
 	if rep := p.report(); rep.Repos[0].Busy != 6 || rep.Repos[0].Max != 6 || rep.FreeFor(repo, "host") != 0 {
 		t.Fatalf("report with all six in use: %+v", rep)
 	}
@@ -207,8 +210,7 @@ func TestSlotPoolPerMachineAndDisk(t *testing.T) {
 		t.Fatalf("a seventh: %v", err)
 	}
 	cancel()
-	// A disk that keeps no room beyond the base: an unseen repository may
-	// have four.
+	// An unseen repository may have four (its size is not known here).
 	free = 20 << 30
 	if rep := p.report(); rep.FreeFor(strings.Repeat("cd", 32), "host") != 4 {
 		t.Fatalf("tight disk: %+v", rep)
@@ -224,5 +226,223 @@ func TestSlotPoolPerMachineAndDisk(t *testing.T) {
 	}
 	if len(gone) != 2 || gone[0].index < 4 || gone[1].index < 4 {
 		t.Fatalf("after a day unused removed %v, want slots 4 and 5", idx)
+	}
+}
+
+var tenGiB = &proto.Manifest{Entries: []proto.ManifestEntry{{Path: "f", Size: 10 << 30}}}
+
+// burstPool: a pool of 14 per repository whose four base slots are in
+// use and filled with 10 GiB each; the disk has 40 GiB free with a 25 GiB
+// reserve: room for exactly one more slot.
+func burstPool(t *testing.T, at func() time.Time) (*slotPool, string, *time.Time) {
+	t.Helper()
+	now := time.Now()
+	clock := func() time.Time { return now }
+	p := newSlotPool(layout{state: t.TempDir()}, "n", clock, 14)
+	p.room = func(slotLoc) (int64, int64, time.Time, bool) { return 40 << 30, 25 << 30, at(), true }
+	repo := strings.Repeat("ab", 32)
+	for i := 0; i < 4; i++ {
+		s, err := p.acquire(context.Background(), repo, "", locVolume)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.setManifest(s, tenGiB)
+	}
+	return p, repo, &now
+}
+
+// tryAcquire acquires without waiting: an error when no slot is free and
+// none may be made.
+func tryAcquire(p *slotPool, repo string, loc slotLoc) (*slot, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return p.acquire(ctx, repo, "", loc)
+}
+
+// B1 (review): ten acquires in a row against one disk reading make one
+// extra slot, not ten: a slot made and not filled yet is charged as full.
+func TestSlotBurstChargesUnfilledSlots(t *testing.T) {
+	var p *slotPool
+	var repo string
+	p, repo, _ = burstPool(t, func() time.Time { return p.now() })
+	made := 0
+	for i := 0; i < 10; i++ {
+		if _, err := tryAcquire(p, repo, locVolume); err == nil {
+			made++
+		}
+	}
+	if made != 1 {
+		t.Fatalf("a burst made %d extra slots against one reading; room for 1", made)
+	}
+}
+
+// On a disk read before the slots were made (the Docker disk, read every
+// few minutes), a slot made after the reading is charged even once filled.
+func TestSlotBurstChargesSlotsAfterTheReading(t *testing.T) {
+	var reading time.Time
+	p, repo, now := burstPool(t, func() time.Time { return reading })
+	// The base slots were made and filled before the reading; it is five
+	// minutes old now.
+	reading = now.Add(time.Minute)
+	*now = now.Add(6 * time.Minute)
+	s, err := tryAcquire(p, repo, locVolume)
+	if err != nil {
+		t.Fatalf("the first extra slot: %v", err)
+	}
+	p.setManifest(s, tenGiB) // filled, but not on the 5-minute-old reading
+	p.release(s)
+	if _, err := tryAcquire(p, repo, locVolume); err != nil {
+		t.Fatalf("the free extra slot is reused: %v", err)
+	}
+	if _, err := tryAcquire(p, repo, locVolume); err == nil {
+		t.Fatal("a second extra slot made against a reading that does not show the first")
+	}
+}
+
+// After a restart no slot's size is known: no growth beyond the base until
+// one of the repository's slots is filled again.
+func TestSlotNoGrowthWhileSizeUnknown(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	clock := func() time.Time { return now }
+	repo := strings.Repeat("cd", 32)
+	room := func(slotLoc) (int64, int64, time.Time, bool) { return 500 << 30, 25 << 30, now, true }
+	p := newSlotPool(layout{state: dir}, "n", clock, 14)
+	p.room = room
+	for i := 0; i < 4; i++ {
+		s, err := p.acquire(context.Background(), repo, "", locHost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.setManifest(s, tenGiB)
+		p.release(s)
+	}
+	// The daemon restarts: the slots are on disk, their manifests are not.
+	p2 := newSlotPool(layout{state: dir}, "n", clock, 14)
+	p2.room = room
+	var held []*slot
+	for i := 0; i < 4; i++ {
+		s, err := tryAcquire(p2, repo, locHost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, s)
+	}
+	if _, err := tryAcquire(p2, repo, locHost); err == nil {
+		t.Fatal("a fifth slot made while the repository's size is unknown")
+	}
+	if rep := p2.report(); rep.Repos[0].Max != 4 || rep.FreeFor(repo, "host") != 0 {
+		t.Fatalf("report while the size is unknown: %+v", rep)
+	}
+	p2.setManifest(held[0], tenGiB)
+	if _, err := tryAcquire(p2, repo, locHost); err != nil {
+		t.Fatalf("no fifth slot once the size is known: %v", err)
+	}
+}
+
+// B2 (review): a slot the reaper takes stays in the pool until its files
+// are gone; meanwhile neither it nor its index is handed out, and it
+// counts as in use; once forgotten its index is free again.
+func TestSlotBeingRemovedIsNotHandedOut(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	clock := func() time.Time { return now }
+	repo := strings.Repeat("ef", 32)
+	p := newSlotPool(layout{state: dir}, "n", clock, 8)
+	var held []*slot
+	for i := 0; i < 6; i++ {
+		s, err := tryAcquire(p, repo, locHost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, s)
+	}
+	p.release(held[4])
+	p.release(held[5])
+	now = now.Add(25 * time.Hour)
+	gone := p.stale(3 * 24 * time.Hour)
+	if len(gone) != 2 {
+		t.Fatalf("stale took %d slots, want slots 4 and 5", len(gone))
+	}
+	if again := p.stale(3 * 24 * time.Hour); len(again) != 0 {
+		t.Fatal("a slot being removed was taken twice")
+	}
+	s, err := tryAcquire(p, repo, locHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.index == 4 || s.index == 5 || p.hostPath(s) == p.hostPath(gone[0]) || p.hostPath(s) == p.hostPath(gone[1]) {
+		t.Fatalf("handed out index %d while slots %d and %d are being removed", s.index, gone[0].index, gone[1].index)
+	}
+	if rep := p.report(); rep.Repos[0].Busy != 5 || rep.Repos[0].Slots != 5 {
+		t.Fatalf("report while removing: %+v", rep)
+	}
+	for _, g := range gone {
+		if err := p.forget(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s2, err := tryAcquire(p, repo, locHost)
+	if err != nil || s2.index != 4 {
+		t.Fatalf("after the removal: index %v, %v; want 4", s2, err)
+	}
+}
+
+// B2 (review), through the reaper: while gcSlots deletes the files of
+// idle slots 4 and 5, a job acquires a slot (interleaved by the hook,
+// before the deletion of each): it gets another index, and its directory
+// survives the deletion.
+func TestReaperDeletionInterleavedWithAcquire(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, _ *tunables) { o.SlotsPerRepo = 8 })
+	m := te.m
+	m.pool.room = nil // no disk bound here: this is about the removal
+	ctx := context.Background()
+	var refs []proto.SlotRef
+	for i := 0; i < 6; i++ {
+		r, err := m.AcquireSlot(ctx, testRepo, "", proto.RuntimeNative)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, r)
+	}
+	m.ReleaseSlot(refs[4])
+	m.ReleaseSlot(refs[5])
+	m.pool.mu.Lock()
+	for _, s := range m.pool.repos[poolKey(testRepo, locHost)] {
+		if s.index >= 4 {
+			s.meta.LastUsed = time.Now().Add(-25 * time.Hour)
+		}
+	}
+	m.pool.mu.Unlock()
+	var got []proto.SlotRef
+	removing := map[int]bool{4: true, 5: true} // until each is deleted
+	m.tun.beforeRemoveSlot = func(s *slot) {
+		r, err := m.AcquireSlot(ctx, testRepo, "", proto.RuntimeNative)
+		if err != nil {
+			t.Errorf("acquire during the removal of slot %d: %v", s.index, err)
+			return
+		}
+		if removing[r.Index] {
+			t.Errorf("handed out index %d while it was being removed", r.Index)
+		}
+		if err := os.MkdirAll(r.Path, 0o755); err != nil {
+			t.Error(err)
+		}
+		if err := os.WriteFile(filepath.Join(r.Path, "mine"), []byte("x"), 0o644); err != nil {
+			t.Error(err)
+		}
+		got = append(got, r)
+		delete(removing, s.index) // gcSlots deletes it right after this hook
+	}
+	if err := m.gcSlots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("%d acquisitions during the removal, want 2", len(got))
+	}
+	for _, r := range got {
+		if _, err := os.Stat(filepath.Join(r.Path, "mine")); err != nil {
+			t.Errorf("slot %d's files were deleted under it: %v", r.Index, err)
+		}
 	}
 }

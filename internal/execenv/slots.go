@@ -58,6 +58,15 @@ type slot struct {
 	// synced is the manifest Diff already committed for the current
 	// holder, so its Commit has nothing left to do.
 	synced *proto.Manifest
+	// created is when this pool made the slot (zero: read from disk);
+	// fresh: made here and no files committed into it yet. The disk bound
+	// charges such slots as full (roomLocked).
+	created time.Time
+	fresh   bool
+	// removing: the reaper took the slot to delete its files. It stays in
+	// the pool, never handed out, its index taken, until forget drops it
+	// (or unremove gives it back when the deletion failed).
+	removing bool
 }
 
 // slotPool hands out slots per repo and location (SPEC §6.7).
@@ -67,9 +76,9 @@ type slotPool struct {
 	now  func() time.Time
 	max  int // slots per repository and location
 	// room says, for a location, the free space of the disk its slots
-	// live on and the reserve kran keeps there; ok is false when unknown.
-	// nil: no disk bound (tests).
-	room func(loc slotLoc) (free, reserve int64, ok bool)
+	// live on, the reserve kran keeps there and when that free space was
+	// read; ok is false when unknown. nil: no disk bound (tests).
+	room func(loc slotLoc) (free, reserve int64, at time.Time, ok bool)
 
 	mu     sync.Mutex
 	repos  map[string][]*slot // key: repo + "|" + loc
@@ -168,7 +177,7 @@ func (p *slotPool) acquire(ctx context.Context, repo, hint string, loc slotLoc) 
 		key := poolKey(repo, loc)
 		var pick *slot
 		for _, s := range p.repos[key] {
-			if s.busy {
+			if s.busy || s.removing {
 				continue
 			}
 			if hint != "" && s.meta.Hint == hint {
@@ -188,7 +197,9 @@ func (p *slotPool) acquire(ctx context.Context, repo, hint string, loc slotLoc) 
 			for used[idx] {
 				idx++
 			}
-			pick = &slot{repo: repo, index: idx, loc: loc}
+			// The lowest index nobody holds, a slot being removed included:
+			// its files are still being deleted at that path.
+			pick = &slot{repo: repo, index: idx, loc: loc, created: p.now(), fresh: true}
 			p.repos[key] = append(p.repos[key], pick)
 		}
 		if pick != nil {
@@ -213,10 +224,11 @@ func (p *slotPool) acquire(ctx context.Context, repo, hint string, loc slotLoc) 
 			return pick, nil
 		}
 		wait := p.free
+		n := p.countLocked(key)
 		p.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("waiting for a free slot (all %d slots of this repo are busy): %w", p.countLocked(key), ctx.Err())
+			return nil, fmt.Errorf("waiting for a free slot (all %d slots of this repo are busy): %w", n, ctx.Err())
 		case <-wait:
 		}
 	}
@@ -224,34 +236,90 @@ func (p *slotPool) acquire(ctx context.Context, repo, hint string, loc slotLoc) 
 
 // mayAddLocked reports whether the pool may make one more slot for key
 // (caller holds mu): below the per-repository count, and beyond the base
-// only while the disk keeps its reserve free after a slot as large as the
-// repository's files (SPEC §6.7).
+// only while the disk keeps its reserve free after it (roomLocked; SPEC
+// §6.7). Slots being removed do not count.
 func (p *slotPool) mayAddLocked(key string, loc slotLoc) bool {
-	n := len(p.repos[key])
+	n := p.countLocked(key)
 	if n >= p.max {
 		return false
 	}
 	return n < proto.BaseSlotsPerRepo || p.roomLocked(key, loc)
 }
 
-// roomLocked: the disk of loc keeps its reserve after one more slot of key.
-func (p *slotPool) roomLocked(key string, loc slotLoc) bool {
-	if p.room == nil {
-		return true
-	}
-	free, reserve, ok := p.room(loc)
-	if !ok {
-		return false // unknown: no more than the base
-	}
+// sizeLocked is the size of a slot of key as far as known: the largest
+// manifest committed into one of its slots since this daemon started (0:
+// unknown).
+func (p *slotPool) sizeLocked(key string) int64 {
 	var size int64
 	for _, s := range p.repos[key] {
 		size = max(size, s.manifest.Size())
 	}
-	return free-size >= reserve
+	return size
 }
 
+// pendingLocked is what the slots at loc will still take of the disk
+// beyond the reading taken at: every slot made and not yet filled, and on
+// a disk read before now every slot made after the reading, each as large
+// as its repository's files (fallback where that is not known).
+func (p *slotPool) pendingLocked(loc slotLoc, at time.Time, fallback int64) int64 {
+	var n int64
+	for k, ss := range p.repos {
+		if !strings.HasSuffix(k, "|"+string(loc)) {
+			continue
+		}
+		size := p.sizeLocked(k)
+		if size <= 0 {
+			size = fallback
+		}
+		for _, s := range ss {
+			if s.removing {
+				continue
+			}
+			if s.fresh || (!s.created.IsZero() && s.created.After(at)) {
+				n += size
+			}
+		}
+	}
+	return n
+}
+
+// roomLocked: the disk of loc keeps its reserve after one more slot of key,
+// with every slot that is not on the disk's reading yet charged as full
+// (SPEC §6.7). While the repository's size is not known (no slot of it
+// was filled since this daemon started) it does not grow beyond the base.
+func (p *slotPool) roomLocked(key string, loc slotLoc) bool {
+	if p.room == nil {
+		return true
+	}
+	free, reserve, at, ok := p.room(loc)
+	if !ok {
+		return false // unknown: no more than the base
+	}
+	size := p.sizeLocked(key)
+	if size <= 0 {
+		return false
+	}
+	return free-p.pendingLocked(loc, at, size)-size >= reserve
+}
+
+// tightLocked: the disk of loc keeps less than its reserve once the slots
+// not on its reading yet are filled.
+func (p *slotPool) tightLocked(loc slotLoc) bool {
+	if p.room == nil {
+		return false
+	}
+	free, reserve, at, ok := p.room(loc)
+	return !ok || free-p.pendingLocked(loc, at, 0) < reserve
+}
+
+// countLocked is the slots of key that are not being removed.
 func (p *slotPool) countLocked(key string) int {
-	n := len(p.repos[key])
+	n := 0
+	for _, s := range p.repos[key] {
+		if !s.removing {
+			n++
+		}
+	}
 	return n
 }
 
@@ -261,7 +329,7 @@ func (p *slotPool) report() proto.SlotState {
 	defer p.mu.Unlock()
 	st := proto.SlotState{PerRepo: p.max}
 	for _, loc := range []slotLoc{locHost, locVolume} {
-		if p.max > proto.BaseSlotsPerRepo && !p.roomLocked("", loc) {
+		if p.max > proto.BaseSlotsPerRepo && p.tightLocked(loc) {
 			st.Tight = append(st.Tight, string(loc))
 		}
 	}
@@ -276,9 +344,9 @@ func (p *slotPool) report() proto.SlotState {
 			continue
 		}
 		repo, loc, _ := strings.Cut(k, "|")
-		r := proto.RepoSlots{Repo: repo, Loc: loc, Slots: len(ss), Max: p.max}
+		r := proto.RepoSlots{Repo: repo, Loc: loc, Slots: p.countLocked(k), Max: p.max}
 		for _, s := range ss {
-			if s.busy {
+			if s.busy && !s.removing {
 				r.Busy++
 			}
 		}
@@ -371,6 +439,9 @@ func (p *slotPool) jobOf(s *slot) string {
 func (p *slotPool) setManifest(s *slot, m *proto.Manifest) {
 	p.mu.Lock()
 	s.manifest = m
+	if m != nil {
+		s.fresh = false
+	}
 	p.mu.Unlock()
 }
 
@@ -380,6 +451,7 @@ func (p *slotPool) setSynced(s *slot, m *proto.Manifest) {
 	s.synced = m
 	if m != nil {
 		s.manifest = m
+		s.fresh = false
 	}
 	p.mu.Unlock()
 }
@@ -413,10 +485,11 @@ func (p *slotPool) abandoned(idle time.Duration) []*slot {
 	return out
 }
 
-// stale removes and returns free slots unused for longer than idle, or
-// than extraSlotIdle (at most idle) for slots beyond the first
+// stale marks as removing and returns free slots unused for longer than
+// idle, or than extraSlotIdle (at most idle) for slots beyond the first
 // proto.BaseSlotsPerRepo of a repository (slot GC); the caller deletes
-// their files.
+// their files, then forget drops them from the pool (unremove when that
+// failed). Until then nobody is handed the slot or its index.
 func (p *slotPool) stale(idle time.Duration) []*slot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -431,26 +504,33 @@ func (p *slotPool) stale(idle time.Duration) []*slot {
 	var out []*slot
 	cut := p.now().Add(-idle)
 	extraCut := p.now().Add(-min(idle, extraSlotIdle))
-	for key, ss := range p.repos {
-		kept := ss[:0]
+	for _, ss := range p.repos {
 		for _, s := range ss {
 			c := cut
 			if s.index >= proto.BaseSlotsPerRepo {
 				c = extraCut
 			}
-			if !s.busy && p.lastUsed(s).Before(c) {
+			if !s.busy && !s.removing && p.lastUsed(s).Before(c) {
+				s.removing = true
 				out = append(out, s)
-				continue
 			}
-			kept = append(kept, s)
 		}
-		p.repos[key] = kept
 	}
 	return out
 }
 
-// evictLRU takes the idle slot at loc that was used least recently out of
-// the pool, for deletion (nil when every slot there is in use, or, with a
+// unremove gives back a slot whose deletion failed: it is free again (a
+// sync rewrites its files; a deleted setup key reruns the setup).
+func (p *slotPool) unremove(s *slot) {
+	p.mu.Lock()
+	s.removing = false
+	close(p.free)
+	p.free = make(chan struct{})
+	p.mu.Unlock()
+}
+
+// evictLRU marks as removing the idle slot at loc that was used least
+// recently, for deletion (forget, or unremove, ends that) (nil when every slot there is in use, or, with a
 // non-zero usedBefore, when none was last used before it). A slot in use,
 // or acquired for a job about to start, is never taken.
 func (p *slotPool) evictLRU(loc slotLoc, usedBefore time.Time) *slot {
@@ -464,28 +544,21 @@ func (p *slotPool) evictLRU(loc slotLoc, usedBefore time.Time) *slot {
 		}
 	}
 	var best *slot
-	var bestKey string
 	var bestAt time.Time
-	for key, ss := range p.repos {
+	for _, ss := range p.repos {
 		for _, s := range ss {
-			if s.busy || s.loc != loc {
+			if s.busy || s.removing || s.loc != loc {
 				continue
 			}
 			if at := p.lastUsed(s); best == nil || at.Before(bestAt) {
-				best, bestKey, bestAt = s, key, at
+				best, bestAt = s, at
 			}
 		}
 	}
 	if best == nil || (!usedBefore.IsZero() && !bestAt.Before(usedBefore)) {
 		return nil
 	}
-	kept := p.repos[bestKey][:0]
-	for _, s := range p.repos[bestKey] {
-		if s != best {
-			kept = append(kept, s)
-		}
-	}
-	p.repos[bestKey] = kept
+	best.removing = true
 	return best
 }
 
@@ -516,6 +589,17 @@ func (p *slotPool) lastUsed(s *slot) time.Time {
 
 // forget deletes a GC'd slot's bookkeeping files.
 func (p *slotPool) forget(s *slot) error {
+	// Its files are gone: only now may its index be handed out again.
+	p.mu.Lock()
+	key := poolKey(s.repo, s.loc)
+	kept := p.repos[key][:0]
+	for _, o := range p.repos[key] {
+		if o != s {
+			kept = append(kept, o)
+		}
+	}
+	p.repos[key] = kept
+	p.mu.Unlock()
 	var errs []error
 	for _, f := range []string{p.metaPath(s), p.setupKeyPath(s)} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
