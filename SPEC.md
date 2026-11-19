@@ -613,8 +613,13 @@ applies to it. A runtime with memory of its own has a pool of its own:
   replaces `inside.mem_free + swap_used + mem_compressed` below. A fully
   grown VM is then charged only that headroom and its compressed pages,
   however much is free inside it. Every page charged so also carries the
-  hypervisor's own memory for it, one part in 128 (its page tables:
-  filling freshly started VMs showed 0.6 %). Without the reading (another OS, an
+  hypervisor's own memory for it, one part in 128 (its page tables). What
+  the calibration showed: on the first step into a freshly started VM the
+  host lost 0.3 % less than the VM newly touched on a quiet 16 GiB Mac, and
+  0.9 % and 2.1 % more on two 48 GiB laptops whose own programs move their
+  available memory by tens of MiB either way (17 MiB on steps where the VM
+  touched nothing); the share covers the quiet machine, the owner's reserve
+  the rest. Without the reading (another OS, an
   older node, a figure that fails its checks), no general measurement
   tells kran whether free memory inside a VM is backed by the host, so all
   of it counts as new. So does what the host

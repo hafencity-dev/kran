@@ -194,8 +194,11 @@ func (v *nodeView) hostLive(rt rtView, mem int64, ignoreHolds bool) int64 {
 }
 
 // vmmOverhead is the hypervisor's own memory for each page a VM newly
-// touches (its page tables): one part in vmmOverhead, above the 0.6 % that
-// filling freshly started VMs in steps showed (SPEC §6.3). It is charged
+// touches (its page tables): one part in vmmOverhead. Filling freshly
+// started VMs, the host lost 0.3 % less than the VM newly touched on a quiet
+// machine and 0.9 % and 2.1 % more on two laptops whose own programs move
+// their memory by tens of MiB (SPEC §6.3): the share covers the quiet
+// machine, the owner's reserve the rest. It is charged
 // where the node reads what the VM holds; the rule before leaves it to the
 // owner's reserve.
 const vmmOverhead = 128
@@ -295,7 +298,7 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool)
 			continue
 		}
 		if sh.mem {
-			sh.note = boundNote(c.p, c.mem > ledger)
+			sh.note = boundNote(c.p, ledger, live, ignoreHolds)
 		}
 		if c.p == &v.host && v.inVM(rt) && c.mem <= ledger && lacks(c.live, live) {
 			// The VM has room; the host's live memory is what is missing.
@@ -320,17 +323,31 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool)
 // boundNote says which bound left a pool's memory so small, after "<pool>
 // has … free": what kran has booked there (the ledger), or its live memory,
 // with the figures it is made of.
-func boundNote(p *pool, ledger bool) string {
-	if ledger || p.liveMem >= unlimited {
-		return fmt.Sprintf(" of what kran may book there (%s, %s of it booked)", fmtBytes(p.capMem), fmtBytes(p.allocMem+p.holdMem))
+//
+// It names the bound whose figure the reason shows (the smaller of the
+// two: ledger and live are those the reason was judged by), and its parts
+// add up to that figure: what is booked is the ledger's size less what it
+// leaves, and on the live side whatever placed (or, where counted, held)
+// jobs claim, in this pass too, is what the available memory less the
+// reserve does not leave.
+func boundNote(p *pool, ledger, live int64, ignoreHolds bool) string {
+	if ledger <= live || p.liveMem >= unlimited {
+		return fmt.Sprintf(" of what kran may book there (%s, %s of it booked)", fmtBytes(p.capMem), fmtBytes(p.capMem-ledger))
 	}
 	out := " of its live memory (" + fmtBytes(p.liveAvail) + " available"
 	var less []string
 	if p.liveReserve > 0 {
 		less = append(less, "the "+fmtBytes(p.liveReserve)+" reserve")
 	}
-	if p.livePending > 0 {
-		less = append(less, fmtBytes(p.livePending)+" placed jobs have not used yet")
+	held := int64(0)
+	if !ignoreHolds {
+		held = p.holdLive
+	}
+	if claimed := p.liveAvail - p.liveReserve - live - held; claimed > 0 {
+		less = append(less, fmtBytes(claimed)+" placed jobs have not used yet")
+	}
+	if held > 0 {
+		less = append(less, fmtBytes(held)+" held for a job that has waited longer")
 	}
 	if len(less) > 0 {
 		out += ", less " + strings.Join(less, " and ")

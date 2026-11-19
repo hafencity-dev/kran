@@ -725,3 +725,39 @@ func TestReasonNamesTheMemoryBound(t *testing.T) {
 		t.Errorf("live memory\n got %v\nwant %q", err, want)
 	}
 }
+
+// The bound a reason names is the one whose figure it shows, and its parts
+// add up to that figure.
+func TestReasonNamesTheBoundItShows(t *testing.T) {
+	clk := &fakeClock{t0}
+	n := vmHost(t0)
+	n.Self = true
+	n.Metrics.MemAvailable = 100 * gib
+	s := schedAt(t, clk, "there", n)
+	if _, err := s.Admit(newJob("n0", "x", 2, 80*gib, 60), proto.RuntimeNative); err != nil {
+		t.Fatal(err)
+	}
+	// The ledger leaves 12 GiB; the host's memory drops, so live leaves 4.
+	n.Metrics.MemAvailable = 92 * gib
+	s.UpdateNode(n)
+	var ae *AdmitError
+	_, err := s.Admit(newJob("n1", "x", 2, 16*gib, 60), proto.RuntimeNative)
+	if want := "there: needs 2 CPUs and 16.0 GiB, has 28 CPUs and 4.0 GiB free of its live memory (92.0 GiB available, less the 8.0 GiB reserve and 80.0 GiB placed jobs have not used yet)"; !errors.As(err, &ae) || ae.Reason != want {
+		t.Errorf("live smaller than the ledger\n got %v\nwant %q", err, want)
+	}
+	// Two jobs in one pass: the reason of the one that waits counts the one
+	// placed just before it.
+	p := linuxPeer(t0)
+	p.Accepts = false
+	s = schedAt(t, clk, "here", origin(t0), p)
+	a := s.Submit(newJob("a", "a", 2, 30*gib, 600, onNode("there")))
+	b := s.Submit(newJob("b", "b", 2, 30*gib, 600, onNode("there")))
+	p.Accepts = true
+	s.UpdateNode(p)
+	s.Tick(clk.Now())
+	placed(t, a)
+	pending(t, b)
+	if r, want := reason(s, "b"), "there has 22.0 GiB free of its live memory (60.0 GiB available, less the 8.0 GiB reserve and 30.0 GiB placed jobs have not used yet)"; !strings.Contains(r, want) {
+		t.Errorf("after a placement in the same pass\n got %q\nwant it to contain %q", r, want)
+	}
+}
