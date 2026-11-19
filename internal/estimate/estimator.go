@@ -204,8 +204,8 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 			durSource = "learned"
 			est.CPUs = capCPUs(learned.cpus)
 		}
-		if learned.mem > 0 {
-			est.Mem = learned.mem
+		if m := learnedMem(learned.peaks, est.Mem); m > 0 {
+			est.Mem = m
 		}
 	}
 	est.DurationSource = durSource
@@ -292,7 +292,7 @@ type learned struct {
 	haveRun  bool // at least one complete run (wall time known)
 	duration float64
 	cpus     float64
-	mem      int64
+	peaks    []int64 // peak memory of the runs that taught it, oldest first
 }
 
 // learn derives the estimate from samples (newest first). Callers hold e.mu.
@@ -326,8 +326,34 @@ func (e *estimator) learn(samples []store.Sample, fam string) learned {
 			l.cpus = families["other"].CPUs
 		}
 	}
-	l.mem = p90(mems)
+	l.peaks = mems
 	return l
+}
+
+// learnedMem is the memory estimate from a fingerprint's own peaks, by the
+// repo-family rule (group.go, SPEC §6.6): the largest peak, p90 from ten
+// runs, with headroom, and at least memOfMax of the largest; the estimate
+// it replaces (prior: the repo family's, else the family default) is
+// blended in, raising only, worth memPriorWeight runs. A p90 without
+// headroom booked a job a little short in one run of ten; one tiny run
+// booked a large job with almost nothing. 0 without peaks.
+func learnedMem(peaks []int64, prior int64) int64 {
+	n := len(peaks)
+	if n == 0 {
+		return 0
+	}
+	f := make([]float64, n)
+	for i, m := range peaks {
+		f[i] = float64(m)
+	}
+	top := quantile(f, 1)
+	q := top
+	if n >= 10 {
+		q = float64(p90(peaks))
+	}
+	learned := math.Max(q*memHeadroom, top*memOfMax)
+	m := math.Max(learned, blendLog(learned, float64(prior), n, memPriorWeight))
+	return int64(m)
 }
 
 func p90(v []int64) int64 {

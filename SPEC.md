@@ -901,9 +901,9 @@ values that vary per run (`-count=N` kept, `-run REGEX` kept, temp paths and
 numbers > 6 digits replaced). Per fingerprint store EWMA of cpu-seconds,
 wall seconds, peak memory (last 20 runs), and per (fingerprint, node)
 speed ratio. The fingerprint's memory estimate follows the repo-family
-rule below: the largest peak (p90 from 10 runs) × 1.25, and while it rests
-on fewer than 10 runs the estimate it replaces (repo family, else family
-default) is blended in, raising only (the record showed a p90 without
+rule below: the largest peak (p90 from 10 runs) × 1.25, at least 0.6 × the
+largest, and the estimate it replaces (repo family, else family default)
+blended in, raising only, worth 5 runs (the record showed a p90 without
 headroom booking a 12.9 GiB peak with 13.4 GiB, and a single 0.1 GiB run
 booking a 3.1 GiB job with 0.1 GiB). Booking a little high delays the
 next job; booking low starts it beside too much and, where kran caps it,

@@ -226,8 +226,8 @@ func TestLearnedEstimate(t *testing.T) {
 	if math.Abs(est.Duration-40) > 0.01 || math.Abs(est.CPUs-6) > 0.01 {
 		t.Errorf("duration/cpu: %+v", est)
 	}
-	if est.Mem != 9*gib { // p90 of 1..10 (nearest rank)
-		t.Errorf("p90 mem = %d GiB", est.Mem/gib)
+	if want := 9 * gib * 5 / 4; est.Mem != want { // p90 of 1..10 (nearest rank) with headroom
+		t.Errorf("mem = %.2f GiB, want 11.25", float64(est.Mem)/float64(gib))
 	}
 
 	// A fresh estimator over the same store sees the same history.
@@ -245,6 +245,31 @@ func TestLearnedEstimate(t *testing.T) {
 	spec.Req.CPUs = 3
 	if est := e.Estimate(&spec, fp, 20); est.CPUs != 3 || est.Source != "rule" {
 		t.Errorf("rule: %+v", est)
+	}
+}
+
+// The memory estimate from a command's own runs has the repo family's
+// headroom (SPEC §6.6): twenty runs peaking at 12.9 GiB book more than
+// that, and a single run of 0.1 GiB of a command kran knows nothing else
+// about books toward the family default, not 0.1 GiB.
+func TestLearnedMemHasHeadroom(t *testing.T) {
+	e := NewWithOptions(nil, Options{Self: "here"})
+	spec := proto.JobSpec{Argv: []string{"./scripts/check.sh"}, Workspace: proto.Workspace{RepoID: "r"}}
+	fp := e.Fingerprint(&spec)
+	peak := int64(129) * gib / 10
+	for i := 0; i < 20; i++ {
+		e.Observe(finished(spec, fp, "here", proto.JobSucceeded, 120, 200, peak-int64(i)*(gib/20), t0.Add(time.Duration(i)*time.Minute)))
+	}
+	if est := e.Estimate(&spec, fp, 20); est.Mem < peak*6/5 { // p90 12.85 GiB with headroom
+		t.Errorf("20 runs peaking at 12.9 GiB book %.1f GiB", float64(est.Mem)/float64(gib))
+	}
+	spec2 := proto.JobSpec{Argv: []string{"./scripts/other.sh"}, Workspace: proto.Workspace{RepoID: "r"}}
+	fp2 := e.Fingerprint(&spec2)
+	def := e.Estimate(&spec2, fp2, 20).Mem
+	e.Observe(finished(spec2, fp2, "here", proto.JobCanceled, 1, 0, gib/10, t0))
+	got := e.Estimate(&spec2, fp2, 20).Mem
+	if got < def/2 || got > def {
+		t.Errorf("one 0.1 GiB run moved the estimate from %.2f to %.2f GiB; want between half the default and the default", float64(def)/float64(gib), float64(got)/float64(gib))
 	}
 }
 
@@ -273,8 +298,8 @@ func TestOOMRaisesMemory(t *testing.T) {
 	// though the duration is not representative.
 	e.Observe(finished(spec, fp, "devmac", proto.JobFailed, 5, 10, 8*gib, t0))
 	after := e.Estimate(&spec, fp, 20)
-	if after.Mem != 8*gib {
-		t.Errorf("mem after OOM = %d, want 8 GiB", after.Mem)
+	if after.Mem != 10*gib { // 8 GiB with headroom
+		t.Errorf("mem after OOM = %d, want 10 GiB", after.Mem)
 	}
 	if after.Duration != before.Duration {
 		t.Errorf("early failure must not teach duration: %v -> %v", before.Duration, after.Duration)
@@ -282,12 +307,12 @@ func TestOOMRaisesMemory(t *testing.T) {
 	// Canceled jobs: memory only. Jobs without usage: ignored.
 	e.Observe(finished(spec, fp, "gx10", proto.JobCanceled, 1, 1, 9*gib, t0.Add(time.Minute)))
 	e.Observe(&proto.Job{Spec: spec, Fingerprint: fp, State: proto.JobLost, Origin: "gx10"})
-	if est := e.Estimate(&spec, fp, 20); est.Mem != 9*gib || est.Samples != 2 {
+	if est := e.Estimate(&spec, fp, 20); est.Mem != 9*gib*5/4 || est.Samples != 2 {
 		t.Errorf("after cancel: %+v", est)
 	}
 	// Non-terminal jobs are ignored.
 	e.Observe(finished(spec, fp, "gx10", proto.JobRunning, 100, 100, 50*gib, t0))
-	if est := e.Estimate(&spec, fp, 20); est.Mem != 9*gib {
+	if est := e.Estimate(&spec, fp, 20); est.Mem != 9*gib*5/4 {
 		t.Errorf("running job observed: %+v", est)
 	}
 }
