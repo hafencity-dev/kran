@@ -356,7 +356,7 @@ func TestDrainAndResumeSayWhatHappened(t *testing.T) {
 	}
 	out.Reset()
 	if code := a.Execute(context.Background(), []string{"resume", "server"}); code != 0 || cl.got[len(cl.got)-1] != "resume:server" ||
-		!strings.Contains(out.String(), "server takes jobs again, from every machine") {
+		!strings.Contains(out.String(), "server takes jobs again.") {
 		t.Fatal(code, cl.got, out.String())
 	}
 
@@ -414,6 +414,17 @@ func TestStatusShowsTheAcceptRule(t *testing.T) {
 		Link: proto.LinkInfo{Connected: true}, AcceptRule: &proto.AcceptRule{Refuse: []string{"class=ci"}}})
 	a, out, errb := testApp(&stateClient{st: st})
 	if code := a.Execute(context.Background(), []string{"status"}); code != 0 || !strings.Contains(out.String(), "refuses class=ci") {
+		t.Fatal(code, out.String(), errb.String())
+	}
+}
+
+// TestResumeSaysWhoCouldNotTell: a resume names the machines that could
+// not say whether they still hold the machine (review A, F3).
+func TestResumeSaysWhoCouldNotTell(t *testing.T) {
+	cl := &stateClient{drainRes: &proto.DrainResult{Node: "laptop", Scope: proto.DrainMesh, Unknown: []string{"desktop", "server"}}}
+	a, out, errb := testApp(cl)
+	if code := a.Execute(context.Background(), []string{"resume", "laptop"}); code != 0 ||
+		!strings.Contains(out.String(), "laptop takes jobs again; desktop and server could not say whether they still hold it themselves.") {
 		t.Fatal(code, out.String(), errb.String())
 	}
 }

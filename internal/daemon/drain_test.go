@@ -358,3 +358,50 @@ func (c *cluster) waitOnlineOrDraining(origin, peer string) {
 		return ns.Link.Connected && (ns.Status == proto.NodeOnline || ns.Status == proto.NodeDraining)
 	})
 }
+
+// TestResumeOfItselfSaysWhoStillHoldsIt: a drained b while b was down,
+// so the drain is held on a only. b, back, resumes itself: the call fails
+// and names a. After a lifts it, b's resume succeeds; a peer that cannot
+// say (it does not answer mesh.nodes) is named as unknown.
+func TestResumeOfItselfSaysWhoStillHoldsIt(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	startAll(c, "a", "b")
+	b.stop()
+	waitFor(t, 10*time.Second, "b offline at a", func() bool { return viewOf(a, "b").Status == proto.NodeOffline })
+	if _, err := setDrain(t, a, "b", true, false); err == nil {
+		t.Fatal("drain of an unreachable b succeeded")
+	}
+	b.start()
+	c.waitOnlineOrDraining("a", "b") // a shows b draining: its own hold
+	waitFor(t, 10*time.Second, "b knows a's hold", func() bool {
+		h, _ := b.daemon().heldBy("b")
+		return len(h) == 1
+	})
+	_, err := setDrain(t, b, "b", false, false)
+	msg, ok := conflict(err)
+	if !ok || !strings.Contains(msg, "b takes jobs again, but a still holds it with a drain of its own (drained from a only)") {
+		t.Fatalf("b resumes itself while a holds it: %v", err)
+	}
+	if _, err := setDrain(t, a, "b", false, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, "b sees a's hold gone", func() bool {
+		h, _ := b.daemon().heldBy("b")
+		return len(h) == 0
+	})
+	if res, err := setDrain(t, b, "b", false, false); err != nil || len(res.HeldBy) != 0 || len(res.Unknown) != 0 {
+		t.Fatalf("b resumes itself: %+v %v", res, err)
+	}
+
+	// a cannot say (an older kran: no mesh.nodes).
+	a.stop()
+	a.methodsOff = map[string]bool{proto.PeerMeshNodes: true}
+	a.start()
+	waitLinked(c, "a", "b")
+	time.Sleep(5 * b.timing.MeshEvery)
+	res, err := setDrain(t, b, "b", false, false)
+	if err != nil || len(res.Unknown) != 1 || res.Unknown[0] != "a" {
+		t.Fatalf("b resumes itself, a cannot say: %+v %v", res, err)
+	}
+}

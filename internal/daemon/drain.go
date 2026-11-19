@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -255,7 +256,11 @@ func (d *Daemon) drainAs(ctx context.Context, name string, on, here bool, forNam
 		d.peers.setSelfDrained(on, by)
 		d.publishSelf()
 		d.deps.Sched.Kick()
-		return d.drainResult(name, proto.DrainMesh, ""), nil
+		res := d.drainResult(name, proto.DrainMesh, "")
+		if !on {
+			return d.stillHeld(res)
+		}
+		return res, nil
 	}
 	p := d.peers.get(name)
 	if p == nil && through {
@@ -305,6 +310,9 @@ func (d *Daemon) drainAs(ctx context.Context, name string, on, here bool, forNam
 			return res, &drainError{http.StatusConflict,
 				fmt.Sprintf("%s takes jobs again, but %s still holds it itself (a drain of its own: drained from %s only)", name, d.self, d.self),
 				"kran resume " + name + " typed on " + d.self + " lifts it"}
+		}
+		if !on {
+			return d.stillHeld(res)
 		}
 		return res, nil
 	}
@@ -360,4 +368,23 @@ func (d *Daemon) drainResult(name string, scope proto.DrainScope, note string) p
 	}
 	res.Draining = res.Mesh || res.Here
 	return res
+}
+
+// stillHeld finishes a resume that worked on the machine itself: it fails
+// when linked machines still hold it with a drain of their own, naming
+// them, and lists those that could not say (review A, F3).
+func (d *Daemon) stillHeld(res proto.DrainResult) (proto.DrainResult, error) {
+	res.HeldBy, res.Unknown = d.heldBy(res.Node)
+	if len(res.HeldBy) == 0 {
+		return res, nil
+	}
+	who := strings.Join(res.HeldBy, " and ")
+	verb, own := "holds", "its"
+	if len(res.HeldBy) > 1 {
+		verb, own = "hold", "their"
+	}
+	return res, &drainError{http.StatusConflict,
+		fmt.Sprintf("%s takes jobs again, but %s still %s it with a drain of %s own (drained from %s only): no new job comes from there",
+			res.Node, who, verb, own, res.HeldBy[0]),
+		"type kran resume " + res.Node + " on " + res.HeldBy[0]}
 }

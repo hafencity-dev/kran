@@ -295,3 +295,50 @@ func (d *Daemon) drainThrough(ctx context.Context, name, via string, on, here bo
 	}
 	return res, &drainError{409, fmt.Sprintf("%s is linked only with %s, which could not be asked (%v); nothing changed", name, via, err), hint}
 }
+
+// heldBy says which linked machines still hold name with a drain of their
+// own, from their last mesh.nodes answers (each lists the machines a peer
+// links, with held_here), and which could not say: for this machine
+// itself every peer links it, so a peer without a fresh answer, or one too
+// old to say held_here, is unknown; for another machine only peers whose
+// last answer listed it count.
+func (d *Daemon) heldBy(name string) (holders, unknown []string) {
+	if d.mesh == nil {
+		return nil, nil
+	}
+	now := d.now()
+	for _, p := range d.peers.list() {
+		pn := p.cfg.Name
+		if pn == name {
+			continue
+		}
+		d.mesh.mu.Lock()
+		e := d.mesh.seen[pn]
+		var nodes []proto.NodeState
+		fresh := false
+		if e != nil {
+			nodes = e.nodes
+			fresh = p.active() != nil && !e.at.IsZero() && now.Sub(e.at) <= 3*d.t.MeshEvery
+		}
+		d.mesh.mu.Unlock()
+		listed, said, held := false, false, false
+		for _, n := range nodes {
+			if n.Info.Name == name {
+				listed = true
+				if n.HeldHere != nil {
+					said, held = true, *n.HeldHere
+				}
+			}
+		}
+		switch {
+		case fresh && said && held:
+			holders = append(holders, pn)
+		case fresh && said:
+		case name == d.self || listed:
+			unknown = append(unknown, pn)
+		}
+	}
+	sort.Strings(holders)
+	sort.Strings(unknown)
+	return holders, unknown
+}

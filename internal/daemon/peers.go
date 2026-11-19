@@ -747,6 +747,8 @@ func (p *peer) nodeState() proto.NodeState {
 
 		AcceptRule: st.AcceptRule,
 	}
+	held := p.m.isDrained(p.cfg.Name)
+	ns.HeldHere = &held
 	ns.Info.Name = p.cfg.Name
 	if ns.Info.ID == "" {
 		ns.Info.ID = p.cfg.ID

@@ -75,7 +75,7 @@ func TestE2EDrainAcrossVersions(t *testing.T) {
 				}
 				r = c.node("c").kran(runOpts{}, "resume", "b")
 				t.Logf("c: kran resume b: exit %d\n%s%s", r.code, r.stdout, r.stderr)
-				if r.code != 0 || !strings.Contains(string(r.stdout), "takes jobs again, from every machine") {
+				if r.code != 0 || !strings.Contains(string(r.stdout), "b takes jobs again") {
 					t.Fatalf("resume from c: %s", r)
 				}
 				c.waitNodeStatus("a", "b", 20*time.Second, proto.NodeOnline)

@@ -343,7 +343,7 @@ func (m *Model) drainOrResume() tea.Cmd {
 	case proto.NodeDraining:
 		return func() tea.Msg {
 			_, err := c.SetDrain(ctx, name, false, false)
-			return actionDoneMsg{text: name + " takes jobs again, from every machine", err: err}
+			return actionDoneMsg{text: name + " takes jobs again", err: err}
 		}
 	case proto.NodeOnline, proto.NodeDegraded:
 		p := "Drain " + name + "? It finishes running jobs and takes no new ones from any machine."

@@ -441,6 +441,10 @@ func drainSentence(name string, on, here bool, res proto.DrainResult) string {
 		return fmt.Sprintf("%s is draining for every machine%s: running jobs finish, nothing new starts there. Undo from any linked machine with `kran resume %s`.", name, by, name)
 	case here:
 		return fmt.Sprintf("This machine sends %s new jobs again.", name)
+	case len(res.Unknown) == 1:
+		return fmt.Sprintf("%s takes jobs again; %s could not say whether it still holds it itself.", name, res.Unknown[0])
+	case len(res.Unknown) > 1:
+		return fmt.Sprintf("%s takes jobs again; %s could not say whether they still hold it themselves.", name, strings.Join(res.Unknown, " and "))
 	}
-	return fmt.Sprintf("%s takes jobs again, from every machine.", name)
+	return fmt.Sprintf("%s takes jobs again.", name)
 }

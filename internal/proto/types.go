@@ -345,6 +345,10 @@ type NodeState struct {
 	// machine's view, nothing is placed on it from here, and a drain or
 	// resume of it goes through Via. Empty for directly linked machines.
 	Via string `json:"via,omitempty"`
+	// HeldHere: the answering machine holds a drain of its own for this
+	// one (`kran drain --here`, or a fallback "drained here only"). A
+	// pointer, so a machine that does not say (older) reads as nil.
+	HeldHere *bool `json:"held_here,omitempty"`
 	// AcceptRule is what the machine takes from other machines (SPEC
 	// §6.11); nil: everything (also every machine older than that).
 	AcceptRule *AcceptRule `json:"accept_rule,omitempty"`
@@ -382,6 +386,11 @@ type DrainResult struct {
 	// Note is one sentence on what happened beyond the asked effect
 	// (a fallback, what remains), "" when there is nothing to add.
 	Note string `json:"note,omitempty"`
+	// After a resume: linked machines that still hold the machine with a
+	// drain of their own (HeldBy; the call then fails), and those that
+	// could not say (Unknown: not answering, or older).
+	HeldBy  []string `json:"held_by,omitempty"`
+	Unknown []string `json:"unknown,omitempty"`
 }
 
 type LinkInfo struct {

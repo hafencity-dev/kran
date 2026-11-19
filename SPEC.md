@@ -1293,7 +1293,13 @@ button act on the machine they name, typed on any machine linked with it:
 * The result is the named machine's state afterwards
   (`proto.DrainResult`). A call whose outcome is not the state asked for
   fails with the reason; a resume never reports success while the machine
-  still drains.
+  still drains. Nor while a linked machine still holds it with a drain of
+  its own (a `--here`, or an earlier fallback): every `mesh.nodes` answer
+  says, per machine, whether the answering machine holds it (`held_here`),
+  so a resume, also one typed on the machine itself, names who still holds
+  it (`laptop takes jobs again, but desktop still holds it with a drain of
+  its own (drained from desktop only)`, exit 1) and, on success, which
+  linked machines could not say (not answering, or older).
 
 The drain is the drained machine's own state, kept in its store: it
 survives a restart of that machine (with who and when) and is not touched
