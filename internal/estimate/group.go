@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math"
+	"path"
 	"sort"
+	"strings"
 )
 
 // The repo-family tier sits between a fingerprint's own history and the
@@ -85,6 +87,12 @@ func groupID(repo, variant string) string {
 // far longer in full (agents write a new filter each time, so these rarely
 // have a learned fingerprint of their own).
 func variantOf(fam string, words []string) string {
+	if fam == "other" {
+		if h := wrapperHead(words); h != "" {
+			return "other:" + h
+		}
+		return "other"
+	}
 	v := fam
 	if fam == "go-test" || fam == "go-build" {
 		if hasFlag(words, "-race") {
@@ -95,6 +103,56 @@ func variantOf(fam string, words []string) string {
 		}
 	}
 	return v
+}
+
+// wrapperHead names what a command kran does not know runs, for its repo
+// tier (SPEC §6.6): the first command of the line that is not a cd, an
+// export or a variable assignment, as the base name of its program, and,
+// for a program that runs a script or a target (an interpreter, make, a
+// package manager), the base name of that. "cd x && bash scripts/check.sh
+// -v" → "bash check.sh"; "./run.sh a b" → "run.sh"; "make lint" → "make
+// lint". "" when there is none.
+func wrapperHead(words []string) string {
+	var cmds [][]string
+	var cur []string
+	for _, w := range words {
+		switch w {
+		case "&&", "||", ";", "|", "&":
+			cmds, cur = append(cmds, cur), nil
+			continue
+		}
+		if t, ok := strings.CutSuffix(w, ";"); ok { // "X=1;"
+			cmds, cur = append(cmds, append(cur, t)), nil
+			continue
+		}
+		cur = append(cur, w)
+	}
+	cmds = append(cmds, cur)
+	for _, c := range cmds {
+		for len(c) > 0 && strings.Contains(c[0], "=") && !strings.HasPrefix(c[0], "-") {
+			c = c[1:] // VAR=value before the program
+		}
+		if len(c) == 0 {
+			continue
+		}
+		switch c[0] {
+		case "cd", "export", "env", "set", "source", ".":
+			continue
+		}
+		prog := path.Base(c[0])
+		if len(c) > 1 && runsAScript[prog] && !strings.HasPrefix(c[1], "-") {
+			return prog + " " + path.Base(c[1])
+		}
+		return prog
+	}
+	return ""
+}
+
+// runsAScript are programs whose first argument names what they run.
+var runsAScript = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "python": true, "python3": true,
+	"node": true, "ruby": true, "perl": true, "make": true, "just": true, "task": true,
+	"npm": true, "pnpm": true, "yarn": true, "bun": true, "npx": true, "uv": true, "poetry": true,
 }
 
 // runVariant marks filtered test runs; until a repo has enough of them,

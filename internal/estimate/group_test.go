@@ -304,3 +304,54 @@ func TestRunFilteredGoTestsLearnApart(t *testing.T) {
 		t.Errorf("whole package: %+v", est)
 	}
 }
+
+// A wrapper's head names its repo tier (SPEC §6.6).
+func TestWrapperHead(t *testing.T) {
+	for in, want := range map[string]string{
+		"bash scripts/check.sh -v":              "bash check.sh",
+		"cd product/backend && bash x/walls.sh": "bash walls.sh",
+		"./run.sh a b":                          "run.sh",
+		"make lint":                             "make lint",
+		"FOO=1 BAR=2 python3 tools/gen.py":      "python3 gen.py",
+		"export X=1; ./ci/test":                 "test",
+		"":                                      "",
+	} {
+		if got := wrapperHead(shellWords(in)); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Commands kran does not know learn per wrapper in their repository, and
+// a wrapper new there starts from what the repository's other wrappers
+// needed (SPEC §6.6); a flagged run teaches like any other.
+func TestOtherLearnsPerWrapperAndRepo(t *testing.T) {
+	e := NewWithOptions(nil, Options{Self: "here"})
+	mk := func(sh string) proto.JobSpec {
+		return proto.JobSpec{Shell: sh, Argv: []string{"sh", "-c", sh}, Workspace: proto.Workspace{RepoID: "r"}}
+	}
+	def := mk("bash scripts/never.sh")
+	before := e.Estimate(&def, e.Fingerprint(&def), 20)
+	if before.Source != "family:other" {
+		t.Fatalf("unknown wrapper in a repo without history: %+v", before)
+	}
+	// Three flagged runs of one wrapper with different arguments (new
+	// fingerprints each time), peaking at 3 GiB: they teach its tier.
+	for i := 0; i < 3; i++ {
+		s := mk(fmt.Sprintf("bash scripts/check.sh --pkg %d", i))
+		s.Req = proto.Requirements{Mem: 12 * gib}
+		e.Observe(finished(s, e.Fingerprint(&s), "here", proto.JobSucceeded, 120, 240, 3*gib, t0.Add(time.Duration(i)*time.Minute)))
+	}
+	next := mk("bash scripts/check.sh --pkg 9")
+	next.Req = proto.Requirements{Mem: 12 * gib}
+	est := e.Estimate(&next, e.Fingerprint(&next), 20)
+	if est.Source != "repo:other:bash check.sh, capped by flag" || est.Mem >= 12*gib || est.Mem < 3*gib {
+		t.Fatalf("the wrapper's fourth run (flag 12 GiB, peaks 3 GiB): %+v", est)
+	}
+	// Another wrapper of the same repository starts from the repository's
+	// wrappers as a whole.
+	other := mk("bash scripts/never.sh")
+	if est := e.Estimate(&other, e.Fingerprint(&other), 20); est.Source != "repo:other" {
+		t.Fatalf("a new wrapper: %+v", est)
+	}
+}

@@ -174,6 +174,11 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 		// than the static default.
 		variant, ge = base, e.groups[e.groupIDOf(spec, fam, base)].estimate(prior)
 	}
+	if fam == "other" && variant != "other" && ge.duration == 0 && ge.cpus == 0 && ge.mem == 0 {
+		// A wrapper without runs of its own yet starts from what this
+		// repository's other wrappers needed, not from the constant.
+		variant, ge = "other", e.groups[e.groupIDOf(spec, fam, "other")].estimate(prior)
+	}
 	e.mu.Unlock()
 
 	capCPUs := func(c float64) float64 {
@@ -264,9 +269,6 @@ func specFamily(spec *proto.JobSpec) (string, []string) {
 // groupIDOf is the repo-family group of a job; "" for the catch-all
 // family, whose members have nothing in common.
 func (e *estimator) groupIDOf(spec *proto.JobSpec, fam, variant string) string {
-	if fam == "other" {
-		return ""
-	}
 	return groupID(spec.Workspace.RepoID, variant)
 }
 
@@ -543,6 +545,11 @@ func (e *estimator) Observe(job *proto.Job) {
 		}
 	}
 	e.addGroupRunLocked(gid, variant, gr)
+	if fam == "other" && variant != "other" {
+		// Every wrapper's run also speaks for the repository's wrappers
+		// as a whole (the fallback of a wrapper new here).
+		e.addGroupRunLocked(e.groupIDOf(&job.Spec, fam, "other"), "other", gr)
+	}
 	e.updateFamilySpeedLocked(s, en.samples)
 	en.samples = append([]store.Sample{s}, en.samples...)
 	if len(en.samples) > window {

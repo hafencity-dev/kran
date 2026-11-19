@@ -274,7 +274,7 @@ func TestLearnedMemHasHeadroom(t *testing.T) {
 	if est := e.Estimate(&spec, fp, 20); est.Mem < peak*6/5 { // p90 12.85 GiB with headroom
 		t.Errorf("20 runs peaking at 12.9 GiB book %.1f GiB", float64(est.Mem)/float64(gib))
 	}
-	spec2 := proto.JobSpec{Argv: []string{"./scripts/other.sh"}, Workspace: proto.Workspace{RepoID: "r"}}
+	spec2 := proto.JobSpec{Argv: []string{"./scripts/other.sh"}, Workspace: proto.Workspace{RepoID: "r2"}}
 	fp2 := e.Fingerprint(&spec2)
 	def := e.Estimate(&spec2, fp2, 20).Mem
 	e.Observe(finished(spec2, fp2, "here", proto.JobCanceled, 1, 0, gib/10, t0))
