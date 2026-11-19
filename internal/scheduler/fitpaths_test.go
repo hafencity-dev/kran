@@ -1,0 +1,325 @@
+package scheduler
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
+)
+
+// TestFitPathsTable (SPEC §6.3, review B5) holds every path that decides
+// whether a job fits a node against every dimension of that decision, in
+// one table: bookings against asks, the hold, the reserve, workspace slots
+// and --firm. Each path is a probe: does job b fit on "there" now, decided
+// the way that path decides it? Each dimension is a scenario with the
+// answer every path must give. A cell that does not apply says why.
+//
+// The census below fails when a function outside this table starts calling
+// one of the fit primitives: a new fit path needs a row.
+
+// fitScenario is one dimension's case. The node "there" is lender() (14
+// CPUs and 60 GiB after its reserve, lends CPUs and memory, ask limit 28
+// CPUs and 75 GiB) as mut leaves it; job a (12 CPUs, 48 GiB, learned need
+// 5 GiB) runs there with aOpts, has used 1 CPU and 4 GiB for its warm-up and
+// books 2 CPUs and 6 GiB where it lends. Job b (8 CPUs, 24 GiB, bOpts) is
+// the one asked about.
+type fitScenario struct {
+	dim, name string
+	mut       func(n *proto.NodeState)
+	aOpts     []jobOpt
+	bOpts     []jobOpt
+	want      bool
+}
+
+var fitScenarios = []fitScenario{
+	{dim: "booking", name: "lent room counts as free", want: true},
+	{dim: "booking", name: "the asks stay within the ask limit",
+		mut: func(n *proto.NodeState) { n.AskLimit = &proto.Resources{CPUs: 28, Mem: 60 * gib} }},
+	{dim: "hold", name: "a job of the class may use the held room",
+		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }, bOpts: []jobOpt{classJob()}, want: true},
+	{dim: "hold", name: "lent room never counts into the held room",
+		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }},
+	{dim: "reserve", name: "the live bound keeps the reserve",
+		// 29 GiB available: 29 − 4 (reserve) − 2 (a's unused booking) = 23
+		// GiB live, b needs 24.
+		mut: func(n *proto.NodeState) { n.Metrics.MemAvailable = 29 * gib }},
+	{dim: "slots", name: "no free workspace slot",
+		mut: func(n *proto.NodeState) {
+			for i := range n.Info.Runtimes {
+				n.Info.Runtimes[i].SlotLoc = proto.SlotLocHost
+			}
+			n.Slots = &proto.SlotState{PerRepo: 4, Repos: []proto.RepoSlots{{Repo: "repo-y", Loc: proto.SlotLocHost, Slots: 4, Busy: 4, Max: 4}}}
+		}},
+	{dim: "firm", name: "a firm job lends nothing", aOpts: []jobOpt{firmJob()}},
+}
+
+// fitEnv is a scheduler with a placed on there and warmed up.
+type fitEnv struct {
+	t    *testing.T
+	s    *sched
+	clk  *fakeClock
+	self bool // there is the scheduler's own node
+}
+
+// fitSetup builds the scenario. self: there is this scheduler's node and a
+// was admitted by it; restored: a was restored after a restart instead of
+// placed; unreported: there's report does not list a yet (the view adds
+// this scheduler's own placements to it).
+func fitSetup(t *testing.T, sc fitScenario, self, restored, unreported bool) *fitEnv {
+	t.Helper()
+	clk := &fakeClock{t0}
+	node := func(now time.Time) proto.NodeState {
+		n := lender(now)
+		if self {
+			n.Self, n.Link = true, proto.LinkInfo{}
+		}
+		if unreported {
+			n.AllocatedJobs = []string{}
+		}
+		if sc.mut != nil {
+			sc.mut(&n)
+		}
+		return n
+	}
+	var s *sched
+	if self {
+		s = schedAt(t, clk, "there", node(t0))
+	} else {
+		s = schedAt(t, clk, "here", smallOrigin(t0), node(t0))
+	}
+	a := newJob("a", "x", askA.CPUs, askA.Mem, 3600, append([]jobOpt{onNode("there"), learned(5 * gib)}, sc.aOpts...)...)
+	switch {
+	case restored:
+		s.Restore(a, Placement{JobID: "a", Node: "there", Runtime: proto.RuntimeNative, Alloc: askA})
+	case self:
+		if _, err := s.Admit(a, proto.RuntimeNative); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		placed(t, s.Submit(a))
+	}
+	for d := time.Duration(0); d <= lendWarmup; d += 2 * time.Second {
+		clk.Advance(2 * time.Second)
+		s.UpdateJobUsage("a", useA)
+		s.UpdateNode(node(clk.Now()))
+		if !self {
+			s.UpdateNode(smallOrigin(clk.Now()))
+		}
+	}
+	return &fitEnv{t: t, s: s, clk: clk, self: self}
+}
+
+func (e *fitEnv) job(sc fitScenario) *proto.Job {
+	return newJob("b", "y", 8, 24*gib, 600, append([]jobOpt{onNode("there")}, sc.bOpts...)...)
+}
+
+// cand is b as a candidate for there, as dispatch builds it. Call with
+// e.s.mu held.
+func (e *fitEnv) cand(sc fitScenario) (*sjob, *cand) {
+	j := e.job(sc)
+	est := j.Estimate
+	normalizeEstimate(&est)
+	sj := &sjob{id: j.Spec.ID, est: est, repo: j.Spec.Workspace.RepoID, req: j.Spec.Req,
+		accept: proto.AcceptJob{Node: j.Spec.Req.Node, Labels: j.Spec.Labels, Owner: j.Spec.Owner}}
+	v := e.s.view("there", e.clk.Now())
+	return sj, e.s.candidate(sj, v, v.rts[0], e.clk.Now())
+}
+
+// fitPath is one way of deciding whether b fits. callers are the functions
+// (outside tests) that decide this way: the census holds them to the code.
+type fitPath struct {
+	name    string
+	callers []string
+	setup   func(t *testing.T, sc fitScenario) *fitEnv
+	probe   func(e *fitEnv, sc fitScenario) bool
+	na      map[string]string // dimension → why it does not apply
+}
+
+func peerEnv(t *testing.T, sc fitScenario) *fitEnv { return fitSetup(t, sc, false, false, false) }
+func selfEnv(t *testing.T, sc fitScenario) *fitEnv { return fitSetup(t, sc, true, false, false) }
+
+var fitPaths = []fitPath{
+	{name: "first placement (pinned)", callers: []string{"candidate", "tryPlace"}, setup: peerEnv,
+		probe: func(e *fitEnv, sc fitScenario) bool {
+			_, ok := isPlaced(e.s.Submit(e.job(sc)))
+			return ok
+		}},
+	{name: "first placement, the peer's report not yet listing a", setup: func(t *testing.T, sc fitScenario) *fitEnv {
+		return fitSetup(t, sc, false, false, true)
+	}, probe: func(e *fitEnv, sc fitScenario) bool {
+		_, ok := isPlaced(e.s.Submit(e.job(sc)))
+		return ok
+	}},
+	{name: "a job restored after a restart", setup: func(t *testing.T, sc fitScenario) *fitEnv {
+		return fitSetup(t, sc, false, true, false)
+	}, callers: []string{"Restore"}, probe: func(e *fitEnv, sc fitScenario) bool {
+		_, ok := isPlaced(e.s.Submit(e.job(sc)))
+		return ok
+	}},
+	{name: "the node's own admission", callers: []string{"Admit"}, setup: selfEnv,
+		probe: func(e *fitEnv, sc fitScenario) bool {
+			_, err := e.s.Admit(e.job(sc), proto.RuntimeNative)
+			return err == nil
+		}},
+	{name: "the wait estimate", callers: []string{"candidate"}, setup: peerEnv,
+		probe: func(e *fitEnv, sc fitScenario) bool {
+			e.s.mu.Lock()
+			defer e.s.mu.Unlock()
+			sj, c := e.cand(sc)
+			w := c.v.waitFor(c.rt, c.needCPU, c.needMem, c.ak, e.clk.Now())
+			if c.noSlot != "" {
+				w = max(w, c.v.slotWait(sj.repo, c.rt, e.clk.Now()))
+			}
+			return w == 0
+		}},
+	{name: "backfill: passing a held job", callers: []string{"mayPass"}, setup: peerEnv,
+		probe: func(e *fitEnv, sc fitScenario) bool {
+			e.s.mu.Lock()
+			defer e.s.mu.Unlock()
+			sj, c := e.cand(sc)
+			// A small job is held there. b, shorter than the held job's
+			// wait, may go first when it fits with the hold not counted
+			// (the call site's fitsIgnoringHold). How long the held job
+			// waits is the shadow's look-ahead, which is held by
+			// TestLendBackfillShadowReadsBookings: "fits now" is not its
+			// question.
+			small := proto.Resources{CPUs: 0.1, Mem: gib / 4}
+			holds := map[string]hold{"there": {job: "h", res: small, ask: small}}
+			c.v.hold(c.rt, small)
+			return e.s.mayPass(sj, c, holds, e.clk.Now(), c.fitsNoHold)
+		}},
+	{name: "the short-job rule on the origin", callers: []string{"tryPlace"}, setup: selfEnv,
+		probe: func(e *fitEnv, sc fitScenario) bool {
+			e.s.mu.Lock()
+			defer e.s.mu.Unlock()
+			_, c := e.cand(sc)
+			return c.fits || c.v.fitsShort(c.rt, c.needCPU, c.needMem, c.ak, false)
+		}, na: map[string]string{"slots": "a short job stays on the origin, whose workspace is the caller's own"}},
+	{name: "relieving a busy origin", callers: []string{"relieveOrigin"}, setup: peerEnv,
+		// Among the candidates that fit (relieveOrigin's fits), the one
+		// that keeps a share spare. The share is 0 here so that the probe
+		// asks only whether b fits; the share is held by
+		// TestLendOriginRelief.
+		probe: func(e *fitEnv, sc fitScenario) bool {
+			e.s.mu.Lock()
+			defer e.s.mu.Unlock()
+			_, c := e.cand(sc)
+			return c.fits && c.v.keepsSpare(c.rt, c.needCPU, c.needMem, c.ak, 0)
+		}},
+	{name: "why it waits (the reason's shortage)", callers: []string{"resourceReason", "Admit"}, setup: peerEnv,
+		probe: func(e *fitEnv, sc fitScenario) bool {
+			e.s.mu.Lock()
+			defer e.s.mu.Unlock()
+			_, c := e.cand(sc)
+			return c.v.shortage(c.rt, c.needCPU, c.needMem, c.ak, true).p == nil
+		}, na: map[string]string{"slots": "names a pool's shortage; noSlotReason names the slots"}},
+}
+
+// fitPrimitives decide room; their callers are the fit paths. Primitives
+// that call each other are not paths of their own (shadowOf, the
+// look-ahead of mayPass, is held by TestLendBackfillShadowReadsBookings;
+// waitFor's look-ahead by TestLendWaitEstimateReadsBookings).
+var fitPrimitives = map[string]bool{
+	"fits": true, "fitsShort": true, "waitFor": true, "shadowOf": true, "mayPass": true,
+	"keepsSpare": true, "shortage": true, "asksFit": true, "booking": true, "admissionMem": true,
+}
+
+// reportsOnly call a primitive for figures shown, not to decide.
+var reportsOnly = map[string]string{
+	"Snapshot":     "the free figures in status (room)",
+	"room":         "the largest job a runtime would admit, for status and the guard's words",
+	"hostBoundsVM": "whether the guard's words apply",
+	"view":         "computes each allocation's booking for every path above",
+}
+
+func TestFitPathsTable(t *testing.T) {
+	for _, p := range fitPaths {
+		for _, sc := range fitScenarios {
+			t.Run(p.name+"/"+sc.dim+": "+sc.name, func(t *testing.T) {
+				if why, ok := p.na[sc.dim]; ok {
+					t.Skip("does not apply: " + why)
+				}
+				e := p.setup(t, sc)
+				if got := p.probe(e, sc); got != sc.want {
+					t.Fatalf("b fits: %v, want %v", got, sc.want)
+				}
+			})
+		}
+	}
+}
+
+// TestFitPathsCensus: every function outside tests that calls a fit
+// primitive is a row of TestFitPathsTable, a primitive itself, or one that
+// reports figures only. A new fit path fails here until it has a row.
+func TestFitPathsCensus(t *testing.T) {
+	known := map[string]bool{}
+	for _, p := range fitPaths {
+		for _, c := range p.callers {
+			known[c] = true
+		}
+	}
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callers := map[string][]string{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		af, err := parser.ParseFile(fset, f, src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range af.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				name := ""
+				switch fn := call.Fun.(type) {
+				case *ast.Ident:
+					name = fn.Name
+				case *ast.SelectorExpr:
+					name = fn.Sel.Name
+				}
+				if fitPrimitives[name] {
+					callers[fd.Name.Name] = append(callers[fd.Name.Name], name+" ("+fset.Position(call.Pos()).String()+")")
+				}
+				return true
+			})
+		}
+	}
+	var missing []string
+	for c, at := range callers {
+		if !known[c] && !fitPrimitives[c] && reportsOnly[c] == "" {
+			missing = append(missing, c+": "+strings.Join(at, ", "))
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		t.Errorf("fit paths without a row in TestFitPathsTable:\n%s", strings.Join(missing, "\n"))
+	}
+	for c := range known {
+		if _, ok := callers[c]; !ok && c != "Restore" {
+			t.Errorf("TestFitPathsTable names %s, which no longer calls a fit primitive", c)
+		}
+	}
+}
