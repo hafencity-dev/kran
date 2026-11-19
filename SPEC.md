@@ -1648,7 +1648,10 @@ and records who asked and when; a machine seen through a peer, the peer
 passes it on once (`mesh.reserve`), recorded as `a through c`. Who may:
 `accept.pause_from`, the same rule as for a drain (one rule for who may
 change how a machine serves others); anyone else gets `pause_refused`
-and nothing changes. The machine keeps it in its store, so it survives
+and nothing changes. A request passed on through a relay is judged by
+the machine it was passed on for, which the relay names: it vouches for
+the relay, and for that machine only as far as the relay is trusted
+(§6.10). The machine keeps it in its store, so it survives
 its restarts; it changes its capacity and its status reserve at once,
 so new jobs meet it at once. Running jobs are never stopped for it: on
 Linux, kran.slice's limit (what the machine can spare less the reserve,
