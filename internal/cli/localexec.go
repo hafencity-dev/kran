@@ -250,10 +250,11 @@ func startLocal(j localJob) (*localProc, *localError) {
 		_ = syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, j.Envelope.Nice)
 	}
 	borrower := j.Envelope != nil && j.Envelope.Borrower
-	if borrower {
-		// On lent memory: first in the kernel's kill order (SPEC §6.3).
-		// Should it fail, the job runs with the score it inherited.
-		_ = oomscore.Raise(cmd.Process.Pid, oomscore.Borrower)
+	if score, ok := oomscore.For(borrower, j.Envelope != nil && j.Envelope.LendsMem); ok {
+		// On lent memory: first in the kernel's kill order; one that may
+		// lend memory: after every other kran job (SPEC §6.3). Should it
+		// fail, the job runs with the score it inherited.
+		_ = oomscore.Raise(cmd.Process.Pid, score)
 	}
 	if capture != nil {
 		capture.started()

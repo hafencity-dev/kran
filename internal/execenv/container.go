@@ -846,9 +846,9 @@ func (m *manager) dockerMaps(ctx context.Context, dk *dockerEnv, s *slot, root, 
 // Where memory is lent (SPEC §6.3), a job that runs on lent memory (a
 // borrower) gets 1000, the most there is: it goes before every other
 // process, of any size, so the kernel never ends a job it borrowed from
-// while it lives. A job that may lend memory gets 0, the score its owner's
-// own containers have: lending never puts it in more danger than running
-// it by hand would.
+// while it lives unless a lender alone fills nearly the whole memory. A
+// job that may lend memory gets 100: after every other kran job, still
+// before the owner's own containers (0).
 // kran's helpers (sync helper, cache trim) stay at 0: they are small, so
 // they come after every job, and a negative score would rank them above
 // the machine's own containers and fail on rootless Docker. Raising a
@@ -860,7 +860,7 @@ const (
 	ctrOOMScoreBorrower = oomscore.Borrower // a job on lent memory (SPEC §6.3)
 	ctrOOMScoreDefault  = 900               // a job without --mem: the node's default cap
 	ctrOOMScoreExplicit = 500               // a job whose memory was asked for (--mem)
-	ctrOOMScoreLender   = 0                 // a job that may lend memory: as its owner's own
+	ctrOOMScoreLender   = oomscore.Lender   // a job that may lend memory: after kran's other jobs, before the owner's
 )
 
 // ctrLimitArgs are a job container's resource arguments: open files, the

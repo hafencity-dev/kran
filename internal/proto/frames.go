@@ -127,6 +127,9 @@ type LocalEnvelope struct {
 	// Borrower: the job runs on memory other jobs lent (SPEC §6.3): it
 	// goes first in the kernel's kill order, and its end reason says so.
 	Borrower bool `json:"borrower,omitempty"`
+	// LendsMem: the job may lend memory there: it ranks after every other
+	// kran job in the kill order, still before the owner's own processes.
+	LendsMem bool `json:"lends_mem,omitempty"`
 }
 
 type Started struct {

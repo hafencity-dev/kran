@@ -23,7 +23,7 @@ import (
 // for the kinds of job (SPEC §6.3, §6.8 kill order). A job on lent memory
 // (a borrower) gets oom_score_adj 1000, one without --mem (the node's
 // default cap, or none) 900, one with --mem 500, one that may lend memory
-// 0; on rootless Docker kran sets neither the score nor the nofile limit.
+// 100; on rootless Docker kran sets neither the score nor the nofile limit.
 // Never --oom-kill-disable.
 func TestCtrLimitArgsKillOrder(t *testing.T) {
 	for _, c := range []struct {
@@ -45,7 +45,7 @@ func TestCtrLimitArgsKillOrder(t *testing.T) {
 				"--cpus", "4.00", "--oom-score-adj", "1000"}},
 		{"lender without --mem", superSpec{MemMax: 8 * gib, MemDefault: true, CPUs: 2, LendsMem: true}, false,
 			[]string{"--ulimit", "nofile=65536:524288", "--memory", "8589934592", "--memory-swap", "8589934592",
-				"--cpus", "2.00", "--oom-score-adj", "0"}},
+				"--cpus", "2.00", "--oom-score-adj", "100"}},
 		{"rootless Docker", superSpec{MemMax: 8 * gib, MemDefault: true}, true,
 			[]string{"--memory", "8589934592", "--memory-swap", "8589934592"}},
 	} {
@@ -60,8 +60,8 @@ func TestCtrLimitArgsKillOrder(t *testing.T) {
 		}
 	}
 	if ctrOOMScoreBorrower != 1000 || ctrOOMScoreDefault >= ctrOOMScoreBorrower || ctrOOMScoreDefault <= ctrOOMScoreExplicit ||
-		ctrOOMScoreExplicit <= ctrOOMScoreLender || ctrOOMScoreLender != 0 {
-		t.Errorf("kill order 1000 = %d (borrower) > %d (no --mem) > %d (--mem) > %d = 0 (lender, everything else) broken",
+		ctrOOMScoreExplicit <= ctrOOMScoreLender || ctrOOMScoreLender <= 0 {
+		t.Errorf("kill order 1000 = %d (borrower) > %d (no --mem) > %d (--mem) > %d (lender) > 0 (the owner's own) broken",
 			ctrOOMScoreBorrower, ctrOOMScoreDefault, ctrOOMScoreExplicit, ctrOOMScoreLender)
 	}
 }

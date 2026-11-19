@@ -215,3 +215,29 @@ func TestLocalBorrowerGoesFirst(t *testing.T) {
 		t.Fatalf("the borrower ran with oom_score_adj %q, want 1000", b)
 	}
 }
+
+// TestLocalLenderRanksAfterKransOtherJobs (SPEC §6.3): a local job that may
+// lend memory runs with oom_score_adj 100: after every other kran job,
+// before the owner's own processes.
+func TestLocalLenderRanksAfterKransOtherJobs(t *testing.T) {
+	fakeSystemd(t, "success")
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := tmpFile(t, "o")
+	p, lerr := startLocal(localJob{JobID: "tlend", Node: "box", Argv: []string{"sh", "-c", "read x; cat /proc/self/oom_score_adj"},
+		Dir: t.TempDir(), Env: os.Environ(), Envelope: &proto.LocalEnvelope{Slice: "kran.slice", LendsMem: true},
+		ScopeProbe: func(int64) bool { return true }, Stdio: localStdio{In: inR, Out: out, Err: tmpFile(t, "e")}})
+	inR.Close()
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	inW.Write([]byte("go\n"))
+	inW.Close()
+	<-p.Done()
+	b, _ := os.ReadFile(out.Name())
+	if strings.TrimSpace(string(b)) != "100" {
+		t.Fatalf("the lender ran with oom_score_adj %q, want 100", b)
+	}
+}

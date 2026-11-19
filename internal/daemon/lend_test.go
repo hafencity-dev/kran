@@ -209,6 +209,11 @@ func TestBorrowerReachesTheStart(t *testing.T) {
 		if env.Borrower != borrows {
 			t.Fatalf("local envelope: borrower %v, want %v", env.Borrower, borrows)
 		}
+		lender := d.localEnvelope(&jobEntry{d: d, id: "j"}, scheduler.Placement{JobID: "j", Node: "a", Local: true,
+			Alloc: proto.Resources{CPUs: 1, Mem: 1 << 30}, LendsMem: borrows})
+		if lender.LendsMem != borrows {
+			t.Fatalf("local envelope: lends memory %v, want %v", lender.LendsMem, borrows)
+		}
 	}
 }
 

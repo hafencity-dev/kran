@@ -35,3 +35,20 @@ func TestRaise(t *testing.T) {
 		t.Fatalf("a process it started has %q, want 1000", got)
 	}
 }
+
+// The order kran sets on native jobs: a borrower, then a lender, then
+// everything else at the score it inherits (SPEC §6.3).
+func TestFor(t *testing.T) {
+	for _, tc := range []struct {
+		borrower, lender bool
+		score            int
+		set              bool
+	}{{true, false, 1000, true}, {true, true, 1000, true}, {false, true, 100, true}, {false, false, 0, false}} {
+		if s, ok := For(tc.borrower, tc.lender); s != tc.score || ok != tc.set {
+			t.Errorf("borrower %v lender %v: %d %v, want %d %v", tc.borrower, tc.lender, s, ok, tc.score, tc.set)
+		}
+	}
+	if !(Borrower > Lender && Lender > 0) {
+		t.Errorf("borrower %d, lender %d, the owner's own 0: out of order", Borrower, Lender)
+	}
+}
