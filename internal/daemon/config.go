@@ -33,6 +33,8 @@ type AcceptConfig struct {
 	ReserveMem  int64
 	MaxJobs     int
 	Nice        int
+	// StartDrained is accept.start_drained (config.AcceptConfig).
+	StartDrained bool
 }
 
 // DefaultUIListen is the default UI address.
@@ -65,6 +67,8 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			ReserveMem:  c.ReserveMemBytes(),
 			MaxJobs:     c.Accept.MaxJobs,
 			Nice:        c.Accept.Nice,
+
+			StartDrained: c.Accept.StartDrained,
 		},
 		Prefer:           c.Submit.Prefer,
 		UIListen:         c.UI.Listen,

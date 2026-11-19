@@ -122,6 +122,9 @@ type testNode struct {
 	netSig func() string
 	// slice is the kran.slice controller (nil: none, as without systemd).
 	slice SliceController
+	// methodsOff: peer methods this node answers as unknown, as a kran
+	// older than them does.
+	methodsOff map[string]bool
 
 	mu     sync.Mutex
 	d      *Daemon
@@ -229,6 +232,7 @@ func (n *testNode) start() *Daemon {
 	if err != nil {
 		n.t.Fatal(err)
 	}
+	d.peerMethodsOff = n.methodsOff
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- d.Run(ctx) }()

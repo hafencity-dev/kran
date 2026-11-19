@@ -20,8 +20,12 @@ type Client interface {
 	Log(ctx context.Context, id string, follow bool, w io.Writer) error
 	Cancel(ctx context.Context, id string) error
 	SetPriority(ctx context.Context, id string, p proto.Priority) error
-	Drain(ctx context.Context, node string) error
-	Resume(ctx context.Context, node string) error
+	// SetDrain drains (on) or resumes the named machine, SPEC §6.9: the
+	// machine itself, for every machine linked with it; here keeps the
+	// effect on this machine (it stops or starts sending new jobs there).
+	// The result is the machine's state afterwards; an *APIError with
+	// Status 409 says it is not the state asked for, and why.
+	SetDrain(ctx context.Context, node string, on, here bool) (proto.DrainResult, error)
 	// Run opens a run session (SPEC §8.2). The returned session is driven
 	// by the CLI's run command.
 	Run(ctx context.Context) (RunSession, error)

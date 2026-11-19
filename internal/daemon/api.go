@@ -325,21 +325,6 @@ func (d *Daemon) handlePriority(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (d *Daemon) handleDrain(on bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("name")
-		if !d.peers.setDrained(name, on) {
-			writeAPIError(w, http.StatusNotFound, "no machine named "+name, "machine names are in `kran status`")
-			return
-		}
-		if name == d.self {
-			d.publishSelf()
-			d.deps.Sched.Kick()
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-}
-
 // handleLog serves a job's output: raw bytes, or SSE ("output" events with
 // proto.OutputChunk, then "exit") when follow=1.
 func (d *Daemon) handleLog(w http.ResponseWriter, r *http.Request) {

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -26,6 +25,11 @@ type peerManager struct {
 	peers   map[string]*peer
 	stamp   string
 	drained map[string]bool // peers drained from this node (persisted)
+	// This node's own drain (d.draining): who asked, when, and whether a
+	// drain or resume ever set it (else accept.start_drained applies).
+	selfBy  string
+	selfAt  time.Time
+	selfSet bool
 	loadErr string
 }
 
@@ -366,42 +370,6 @@ func (m *peerManager) recordBandwidth(name string, bps float64) {
 		}
 		p.mu.Unlock()
 	}
-}
-
-func (m *peerManager) setDrained(name string, on bool) bool {
-	known := name == m.d.self || m.get(name) != nil
-	if !known {
-		return false
-	}
-	m.mu.Lock()
-	if name == m.d.self {
-		m.d.draining.Store(on)
-	} else if on {
-		m.drained[name] = true
-	} else {
-		delete(m.drained, name)
-	}
-	var names []string
-	for n := range m.drained {
-		names = append(names, n)
-	}
-	if m.d.draining.Load() {
-		names = append(names, m.d.self)
-	}
-	m.mu.Unlock()
-	sort.Strings(names)
-	b, _ := json.Marshal(names)
-	m.d.kvSet("drained", string(b))
-	if p := m.get(name); p != nil {
-		p.push(true)
-	}
-	return true
-}
-
-func (m *peerManager) isDrained(name string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.drained[name]
 }
 
 // --- peer ---
@@ -791,9 +759,10 @@ func (p *peer) nodeState() proto.NodeState {
 	case !p.hasStatus:
 		ns.Status, ns.Reason = proto.NodeOffline, "connecting"
 	case st.Draining:
-		ns.Status, ns.Reason = proto.NodeDraining, p.cfg.Name+" is draining"
+		ns.Status, ns.Reason = proto.NodeDraining, drainReason(p.cfg.Name, st.DrainedBy, st.DrainedAt)
+		ns.DrainedBy, ns.DrainedAt = st.DrainedBy, st.DrainedAt
 	case p.m.isDrained(p.cfg.Name):
-		ns.Status, ns.Reason = proto.NodeDraining, "drained from "+d.self+" (undo: kran resume "+p.cfg.Name+")"
+		ns.Status, ns.Reason = proto.NodeDraining, "drained from "+d.self+" only: "+d.self+" sends it no new jobs (undo: kran resume "+p.cfg.Name+")"
 	case now.Before(p.degradedUntil):
 		ns.Status = proto.NodeDegraded
 		ns.Reason = fmt.Sprintf("%d jobs in a row failed before they started; trying again at %s",
@@ -869,26 +838,6 @@ func (d *Daemon) hello(ctx context.Context, s transport.Session) (proto.Hello, e
 
 func (d *Daemon) helloBody() proto.Hello {
 	return proto.Hello{Node: d.nodeInfo(), Protocol: protocolString(), Peers: d.peers.names()}
-}
-
-func (d *Daemon) loadDrains() {
-	v, ok := d.kvGet("drained")
-	if !ok || v == "" {
-		return
-	}
-	var names []string
-	if json.Unmarshal([]byte(v), &names) != nil {
-		return
-	}
-	d.peers.mu.Lock()
-	for _, n := range names {
-		if n == d.self {
-			d.draining.Store(true)
-			continue
-		}
-		d.peers.drained[n] = true
-	}
-	d.peers.mu.Unlock()
 }
 
 // applyRemoteLive copies the live usage a target reports into our jobs.

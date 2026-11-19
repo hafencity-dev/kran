@@ -380,34 +380,61 @@ func (a *App) cancelCommand() *cobra.Command {
 }
 
 func (a *App) drainCommand(verb string) *cobra.Command {
-	short := "Stop sending new jobs to a machine (running jobs finish)"
-	if verb == "resume" {
-		short = "Let a drained machine accept jobs again"
+	on := verb == "drain"
+	short := "Pause a machine for every linked machine: running jobs finish, nothing new starts"
+	long := "Drains the machine named, from any machine linked with it: it finishes its running jobs and takes\n" +
+		"no new job from any machine until `kran resume <machine>`, typed on any linked machine. The drain\n" +
+		"survives restarts. With --here only this machine stops sending new jobs to it. When the machine\n" +
+		"cannot be asked (offline, or an older kran there), it is drained here only, the command says so\n" +
+		"and exits 1."
+	if !on {
+		short = "Let a drained machine take jobs again, from every linked machine"
+		long = "Resumes the machine named, from any machine linked with it, and lifts the drain this machine\n" +
+			"holds for it. Exits 1 when the machine still takes no jobs afterwards, and says why."
 	}
-	return &cobra.Command{
-		Use:               verb + " <machine>",
+	var here bool
+	cmd := &cobra.Command{
+		Use:               verb + " [--here] <machine>",
 		Short:             short,
-		Example:           "  kran " + verb + " devmac",
+		Long:              long,
+		Example:           "  kran " + verb + " devmac\n  kran " + verb + " --here devmac",
 		Args:              oneArg("machine", "machine names are in `kran status`"),
 		ValidArgsFunction: completeNodes,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
 			return a.withClient(cmd.Context(), func(cl client.Client) error {
-				var err error
-				if verb == "drain" {
-					err = cl.Drain(cmd.Context(), args[0])
-				} else {
-					err = cl.Resume(cmd.Context(), args[0])
-				}
+				res, err := cl.SetDrain(cmd.Context(), name, on, here)
 				if err != nil {
-					return &ExitError{Code: 1, Msg: fmt.Sprintf("cannot %s %s: %v", verb, args[0], err)}
+					return &ExitError{Code: 1, Msg: fmt.Sprintf("cannot %s %s: %v", verb, name, err)}
 				}
-				if verb == "drain" {
-					fmt.Fprintf(a.Out, "%s is draining: running jobs finish, nothing new starts there. Undo with `kran resume %s`.\n", args[0], args[0])
-				} else {
-					fmt.Fprintf(a.Out, "%s accepts jobs again.\n", args[0])
+				if res.Note == client.OlderDaemonDrain && !here {
+					return &ExitError{Code: 1, Msg: fmt.Sprintf("%s %s from here only: %s", map[bool]string{true: "drained", false: "resumed"}[on], name, res.Note)}
 				}
+				fmt.Fprintln(a.Out, drainSentence(name, on, here, res))
 				return nil
 			})
 		},
 	}
+	cmd.Flags().BoolVar(&here, "here", false, "only this machine stops (or starts again) sending new jobs to it; others are not affected")
+	if on {
+		cmd.Aliases = []string{"pause"}
+	}
+	return cmd
+}
+
+// drainSentence says what a drain or resume did (SPEC §6.9).
+func drainSentence(name string, on, here bool, res proto.DrainResult) string {
+	switch {
+	case on && here:
+		return fmt.Sprintf("%s is drained from this machine only: no new job goes there from here; other machines still send it jobs. Undo with `kran resume %s`.", name, name)
+	case on:
+		by := ""
+		if res.DrainedBy != "" && res.DrainedBy != name {
+			by = " (drained from " + res.DrainedBy + ")"
+		}
+		return fmt.Sprintf("%s is draining for every machine%s: running jobs finish, nothing new starts there. Undo from any linked machine with `kran resume %s`.", name, by, name)
+	case here:
+		return fmt.Sprintf("This machine sends %s new jobs again.", name)
+	}
+	return fmt.Sprintf("%s takes jobs again, from every machine.", name)
 }

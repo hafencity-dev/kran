@@ -138,7 +138,7 @@ func (c *httpClient) do(ctx context.Context, method, path string, body any, out 
 	if resp.StatusCode/100 != 2 {
 		return readAPIError(resp)
 	}
-	if out == nil {
+	if out == nil || resp.StatusCode == http.StatusNoContent {
 		io.Copy(io.Discard, resp.Body)
 		return nil
 	}
@@ -235,12 +235,29 @@ func (c *httpClient) SetPriority(ctx context.Context, id string, p proto.Priorit
 	return c.do(ctx, http.MethodPost, "/api/v1/jobs/"+url.PathEscape(id)+"/priority", map[string]any{"priority": p}, nil)
 }
 
-func (c *httpClient) Drain(ctx context.Context, node string) error {
-	return c.do(ctx, http.MethodPost, "/api/v1/nodes/"+url.PathEscape(node)+"/drain", nil, nil)
-}
+// OlderDaemonDrain is the DrainResult.Note of a daemon older than SPEC
+// §6.9 (it answers without a result).
+const OlderDaemonDrain = "the daemon on this machine runs an older kran, which drains or resumes another machine only as seen from here (and itself for its own name); restart it to the installed version (kran service restart)"
 
-func (c *httpClient) Resume(ctx context.Context, node string) error {
-	return c.do(ctx, http.MethodPost, "/api/v1/nodes/"+url.PathEscape(node)+"/resume", nil, nil)
+func (c *httpClient) SetDrain(ctx context.Context, node string, on, here bool) (proto.DrainResult, error) {
+	verb := "resume"
+	if on {
+		verb = "drain"
+	}
+	path := "/api/v1/nodes/" + url.PathEscape(node) + "/" + verb
+	if here {
+		path += "?here=1"
+	}
+	var res proto.DrainResult
+	if err := c.do(ctx, http.MethodPost, path, nil, &res); err != nil {
+		return res, err
+	}
+	if res.Scope == "" {
+		// A daemon older than SPEC §6.9 answers 204: it only ever holds
+		// the drain here (or drains itself, for its own name).
+		res = proto.DrainResult{Node: node, Scope: proto.DrainHere, Draining: on, Here: on, Note: OlderDaemonDrain}
+	}
+	return res, nil
 }
 
 // DaemonInfo says which process serves the API (not part of the Client

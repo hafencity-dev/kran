@@ -161,9 +161,10 @@ func (c *fakeClient) Cancel(context.Context, string) error               { retur
 func (c *fakeClient) SetPriority(context.Context, string, proto.Priority) error {
 	return nil
 }
-func (c *fakeClient) Drain(context.Context, string) error  { return nil }
-func (c *fakeClient) Resume(context.Context, string) error { return nil }
-func (c *fakeClient) Close() error                         { return nil }
+func (c *fakeClient) SetDrain(context.Context, string, bool, bool) (proto.DrainResult, error) {
+	return proto.DrainResult{}, nil
+}
+func (c *fakeClient) Close() error { return nil }
 func (c *fakeClient) Run(context.Context) (client.RunSession, error) {
 	s, ok := c.next()
 	if !ok {

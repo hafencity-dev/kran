@@ -254,6 +254,7 @@ func TestConfigAdapters(t *testing.T) {
 reserve_cpus = 4
 reserve_mem = "16GiB"
 nice = 5
+start_drained = true
 [ui]
 listen = ""
 `), 0o600)
@@ -262,7 +263,7 @@ listen = ""
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Name != "gx10" || c.Accept.ReserveCPUs != 4 || c.Accept.ReserveMem != 16<<30 || c.Accept.Nice != 5 || c.UIListen != "" || !c.Accept.Enabled || c.ID != "0123456789abcdef0123456789abcdef" {
+	if c.Name != "gx10" || c.Accept.ReserveCPUs != 4 || c.Accept.ReserveMem != 16<<30 || c.Accept.Nice != 5 || c.UIListen != "" || !c.Accept.Enabled || !c.Accept.StartDrained || c.ID != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("%+v", c)
 	}
 	peers := filepath.Join(dir, "peers.toml")
@@ -394,7 +395,7 @@ func TestAPIEventsStateFirstAndUIListener(t *testing.T) {
 	req, _ = http.NewRequest("POST", base+"/api/v1/nodes/a/drain", nil)
 	req.Header.Set("X-Kran-Token", d.Token())
 	resp, _ = http.DefaultClient.Do(req)
-	if resp.StatusCode != 204 {
+	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(resp.Body)
 		t.Fatalf("drain with token: %d %s", resp.StatusCode, b)
 	}
@@ -413,10 +414,10 @@ func TestAPIEventsStateFirstAndUIListener(t *testing.T) {
 	if len(hist) == 0 {
 		t.Fatal("no metrics history")
 	}
-	if err := cl.Resume(ctx, "a"); err != nil {
+	if _, err := cl.SetDrain(ctx, "a", false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := cl.Drain(ctx, "nope"); !client.IsNotFound(err) {
+	if _, err := cl.SetDrain(ctx, "nope", true, false); !client.IsNotFound(err) {
 		t.Fatalf("drain unknown node: %v", err)
 	}
 }

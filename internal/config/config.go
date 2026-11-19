@@ -35,6 +35,11 @@ type AcceptConfig struct {
 	DiskReserve string `toml:"disk_reserve"`
 	MaxJobs     int    `toml:"max_jobs"`
 	Nice        int    `toml:"nice"`
+	// StartDrained: a machine whose pause state was never set (by
+	// `kran drain` or `kran resume`, from anywhere) starts drained, so it
+	// joins the mesh without taking a job until it is resumed. After that
+	// the last drain or resume holds across restarts.
+	StartDrained bool `toml:"start_drained"`
 }
 
 type SubmitConfig struct {

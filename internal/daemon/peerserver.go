@@ -109,6 +109,9 @@ func (d *Daemon) servePeerStream(ps *peerSession, c net.Conn) {
 		pc.fail(codeBadRequest, "invalid job id")
 		return
 	}
+	if d.peerMethodsOff[req.Method] {
+		req.Method = "" // tests: answer as a kran that does not know it
+	}
 	t := d.target
 	switch req.Method {
 	case proto.PeerHello:
@@ -117,6 +120,8 @@ func (d *Daemon) servePeerStream(ps *peerSession, c net.Conn) {
 		d.handleSubscribe(pc)
 	case proto.PeerMeshPeers:
 		pc.respond(d.peers.names())
+	case proto.PeerNodeDrain:
+		d.handleNodeDrain(ps, pc, req)
 	case proto.PeerClock:
 		pc.respond(clockBody{Time: time.Now()})
 	case proto.PeerAdmit:

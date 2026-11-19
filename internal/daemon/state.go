@@ -110,8 +110,9 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Running:       snap.Running[d.self],
 		Guests:        d.target.guests(),
 	}
-	if d.draining.Load() {
-		ns.Status, ns.Reason = proto.NodeDraining, d.self+" is draining (undo: kran resume "+d.self+")"
+	if on, by, at := d.peers.selfDrain(); on {
+		ns.Status, ns.Reason = proto.NodeDraining, drainReason(d.self, by, at)
+		ns.DrainedBy, ns.DrainedAt = by, at
 	} else if r := d.target.diskFloorReason(); r != "" {
 		ns.Status, ns.Reason = proto.NodeDegraded, r
 	} else if r := snap.Unavailable[d.self]; r != "" {

@@ -332,6 +332,48 @@ type NodeState struct {
 	// scheduler snapshot). Lets an origin tell which of its placements a
 	// peer's report already includes, so they are not counted twice.
 	AllocatedJobs []string `json:"allocated_jobs,omitempty"`
+	// DrainedBy and DrainedAt say who drained the machine for the whole
+	// mesh and when (its own clock): its own name, the linked machine
+	// that asked (`kran drain <it>` typed there), or "config" for
+	// accept.start_drained. Empty while it takes jobs, and for a machine
+	// drained only from the one that shows it (`kran drain --here`) or
+	// running an older kran.
+	DrainedBy string    `json:"drained_by,omitempty"`
+	DrainedAt time.Time `json:"drained_at,omitempty"`
+}
+
+// DrainScope says where a drain or resume took effect.
+type DrainScope string
+
+const (
+	// DrainMesh: the named machine drained or resumed itself, so every
+	// machine linked with it sees it.
+	DrainMesh DrainScope = "mesh"
+	// DrainHere: only the machine that answered stops (or starts again)
+	// sending new jobs to the named one (`kran drain --here`).
+	DrainHere DrainScope = "here"
+)
+
+// DrainResult answers POST /api/v1/nodes/{name}/drain and /resume: the
+// named machine's state afterwards, as far as the answering daemon
+// knows it. A call whose outcome is not what was asked is answered with
+// HTTP 409 and an APIError that says what the state is instead.
+type DrainResult struct {
+	Node string `json:"node"`
+	// Draining: the named machine takes no new jobs from the answering
+	// one (for any reason: it drained itself, or this machine holds it).
+	Draining bool       `json:"draining"`
+	Scope    DrainScope `json:"scope"`
+	// Mesh: the named machine drains itself (every linked machine sees
+	// it), with who asked and when.
+	Mesh      bool      `json:"mesh"`
+	DrainedBy string    `json:"drained_by,omitempty"`
+	DrainedAt time.Time `json:"drained_at,omitempty"`
+	// Here: the answering machine holds a drain of its own for it.
+	Here bool `json:"here"`
+	// Note is one sentence on what happened beyond the asked effect
+	// (a fallback, what remains), "" when there is nothing to add.
+	Note string `json:"note,omitempty"`
 }
 
 type LinkInfo struct {

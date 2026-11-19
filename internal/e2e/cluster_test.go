@@ -52,6 +52,10 @@ type nodeOpts struct {
 	Env []string
 	// Degraded: the node is expected to be degraded (disk floor test).
 	Degraded bool
+	// Bin is the kran binary of this node (daemon, CLI and the forced
+	// command), "" = the one under test: another version for mixed-version
+	// tests.
+	Bin string
 }
 
 type cluster struct {
@@ -189,7 +193,7 @@ kran_path = %q
 direction = "both"
 linked_at = 2026-10-22T12:00:00Z
 
-`, p.name, p.id, p.proxy.Addr(), p.sshd.HostKey(), kranBin)
+`, p.name, p.id, p.proxy.Addr(), p.sshd.HostKey(), p.bin())
 	}
 	must(c.t, os.WriteFile(filepath.Join(n.cfgDir, "peers.toml"), []byte(b.String()), 0o600))
 }
@@ -219,7 +223,7 @@ func (n *knode) ensureSSHD() {
 }
 
 func (n *knode) serveStdio(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) int {
-	cmd := exec.Command(kranBin, "serve", "--stdio")
+	cmd := exec.Command(n.bin(), "serve", "--stdio")
 	cmd.Env = n.env()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	cmd.WaitDelay = 2 * time.Second
@@ -287,7 +291,7 @@ func (n *knode) start() {
 		n.mu.Unlock()
 		t.Fatal(err)
 	}
-	cmd := exec.Command(kranBin, "daemon")
+	cmd := exec.Command(n.bin(), "daemon")
 	cmd.Env = n.env()
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -928,8 +932,16 @@ func event(evs []map[string]any, kind string) map[string]any {
 	return nil
 }
 
+// bin is the node's kran binary (nodeOpts.Bin).
+func (n *knode) bin() string {
+	if n.opts.Bin != "" {
+		return n.opts.Bin
+	}
+	return kranBin
+}
+
 func (n *knode) command(o runOpts, args ...string) *exec.Cmd {
-	cmd := exec.Command(kranBin, args...)
+	cmd := exec.Command(n.bin(), args...)
 	owner := o.owner
 	if owner == "" {
 		owner = "human:e2e"

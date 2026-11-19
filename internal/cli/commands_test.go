@@ -22,6 +22,9 @@ type stateClient struct {
 	jobs []proto.Job
 	log  string
 	got  []string
+	// drainErr / drainRes: what SetDrain answers (nil: success as asked).
+	drainErr error
+	drainRes *proto.DrainResult
 }
 
 func (c *stateClient) State(context.Context) (*proto.State, error) { return c.st, nil }
@@ -37,9 +40,23 @@ func (c *stateClient) Cancel(_ context.Context, id string) error {
 	c.got = append(c.got, "cancel:"+id)
 	return nil
 }
-func (c *stateClient) Drain(_ context.Context, n string) error {
-	c.got = append(c.got, "drain:"+n)
-	return nil
+func (c *stateClient) SetDrain(_ context.Context, n string, on, here bool) (proto.DrainResult, error) {
+	verb := map[bool]string{true: "drain", false: "resume"}[on]
+	if here {
+		verb += "-here"
+	}
+	c.got = append(c.got, verb+":"+n)
+	if c.drainErr != nil {
+		return proto.DrainResult{}, c.drainErr
+	}
+	if c.drainRes != nil {
+		return *c.drainRes, nil
+	}
+	scope := proto.DrainMesh
+	if here {
+		scope = proto.DrainHere
+	}
+	return proto.DrainResult{Node: n, Draining: on, Mesh: on && !here, Here: on && here, Scope: scope}, nil
 }
 func (c *stateClient) Close() error { return nil }
 
@@ -318,5 +335,49 @@ func TestDaemonRefusesRoot(t *testing.T) {
 	a, _, errb := testApp(nil)
 	if code := a.Execute(context.Background(), []string{"daemon"}); code != 1 || !strings.Contains(errb.String(), "--allow-root") {
 		t.Fatalf("code %d: %s", code, errb.String())
+	}
+}
+
+// TestDrainAndResumeSayWhatHappened: `kran drain` / `kran resume` print
+// the named machine's state afterwards; a call whose outcome is not what
+// was asked (the daemon's 409, or a daemon too old to say) exits 1 with
+// the reason, never "accepts jobs again" while it does not (SPEC §6.9).
+func TestDrainAndResumeSayWhatHappened(t *testing.T) {
+	cl := &stateClient{}
+	a, out, errb := testApp(cl)
+	if code := a.Execute(context.Background(), []string{"drain", "devmac"}); code != 0 || cl.got[len(cl.got)-1] != "drain:devmac" ||
+		!strings.Contains(out.String(), "devmac is draining for every machine") || !strings.Contains(out.String(), "kran resume devmac") {
+		t.Fatal(code, cl.got, out.String(), errb.String())
+	}
+	out.Reset()
+	if code := a.Execute(context.Background(), []string{"pause", "--here", "devmac"}); code != 0 || cl.got[len(cl.got)-1] != "drain-here:devmac" ||
+		!strings.Contains(out.String(), "drained from this machine only") {
+		t.Fatal(code, cl.got, out.String())
+	}
+	out.Reset()
+	if code := a.Execute(context.Background(), []string{"resume", "devmac"}); code != 0 || cl.got[len(cl.got)-1] != "resume:devmac" ||
+		!strings.Contains(out.String(), "devmac takes jobs again, from every machine") {
+		t.Fatal(code, cl.got, out.String())
+	}
+
+	// The false success is gone: the daemon says it is still draining.
+	out.Reset()
+	cl.drainErr = &client.APIError{Status: 409, Message: "devmac could not be asked (devmac is not connected (gone)); devmac is still draining itself"}
+	if code := a.Execute(context.Background(), []string{"resume", "devmac"}); code != 1 || out.Len() != 0 ||
+		!strings.Contains(errb.String(), "cannot resume devmac: devmac could not be asked") || strings.Contains(errb.String(), "takes jobs again") {
+		t.Fatal(code, out.String(), errb.String())
+	}
+	errb.Reset()
+	cl.drainErr = &client.APIError{Status: 409, Message: "devmac runs kran 0.1.12, which does not know this yet (…); drained here only: gx10 sends it no new jobs, other machines still do"}
+	if code := a.Execute(context.Background(), []string{"drain", "devmac"}); code != 1 || !strings.Contains(errb.String(), "drained here only") {
+		t.Fatal(code, errb.String())
+	}
+
+	// A daemon older than the CLI answers without a result.
+	errb.Reset()
+	cl.drainErr = nil
+	cl.drainRes = &proto.DrainResult{Node: "devmac", Scope: proto.DrainHere, Draining: true, Here: true, Note: client.OlderDaemonDrain}
+	if code := a.Execute(context.Background(), []string{"drain", "devmac"}); code != 1 || !strings.Contains(errb.String(), "from here only") {
+		t.Fatal(code, errb.String())
 	}
 }

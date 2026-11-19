@@ -12,6 +12,7 @@ reserve_cpus = 2              # never scheduled: your own headroom
 reserve_mem = "8GiB"
 max_jobs = 0                  # 0 = limited only by resources
 nice = 10                     # remote jobs run niced
+start_drained = false         # true: join drained, take no job until `kran resume`
 [submit]
 prefer = "auto"               # auto | local | remote
 [ui]
@@ -19,6 +20,8 @@ listen = "127.0.0.1:7270"     # "" disables; "tailscale" binds the tailscale add
 [runtime.container]
 enabled = "auto"              # auto | true | false
 ```
+
+`start_drained = true` suits a machine that is not always free (a laptop): it joins drained and takes no job until someone types `kran resume <it>` on any linked machine (or uses the dashboard). From then on the last drain or resume holds across restarts. An older kran does not know the key and refuses the file, so write it only once the machine runs this version.
 
 Unknown keys and bad values are reported with file, line and what to change. kran writes only `name` here (during `kran setup --name`); the rest stays yours.
 

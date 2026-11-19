@@ -42,6 +42,11 @@ const (
 	PeerJobCancel        = "job.cancel"
 	PeerMeshPeers        = "mesh.peers"
 	PeerAdmit            = "admit" // ask target to reserve resources for a job (two-phase admission)
+	// PeerNodeDrain asks the peer to drain or resume ITSELF (body
+	// {"on": bool}); it answers {"draining", "drained_by", "drained_at"}.
+	// Any linked machine may ask. An older peer answers code bad_request
+	// (unknown method).
+	PeerNodeDrain = "node.drain"
 	// the peer's current time (body {"time"}), to measure the
 	// clock offset over the live session.
 	PeerClock = "clock"

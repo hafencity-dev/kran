@@ -342,15 +342,17 @@ func (m *Model) drainOrResume() tea.Cmd {
 	switch n.Status {
 	case proto.NodeDraining:
 		return func() tea.Msg {
-			return actionDoneMsg{text: name + " takes jobs again", err: c.Resume(ctx, name)}
+			_, err := c.SetDrain(ctx, name, false, false)
+			return actionDoneMsg{text: name + " takes jobs again, from every machine", err: err}
 		}
 	case proto.NodeOnline, proto.NodeDegraded:
-		p := "Drain " + name + "? It finishes running jobs and takes no new ones."
+		p := "Drain " + name + "? It finishes running jobs and takes no new ones from any machine."
 		if n.Running > 0 {
-			p = "Drain " + name + "? Its " + strconv.Itoa(n.Running) + " running jobs finish; it takes no new ones."
+			p = "Drain " + name + "? Its " + strconv.Itoa(n.Running) + " running jobs finish; it takes no new ones from any machine."
 		}
 		m.ask = &confirm{prompt: p, run: func() tea.Msg {
-			return actionDoneMsg{text: name + " is draining", err: c.Drain(ctx, name)}
+			_, err := c.SetDrain(ctx, name, true, false)
+			return actionDoneMsg{text: name + " is draining for every machine", err: err}
 		}}
 	default:
 		m.setFlash(name+" is "+string(n.Status)+"; there is nothing to drain.", false)

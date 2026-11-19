@@ -139,6 +139,10 @@ type Deps struct {
 
 // Daemon is one node's daemon.
 type Daemon struct {
+	// peerMethodsOff: peer methods this daemon answers as unknown, as a
+	// kran older than them does (tests of mixed versions; set before Run).
+	peerMethodsOff map[string]bool
+
 	deps   Deps
 	cfg    NodeConfig
 	self   string

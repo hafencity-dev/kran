@@ -88,8 +88,13 @@ func (c Client) SetPriority(_ context.Context, id string, p proto.Priority) erro
 	return c.S.SetPriority(id, p)
 }
 
-func (c Client) Drain(_ context.Context, node string) error  { return c.S.Drain(node) }
-func (c Client) Resume(_ context.Context, node string) error { return c.S.Resume(node) }
+func (c Client) SetDrain(_ context.Context, node string, on, _ bool) (proto.DrainResult, error) {
+	err := c.S.Resume(node)
+	if on {
+		err = c.S.Drain(node)
+	}
+	return proto.DrainResult{Node: node, Draining: on, Scope: proto.DrainMesh, Mesh: on}, err
+}
 
 func (c Client) Run(context.Context) (client.RunSession, error) {
 	return nil, errors.New("the mock daemon cannot run jobs")

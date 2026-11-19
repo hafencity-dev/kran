@@ -363,6 +363,9 @@ func (t *targetSide) status() peerStatus {
 		FreeByRuntime: snap.FreeByRuntime[d.self],
 		Guests:        t.guests(),
 	}
+	if on, by, at := d.peers.selfDrain(); on {
+		st.DrainedBy, st.DrainedAt = by, at
+	}
 	t.mu.Lock()
 	for _, j := range t.jobs {
 		if !j.ended {

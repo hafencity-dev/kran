@@ -171,8 +171,11 @@ type peerStatus struct {
 	Reserve  proto.Resources   `json:"reserve"`
 	Accepts  bool              `json:"accepts"`
 	Draining bool              `json:"draining"`
-	Degraded string            `json:"degraded,omitempty"`
-	MaxJobs  int               `json:"max_jobs,omitempty"`
+	// Who drained it and when (proto.NodeState.DrainedBy).
+	DrainedBy string    `json:"drained_by,omitempty"`
+	DrainedAt time.Time `json:"drained_at,omitempty"`
+	Degraded  string    `json:"degraded,omitempty"`
+	MaxJobs   int       `json:"max_jobs,omitempty"`
 	// The node's own scheduler totals (its local jobs and admitted
 	// guests); AllocatedJobs lists what Allocated counts.
 	Allocated     proto.Resources `json:"allocated"`

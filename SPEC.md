@@ -179,6 +179,7 @@ reserve_mem = "8GiB"
 disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
 nice = 10                     # remote jobs run niced
+start_drained = false         # true: join drained until `kran resume` (§6.9)
 [submit]
 prefer = "auto"               # auto | local | remote
 [ui]
@@ -491,7 +492,7 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
 ### 6.3 Placement policy (`internal/scheduler`)
 
 Eligibility filters, each failing filter gives a reason string:
-* node online, not draining, accept.enabled;
+* node online, not draining (§6.9), accept.enabled;
 * `--local` → origin only; `--node` → that node only (a name that is
   neither this machine nor in `peers.toml` is a usage error, exit 2; a
   linked node that is offline makes the job wait for it, and the CLI says
@@ -1259,6 +1260,66 @@ pass, anything that holds the memory is stopped).
   its end less than 1 GiB was free on its slot's or job dir's disk (the
   Docker disk through the sync helper in the volume layout).
 
+### 6.9 Draining (pausing) a machine
+
+A draining machine finishes its running jobs and takes no new job from any
+machine. `kran drain <machine>` (alias `kran pause`), `kran resume
+<machine>`, the `d` key of `kran top` and the dashboard's Drain/Resume
+button act on the machine they name, typed on any machine linked with it:
+
+* Its own name: the daemon drains or resumes itself.
+* A linked peer's name: the daemon asks that peer over the link
+  (`node.drain`, body `{on}`, §8.3) to drain or resume ITSELF. The peer
+  records who asked (the name the asker is linked as) and when (its clock),
+  and answers with its state. Its status stream carries `draining`,
+  `drained_by` and `drained_at`, so every machine linked with it shows it
+  draining, with the same reason (`devmac is draining (drained from gx10 at
+  Nov 19 14:03; undo: kran resume devmac)`), and no scheduler places on it.
+  A resume also lifts a drain the asking machine holds for it itself.
+* `--here` keeps the effect on the machine where it is typed: it stops (or
+  starts again) sending new jobs to that peer; other machines are not
+  affected. This was the only meaning of a peer's name before; an older
+  kran still does exactly this.
+* The machine cannot be asked (not connected, or its kran is older and
+  answers `bad_request`, unknown method): a drain is held here only, a
+  resume lifts only what is held here. Both say so and fail (the API with
+  HTTP 409, the CLI with exit 1): `devmac runs kran 0.1.12-24-g…, which
+  does not know this yet (…); drained here only: gx10 sends it no new jobs,
+  other machines still do`.
+* The result is the named machine's state afterwards
+  (`proto.DrainResult`). A call whose outcome is not the state asked for
+  fails with the reason; a resume never reports success while the machine
+  still drains.
+
+The drain is the drained machine's own state, kept in its store: it
+survives a restart of that machine (with who and when) and is not touched
+by a restart of the asker. `accept.start_drained = true` makes a machine
+whose own state was never set by a drain or resume start drained (`drained_by`
+`config`), so a machine joins the mesh without taking a job; the first
+resume, from anywhere, lets it take jobs, and from then on the last drain or
+resume holds across restarts. A drain held here for a peer is kept in this
+machine's store as before.
+
+Who may: every machine linked with the named one, in either direction. A
+request is served only on a session past `hello`, which only a machine in
+this machine's `peers.toml` passes (§9); a machine linked one-way (it
+only receives) is drained over the session its sender opened, and it can
+drain its sender over the same session. A machine with no link to it has
+no such session; requests are never relayed through a third machine.
+
+Mixed versions (from `TestE2EDrainAcrossVersions`, real binaries):
+
+| asker | named machine | `kran drain <named>` typed on the asker |
+|---|---|---|
+| new | new | the named machine drains itself; every linked machine sees it |
+| new | old | held on the asker only; exit 1 with "does not know this yet; drained here only" |
+| old | new | held on the asker only (the old meaning), exit 0 |
+| old | old | held on the asker only (unchanged) |
+
+An older asker's `kran resume` of a machine that drained itself still
+prints "accepts jobs again" and changes nothing there: that is the older
+asker's own code; upgrading it ends that.
+
 ## 7. Public types (`internal/proto`)
 
 See `internal/proto/*.go` — the source of truth. JSON field names are
@@ -1278,7 +1339,7 @@ lowercase base32 (job IDs: 10 chars, sortable by time).
 | GET | `/api/v1/jobs/{id}/log?follow=1&offset=` | output (SSE when follow) |
 | POST | `/api/v1/jobs/{id}/cancel` | cancel |
 | POST | `/api/v1/jobs/{id}/priority` | `{priority}` |
-| POST | `/api/v1/nodes/{name}/drain` / `resume` | drain control |
+| POST | `/api/v1/nodes/{name}/drain` / `resume` `?here=1` | drain or resume the named machine (§6.9): 200 `proto.DrainResult`; 409 `APIError` when the outcome is not the state asked for; an older daemon answers 204 and holds the drain here |
 | POST | `/api/v1/run` | upgrade to run session (unix socket only) |
 | POST / DELETE | `/api/v1/daemon/hold` | `{seconds, reason}`: hold new jobs before a restart (at most 15 min) / release (unix socket only) |
 | GET | `/api/v1/version` | `proto.VersionInfo` |
@@ -1317,7 +1378,7 @@ yamux session over the ssh stdio. Each yamux stream begins with a
 target side delegates to `execenv.Manager` (§10). Methods: `hello`,
 `metrics.subscribe`, `slot.acquire`, `slot.diff`, `blob.put`, `slot.commit`,
 `job.start`, `job.attach`, `job.heartbeat`, `job.signal`, `job.resize`,
-`job.cancel`, `slot.release`, `mesh.peers`. Version negotiation in `hello`
+`job.cancel`, `slot.release`, `mesh.peers`, `node.drain` (§6.9). Version negotiation in `hello`
 (major must match; minor may differ).
 
 Workspace sync (protocol 1.1, `internal/daemon/syncproto.go`): a 1.1
@@ -1344,6 +1405,11 @@ is a no-op.
 * Unix sockets 0600 in a 0700 dir. All state files 0600/0700.
 * Peer auth = SSH with dedicated key + forced command + pinned host key.
   `restrict` disables forwarding/pty/agent.
+* What a link allows, and nothing more: a linked machine may place jobs on
+  this one (within `accept.*`), read its state and metrics, follow and stop
+  the jobs it placed there, and drain or resume this machine (§6.9). A link
+  is the trust of one owner's machines in each other; there is no shell,
+  no file access outside a job's slot, and no relaying to third machines.
 * Secrets never synced (§6.7) nor forwarded (§6.5) by default.
 * Jobs run as the node's user, never root; the daemon refuses to run as
   root (`kran daemon --allow-root` overrides) and `kran service install`
@@ -1385,7 +1451,7 @@ kran status [--json]       mesh at a glance
 kran top                   live terminal view
 kran ui [--print-url]      open the web dashboard
 kran jobs [--json] [-a] [--why]   recent jobs (--why: the scheduler's reason); kran logs <id> [-f]; kran cancel <id>
-kran drain <node> / kran resume <node>
+kran drain [--here] <node> / kran resume [--here] <node>   pause / resume a machine for every linked machine (§6.9)
 kran doctor [--fix] [node]
 kran agents install|uninstall|status
 kran service install|uninstall|start|stop|restart|status
