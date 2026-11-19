@@ -1886,9 +1886,10 @@ its restarts; it changes its capacity and its status reserve at once,
 so new jobs meet it at once. Running jobs are never stopped for it: on
 Linux, kran.slice's limit (what the machine can spare less the reserve,
 §6.8) stays where it was when the reserve rises, so the jobs in it keep
-the room they had to grow; from there it falls only as they end: to what
-they use plus as much again, at most the room they had before the rise,
-until it reaches the new figure. A job that is still compiling or linking
+all the room they had to grow; from there it falls only as their use
+falls, to what they use plus that room, and goes to the new figure once
+none of the jobs that ran at the rise is left (the slice's child
+cgroups say which). A job that is still compiling or linking
 when the owner raises the reserve keeps growing; only new jobs meet the
 reserve at once. A machine that cannot be asked (offline, or older and answering
 `bad_request`) changes nothing anywhere: the command says why and exits
