@@ -234,9 +234,12 @@ func (m *manager) trimStarvedLocked(now time.Time) bool {
 	if total <= 0 || now.Sub(m.ct.diskAt) > 2*volumeDiskEvery {
 		return false // unknown or stale
 	}
-	if r := m.ct.report; r != nil && r.Futile {
+	if r := m.ct.report; r != nil && r.Futile && now.Sub(m.ct.reportAt) < m.tun.cacheTrimEvery && free >= r.Free {
 		// The last trim could not bring the disk to its reserve and left
 		// nothing it may delete: waiting for another would only stop jobs.
+		// That judgement lapses after a trim period, or as soon as the disk
+		// has less free than that trim left (caches or slots grew, so there
+		// may be something to delete again).
 		return false
 	}
 	return free < m.reserveFor(total)

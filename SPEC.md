@@ -504,8 +504,8 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
   when the trim is 15 minutes overdue, the Docker disk keeps less than its
   reserve free and the last trim left entries it may delete (a trim that
   could delete nothing more cannot help, so it is not waited for; that
-  judgement lapses after an hour, or as soon as the caches grew past what
-  that trim left), the
+  judgement lapses after an hour, or as soon as the Docker disk has less
+  free than that trim left), the
   container runtime reports itself unavailable (jobs queue or go
   elsewhere, jobs that already hold a slot still start) until the running
   container jobs ended and the trim ran, at most 15 minutes in all,

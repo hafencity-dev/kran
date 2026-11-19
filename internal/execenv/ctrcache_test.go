@@ -399,3 +399,32 @@ func TestCacheTrimPauseIsBoundedAndVisible(t *testing.T) {
 		t.Fatalf("reason without a pause: %q", r)
 	}
 }
+
+// Review fix-next 4: a futile trim's judgement lapses after a trim
+// period, or as soon as the Docker disk has less free than that trim left.
+func TestCacheTrimFutileLapses(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, _ *tunables) { o.DiskFloor, o.DiskReserve = 1, 25*gib })
+	m := te.m
+	m.tun.cacheTrimEvery = cacheTrimEvery
+	now := m.now()
+	m.ct.mu.Lock()
+	defer m.ct.mu.Unlock()
+	m.trimEndedLocked(cacheReport{Total: 100 * gib, Free: 15 * gib, Reserve: 25 * gib, Futile: true}, nil)
+	overdue := now.Add(-(cacheTrimEvery + cacheStarveAfter + time.Minute))
+	m.ct.last, m.ct.diskFree, m.ct.diskAt = overdue, 15*gib, now
+	if m.trimStarvedLocked(now) {
+		t.Fatal("starved right after a futile trim")
+	}
+	// Something grew: the disk has less free than the trim left.
+	m.ct.diskFree = 14 * gib
+	if !m.trimStarvedLocked(now) {
+		t.Fatal("still futile although the disk filled up since")
+	}
+	// A trim period later, also with the disk as the trim left it.
+	m.ct.diskFree = 15 * gib
+	later := now.Add(cacheTrimEvery + time.Second)
+	m.ct.last, m.ct.diskAt = later.Add(-(cacheTrimEvery + cacheStarveAfter + time.Minute)), later
+	if !m.trimStarvedLocked(later) {
+		t.Fatal("the futile judgement did not lapse after a trim period")
+	}
+}

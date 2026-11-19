@@ -20,7 +20,7 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ### Cache trim
 
-- The pause of container jobs for a starved cache trim is bounded at 15 minutes in all (waiting and trimming), ends whenever the trim ends (before, a trim that timed out kept the pause and started again), is not started when the last trim had nothing more it may delete (that judgement lapses after an hour, or as soon as the caches grew), and its reason says since when, what it waits for and until when at most.
+- The pause of container jobs for a starved cache trim is bounded at 15 minutes in all (waiting and trimming), ends whenever the trim ends (before, a trim that timed out kept the pause and started again), is not started when the last trim had nothing more it may delete (that judgement lapses after an hour, or as soon as the Docker disk has less free than that trim left), and its reason says since when, what it waits for and until when at most.
 
 ### Pausing a machine
 
