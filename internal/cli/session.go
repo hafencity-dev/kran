@@ -43,20 +43,24 @@ type runner struct {
 		Now() time.Time
 		After(time.Duration) <-chan time.Time
 	}
-	spec    proto.JobSpec
-	flags   RunFlags
-	env     []string          // full local environment, for local execution
-	envSet  map[string]string // .kran.toml env.set, applied on top of env
-	dial    func(ctx context.Context) (client.Client, error)
-	stdin   *os.File
-	stdout  io.Writer
-	stderr  *lineWriter
-	stdio   localStdio
-	signals <-chan os.Signal
-	winch   <-chan os.Signal
-	size    func() *proto.TTY
-	tm      timing
-	start   func(localJob) (*localProc, *localError)
+	spec   proto.JobSpec
+	flags  RunFlags
+	env    []string          // full local environment, for local execution
+	envSet map[string]string // .kran.toml env.set, applied on top of env
+	// envDropped: names the environment filter kept at home as secrets;
+	// envSaid: they were named once (sayEnvDropped).
+	envDropped []string
+	envSaid    bool
+	dial       func(ctx context.Context) (client.Client, error)
+	stdin      *os.File
+	stdout     io.Writer
+	stderr     *lineWriter
+	stdio      localStdio
+	signals    <-chan os.Signal
+	winch      <-chan os.Signal
+	size       func() *proto.TTY
+	tm         timing
+	start      func(localJob) (*localProc, *localError)
 	// watcher builds `kran internal watch-parent <pgid>` (nil: the real one).
 	watcher func(pgid int) *exec.Cmd
 	probe   func(int64) bool
@@ -599,6 +603,7 @@ func (r *runner) onDecision(ctx context.Context, d proto.Decision) (int, bool) {
 		if !r.flags.JSONEvents {
 			r.say("%s", line)
 		}
+		r.sayEnvDropped(d.Node)
 		r.startInput(d)
 		return 0, false
 	}
@@ -888,4 +893,30 @@ func withEnvSet(environ []string, set map[string]string) []string {
 		out = append(out, k+"="+set[k])
 	}
 	return out
+}
+
+// envDroppedMax bounds how many names the line lists.
+const envDroppedMax = 12
+
+// sayEnvDropped names, once per run, the variables the environment filter
+// kept at home as secrets (SPEC §6.5): names only, never a value. Like
+// every line of kran's own it starts with "kran: " on stderr, so a caller
+// that counts the job's output lines can leave it out; with --json-events
+// it is the "env_dropped" event instead.
+func (r *runner) sayEnvDropped(node string) {
+	if r.envSaid || len(r.envDropped) == 0 {
+		return
+	}
+	r.envSaid = true
+	if r.flags.JSONEvents {
+		r.event("env_dropped", map[string]any{"node": node, "names": r.envDropped})
+		return
+	}
+	names := r.envDropped
+	more := ""
+	if len(names) > envDroppedMax {
+		more = fmt.Sprintf(" and %d more", len(names)-envDroppedMax)
+		names = names[:envDroppedMax]
+	}
+	r.say("not forwarded to %s, names that look like secrets: %s%s (forward one with --env NAME)", node, strings.Join(names, ", "), more)
 }

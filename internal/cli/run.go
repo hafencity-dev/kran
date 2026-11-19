@@ -105,7 +105,9 @@ func (a *App) doRun(ctx context.Context, f RunFlags, args []string) int {
 		cfg = &d
 	}
 	var envSet map[string]string
+	var envDropped []string
 	spec, err := BuildSpec(ctx, SpecInput{
+		EnvDropped: func(names []string) { envDropped = names },
 		Project: func(root string) (*workspace.ProjectConfig, error) {
 			pc, err := workspace.LoadProjectConfig(root)
 			if pc != nil {
@@ -135,7 +137,7 @@ func (a *App) doRun(ctx context.Context, f RunFlags, args []string) int {
 	defer signal.Stop(winch)
 
 	r := &runner{
-		spec: spec, flags: f, env: env, envSet: envSet, dial: a.Dial, stdin: a.In, stdout: a.Out,
+		spec: spec, flags: f, env: env, envSet: envSet, envDropped: envDropped, dial: a.Dial, stdin: a.In, stdout: a.Out,
 		stderr: &lineWriter{w: a.Err}, stdio: localStdio{In: a.In, Out: asFile(a.Out, os.Stdout), Err: asFile(a.Err, os.Stderr)},
 		signals: sigs, winch: winch, tm: defaultTiming(), start: startLocal, color: a.styleErr(),
 		unknownNode: func(n string) string {

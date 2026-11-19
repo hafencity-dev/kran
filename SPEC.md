@@ -778,9 +778,17 @@ end (`SIGNING_KEY_B64`, `BACKUP_KEK`, `CLIENT_CERT`; not `MONKEY` or
 makes every git command fail; or `AWS_*`, `GH_*`, `GITHUB_*`,
 `ANTHROPIC_*`, `OPENAI_*`; or the value is a URL with a password,
 `scheme://user:pass@…`) unless listed in `.kran.toml env.forward` or
-`--env NAME`. A dropped variable is not reported anywhere, by name or by
-value; a secret forwarded by `.kran.toml` is named (never its value) in
-one line on stderr. `TERM`, `COLORTERM`, `NO_COLOR`,
+`--env NAME`. When the job is placed on another machine, `kran run` names
+the variables it kept home this way, once, in one line on stderr, names
+only, never a value (`kran: not forwarded to mac, names that look like
+secrets: AWS_SECRET_ACCESS_KEY, SIGNING_KEY_B64 (forward one with --env
+NAME)`; at most 12 names, then "and N more"; `-q` silences it; with
+`--json-events` it is the event `{"kran":"env_dropped","names":[…],"node":…}`).
+Host-specific names are not listed. Like every line of kran's own it
+starts with `kran: ` on stderr, so a caller that counts the job's output
+lines leaves out the lines with that prefix (or reads `--json-events`). A
+secret forwarded by `.kran.toml` is named (never its value) in one line on
+stderr. `TERM`, `COLORTERM`, `NO_COLOR`,
 `FORCE_COLOR`, `CI`, `LANG`, `LC_*` (unless the name looks like a secret),
 `TZ` are forwarded. The target sets
 `PATH` (runtime default + toolchains), `HOME` (native: real; container: the

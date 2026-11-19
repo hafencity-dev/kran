@@ -42,6 +42,12 @@ func TestE2EEnvFiltering(t *testing.T) {
 		"OPENAI_API_KEY=k", "MY_SECRET=x", "LANG=C.UTF-8", "TZ=Europe/Berlin", "GOPATH=/origin/gopath",
 		"SSH_AUTH_SOCK=/origin/agent.sock", "TMPDIR=/origin/tmp", "FORCE_COLOR=1"}
 	r := a.kran(runOpts{dir: repo, env: env}, "run", "-n", "b", "--env", "FOO_TOKEN", "--", "env", "-0")
+	// One line names what stayed home, names only (SPEC §6.5).
+	if errs := string(r.stderr); !strings.Contains(errs, "kran: not forwarded to b, names that look like secrets: ") ||
+		!strings.Contains(errs, "GITHUB_TOKEN") || !strings.Contains(errs, "MY_SECRET") || strings.Contains(errs, "FOO_TOKEN") ||
+		strings.Contains(errs, "=gh") || strings.Count(errs, "not forwarded to") != 1 {
+		t.Errorf("the line naming what stayed home: %q", errs)
+	}
 	if r.code != 0 {
 		t.Fatalf("remote env: %s", r)
 	}

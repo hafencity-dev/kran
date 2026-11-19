@@ -44,6 +44,9 @@ type SpecInput struct {
 	GoVersion func(ctx context.Context, dir string, env []string) string
 	// Notice receives one-line messages for stderr (nil = dropped).
 	Notice func(string)
+	// EnvDropped receives the names the environment filter dropped as
+	// secrets (names only; nil = not wanted).
+	EnvDropped func([]string)
 }
 
 var localhostRe = regexp.MustCompile(`(?i)(^|[^a-z0-9.-])(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])([^a-z0-9.-]|$)`)
@@ -199,7 +202,11 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	spec.Priority = prio
 
 	explicit := append(append([]string(nil), pc.Env.Forward...), f.ExtraEnv...)
-	spec.Env = FilterEnv(in.Env, explicit)
+	var dropped []string
+	spec.Env, dropped = FilterEnvDropped(in.Env, explicit)
+	if in.EnvDropped != nil {
+		in.EnvDropped(dropped)
+	}
 	if in.Notice != nil {
 		for _, name := range forwardedSecrets(in.Env, pc.Env.Forward, f.ExtraEnv) {
 			in.Notice(".kran.toml forwards " + name + " to other machines")

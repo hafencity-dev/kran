@@ -2,6 +2,7 @@ package cli
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -74,6 +75,16 @@ func isSecretEnv(name string) bool {
 // names the user asked to forward (.kran.toml env.forward and --env); they
 // override the secret and host-specific filters, except for neverForward.
 func FilterEnv(environ []string, explicit []string) map[string]string {
+	out, _ := FilterEnvDropped(environ, explicit)
+	return out
+}
+
+// FilterEnvDropped is FilterEnv that also returns, sorted, the names it
+// dropped as secrets (SPEC §6.5): a secret-looking name or a URL with a
+// password in its value. Host-specific names (PATH, HOME, …) are not
+// listed: dropping them is not news. Only names, never a value.
+func FilterEnvDropped(environ []string, explicit []string) (map[string]string, []string) {
+	var dropped []string
 	want := make(map[string]bool, len(explicit))
 	for _, n := range explicit {
 		want[n] = true
@@ -90,11 +101,14 @@ func FilterEnv(environ []string, explicit []string) map[string]string {
 			out[name] = val
 		case want[name] && !neverForward[name] && !strings.HasPrefix(name, "KRAN_"):
 			out[name] = val
-		case isHostEnv(name), isSecretEnv(name), urlCredRe.MatchString(val):
-			// dropped
+		case isHostEnv(name):
+			// host-specific: dropped, not news
+		case isSecretEnv(name), urlCredRe.MatchString(val):
+			dropped = append(dropped, name)
 		default:
 			out[name] = val
 		}
 	}
-	return out
+	sort.Strings(dropped)
+	return out, dropped
 }
