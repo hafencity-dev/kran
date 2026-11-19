@@ -37,14 +37,17 @@ const (
 // cacheReport is what one trim did; the daemon logs it and shows it in
 // the container runtime's status (kran doctor).
 type cacheReport struct {
-	Used      int64  `json:"used"`      // bytes in both volumes before
-	After     int64  `json:"after"`     // and after
-	Budget    int64  `json:"budget"`    // what the caches may use
-	Free      int64  `json:"free"`      // free bytes on the Docker disk (after)
-	Total     int64  `json:"total"`     // size of the Docker disk
-	Floor     int64  `json:"floor"`     // the disk floor below which it trims harder
-	Reserve   int64  `json:"reserve"`   // free space the trim keeps on the disk
-	Removed   int    `json:"removed"`   // entries deleted
+	Used    int64 `json:"used"`    // bytes in both volumes before
+	After   int64 `json:"after"`   // and after
+	Budget  int64 `json:"budget"`  // what the caches may use
+	Free    int64 `json:"free"`    // free bytes on the Docker disk (after)
+	Total   int64 `json:"total"`   // size of the Docker disk
+	Floor   int64 `json:"floor"`   // the disk floor below which it trims harder
+	Reserve int64 `json:"reserve"` // free space the trim keeps on the disk
+	Removed int   `json:"removed"` // entries deleted
+	// Futile: the disk keeps less than its reserve and nothing is left that
+	// the trim may delete, so another trim cannot help (SPEC §6.2).
+	Futile    bool   `json:"futile,omitempty"`
 	Reclaimed int64  `json:"reclaimed"` // bytes freed
 	Skipped   string `json:"skipped,omitempty"`
 }
@@ -279,6 +282,7 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 		// (files in the home, installed binaries): emptying the caches
 		// each hour would only slow jobs down.
 		rep.Skipped = fmt.Sprintf("%s of the caches are not cache entries kran may delete (the persistent home, installed binaries)", fmtGiB(kept))
+		rep.Futile = tight
 		return rep, nil
 	}
 	sort.Slice(list, func(i, j int) bool {
@@ -306,6 +310,7 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 	if f, _, err := o.DiskSpace(o.Cache); err == nil {
 		rep.Free = f
 	}
+	rep.Futile = rep.Free < rep.Reserve && deletable-rep.Reclaimed <= 0
 	return rep, nil
 }
 

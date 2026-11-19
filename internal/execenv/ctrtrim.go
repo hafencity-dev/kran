@@ -23,21 +23,24 @@ const cacheTrimEvery = time.Hour
 
 // A node that always runs a container job never trims its caches. When a
 // trim is overdue by cacheStarveAfter while the Docker disk keeps less free
-// than its reserve, new container jobs pause (the runtime reports itself
-// unavailable, so jobs queue or go elsewhere) until the running ones end
-// and the trim ran, at most cachePauseMax.
+// than its reserve, and the last trim left entries it may delete, new
+// container jobs pause (the runtime reports itself unavailable, so jobs
+// queue or go elsewhere) until the running ones end and the trim ran: at
+// most cachePauseMax in all, waiting and trimming together (SPEC §6.2).
+// Any end of the trim ends the pause.
 const (
 	cacheStarveAfter = 15 * time.Minute
 	cachePauseMax    = 15 * time.Minute
 )
 
-// cachePauseReason is the container runtime's reason while it pauses.
-const cachePauseReason = "kran is trimming its caches on the Docker disk; container jobs start again in a few minutes"
+// cachePausePrefix starts the container runtime's reason while it pauses.
+const cachePausePrefix = "kran is trimming its caches on the Docker disk"
 
 type cacheTrim struct {
 	mu       sync.Mutex
 	holds    int                // container jobs being started
 	running  context.CancelFunc // non-nil while a trim runs
+	trimAt   time.Time          // when the running trim started
 	pause    time.Time          // new container jobs wait for a starved trim since then (zero: none)
 	done     chan struct{}
 	last     time.Time
@@ -85,15 +88,90 @@ func (m *manager) holdCaches(ctx context.Context) (release func()) {
 }
 
 // containerJobsActive reports container jobs this manager supervises.
-func (m *manager) containerJobsActive() bool {
+func (m *manager) containerJobsActive() bool { return m.containerJobs() > 0 }
+
+// containerJobs counts the container jobs this manager supervises.
+func (m *manager) containerJobs() int {
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
+	n := 0
 	for _, js := range m.jobs {
 		if js.spec.Docker != nil && !js.isDone() {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
+}
+
+// pauseStepLocked moves the starved-trim pause on (m.ct.mu held) and says
+// whether a trim may start now: never while one runs or a container job
+// starts; not before it is due, unless a pause waits for it; not while
+// container jobs run, which may start a pause. A pause older than
+// cachePauseMax ends, whatever it waits for: container jobs start again,
+// and the trim waits for its next chance.
+func (m *manager) pauseStepLocked(now time.Time, active bool) bool {
+	if !m.ct.pause.IsZero() && now.Sub(m.ct.pause) > cachePauseMax {
+		waited := "the running container jobs did not end"
+		if m.ct.running != nil {
+			waited = "the trim did not finish"
+		}
+		m.ct.pause, m.ct.last = time.Time{}, now
+		m.logf("container caches: %s within %s; container jobs start again (one that starts stops a trim still running) and the trim waits for its next chance", waited, cachePauseMax)
+	}
+	if m.ct.running != nil || m.ct.holds > 0 {
+		return false
+	}
+	if m.ct.pause.IsZero() && now.Sub(m.ct.last) < m.tun.cacheTrimEvery {
+		return false
+	}
+	if active {
+		if m.ct.pause.IsZero() && m.trimStarvedLocked(now) {
+			m.ct.pause = now
+			m.logf("container caches: the Docker disk has %s free, less than kran's reserve, and the caches could not be trimmed for %s (container jobs kept running): new container jobs wait until the running ones end, at most %s",
+				fmtGiB(m.ct.diskFree), now.Sub(m.ct.last).Round(time.Minute), cachePauseMax)
+		}
+		return false
+	}
+	return true
+}
+
+// trimEndedLocked records the end of a trim (m.ct.mu held): any end ends
+// the pause (a trim that failed or timed out would otherwise keep it and
+// start again at once), and a measured report is kept.
+func (m *manager) trimEndedLocked(rep cacheReport, err error) {
+	m.ct.running, m.ct.done, m.ct.trimAt = nil, nil, time.Time{}
+	m.ct.pause = time.Time{}
+	if err == nil && rep.Total > 0 { // measured (a trim skipped for a running job was not)
+		m.ct.report, m.ct.reportAt = &rep, m.now()
+		m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = rep.Free, rep.Total, m.now()
+	}
+}
+
+// cachePauseReason is the container runtime's reason while it pauses for a
+// starved trim ("" when it does not): since when, what it waits for, until
+// when at most.
+func (m *manager) cachePauseReason() string {
+	m.ct.mu.Lock()
+	defer m.ct.mu.Unlock()
+	if m.ct.pause.IsZero() {
+		return ""
+	}
+	clock := func(t time.Time) string { return t.Local().Format("15:04") }
+	r := cachePausePrefix
+	if m.ct.diskTotal > 0 {
+		r += fmt.Sprintf(" (%s free, it keeps %s)", fmtGiB(m.ct.diskFree), fmtGiB(m.reserveFor(m.ct.diskTotal)))
+	}
+	if m.ct.running != nil {
+		r += ": the trim runs since " + clock(m.ct.trimAt)
+	} else {
+		n := m.containerJobs()
+		jobs := "1 running container job"
+		if n != 1 {
+			jobs = fmt.Sprintf("%d running container jobs", n)
+		}
+		r += fmt.Sprintf(": since %s container jobs wait for %s to end", clock(m.ct.pause), jobs)
+	}
+	return r + ", at most until " + clock(m.ct.pause.Add(cachePauseMax))
 }
 
 // maybeTrimCaches starts a cache trim when one is due and nothing uses
@@ -109,22 +187,7 @@ func (m *manager) maybeTrimCaches(ctx context.Context) {
 	m.ct.mu.Lock()
 	defer m.ct.mu.Unlock()
 	now := m.now()
-	if m.ct.running != nil || m.ct.holds > 0 {
-		return
-	}
-	if m.ct.pause.IsZero() && now.Sub(m.ct.last) < m.tun.cacheTrimEvery {
-		return
-	}
-	if m.containerJobsActive() {
-		switch {
-		case m.ct.pause.IsZero() && m.trimStarvedLocked(now):
-			m.ct.pause = now
-			m.logf("container caches: the Docker disk has %s free, less than kran's reserve, and the caches could not be trimmed for %s (container jobs kept running): new container jobs wait until the running ones end",
-				fmtGiB(m.ct.diskFree), now.Sub(m.ct.last).Round(time.Minute))
-		case !m.ct.pause.IsZero() && now.Sub(m.ct.pause) > cachePauseMax:
-			m.ct.pause, m.ct.last = time.Time{}, now
-			m.logf("container caches: the running container jobs did not end within %s; container jobs start again and the trim waits for the next chance", cachePauseMax)
-		}
+	if !m.pauseStepLocked(now, m.containerJobsActive()) {
 		return // the next pass tries again
 	}
 	// Checked at most once per period: most nodes never run a container
@@ -136,20 +199,13 @@ func (m *manager) maybeTrimCaches(ctx context.Context) {
 	}
 	tctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	done := make(chan struct{})
-	m.ct.running, m.ct.done = cancel, done
+	m.ct.running, m.ct.done, m.ct.trimAt = cancel, done, now
 	go func() {
 		defer close(done)
 		defer cancel()
 		rep, err := m.runCacheTrim(tctx, dk)
 		m.ct.mu.Lock()
-		m.ct.running, m.ct.done = nil, nil
-		if err == nil || tctx.Err() == nil {
-			m.ct.pause = time.Time{} // done, or failed for good: jobs go on either way
-		}
-		if err == nil && rep.Total > 0 { // measured (a trim skipped for a running job was not)
-			m.ct.report, m.ct.reportAt = &rep, m.now()
-			m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = rep.Free, rep.Total, m.now()
-		}
+		m.trimEndedLocked(rep, err)
 		m.ct.mu.Unlock()
 		if err == nil && rep.Total > 0 && rep.Free < rep.Reserve {
 			// The caches alone did not free enough: idle slots next.
@@ -178,14 +234,12 @@ func (m *manager) trimStarvedLocked(now time.Time) bool {
 	if total <= 0 || now.Sub(m.ct.diskAt) > 2*volumeDiskEvery {
 		return false // unknown or stale
 	}
+	if r := m.ct.report; r != nil && r.Futile {
+		// The last trim could not bring the disk to its reserve and left
+		// nothing it may delete: waiting for another would only stop jobs.
+		return false
+	}
 	return free < m.reserveFor(total)
-}
-
-// cachePaused reports whether new container jobs wait for a trim.
-func (m *manager) cachePaused() bool {
-	m.ct.mu.Lock()
-	defer m.ct.mu.Unlock()
-	return !m.ct.pause.IsZero()
 }
 
 func (m *manager) volumeExists(ctx context.Context, dk *dockerEnv, name string) bool {

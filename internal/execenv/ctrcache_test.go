@@ -199,6 +199,9 @@ func TestTrimCaches(t *testing.T) {
 		if exists(filepath.Join(cache, "go-build/aa/old-d")) || !exists(filepath.Join(cache, "go-build/bb/new-d")) {
 			t.Error("not least recently used first, or a recent entry went above the floor")
 		}
+		if rep.Futile {
+			t.Error("futile although entries it may delete later are left")
+		}
 	})
 
 	t.Run("disk-below-floor", func(t *testing.T) {
@@ -211,6 +214,11 @@ func TestTrimCaches(t *testing.T) {
 		}
 		if exists(filepath.Join(cache, "go-build/bb/new-d")) {
 			t.Error("disk short: recent entries should go too")
+		}
+		// Everything it may delete is gone and the disk is still short:
+		// another trim cannot help, so none is waited for (SPEC §6.2).
+		if !rep.Futile {
+			t.Errorf("not futile: %+v", rep)
 		}
 		if !exists(filepath.Join(cache, "home/.gitconfig")) {
 			t.Error("home file removed")
@@ -327,5 +335,67 @@ func TestCacheTrimStarvedPause(t *testing.T) {
 	}
 	if _, err := m.AcquireSlot(context.Background(), testRepo, "wt", proto.RuntimeNative); err != nil {
 		t.Fatalf("native slot during a trim pause: %v", err)
+	}
+}
+
+// The pause for a starved trim is bounded in all (SPEC §6.2): it ends
+// after cachePauseMax whether it still waits for container jobs or for the
+// trim itself; any end of the trim (a timeout too) ends it; it is not
+// started when the last trim could not help; and its reason says since
+// when, what it waits for and until when.
+func TestCacheTrimPauseIsBoundedAndVisible(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, _ *tunables) { o.DiskFloor, o.DiskReserve = 1, 25*gib })
+	m := te.m
+	m.tun.cacheTrimEvery = cacheTrimEvery
+	now := m.now()
+	overdue := now.Add(-(cacheTrimEvery + cacheStarveAfter + time.Minute))
+	m.ct.mu.Lock()
+	m.ct.last, m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = overdue, 15*gib, 100*gib, now
+	if m.pauseStepLocked(now, true) || m.ct.pause.IsZero() {
+		t.Fatal("a starved trim with container jobs running starts no pause")
+	}
+	m.ct.mu.Unlock()
+	r := m.cachePauseReason()
+	until := now.Add(cachePauseMax).Local().Format("15:04")
+	for _, want := range []string{"kran is trimming its caches on the Docker disk (15 GiB free, it keeps 25 GiB)",
+		"since " + now.Local().Format("15:04") + " container jobs wait for 0 running container jobs to end", "at most until " + until} {
+		if !strings.Contains(r, want) {
+			t.Errorf("reason %q lacks %q", r, want)
+		}
+	}
+	// The trim runs: the reason says so; past the bound the pause ends
+	// although the trim still runs.
+	m.ct.mu.Lock()
+	m.ct.running, m.ct.trimAt = func() {}, now.Add(5*time.Minute)
+	m.ct.mu.Unlock()
+	if r := m.cachePauseReason(); !strings.Contains(r, "the trim runs since "+now.Add(5*time.Minute).Local().Format("15:04")) || !strings.Contains(r, "at most until "+until) {
+		t.Errorf("reason while the trim runs: %q", r)
+	}
+	later := now.Add(cachePauseMax + time.Second)
+	m.ct.mu.Lock()
+	if m.pauseStepLocked(later, false) || !m.ct.pause.IsZero() {
+		t.Fatal("the pause outlived its bound while the trim ran")
+	}
+	// Any end of the trim ends a pause: here one that timed out.
+	m.ct.pause = later
+	m.trimEndedLocked(cacheReport{}, context.DeadlineExceeded)
+	if !m.ct.pause.IsZero() || m.ct.running != nil {
+		t.Fatal("a trim that timed out kept the pause")
+	}
+	// Bounded also while container jobs never end.
+	m.ct.pause = now
+	if m.pauseStepLocked(later, true) || !m.ct.pause.IsZero() {
+		t.Fatal("the pause outlived its bound while container jobs ran")
+	}
+	// A trim that could not help: no pause for the next one.
+	m.ct.last = overdue
+	m.trimEndedLocked(cacheReport{Total: 100 * gib, Free: 15 * gib, Reserve: 25 * gib, Futile: true}, nil)
+	m.ct.last, m.ct.diskAt = overdue, now
+	if m.trimStarvedLocked(now) {
+		t.Fatal("starved after a trim that left nothing it may delete")
+	}
+	m.ct.mu.Unlock()
+	if r := m.cachePauseReason(); r != "" {
+		t.Fatalf("reason without a pause: %q", r)
 	}
 }

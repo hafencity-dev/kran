@@ -514,7 +514,7 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
   next pause comes an hour later at the earliest. Any end of the trim
   (done, failed, timed out, stopped) ends the pause. The runtime's reason
   says since when, what it waits for and until when at most: `kran is
-  trimming its caches on the Docker disk (21.0 GiB free, it keeps 25.0 GiB):
+  trimming its caches on the Docker disk (21 GiB free, it keeps 25 GiB):
   since 14:42 container jobs wait for 2 running container jobs to end, at
   most until 14:57`, or `… the trim runs since 14:50, at most until 14:57`.
   The trim runs in a container of the runner image with both volumes, as the
