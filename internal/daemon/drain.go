@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
+	"github.com/hafencity-dev/kran/internal/transport"
 )
 
 // Draining (pausing) a machine, SPEC §6.9.
@@ -27,6 +28,10 @@ const drainedByConfig = "config"
 
 // drainAskTimeout bounds one node.drain request to a peer.
 const drainAskTimeout = 15 * time.Second
+
+// drainRetryWait bounds the wait for a fresh session before the one retry
+// of a drain or resume whose link failed.
+const drainRetryWait = 5 * time.Second
 
 type nodeDrainBody struct {
 	On bool `json:"on"`
@@ -291,10 +296,22 @@ func (d *Daemon) drainAs(ctx context.Context, name string, on, here bool, forNam
 
 	// Ask the machine itself.
 	var ans nodeDrainAnswer
+	ask := func(sess transport.Session) error {
+		actx, cancel := context.WithTimeout(ctx, drainAskTimeout)
+		defer cancel()
+		return peerOneShot(actx, sess, proto.PeerNodeDrain, "", nodeDrainBody{On: on, For: forName}, &ans)
+	}
 	sess, err := d.peers.session(name)
 	if err == nil {
-		actx, cancel := context.WithTimeout(ctx, drainAskTimeout)
-		err = peerOneShot(actx, sess, proto.PeerNodeDrain, "", nodeDrainBody{On: on, For: forName}, &ans)
+		err = ask(sess)
+	}
+	if sess != nil && err != nil && peerCode(err) == "" {
+		// Not the peer's answer but the link (a session replaced after a
+		// restart, a connection lost): once more on a fresh session.
+		wctx, cancel := context.WithTimeout(ctx, drainRetryWait)
+		if s2, werr := d.peers.waitSession(wctx, name); werr == nil && s2 != sess {
+			err = ask(s2)
+		}
 		cancel()
 	}
 	// A request another machine passed on (forName) never touches this
