@@ -100,6 +100,13 @@ func TestHoldInUseShrinksWhatIsHeld(t *testing.T) {
 					waitFor(t, 10*time.Second, w.name, func() bool { last = check(w.name, viewOf(w.n, "b")); return last == "" })
 					why += last
 				}
+				// What b itself said across the link, before a's scheduler
+				// adds its own view.
+				var said *proto.Resources
+				waitFor(t, 10*time.Second, "b's report at a", func() bool {
+					said = a.daemon().peers.get("b").nodeState().HoldInUse
+					return said != nil && said.CPUs > 0
+				})
 				got <- why
 			})
 		}
