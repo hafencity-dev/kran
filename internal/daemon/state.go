@@ -87,6 +87,9 @@ func (d *Daemon) peerStates(snap scheduler.Snapshot) []proto.NodeState {
 			// placements the peer's own report does not show yet.
 			ns.FreeByRuntime = snap.FreeByRuntime[ns.Info.Name]
 			ns.RuntimeGuard = snap.Guard[ns.Info.Name]
+			if u := holdInUse(snap, ns.Info.Name); u != nil {
+				ns.HoldInUse = u
+			}
 		}
 		if r := snap.Unavailable[ns.Info.Name]; r != "" && ns.Status == proto.NodeOnline {
 			ns.Reason = r
@@ -121,6 +124,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Guests:        d.target.guests(),
 		Slots:         d.slotState(),
 		InUse:         resourcesPtr(snap.InUse[d.self]),
+		HoldInUse:     holdInUse(snap, d.self),
 	}
 	ns.AcceptRule = d.acceptRule()
 	ns.ReserveBy, ns.ReserveAt = d.reserveSetBy()

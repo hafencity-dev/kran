@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/hafencity-dev/kran/internal/client"
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
@@ -57,5 +60,54 @@ func TestHeldRoomIsShownToOthers(t *testing.T) {
 	}
 	if own := viewOf(b, "b"); own.FreeOutsideHold == nil {
 		t.Fatalf("b's own view lacks it: %+v", own)
+	}
+}
+
+// TestHoldInUseShrinksWhatIsHeld (SPEC §6.12): while a job of the class
+// runs on b, b says what the class booked (hold_in_use), across the link
+// too, and what is free for other jobs is the free room less only what is
+// still held: the hold less those bookings.
+func TestHoldInUseShrinksWhatIsHeld(t *testing.T) {
+	rule := proto.AcceptRule{Hold: &proto.AcceptHold{CPUs: 4, Mem: 8 << 30, For: []string{"class=ci"}}}
+	_, a, b := acceptCluster(t, rule, false)
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(30 * time.Second)
+	defer cancel()
+	check := func(who string, ns proto.NodeState) string {
+		u, f := ns.HoldInUse, ns.FreeOutsideHold
+		if u == nil || f == nil || u.CPUs <= 0 {
+			return fmt.Sprintf("%s: hold in use %v, free outside %v", who, u, f)
+		}
+		held := proto.Resources{CPUs: max(0, 4-u.CPUs), Mem: max(0, 8<<30-u.Mem)}
+		if f.CPUs != max(0, ns.Free.CPUs-held.CPUs) || f.Mem != max(0, ns.Free.Mem-held.Mem) {
+			return fmt.Sprintf("%s: free outside the hold %+v, free %+v, class booked %+v: want the free room less %+v", who, *f, ns.Free, *u, held)
+		}
+		return ""
+	}
+	var once sync.Once
+	got := make(chan string, 1)
+	spec := labelled(shSpec(ws, "echo x; sleep 2"))
+	spec.Req.Node = "b"
+	if _, err := runCLI(ctx, a.sock(), spec, cliOpts{hook: func(rs client.RunSession, ft proto.FrameType, p []byte, r *cliResult) error {
+		if ft == proto.FrameStdout {
+			once.Do(func() {
+				why := ""
+				for _, w := range []struct {
+					name string
+					n    *testNode
+				}{{"b's own view", b}, {"a's view", a}} {
+					var last string
+					waitFor(t, 10*time.Second, w.name, func() bool { last = check(w.name, viewOf(w.n, "b")); return last == "" })
+					why += last
+				}
+				got <- why
+			})
+		}
+		return nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if why := <-got; why != "" {
+		t.Fatal(why)
 	}
 }

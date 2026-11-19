@@ -785,6 +785,7 @@ func (p *peer) nodeState() proto.NodeState {
 	ns.Free = st.Free
 	ns.FreeByRuntime = st.FreeByRuntime
 	ns.MaxJobs = st.MaxJobs
+	ns.HoldInUse = st.HoldInUse
 	ns.Slots = st.Slots
 	ns.InUse = st.InUse
 	ns.ReserveBy, ns.ReserveAt = st.ReserveBy, st.ReserveAt
