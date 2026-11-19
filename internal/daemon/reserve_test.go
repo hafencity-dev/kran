@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -250,5 +251,41 @@ func TestReserveThroughARelayIsJudgedByTheAsker(t *testing.T) {
 				t.Fatalf("pause_from %v: %v", tc.from, err)
 			}
 		}
+	}
+}
+
+// recSlice is a kran.slice controller that records the reserves it is given.
+type recSlice struct {
+	mu       sync.Mutex
+	reserves []int64
+}
+
+func (s *recSlice) Name() string    { return "kran-test.slice" }
+func (s *recSlice) Available() bool { return true }
+func (s *recSlice) Refresh()        {}
+func (s *recSlice) SetReserve(r int64) {
+	s.mu.Lock()
+	s.reserves = append(s.reserves, r)
+	s.mu.Unlock()
+}
+
+// Review D5: a reserve set from another machine reaches the machine's
+// kran.slice at once, and --clear returns it to the configured one.
+func TestReserveReachesTheSlice(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	sl := &recSlice{}
+	b.slice = sl
+	startAll(c, "a", "b")
+	if _, err := setReserve(t, a, "b", reserveBody{Mem: mem(20 << 30)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setReserve(t, a, "b", reserveBody{Clear: true}); err != nil {
+		t.Fatal(err)
+	}
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if len(sl.reserves) != 2 || sl.reserves[0] != 20<<30 || sl.reserves[1] != 8<<30 {
+		t.Fatalf("the slice got reserves %v, want [20 GiB, 8 GiB]", sl.reserves)
 	}
 }
