@@ -248,7 +248,7 @@ func TestRoomFreeMemoryInsideIsChargedToHost(t *testing.T) {
 	// come, so those are charged in full and the new job's 8 GiB as well.
 	s := tightHost(t, clk, func(n *proto.NodeState) { inside(n, 40*gib, 36*gib, 30*gib) })
 	pending(t, s.Submit(newJob("j", "a", 2, 8*gib, 600, onNode("there"))))
-	want := "waiting: needs 8.0 GiB, there has 1.2 GiB free of its live memory (23.0 GiB available, less the 8.0 GiB reserve and 13.8 GiB placed jobs have not used yet) and its Linux VM would take 8.0 GiB more of it"
+	want := "waiting: needs 8.0 GiB, there has 1.2 GiB free of its live memory (23.0 GiB available, less the 8.0 GiB reserve and 13.8 GiB placed jobs have not used yet) and its Linux VM would take 8.0 GiB more of it (what the VM holds is not measured: the node does not report it)"
 	if r := reason(s, "j"); r != want {
 		t.Errorf("reason\n got %q\nwant %q", r, want)
 	}
@@ -527,7 +527,7 @@ func TestRoomHostBelowItsReserveWaits(t *testing.T) {
 	inside(&n, 40*gib, 36*gib, 1*gib)
 	s = schedAt(t, clk, "there", n)
 	_, err = s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
-	if want := "there: needs 2 CPUs and 8.0 GiB, has 30 CPUs and 0 MiB free of its live memory (12.0 GiB available, less the 12.0 GiB reserve) and its Linux VM would take 1.0 GiB more of it"; !errors.As(err, &ae) || ae.Reason != want {
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 30 CPUs and 0 MiB free of its live memory (12.0 GiB available, less the 12.0 GiB reserve) and its Linux VM would take 1.0 GiB more of it (what the VM holds is not measured: the node does not report it)"; !errors.As(err, &ae) || ae.Reason != want {
 		t.Errorf("refusal\n got %v\nwant %q", err, want)
 	}
 }
@@ -545,7 +545,7 @@ func TestRoomHostSwapIsChargedToHost(t *testing.T) {
 	s := schedAt(t, clk, "there", n)
 	_, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
 	var ae *AdmitError
-	if want := "there: needs 2 CPUs and 8.0 GiB, has 30 CPUs and 4.0 GiB free of its live memory (12.0 GiB available, less the 8.0 GiB reserve) and its Linux VM would take 6.0 GiB more of it"; !errors.As(err, &ae) || ae.Reason != want {
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 30 CPUs and 4.0 GiB free of its live memory (12.0 GiB available, less the 8.0 GiB reserve) and its Linux VM would take 6.0 GiB more of it (what the VM holds is not measured: the node does not report it)"; !errors.As(err, &ae) || ae.Reason != want {
 		t.Fatalf("6 GiB of host swap in use, 4 GiB of host room\n got %v\nwant %q", err, want)
 	}
 	// With less swapped out than the host has room for, the job is admitted
@@ -585,7 +585,7 @@ func TestRoomCompressedHostMemoryIsChargedToHost(t *testing.T) {
 	var ae *AdmitError
 	ten := 10 * gib
 	_, err := scenario(&ten)
-	if want := "there: needs 2 CPUs and 16.0 GiB, has 28 CPUs and 1.0 GiB free of its live memory (23.0 GiB available, less the 8.0 GiB reserve and 14.0 GiB placed jobs have not used yet) and its Linux VM would take 10.0 GiB more of it"; !errors.As(err, &ae) || ae.Reason != want {
+	if want := "there: needs 2 CPUs and 16.0 GiB, has 28 CPUs and 1.0 GiB free of its live memory (23.0 GiB available, less the 8.0 GiB reserve and 14.0 GiB placed jobs have not used yet) and its Linux VM would take 10.0 GiB more of it (what the VM holds is not measured: the node does not report it)"; !errors.As(err, &ae) || ae.Reason != want {
 		t.Errorf("10 GiB compressed on the host, 1 GiB of host room\n got %v\nwant %q", err, want)
 	}
 	// A host that compresses memory and does not report how much is not

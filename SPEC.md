@@ -374,6 +374,28 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
   reading is published as `RuntimeMetrics.inside` with the time it was
   taken, on the node's clock.
 
+  *What the host holds for it.* On macOS, just before that read, the node
+  finds the machine's hypervisor process with `ps -A -o pid=,comm=`
+  (`com.apple.Virtualization.VirtualMachine`, which holds the memory of
+  every Virtualization.framework VM; `qemu-system-*`; `krunkit`) and reads
+  it with `footprint -p <pid> -f bytes --swapped`: the TOTAL row's Dirty
+  column, every page the process holds, resident or compressed or swapped
+  out, each once, as `inside.vm_touched`, and its Swapped column, what of
+  it the host compressed or swapped out, as `inside.vm_compressed`. (The
+  process's `ps` RSS is no such figure: on Virtualization.framework it was
+  read at up to 1.6 times the VM's size.) A VM there never gives memory
+  back, so what it touched it holds until it restarts. Read in that order,
+  a page the VM touches between the two reads shows as used inside and not
+  yet as held. No figure is sent, and `inside.vm_why` says why, when no
+  hypervisor process or more than one runs, when the tool's Dirty and its
+  `phys_footprint` differ by more than 2 % (at least 64 MiB), when it holds
+  less than the VM uses (`mem_total - mem_free`, less 256 MiB) or more than
+  the VM's memory and a tenth of it beside (not this VM's), and on every
+  other OS. Calibrated on Macs of 16 and 48 GiB by filling freshly started
+  VMs in steps and comparing with what each host lost: the figure grew by
+  what each step newly touched, as the host's available memory fell, and
+  stood still when a job reused the VM's pages.
+
   *Age.* The reading is combined with the host's figures of the sample
   that carries it, so its age is counted against that sample
   (`RuntimeInside.Good`; the node and the scheduler apply the same test).
@@ -568,8 +590,21 @@ applies to it. A runtime with memory of its own has a pool of its own:
   whatever way the hypervisor backs it; only the runtime's *free* memory
   (`inside.mem_free`) can be memory the host has not handed over yet (a
   lazily backed VM) or has got back (ballooning, free page reporting).
-  No general measurement tells kran whether free memory inside a VM is
-  backed by the host, so all of it counts as new. So does what the host
+  Where the node reads what the host holds for the VM (§6.2), only two
+  kinds of page can be new to the host, in whatever order the guest hands
+  pages out: pages the VM never touched, `inside.mem_total -
+  inside.vm_touched` plus the runtime's headroom above (the guest kernel's
+  own share, which `mem_total` leaves out, and the hypervisor's
+  bookkeeping in the figure), at most `inside.mem_free`; and what the host
+  compressed or swapped out of the VM, `inside.vm_compressed`. Their sum
+  replaces `inside.mem_free + swap_used + mem_compressed` below. A fully
+  grown VM is then charged only that headroom and its compressed pages,
+  however much is free inside it. Every page charged so also carries the
+  hypervisor's own memory for it, one part in 128 (its page tables:
+  filling freshly started VMs showed 0.6 %). Without the reading (another OS, an
+  older node, a figure that fails its checks), no general measurement
+  tells kran whether free memory inside a VM is backed by the host, so all
+  of it counts as new. So does what the host
   keeps out of its resident form, swapped out (`swap_used`) or compressed
   in RAM (`mem_compressed`, §6.2): those may be the runtime's pages, they
   stay that way after a shortage has passed, and a job that touches them
@@ -615,10 +650,20 @@ does not report its memory pressure, so the job must fit it too)`, `…
 (<node> does not report its compressed memory, so the job must fit it
 too)`, `… (<node> is short of memory, so the job must fit it too)`; under
 the charge itself, `<node> has 600 MiB free and its Linux VM would take
-6.0 GiB more of it`. A runtime that itself lacks room is named as such:
+6.0 GiB more of it`, and, while the node does not read what the host holds
+for the VM, `… more of it (what the VM holds is not measured: <why>)`. A
+runtime that itself lacks room is named as such:
 `<node>'s Linux VM has 2.1 GiB free`.
 
-What this costs: free memory inside the runtime is charged to the host
+Sizing a node's VM follows from the charge. With the reading, a fully
+grown VM never pushes the host below its reserve when the VM's memory, what
+the machine holds besides it and the reserve, plus the VM's headroom, fit
+the machine's memory; such a node keeps taking jobs as large as its VM's
+room. Without it, a job of J in a fully grown VM needs J of the host's live
+memory as well, so the VM, what the machine holds besides it, the reserve
+and the largest job must fit together.
+
+What this costs without the reading: free memory inside the runtime is charged to the host
 even where the hypervisor keeps it backed (a VM without ballooning whose
 job just ended), until the runtime's caches have grown into it; a VM that
 just started is charged almost in full; and a host that keeps memory of
@@ -642,8 +687,10 @@ A node reports its room per pool: `NodeState.free` is the host pool
 runtime with memory of its own gets now (the tightest of the bounds
 above; absent for runtimes that share the host pool), and
 `NodeState.runtime_guard` why, in a few words, the host gates such a job
-just now (`not measured from inside`, `the host is short of memory`, …;
-absent while the runtime's own room decides). `kran status`, `kran top`
+just now (`not measured from inside`, `the host is short of memory`, …,
+and, while what the VM holds is not measured and the host's live memory
+bounds the room, `what its VM holds is not measured: <why>`; absent while
+the runtime's own room decides). `kran status`, `kran top`
 and the dashboard show both figures for such a node (`2.0 GiB of 64.0 GiB
 mem free · Linux VM: 6 of 8 cpus, 12.0 GiB of 16.0 GiB mem free`; `kran
 status` adds `(bound by the machine: <why>)` while the guard holds) and
@@ -652,8 +699,12 @@ one figure for every other node, as before. Whoever reads `kran status
 `free_by_runtime.container` for a node that has it; `free` is the host
 pool.
 
-Mixed versions: `inside`, `mem_compressed`, `mem_pressure_measured`,
-`free_by_runtime` and `runtime_guard` are additions. A scheduler that
+Mixed versions: `inside`, `inside.vm_touched`, `inside.vm_compressed`,
+`inside.vm_why`, `mem_compressed`, `mem_pressure_measured`,
+`free_by_runtime` and `runtime_guard` are additions. A scheduler that does
+not know `vm_touched` charges all free memory inside as new; a node that
+does not send it gets that rule from a newer scheduler; the older answer is
+always the more cautious one. A scheduler that
 does not know `inside` ignores it and keeps the old rule (both pools in
 full); a node that does not send it, or not the host figures beside it,
 is not measured, so a newer scheduler applies the guard to it. Placement (origin) and admission

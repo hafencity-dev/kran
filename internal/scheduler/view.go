@@ -159,6 +159,12 @@ type nodeView struct {
 	vmGuard    string
 	vmGrow     int64
 	vmHeldGrow int64
+	// vmWhy says, while the node does not read what the host holds for its
+	// VM (so all free memory inside counts as new), why; "" when it does,
+	// or without a reading from inside.
+	vmWhy string
+	// vmMeasured: vmGrow comes from the node's reading of what the VM holds.
+	vmMeasured bool
 }
 
 func (v *nodeView) pools(rt rtView) []*pool {
@@ -184,7 +190,21 @@ func (v *nodeView) hostLive(rt rtView, mem int64, ignoreHolds bool) int64 {
 	if ignoreHolds {
 		grow += v.vmHeldGrow
 	}
-	return min(mem, max(0, grow))
+	return withVMMOverhead(min(mem, max(0, grow)), v.vmMeasured)
+}
+
+// vmmOverhead is the hypervisor's own memory for each page a VM newly
+// touches (its page tables): one part in vmmOverhead, above the 0.6 % that
+// filling freshly started VMs in steps showed (SPEC §6.3). It is charged
+// where the node reads what the VM holds; the rule before leaves it to the
+// owner's reserve.
+const vmmOverhead = 128
+
+func withVMMOverhead(newPages int64, measured bool) int64 {
+	if !measured || newPages <= 0 {
+		return newPages
+	}
+	return newPages + (newPages+vmmOverhead-1)/vmmOverhead
 }
 
 // lacks reports whether a pool's live memory cannot give what a job takes
@@ -283,6 +303,9 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool)
 				sh.note += g
 			} else {
 				sh.note += fmt.Sprintf(" and its Linux VM would take %s more of it", fmtBytes(c.live))
+				if v.vmWhy != "" {
+					sh.note += " (what the VM holds is not measured: " + v.vmWhy + ")"
+				}
 			}
 		}
 		return sh
@@ -329,11 +352,24 @@ func (v *nodeView) room(rt rtView) proto.Resources {
 		// or when the VM's free memory exceeds it: then any job larger than
 		// the host's room would take more than that from the host. With
 		// nothing free in the VM a job takes nothing from the host.
-		if live := v.host.liveFree(); v.vmGuard != guardNone || (v.vmGrow > 0 && live < v.vmGrow) {
+		if live := v.host.liveFree(); v.vmGuard != guardNone || (v.vmGrow > 0 && live < withVMMOverhead(v.vmGrow, v.vmMeasured)) {
+			if v.vmGuard == guardNone && v.vmMeasured {
+				// A job of m takes m and the hypervisor's share for it.
+				live -= (live + vmmOverhead) / (vmmOverhead + 1)
+			}
 			mem = min(mem, live)
 		}
 	}
 	return proto.Resources{CPUs: nonNeg(cpu), Mem: max(0, mem)}
+}
+
+// hostBoundsVM reports whether the host's live memory, not the VM's own
+// room or the host's ledger, is what bounds a job in the VM now.
+func (v *nodeView) hostBoundsVM() bool {
+	if v.vm == nil {
+		return false
+	}
+	return v.room(v.vmRT).Mem < max(0, min(v.vm.freeMem(), v.host.ledgerFree()))
 }
 
 // view computes the schedulable state of a node. Callers hold s.mu.
@@ -453,6 +489,18 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 				var grow int64
 				if v.vmGuard, grow = hostGuard(m, info, st.Reserve.Mem); v.vmGuard == guardNone {
 					v.vmGrow = in.MemFree + grow
+					// Where the node reads what the VM holds, only the pages
+					// it never touched and those the host compressed of it
+					// can be new to the host (SPEC §6.3).
+					if g, ok := in.VMNewToHost(overhead); ok {
+						v.vmGrow, v.vmMeasured = g, true
+					}
+				}
+				if _, ok := in.VMNewToHost(overhead); !ok {
+					v.vmWhy = in.VMWhy
+					if v.vmWhy == "" {
+						v.vmWhy = "the node does not report it"
+					}
 				}
 			}
 			if vp.liveMem < unlimited {

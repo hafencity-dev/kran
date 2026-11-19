@@ -35,6 +35,7 @@ func insideProbe(t *testing.T, fr *fakeRunner, logs *[]string) (*dockerProbe, *t
 	p.now = func() time.Time { return now }
 	d := p.docker
 	d.vm = true
+	d.goos = "linux" // a test machine's own OS must not decide what is read
 	d.lookup = func() string { return "/usr/local/bin/docker" }
 	return d, &now
 }
@@ -53,7 +54,8 @@ func TestInsideReadingOfRuntimeWithOwnMemory(t *testing.T) {
 	if !ok || rm.Inside == nil {
 		t.Fatalf("rm = %+v, want a reading from inside", rm)
 	}
-	want := proto.RuntimeInside{Time: *now, MemTotal: 32 << 30, MemAvailable: 20 << 30, MemFree: 1 << 30}
+	want := proto.RuntimeInside{Time: *now, MemTotal: 32 << 30, MemAvailable: 20 << 30, MemFree: 1 << 30,
+		VMWhy: "kran reads what a VM holds only on macOS"}
 	if *rm.Inside != want {
 		t.Fatalf("inside = %+v, want %+v", *rm.Inside, want)
 	}

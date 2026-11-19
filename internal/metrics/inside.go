@@ -31,6 +31,11 @@ func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.
 	if !d.insideGate.allow(now, false) {
 		return
 	}
+	// What the host holds for the VM first, then the VM's own figures: a
+	// page the VM touches in between shows as used inside and not yet as
+	// held, which the check below takes for a reading of another VM, never
+	// as room.
+	held := d.readVMHeld(ctx)
 	out, err := d.p.run(ctx, 5*time.Second, info.Binary, hostArgs(info.Host, "exec", helper, "cat", "/proc/meminfo")...)
 	if ctx.Err() != nil {
 		return
@@ -57,7 +62,12 @@ func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.
 		// nothing about the memory the engine's containers get.
 		d.insideVerdict(nil, fmt.Sprintf("%s sees %d bytes of memory, the engine reports %d: not the same kernel", helper, total, info.MemTotal))
 	default:
-		d.insideVerdict(&proto.RuntimeInside{Time: now.UTC(), MemTotal: total, MemAvailable: avail, MemFree: free}, "")
+		held = checkVMHeld(held, total, free)
+		d.insideVerdict(&proto.RuntimeInside{Time: now.UTC(), MemTotal: total, MemAvailable: avail, MemFree: free,
+			VMTouched: held.touched, VMCompressed: held.compressed, VMWhy: held.why}, "")
+		if held.why != "" {
+			d.p.logOnce("vm-held:"+held.why, "metrics: what this machine holds for its container runtime's VM is not measured: %s; all free memory inside the VM counts as new to the machine", held.why)
+		}
 	}
 }
 

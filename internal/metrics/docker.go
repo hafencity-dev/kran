@@ -105,7 +105,8 @@ func firstLine(s string) string {
 // own (containers run in a VM), aggregated container usage and the VM
 // kernel's own memory figures.
 type dockerProbe struct {
-	p *prober
+	goos string // runtime.GOOS (tests: fixed)
+	p    *prober
 	// vm: the engine cannot be on the host's kernel (the host is not
 	// Linux). On Linux ownMemory decides from what the engine reports.
 	vm     bool
@@ -141,7 +142,7 @@ type dockerProbe struct {
 }
 
 func newDockerProbe(p *prober) *dockerProbe {
-	return &dockerProbe{p: p, vm: runtime.GOOS != "linux", lookup: DockerBinary, statsGate: newProbeGate(dockerStatsEvery, 2*time.Minute),
+	return &dockerProbe{p: p, vm: runtime.GOOS != "linux", goos: runtime.GOOS, lookup: DockerBinary, statsGate: newProbeGate(dockerStatsEvery, 2*time.Minute),
 		insideGate: newProbeGate(proto.RuntimeInsideEvery, 2*time.Minute),
 		byName:     map[string]dockerStat{}, idByName: map[string]string{}}
 }
