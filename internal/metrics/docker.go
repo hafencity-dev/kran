@@ -62,6 +62,7 @@ type DockerInfo struct {
 	Reachable bool
 	Binary    string
 	Host      string // passed with --host; "" = the CLI's own choice
+	Endpoint  string // the address the engine is reached at (unix://…), as resolved
 	CPUs      int
 	MemTotal  int64
 	Reason    string // why not reachable, one plain sentence
@@ -105,7 +106,8 @@ func firstLine(s string) string {
 // own (containers run in a VM), aggregated container usage and the VM
 // kernel's own memory figures.
 type dockerProbe struct {
-	p *prober
+	goos string // runtime.GOOS (tests: fixed)
+	p    *prober
 	// vm: the engine cannot be on the host's kernel (the host is not
 	// Linux). On Linux ownMemory decides from what the engine reports.
 	vm     bool
@@ -138,10 +140,11 @@ type dockerProbe struct {
 	insideWhy  string // why the last read gave no reading ("" after a good one)
 	insidePub  bool   // the last sample carried a reading
 	insideSaid string // the last "not measured" reason logged
+	tie        vmTie  // the process tied to kran's VM (vmtie.go)
 }
 
 func newDockerProbe(p *prober) *dockerProbe {
-	return &dockerProbe{p: p, vm: runtime.GOOS != "linux", lookup: DockerBinary, statsGate: newProbeGate(dockerStatsEvery, 2*time.Minute),
+	return &dockerProbe{p: p, vm: runtime.GOOS != "linux", goos: runtime.GOOS, lookup: DockerBinary, statsGate: newProbeGate(dockerStatsEvery, 2*time.Minute),
 		insideGate: newProbeGate(proto.RuntimeInsideEvery, 2*time.Minute),
 		byName:     map[string]dockerStat{}, idByName: map[string]string{}}
 }
@@ -239,11 +242,13 @@ func (d *dockerProbe) probe(ctx context.Context, bin string, now time.Time) Dock
 	if d.api != nil && strings.HasPrefix(endpoint, "unix://") {
 		n, mem, err := d.api(ctx, endpoint)
 		if err != nil {
-			return DockerInfo{Binary: bin, Host: override, Reason: "Docker not reachable: " + firstLine(err.Error())}
+			return DockerInfo{Binary: bin, Host: override, Endpoint: endpoint, Reason: "Docker not reachable: " + firstLine(err.Error())}
 		}
-		return DockerInfo{Reachable: true, Binary: bin, Host: override, CPUs: n, MemTotal: mem}
+		return DockerInfo{Reachable: true, Binary: bin, Host: override, Endpoint: endpoint, CPUs: n, MemTotal: mem}
 	}
-	return probeDocker(ctx, d.p.run, bin, override)
+	info := probeDocker(ctx, d.p.run, bin, override)
+	info.Endpoint = endpoint
+	return info
 }
 
 // resolve returns the CLI's --host override and the endpoint it talks to.

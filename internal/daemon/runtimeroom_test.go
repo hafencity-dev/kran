@@ -111,13 +111,15 @@ func TestRuntimeRoomJobWaitsWithoutInsideReading(t *testing.T) {
 		defer close(done)
 		runCLIInto(ctx, a.sock(), spec, cliOpts{}, res)
 	}()
-	want := "b has 600 MiB free (its Linux VM is not measured from inside, so the job must fit b too)"
+	// The reason names the bound (the host's live memory) and why it gates a
+	// job in the VM.
+	want := "(its Linux VM is not measured from inside, so the job must fit b too)"
 	var last string
 	waitFor(t, 10*time.Second, "the job waits for b's host", func() bool {
 		for _, j := range a.daemon().State().Jobs {
 			if j.State == proto.JobQueued {
 				last = j.Reason
-				return strings.Contains(j.Reason, want)
+				return strings.Contains(j.Reason, "b has 600 MiB free of its live memory (") && strings.Contains(j.Reason, want)
 			}
 		}
 		return false

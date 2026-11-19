@@ -655,7 +655,13 @@ func (s *sched) Snapshot() Snapshot {
 		snap.Free[name] = proto.Resources{CPUs: nonNeg(v.host.freeCPU()), Mem: max(0, v.host.freeMem())}
 		if v.vm != nil {
 			snap.FreeByRuntime[name] = map[proto.RuntimeKind]proto.Resources{v.vmRT.rt.Kind: v.room(v.vmRT)}
-			if w := guardWords(v.vmGuard); w != "" {
+			w := guardWords(v.vmGuard)
+			if w == "" && v.vmWhy != "" && v.hostBoundsVM() {
+				// The rule before binds: the node does not say what the VM
+				// holds (SPEC §6.3).
+				w = "what its VM holds is not measured: " + v.vmWhy
+			}
+			if w != "" {
 				snap.Guard[name] = map[proto.RuntimeKind]string{v.vmRT.rt.Kind: w}
 			}
 		}

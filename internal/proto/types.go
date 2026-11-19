@@ -251,6 +251,31 @@ type RuntimeInside struct {
 	// the only part a job can take that the host may not have handed to the
 	// runtime yet (SPEC §6.3).
 	MemFree int64 `json:"mem_free"`
+	// VMTouched is the host memory the runtime's VM has touched and holds,
+	// resident or compressed or swapped out, each page once (macOS: the
+	// footprint of the machine's one hypervisor process), read just before
+	// the figures above; VMCompressed is the part of it the host holds
+	// compressed or swapped out. A VM that never gives memory back holds
+	// every page it touched, so a job in it can newly take from the host
+	// only pages it never touched and pages the host compressed (SPEC
+	// §6.3). 0: not read, and VMWhy says why.
+	VMTouched    int64  `json:"vm_touched,omitempty"`
+	VMCompressed int64  `json:"vm_compressed,omitempty"`
+	VMWhy        string `json:"vm_why,omitempty"`
+}
+
+// VMNewToHost is the most a job in the runtime can newly take from the host
+// when the node reads what the VM holds: the free memory inside it that the
+// VM never touched (its memory less what it touched, plus margin for the
+// guest kernel's own share that MemTotal leaves out, at most what is free),
+// and what the host holds of the VM compressed or swapped out. ok is false
+// without that reading.
+func (in *RuntimeInside) VMNewToHost(margin int64) (grow int64, ok bool) {
+	if in == nil || in.VMTouched <= 0 {
+		return 0, false
+	}
+	untouched := max(0, in.MemTotal-in.VMTouched) + max(0, margin)
+	return min(untouched, max(0, in.MemFree)) + max(0, in.VMCompressed), true
 }
 
 // The age rule of a RuntimeInside (SPEC §6.2). It is combined with the

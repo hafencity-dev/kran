@@ -33,7 +33,7 @@ func TestShortJobsStayLocal(t *testing.T) {
 	s := newTestSched(t, clk, g, devmac(t0))
 	tk := s.Submit(newJob("j1", "a", 1, gib, 3))
 	pending(t, tk)
-	if r := reason(s, "j1"); r != "waiting: est. 3s, too short to send elsewhere; needs 1.0 GiB, gx10 has 512 MiB free" {
+	if r := reason(s, "j1"); r != "waiting: est. 3s, too short to send elsewhere; needs 1.0 GiB, gx10 has 512 MiB free of its live memory (8.5 GiB available, less the 8.0 GiB reserve)" {
 		t.Errorf("reason %q", r)
 	}
 	g.Metrics.MemAvailable = 20 * gib
@@ -53,7 +53,7 @@ func TestOffloadsWhenOriginIsBusy(t *testing.T) {
 	if pl.Node != "devmac" || pl.Local || pl.Runtime != proto.RuntimeContainer {
 		t.Fatalf("placement %+v", pl)
 	}
-	want := "devmac (Linux container): 15.8 CPUs free, est. 1m5s; here: needs 4.0 GiB, gx10 has 2.0 GiB free"
+	want := "devmac (Linux container): 15.8 CPUs free, est. 1m5s; here: needs 4.0 GiB, gx10 has 2.0 GiB free of its live memory (10.0 GiB available, less the 8.0 GiB reserve)"
 	if pl.Reason != want {
 		t.Errorf("reason\n got %q\nwant %q", pl.Reason, want)
 	}
@@ -84,7 +84,7 @@ func TestWaitingReasonNamesBindingMemory(t *testing.T) {
 	s := newTestSched(t, clk, g, d)
 	tk := s.Submit(newJob("j1", "a", 4, 6*gib, 120))
 	pending(t, tk)
-	want := "waiting: needs 6.0 GiB, devmac's Linux VM has 3.1 GiB free, gx10 has 1.2 GiB free"
+	want := "waiting: needs 6.0 GiB, devmac's Linux VM has 3.1 GiB free of its live memory (3.1 GiB available), gx10 has 1.2 GiB free of its live memory (9.2 GiB available, less the 8.0 GiB reserve)"
 	if r := reason(s, "j1"); r != want {
 		t.Errorf("reason\n got %q\nwant %q", r, want)
 	}
@@ -601,7 +601,7 @@ func TestGPUReasons(t *testing.T) {
 	s := newTestSched(t, clk, g, devmac(t0))
 	tk := s.Submit(newJob("vllm", "a", 4, 24*gib, 600, withReq(gpu)))
 	pending(t, tk)
-	if r := reason(s, "vllm"); r != "waiting: needs 24.0 GiB, gx10 has 10.0 GiB free (only gx10 has an NVIDIA GPU)" {
+	if r := reason(s, "vllm"); r != "waiting: needs 24.0 GiB, gx10 has 10.0 GiB free of its live memory (18.0 GiB available, less the 8.0 GiB reserve) (only gx10 has an NVIDIA GPU)" {
 		t.Errorf("reason %q", r)
 	}
 
@@ -670,13 +670,13 @@ func TestOriginOnlyAndLocal(t *testing.T) {
 	g.Metrics.MemAvailable = 10 * gib
 	s := newTestSched(t, clk, g, devmac(t0))
 	pending(t, s.Submit(newJob("l", "a", 1, 4*gib, 60, withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferLocal }))))
-	if r := reason(s, "l"); r != "waiting: needs 4.0 GiB, gx10 has 2.0 GiB free (--local)" {
+	if r := reason(s, "l"); r != "waiting: needs 4.0 GiB, gx10 has 2.0 GiB free of its live memory (10.0 GiB available, less the 8.0 GiB reserve) (--local)" {
 		t.Errorf("reason %q", r)
 	}
 	pending(t, s.Submit(newJob("o", "a", 1, 4*gib, 60, withReq(func(r *proto.Requirements) {
 		r.OriginOnly, r.OriginOnlyReason = true, "cwd is outside the workspace"
 	}))))
-	if r := reason(s, "o"); r != "waiting: needs 4.0 GiB, gx10 has 2.0 GiB free (runs only here: cwd is outside the workspace)" {
+	if r := reason(s, "o"); r != "waiting: needs 4.0 GiB, gx10 has 2.0 GiB free of its live memory (10.0 GiB available, less the 8.0 GiB reserve) (runs only here: cwd is outside the workspace)" {
 		t.Errorf("reason %q", r)
 	}
 	// Draining the origin does not stop --local jobs.
@@ -795,7 +795,7 @@ func TestAdmitForeignJobs(t *testing.T) {
 	}
 	_, err = s.Admit(newJob("f2", "remote", 4, 20*gib, 60), proto.RuntimeNative)
 	var ae *AdmitError
-	if !errors.As(err, &ae) || ae.Code != "busy" || ae.Reason != "gx10: needs 4 CPUs and 20.0 GiB, has 14 CPUs and 12.0 GiB free" {
+	if !errors.As(err, &ae) || ae.Code != "busy" || ae.Reason != "gx10: needs 4 CPUs and 20.0 GiB, has 14 CPUs and 12.0 GiB free of its live memory (120.0 GiB available, less the 8.0 GiB reserve and 100.0 GiB placed jobs have not used yet)" {
 		t.Errorf("%v", err)
 	}
 	// Local jobs see the foreign allocation.

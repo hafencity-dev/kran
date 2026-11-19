@@ -131,3 +131,34 @@ func TestRuntimeOwnMemory(t *testing.T) {
 		}
 	}
 }
+
+// What can be new to the host: the free memory the VM never touched (with
+// margin for the guest kernel's share), and what the host compressed of it.
+func TestRuntimeInsideVMNewToHost(t *testing.T) {
+	const gib = int64(1) << 30
+	in := &RuntimeInside{MemTotal: 6 * gib, MemFree: 5 * gib, VMTouched: 2 * gib, VMCompressed: gib / 4}
+	// untouched 4 + margin 0.5 = 4.5 (at most the 5 free) + 0.25 compressed
+	if g, ok := in.VMNewToHost(gib / 2); !ok || g != 4*gib+gib/2+gib/4 {
+		t.Errorf("grow = %d %v", g, ok)
+	}
+	in.VMTouched = 7 * gib // fully grown: only the margin and the compressed part
+	if g, _ := in.VMNewToHost(gib / 2); g != gib/2+gib/4 {
+		t.Errorf("grow = %d", g)
+	}
+	in.VMTouched, in.MemFree = gib, gib/2 // never more untouched than free
+	if g, _ := in.VMNewToHost(0); g != gib/2+gib/4 {
+		t.Errorf("grow = %d", g)
+	}
+	in.VMTouched = 0
+	if _, ok := in.VMNewToHost(0); ok {
+		t.Error("a reading without vm_touched counts")
+	}
+	var none *RuntimeInside
+	if _, ok := none.VMNewToHost(0); ok {
+		t.Error("nil counts")
+	}
+	b, _ := json.Marshal(RuntimeInside{MemTotal: 1})
+	if strings.Contains(string(b), "vm_touched") {
+		t.Errorf("an unread figure is sent: %s", b)
+	}
+}

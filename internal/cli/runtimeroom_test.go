@@ -54,3 +54,24 @@ func TestStatusShowsRoomPerRuntime(t *testing.T) {
 		t.Errorf("guard reason missing\n got %q\nwant it to contain %q", line["guarded"], want)
 	}
 }
+
+// While what the VM holds is not measured and the machine's live memory
+// bounds the VM, kran status says so, with the node's reason.
+func TestStatusSaysWhatTheVMHoldsIsNotMeasured(t *testing.T) {
+	const gib = int64(1) << 30
+	n := proto.NodeState{Status: proto.NodeOnline, Accepts: true,
+		Info: proto.NodeInfo{Name: "small", OS: "darwin", CPUs: 10, MemTotal: 16 * gib, Runtimes: []proto.Runtime{
+			{Kind: proto.RuntimeNative, OS: "darwin", CPUs: 10, Mem: 16 * gib, Available: true},
+			{Kind: proto.RuntimeContainer, OS: "linux", CPUs: 8, Mem: 6 * gib, Available: true},
+		}},
+		Free:          proto.Resources{CPUs: 8, Mem: 2 * gib},
+		FreeByRuntime: map[proto.RuntimeKind]proto.Resources{proto.RuntimeContainer: {CPUs: 8, Mem: 2 * gib}},
+		RuntimeGuard:  map[proto.RuntimeKind]string{proto.RuntimeContainer: "what its VM holds is not measured: no hypervisor process runs on this machine"}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(&proto.State{Nodes: []proto.NodeState{n}}, time.Now())
+	want := "Linux VM: 8 of 8 cpus, 2.0 GiB of 6.0 GiB mem free (bound by the machine: what its VM holds is not measured: no hypervisor process runs on this machine)"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("status\n got %q\nwant it to contain %q", out.String(), want)
+	}
+}

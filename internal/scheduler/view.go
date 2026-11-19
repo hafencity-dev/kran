@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -25,8 +26,13 @@ type pool struct {
 	allocCPU float64 // Σ admitted kran jobs
 	allocMem int64
 	// liveMem is what the live metrics say is free after the reserve and
-	// after memory that admitted jobs have not touched yet.
-	liveMem int64
+	// after memory that admitted jobs have not touched yet: liveAvail less
+	// liveReserve less livePending, kept apart so a wait reason can say
+	// which of them left so little.
+	liveMem     int64
+	liveAvail   int64
+	liveReserve int64
+	livePending int64
 	// cpuPenalty is non-kran CPU load beyond the owner's reserve.
 	cpuPenalty float64
 	holdCPU    float64 // held for a starving job during this pass
@@ -153,6 +159,12 @@ type nodeView struct {
 	vmGuard    string
 	vmGrow     int64
 	vmHeldGrow int64
+	// vmWhy says, while the node does not read what the host holds for its
+	// VM (so all free memory inside counts as new), why; "" when it does,
+	// or without a reading from inside.
+	vmWhy string
+	// vmMeasured: vmGrow comes from the node's reading of what the VM holds.
+	vmMeasured bool
 }
 
 func (v *nodeView) pools(rt rtView) []*pool {
@@ -178,7 +190,24 @@ func (v *nodeView) hostLive(rt rtView, mem int64, ignoreHolds bool) int64 {
 	if ignoreHolds {
 		grow += v.vmHeldGrow
 	}
-	return min(mem, max(0, grow))
+	return withVMMOverhead(min(mem, max(0, grow)), v.vmMeasured)
+}
+
+// vmmOverhead is the hypervisor's own memory for each page a VM newly
+// touches (its page tables): one part in vmmOverhead. Filling freshly
+// started VMs, the host lost 0.3 % less than the VM newly touched on a quiet
+// machine and 0.9 % and 2.1 % more on two laptops whose own programs move
+// their memory by tens of MiB (SPEC §6.3): the share covers the quiet
+// machine, the owner's reserve the rest. It is charged
+// where the node reads what the VM holds; the rule before leaves it to the
+// owner's reserve.
+const vmmOverhead = 128
+
+func withVMMOverhead(newPages int64, measured bool) int64 {
+	if !measured || newPages <= 0 {
+		return newPages
+	}
+	return newPages + (newPages+vmmOverhead-1)/vmmOverhead
 }
 
 // lacks reports whether a pool's live memory cannot give what a job takes
@@ -268,10 +297,18 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool)
 		if !sh.mem && !sh.cpu {
 			continue
 		}
+		if sh.mem {
+			sh.note = boundNote(c.p, ledger, live, ignoreHolds)
+		}
 		if c.p == &v.host && v.inVM(rt) && c.mem <= ledger && lacks(c.live, live) {
 			// The VM has room; the host's live memory is what is missing.
-			if sh.note = guardNote(v.vmGuard, v.name); sh.note == "" {
-				sh.note = fmt.Sprintf(" and its Linux VM would take %s more of it", fmtBytes(c.live))
+			if g := guardNote(v.vmGuard, v.name); g != "" {
+				sh.note += g
+			} else {
+				sh.note += fmt.Sprintf(" and its Linux VM would take %s more of it", fmtBytes(c.live))
+				if v.vmWhy != "" {
+					sh.note += " (what the VM holds is not measured: " + v.vmWhy + ")"
+				}
 			}
 		}
 		return sh
@@ -281,6 +318,41 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool)
 		cpus = math.Min(cpus, p.freeCPU())
 	}
 	return shortage{freeMem: v.room(rt).Mem, freeCPU: cpus}
+}
+
+// boundNote says which bound left a pool's memory so small, after "<pool>
+// has … free": what kran has booked there (the ledger), or its live memory,
+// with the figures it is made of.
+//
+// It names the bound whose figure the reason shows (the smaller of the
+// two: ledger and live are those the reason was judged by), and its parts
+// add up to that figure: what is booked is the ledger's size less what it
+// leaves, and on the live side whatever placed (or, where counted, held)
+// jobs claim, in this pass too, is what the available memory less the
+// reserve does not leave.
+func boundNote(p *pool, ledger, live int64, ignoreHolds bool) string {
+	if ledger <= live || p.liveMem >= unlimited {
+		return fmt.Sprintf(" of what kran may book there (%s, %s of it booked)", fmtBytes(p.capMem), fmtBytes(p.capMem-ledger))
+	}
+	out := " of its live memory (" + fmtBytes(p.liveAvail) + " available"
+	var less []string
+	if p.liveReserve > 0 {
+		less = append(less, "the "+fmtBytes(p.liveReserve)+" reserve")
+	}
+	held := int64(0)
+	if !ignoreHolds {
+		held = p.holdLive
+	}
+	if claimed := p.liveAvail - p.liveReserve - live - held; claimed > 0 {
+		less = append(less, fmtBytes(claimed)+" placed jobs have not used yet")
+	}
+	if held > 0 {
+		less = append(less, fmtBytes(held)+" held for a job that has waited longer")
+	}
+	if len(less) > 0 {
+		out += ", less " + strings.Join(less, " and ")
+	}
+	return out + ")"
 }
 
 // room is the largest job the runtime would admit now: CPUs of its
@@ -297,11 +369,24 @@ func (v *nodeView) room(rt rtView) proto.Resources {
 		// or when the VM's free memory exceeds it: then any job larger than
 		// the host's room would take more than that from the host. With
 		// nothing free in the VM a job takes nothing from the host.
-		if live := v.host.liveFree(); v.vmGuard != guardNone || (v.vmGrow > 0 && live < v.vmGrow) {
+		if live := v.host.liveFree(); v.vmGuard != guardNone || (v.vmGrow > 0 && live < withVMMOverhead(v.vmGrow, v.vmMeasured)) {
+			if v.vmGuard == guardNone && v.vmMeasured {
+				// A job of m takes m and the hypervisor's share for it.
+				live -= (live + vmmOverhead) / (vmmOverhead + 1)
+			}
 			mem = min(mem, live)
 		}
 	}
 	return proto.Resources{CPUs: nonNeg(cpu), Mem: max(0, mem)}
+}
+
+// hostBoundsVM reports whether the host's live memory, not the VM's own
+// room or the host's ledger, is what bounds a job in the VM now.
+func (v *nodeView) hostBoundsVM() bool {
+	if v.vm == nil {
+		return false
+	}
+	return v.room(v.vmRT).Mem < max(0, min(v.vm.freeMem(), v.host.ledgerFree()))
 }
 
 // view computes the schedulable state of a node. Callers hold s.mu.
@@ -421,7 +506,22 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 				var grow int64
 				if v.vmGuard, grow = hostGuard(m, info, st.Reserve.Mem); v.vmGuard == guardNone {
 					v.vmGrow = in.MemFree + grow
+					// Where the node reads what the VM holds, only the pages
+					// it never touched and those the host compressed of it
+					// can be new to the host (SPEC §6.3).
+					if g, ok := in.VMNewToHost(overhead); ok {
+						v.vmGrow, v.vmMeasured = g, true
+					}
 				}
+				if _, ok := in.VMNewToHost(overhead); !ok {
+					v.vmWhy = in.VMWhy
+					if v.vmWhy == "" {
+						v.vmWhy = "the node does not report it"
+					}
+				}
+			}
+			if vp.liveMem < unlimited {
+				vp.liveAvail, vp.livePending = vp.liveMem+pending, pending
 			}
 			vp.cpuPenalty = math.Max(0, rm.CPUBusy*float64(rv.rt.CPUs)-visible)
 			vp.press = vmPressure(v.host.press, rm.CPUBusy)
@@ -443,7 +543,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			}
 			visibleCPU += visibleCPUOf(a, m.Time)
 		}
-		if v.vmGuard == guardNone && m.MemAvailable-pending-min(pendingVM, v.vmGrow) < st.Reserve.Mem {
+		if v.vmGuard == guardNone && m.MemAvailable-pending-withVMMOverhead(min(pendingVM, v.vmGrow), v.vmMeasured) < st.Reserve.Mem {
 			// What admitted jobs have not used yet will come off the host's
 			// available memory: jobs on the host with all of it, jobs in
 			// the VM with what they claimed of the host. With that the
@@ -454,9 +554,12 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		if v.vmGuard == guardNone {
 			claimed := min(pendingVM, v.vmGrow)
 			v.vmGrow -= claimed
-			pendingVM = claimed
+			// The hypervisor's share for those pages, as in the pass that
+			// placed them.
+			pendingVM = withVMMOverhead(claimed, v.vmMeasured)
 		}
 		v.host.liveMem = m.MemAvailable - st.Reserve.Mem - pending - pendingVM
+		v.host.liveAvail, v.host.liveReserve, v.host.livePending = m.MemAvailable, st.Reserve.Mem, pending+pendingVM
 		busy := m.CPUBusy * float64(info.CPUs)
 		nonKran := math.Max(0, busy-visibleCPU)
 		v.host.cpuPenalty = math.Max(0, nonKran-st.Reserve.CPUs)
