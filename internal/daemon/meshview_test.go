@@ -244,3 +244,45 @@ func TestMeshViewALiveRelayGoesFirst(t *testing.T) {
 	c.nodes["d"].stop()
 	waitVia(t, a, "b", "c", proto.NodeOffline, "not seen: c and d link it, and none has answered since")
 }
+
+// TestDrainThroughARelayNeverTouchesItsOwnHold: c's user holds b with
+// --here; a (linked with c only) drains and resumes b through c: b drains
+// and resumes itself, c's own hold stays, and a's resume says so. With b
+// down, a's drain through c holds nothing on c.
+func TestDrainThroughARelayNeverTouchesItsOwnHold(t *testing.T) {
+	cl := newCluster(t, "a", "b", "c")
+	linkOnly(cl, [2]string{"a", "c"}, [2]string{"c", "b"})
+	startAll(cl, "b", "c")
+	a, b, c := cl.nodes["a"], cl.nodes["b"], cl.nodes["c"]
+	a.start()
+	waitLinked(cl, "a", "c")
+	waitVia(t, a, "b", "c", proto.NodeOnline, "seen through c")
+	if _, err := setDrain(t, c, "b", true, true); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := setDrain(t, a, "b", true, false); err != nil || !res.Mesh {
+		t.Fatalf("drain b through c: %+v %v", res, err)
+	}
+	waitView(t, b, "b", proto.NodeDraining, "drained from a through c")
+	_, err := setDrain(t, a, "b", false, false)
+	if msg, ok := conflict(err); !ok || !strings.Contains(msg, "b takes jobs again, but c still holds it itself") {
+		t.Fatalf("resume b through c while c holds it: %v", err)
+	}
+	waitView(t, b, "b", proto.NodeOnline, "")
+	if !c.daemon().peers.isDrained("b") {
+		t.Fatal("a's resume lifted c's own hold")
+	}
+
+	if _, err := setDrain(t, c, "b", false, true); err != nil {
+		t.Fatal(err)
+	}
+	b.stop()
+	waitFor(t, 10*time.Second, "b offline at c", func() bool { return viewOf(c, "b").Status == proto.NodeOffline })
+	_, err = setDrain(t, a, "b", true, false)
+	if msg, ok := conflict(err); !ok || !strings.Contains(msg, "nothing changed") {
+		t.Fatalf("drain of an unreachable b through c: %v", err)
+	}
+	if c.daemon().peers.isDrained("b") {
+		t.Fatal("a's drain through c left a hold on c")
+	}
+}

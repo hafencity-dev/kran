@@ -286,17 +286,25 @@ func (d *Daemon) drainAs(ctx context.Context, name string, on, here bool, forNam
 		err = peerOneShot(actx, sess, proto.PeerNodeDrain, "", nodeDrainBody{On: on, For: forName}, &ans)
 		cancel()
 	}
+	// A request another machine passed on (forName) never touches this
+	// machine's own hold of name: that is its user's (review A, F2).
+	own := forName == ""
 	if err == nil {
 		p.applyDrain(ans)
-		if !on {
+		if !on && own {
 			d.peers.setDrainedHere(name, false) // a resume lifts this machine's own hold too
 		} else {
 			p.push(true)
 		}
 		d.deps.Sched.Kick()
 		res := d.drainResult(name, proto.DrainMesh, "")
-		if res.Mesh != on || (!on && res.Here) {
+		if res.Mesh != on {
 			return res, &drainError{http.StatusConflict, fmt.Sprintf("%s did not %s: it reports draining=%v", name, verb, res.Mesh), ""}
+		}
+		if !on && res.Here {
+			return res, &drainError{http.StatusConflict,
+				fmt.Sprintf("%s takes jobs again, but %s still holds it itself (a drain of its own: drained from %s only)", name, d.self, d.self),
+				"kran resume " + name + " typed on " + d.self + " lifts it"}
 		}
 		return res, nil
 	}
@@ -311,6 +319,10 @@ func (d *Daemon) drainAs(ctx context.Context, name string, on, here bool, forNam
 		}
 		why = fmt.Sprintf("%s runs kran %s, which does not know this yet (a drain or resume from another machine needs this version there too)", name, v)
 		hint = "type kran " + verb + " " + name + " on " + name + " itself, or upgrade kran there: kran upgrade -n " + name
+	}
+	if !own {
+		// Passed on for another machine: hold nothing here, say so.
+		return d.drainResult(name, proto.DrainMesh, why), &drainError{http.StatusConflict, why + "; nothing changed", hint}
 	}
 	d.peers.setDrainedHere(name, on)
 	d.deps.Sched.Kick()

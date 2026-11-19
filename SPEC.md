@@ -1350,7 +1350,10 @@ with what it sees through others, so the view reaches exactly one hop.
 * A drain or resume of it (§6.9: CLI, `kran top`, the dashboard) goes to
   the peer as `mesh.drain` `{on, node}`; the peer asks the machine with
   `node.drain` `{on, for}`, and the machine records `a through c` as who
-  drained it. A request that came that way is never passed on again.
+  drained it. A request that came that way is never passed on again, and it
+  never changes the relay's own `--here` hold of that machine (that is its
+  user's): a resume says when the relay still holds it, and when the
+  machine cannot be asked nothing is held anywhere ("nothing changed").
   `--here` does not apply (nothing goes there from here anyway).
 * A peer that does not know `mesh.nodes` contributes nothing (asked again
   after a minute); one that does not know `mesh.drain` makes a drain
