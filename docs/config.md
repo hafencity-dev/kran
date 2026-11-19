@@ -12,6 +12,9 @@ reserve_cpus = 2              # never scheduled: your own headroom (kran reserve
 reserve_mem = "8GiB"
 max_jobs = 0                  # 0 = limited only by resources
 slots_per_repo = 0            # jobs of one repository that may run here at once; 0 = one per two CPUs, at least 4
+lend = ["cpus"]               # lent to other jobs what running jobs book and do not use: [] nothing, ["cpus"], ["cpus", "mem"]
+cpu_asks = 2.0                # CPUs jobs here may ask for together, × the CPUs kran may use
+mem_asks = 1.25               # memory jobs here may ask for together, × kran's memory (with "mem")
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained, take no job until `kran resume`
 pause_from = []               # who may pause, resume or set the reserve of this machine; [] = every linked machine (guards against mistakes, not against a program that holds a link key)
@@ -37,6 +40,8 @@ enabled = "auto"              # auto | true | false
 `pinned_only`, `refuse` and `take` say which jobs of other machines this one takes (its own jobs are never judged). A term is `key` or `key=value` (a label: `kran run --label key=value`) or `owner:<kind|id>` (`owner:ci`, or the owner ID that `KRAN_OWNER` sets). Every scheduler skips a machine whose rule refuses a job, and the machine itself refuses it too, so an older kran elsewhere cannot place it there either. A job pinned to a machine that refuses it fails at once and says why. For example, a laptop that should take every job except those its callers label `class=ci` (say, jobs that must not be cut short when the lid closes): `refuse = ["class=ci"]`, and everything else still goes there automatically. Like `start_drained`, these keys are refused by an older kran: write them after the upgrade.
 
 `reserve_cpus` and `reserve_mem` are the default of what the machine keeps free from kran's jobs. `kran reserve <machine> --cpus N --mem SIZE`, typed on any linked machine (or the dashboard, beside Drain), changes it for every machine until `kran reserve <machine> --clear` returns to these values; it is kept in the machine's state and survives restarts. Running jobs keep running: on Linux, kran.slice's limit never falls below what the jobs in it use when the reserve rises, and follows down as they end; new jobs meet the new reserve at once. A reserve as large as the machine is refused. `pause_from` names who may do that, as for a drain.
+
+`lend` says what this machine lends to other jobs of what its running jobs booked and do not use. CPUs are lent by default: after two minutes of measurements a job's CPU booking shrinks to half again what it used in the last five minutes (at least one CPU more), and grows back at the next reading. The CPUs jobs ask for here together stay at most `cpu_asks` × the CPUs kran may use, so a machine whose jobs all wake at once runs at most that loaded. Memory is lent only with `lend = ["cpus", "mem"]`, and then only by jobs whose command has run here or elsewhere at least three times, never below what those runs needed (their peak with a quarter more), and never by a container job that has the Docker socket (its sibling containers are not measured). The memory jobs ask for together stays at most `mem_asks` × kran's memory. A job that starts on lent memory is the first the kernel ends when the machine runs short, and its end reason says so. Nothing is lent by a job of this machine's hold class, while the machine is short of memory, or by a job run with `kran run --firm` (or a rule's `firm = true`). Write these keys after the upgrade (an older kran refuses them).
 
 `[accept.hold]` lets everyone use a machine while room stays ready for one class of jobs that must start at once (say, a build machine that serves CI jobs as they come and anything else in between): a job of the class may use the whole machine, any other job (the machine's own too) only while the held room stays free after it. Running jobs are never stopped for it. `kran status` shows the hold and what is free for other jobs. Like the other new keys, write it after the upgrade.
 
@@ -64,6 +69,7 @@ key = ["pnpm-lock.yaml"]
 match = "go test*"
 cpus = 8
 mem = "6GiB"
+# firm = true                  # book cpus/mem for the whole run: never lend what it does not use
 # local = true                 # keep matching commands on this machine
 # gpu = true                   # also: os = "any", priority = "low"
 ```

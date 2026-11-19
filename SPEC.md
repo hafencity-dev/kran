@@ -187,6 +187,9 @@ reserve_cpus = 2              # never scheduled; owner's headroom (`kran reserve
 reserve_mem = "8GiB"
 disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB
 slots_per_repo = 0            # workspace slots one repository may have here per location; 0 = one per two CPUs, at least 4 (§6.7)
+lend = ["cpus"]               # what running jobs book and do not use, lent to other jobs: [] nothing, ["cpus"], ["cpus", "mem"] (§6.3)
+cpu_asks = 2.0                # the CPUs jobs here asked for stay at most this × the CPUs kran may use
+mem_asks = 1.25               # the memory jobs here asked for stays at most this × kran's memory (matters with "mem")
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained until `kran resume` (§6.9)
@@ -237,6 +240,7 @@ key = ["pnpm-lock.yaml"]
 match = "go test*"
 cpus = 8
 mem = "6GiB"
+# firm = true                 # book cpus/mem for the whole run: never lent (§6.3)
 ```
 
 ## 6. Job lifecycle
@@ -597,14 +601,109 @@ give back and `live_available` already counts as available; anonymous
 memory, shmem/tmpfs and kernel memory stay counted), a remote native Linux
 job by its job cgroup the same way, a container job by Docker's stats; a local job without a scope (no
 systemd user session, macOS) by its process group, which misses children
-that left the group. Memory is never overcommitted. A job larger than
+that left the group. Memory is never overcommitted against bookings
+(below). A job larger than
 any node's total schedulable memory is admitted alone on the largest node
 (reason shown) rather than queued forever.
 
-A node reports beside `allocated` (what its kran jobs were admitted with)
-`in_use`: what they use now, as measured (§6.2). `kran status`, `kran
-top` and the dashboard show `booked 6 cpus, 12.0 GiB · using 1.2 cpus,
-3.4 GiB`.
+**Lending what jobs do not use.** A job's *ask* is what it was admitted
+with (`Job.alloc`: `--cpus`/`--mem`, a rule, or the estimate); its
+*booking* is what it counts now in every check of room. They start
+equal. A node may lend what its running jobs booked and do not use to
+other jobs, CPUs and memory each by its own setting:
+`accept.lend = ["cpus"]` (the default: CPUs only), `["cpus", "mem"]`, or
+`[]` (nothing). The node says what it lends (`NodeState.lends`); a node
+that does not say (older) never has a booking lent, by any scheduler.
+
+* *CPUs* (lent by default: an overcommitted CPU slows jobs, it kills
+  none). After a job has been measured for 2 minutes, with its last
+  reading at most 20 s old, its CPU booking is `min(ask, max(p × 1.5,
+  p + 1))`, `p` the most CPUs it used in the last 5 minutes. The CPUs the
+  jobs there *asked* for stay at most `accept.cpu_asks` (default 2) ×
+  the CPUs kran may use there: when every lender wakes at once, the
+  machine runs at most twice loaded, which slows jobs by at most what the
+  score already expects of a busy machine, instead of without limit.
+* *Memory* (off by default; a machine turns it on with
+  `lend = ["cpus", "mem"]`). Only a job whose need kran has learned
+  lends memory, and never below that need: `Estimate.learned_mem`, from 3
+  or more runs of the same command (their largest peak, p90 from 10 runs,
+  × 1.25), else from 10 or more runs of its family in its repository
+  (the largest peak any of them had, × 1.25; agents rarely repeat a
+  command exactly, and "go test -run X in this repo" has the history its
+  exact command lacks). Such a job is *booked at that need from its
+  admission* when it asked for more, so the room is free before it
+  starts (the ask stays its cap's basis, §6.8). While it runs, its
+  booking is `min(ask, max(learned, peak × 1.5, peak + 1 GiB))`, `peak`
+  the most it used in this run: it grows at the next reading when the job
+  uses more, never falls below what its history says, and goes back to
+  the ask when its readings stop. A job without learned need lends no
+  memory in that run; its command has a history once it has run three
+  times. The memory the jobs there *asked* for stays at most
+  `accept.mem_asks` (default 1.25) × kran's capacity there, so a wave of
+  jobs growing back into their asks exceeds what kran may book by at
+  most a quarter, which the owner's reserve and the page cache absorb.
+  Memory kran does not see is inside that bound or kept out of lending: a
+  container job that has the Docker socket (it may start sibling
+  containers, a test database, whose memory is not its own reading)
+  lends no memory; a VM's own overhead is the runtime headroom and the
+  hypervisor's share (below), outside every booking; what native jobs
+  start outside kran is the reserve's business, as before. A native job
+  on macOS lends no memory (no kill order to rank it by, see below).
+* *Never lent:* a `--firm` job (`kran run --firm`, a rule's `firm =
+  true`); a job of the node's `[accept.hold]` class on that node (§6.12:
+  the held room is only real if its own jobs keep their asks); anything
+  while the host is short of memory (guard (c) below: pressure, under a
+  tenth available, available below the owner's reserve); a job whose
+  readings stopped or that was restored after a restart, until it is
+  measured again for its warm-up. A job's firm flag and hold class
+  survive a restart of the machine it runs on.
+* *Borrowers go first.* A job placed while the memory the node's jobs
+  asked for, its own included, exceeds kran's capacity there runs on
+  lent memory: it is a *borrower* (`Placement.borrows`). When the machine
+  (or its VM) runs out, the kernel ends the process with the highest
+  badness; kran gives a borrower the highest `oom_score_adj` (1000; a
+  container job that is not one gets 900 without `--mem`, 500 with it, as
+  ordered in §6.8; a native Linux job that is not one keeps the default),
+  so the kernel ends the borrower before any job it borrowed from. Its
+  end reason says so: `kran: job ended because mac ran short of memory it
+  had borrowed (jobs there grew back into what they had lent); rerun it,
+  or run the jobs that must not be squeezed with --firm`. kran does not
+  rerun it by itself: a job that started runs at most once (§6.1 step 8),
+  its output has been shown. What "never worse than local" means here: a
+  lender, a job that got its room first, is never the one ended for
+  lending; a borrower is a job that would otherwise have waited, and the
+  worst it meets is to be ended and rerun.
+* *A booking grows back* at the next reading when the job uses more,
+  never above its ask, and later checks of room read the grown figure.
+
+Every check of room reads bookings and the ask bounds: placement, a
+pinned job, the wait estimate, the short-job rule, backfill, relieving
+the origin, the node's own admission (`Admit`), a job restored after a
+restart, the not-yet-reported sums, the VM pool and the host memory a VM
+job is charged with. A job outside a node's hold class needs its ask plus
+the held room free beside the others' *asks* too, so lent room never
+counts into the held room. One table-driven test (`TestFitPathsTable`)
+holds each of these paths against each dimension (booking or ask, hold,
+reserve, slots, firm), and a census in it fails when a fit path appears
+in the code without a row.
+
+The cap of a job (§6.8) comes from its ask and the memory measured when
+it starts, never from a booking or from `free` (which counts lent room).
+
+A node reports `allocated` (what its kran jobs were admitted with, as
+before), `booked` (their bookings now: less where it lends), `in_use`
+(what they use, measured), `lends` and `ask_limit` (the ask bounds as
+CPUs and bytes). `kran status`, `kran top` and the dashboard show
+`booked 6 cpus, 12.0 GiB · using 1.2 cpus, 3.4 GiB · lent 2 cpus`.
+
+Mixed versions (`TestE2EBookingsAcrossVersions`):
+
+| origin | node | what happens |
+|---|---|---|
+| new | new | both lend what the node lends; the origin counts the node's bookings (`booked`) and its own jobs there the same way; admission by the same rule |
+| new | old | the node says no `lends`: nothing is lent there; as before |
+| old | new | the old origin counts the node's `allocated` (asks) and its own jobs there at their asks: it sees less room than there is, never more; the node admits by its own rule (bookings, ask bounds) and refuses `busy` what does not fit |
+| old | old | unchanged |
 
 **Room is judged in the runtime the job runs in.** A runtime *has memory
 of its own* when it does not run on the host's kernel: a container
@@ -1390,11 +1489,16 @@ pass, anything that holds the memory is stopped).
   Linux host runs out of memory as a whole, its kernel ends the process
   with the highest badness: resident memory plus `oom_score_adj`
   thousandths of the VM's or host's memory. kran starts every job container
-  (and its setup container) with `--oom-score-adj`: 1000 for a job without
-  `--mem`, 500 for one with `--mem` (`ctrLimitArgs`). The machine's own
-  containers sit at Docker's 0, so kran's jobs go first, a job without
-  `--mem` before one that asked for its memory. In a 39.1 GiB VM, 1000
-  adds 39.1 GiB and 500 adds 19.6 GiB to a job's own size. kran's helpers
+  (and its setup container) with `--oom-score-adj`: 1000 for a job that
+  runs on lent memory (a borrower, §6.3), 900 for a job without `--mem`,
+  500 for one with `--mem` (`ctrLimitArgs`). The machine's own
+  containers sit at Docker's 0, so kran's jobs go first, a borrower before
+  every other, a job without `--mem` before one that asked for its
+  memory. In a 39.1 GiB VM, 1000 adds 39.1 GiB, 900 adds 35.2 GiB and 500
+  adds 19.6 GiB to a job's own size. A native Linux job that is a
+  borrower has its processes' `oom_score_adj` set to 1000 when it starts
+  (raising it needs no privilege; children inherit it); the kernel's
+  memory-cgroup OOM inside kran.slice orders by the same score. kran's helpers
   (the sync helper, the cache trim) stay at 0 and so come after every job.
   A container a job creates through kran's Docker proxy (a test database, a
   compose service) gets at least the job's own score in its `POST

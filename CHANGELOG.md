@@ -14,6 +14,10 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 - A machine runs as many jobs of one repository at once as it has room for, not four: `accept.slots_per_repo` (0 = one slot per two CPUs, at least 4), bounded by the disk (beyond 4, a new slot only while the disk keeps its reserve after it; extra slots idle for a day are deleted). The scheduler counts slots: a machine whose slots of a repository are all in use is not chosen for another job of it, the job waits and says `all N workspace slots of this repository on <machine> are in use`, and the machine's admission refuses it as busy. A job that still loses the race for a slot goes back to the queue instead of failing (before: `no free workspace slot … for 1m0s`, then exit 125 with `--remote`). An older machine keeps its four and does not report slots.
 
+### Lending what running jobs do not use
+
+- A machine lends what its running jobs booked and do not use to other jobs: CPUs by default (`accept.lend = ["cpus"]`; the CPUs jobs ask for there together stay at most `accept.cpu_asks` = 2 × its CPUs), memory only where it is switched on (`lend = ["cpus", "mem"]`): only by jobs with a history of their own, never below it, never by container jobs with the Docker socket, within `accept.mem_asks` = 1.25 × its memory, and a job that starts on lent memory is the first the kernel ends and says so. Nothing is lent by a job of the machine's hold class, by a `--firm` job (`kran run --firm`, a rule's `firm = true`), or while the machine is short of memory. Status gains `booked`, `lends` and `ask_limit`; `allocated` keeps its meaning.
+
 ### Seeing what machines do
 
 - `kran status`, `kran top` and the dashboard show per machine what its kran jobs booked and what they use now (`NodeState.in_use`, new; `allocated` keeps its meaning, the sum of what the jobs were admitted with).
