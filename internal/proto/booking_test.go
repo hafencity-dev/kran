@@ -41,3 +41,15 @@ func TestLimitsFor(t *testing.T) {
 		t.Errorf("no flag: %+v", got)
 	}
 }
+
+func TestJobBookingWords(t *testing.T) {
+	j := Job{Spec: JobSpec{Req: Requirements{CPUs: 8, Mem: 12 << 30}}, Estimate: Estimate{CPUs: 2, Mem: 3 << 30}}
+	if s := j.BookingWords(); s != "" {
+		t.Errorf("not placed: %q", s)
+	}
+	j.Alloc = Resources{CPUs: 2, Mem: 3 << 30}
+	j.Live = &Resources{CPUs: 0.5, Mem: 1 << 30}
+	if s, want := j.BookingWords(), "asked 8 cpus, 12.0 GiB · booked 2 cpus, 3.0 GiB · using 0.5 cpus, 1.0 GiB"; s != want {
+		t.Errorf("%q, want %q", s, want)
+	}
+}

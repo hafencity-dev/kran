@@ -503,3 +503,16 @@ func TestStatusShowsBookingsAndReserve(t *testing.T) {
 		t.Fatal(code, out.String(), errb.String())
 	}
 }
+
+// TestStatusShowsAskedBookedUsedPerJob: a running job's row says what it
+// asked for, what it is booked at and what it uses (SPEC §6.6).
+func TestStatusShowsAskedBookedUsedPerJob(t *testing.T) {
+	st := sampleState()
+	st.Jobs = append(st.Jobs, proto.Job{Spec: proto.JobSpec{ID: "0hpkzzzzzz", Argv: []string{"go", "test", "./..."}, Req: proto.Requirements{Mem: 12 << 30}},
+		State: proto.JobRunning, Node: "server", Estimate: proto.Estimate{CPUs: 2, Mem: 3 << 30, Source: "learned, capped by flag"},
+		Alloc: proto.Resources{CPUs: 2, Mem: 3 << 30}, Live: &proto.Resources{CPUs: 1, Mem: 1 << 30}})
+	a, out, errb := testApp(&stateClient{st: st})
+	if code := a.Execute(context.Background(), []string{"status"}); code != 0 || !strings.Contains(out.String(), "asked 2 cpus, 12.0 GiB · booked 2 cpus, 3.0 GiB · using 1 cpus, 1.0 GiB") {
+		t.Fatal(code, out.String(), errb.String())
+	}
+}
