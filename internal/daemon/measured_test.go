@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -48,6 +50,22 @@ func TestMeasuredBookingTravels(t *testing.T) {
 		}
 		if got := viewOf(b, "b").MeasuredBooking; got != on {
 			t.Fatalf("measured_booking %v: b's own view says %v", on, got)
+		}
+	}
+}
+
+// accept.measured_booking is read from config.toml: absent is on, false is
+// off (review round 2 M3).
+func TestMeasuredBookingFromTheConfigFile(t *testing.T) {
+	for body, want := range map[string]bool{"": true, "measured_booking = true\n": true, "measured_booking = false\n": false} {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "config.toml"), []byte("name = \"box\"\n[accept]\n"+body), 0o600)
+		c, err := loadNodeConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.Accept.measuredBooking(); got != want {
+			t.Errorf("%q: measured booking %v, want %v", body, got, want)
 		}
 	}
 }
