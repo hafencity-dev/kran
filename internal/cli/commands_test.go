@@ -345,39 +345,39 @@ func TestDaemonRefusesRoot(t *testing.T) {
 func TestDrainAndResumeSayWhatHappened(t *testing.T) {
 	cl := &stateClient{}
 	a, out, errb := testApp(cl)
-	if code := a.Execute(context.Background(), []string{"drain", "devmac"}); code != 0 || cl.got[len(cl.got)-1] != "drain:devmac" ||
-		!strings.Contains(out.String(), "devmac is draining for every machine") || !strings.Contains(out.String(), "kran resume devmac") {
+	if code := a.Execute(context.Background(), []string{"drain", "server"}); code != 0 || cl.got[len(cl.got)-1] != "drain:server" ||
+		!strings.Contains(out.String(), "server is draining for every machine") || !strings.Contains(out.String(), "kran resume server") {
 		t.Fatal(code, cl.got, out.String(), errb.String())
 	}
 	out.Reset()
-	if code := a.Execute(context.Background(), []string{"pause", "--here", "devmac"}); code != 0 || cl.got[len(cl.got)-1] != "drain-here:devmac" ||
+	if code := a.Execute(context.Background(), []string{"pause", "--here", "server"}); code != 0 || cl.got[len(cl.got)-1] != "drain-here:server" ||
 		!strings.Contains(out.String(), "drained from this machine only") {
 		t.Fatal(code, cl.got, out.String())
 	}
 	out.Reset()
-	if code := a.Execute(context.Background(), []string{"resume", "devmac"}); code != 0 || cl.got[len(cl.got)-1] != "resume:devmac" ||
-		!strings.Contains(out.String(), "devmac takes jobs again, from every machine") {
+	if code := a.Execute(context.Background(), []string{"resume", "server"}); code != 0 || cl.got[len(cl.got)-1] != "resume:server" ||
+		!strings.Contains(out.String(), "server takes jobs again, from every machine") {
 		t.Fatal(code, cl.got, out.String())
 	}
 
 	// The false success is gone: the daemon says it is still draining.
 	out.Reset()
-	cl.drainErr = &client.APIError{Status: 409, Message: "devmac could not be asked (devmac is not connected (gone)); devmac is still draining itself"}
-	if code := a.Execute(context.Background(), []string{"resume", "devmac"}); code != 1 || out.Len() != 0 ||
-		!strings.Contains(errb.String(), "cannot resume devmac: devmac could not be asked") || strings.Contains(errb.String(), "takes jobs again") {
+	cl.drainErr = &client.APIError{Status: 409, Message: "server could not be asked (server is not connected (gone)); server is still draining itself"}
+	if code := a.Execute(context.Background(), []string{"resume", "server"}); code != 1 || out.Len() != 0 ||
+		!strings.Contains(errb.String(), "cannot resume server: server could not be asked") || strings.Contains(errb.String(), "takes jobs again") {
 		t.Fatal(code, out.String(), errb.String())
 	}
 	errb.Reset()
-	cl.drainErr = &client.APIError{Status: 409, Message: "devmac runs kran 0.1.12, which does not know this yet (…); drained here only: gx10 sends it no new jobs, other machines still do"}
-	if code := a.Execute(context.Background(), []string{"drain", "devmac"}); code != 1 || !strings.Contains(errb.String(), "drained here only") {
+	cl.drainErr = &client.APIError{Status: 409, Message: "server runs kran 0.1.12, which does not know this yet (…); drained here only: desktop sends it no new jobs, other machines still do"}
+	if code := a.Execute(context.Background(), []string{"drain", "server"}); code != 1 || !strings.Contains(errb.String(), "drained here only") {
 		t.Fatal(code, errb.String())
 	}
 
 	// A daemon older than the CLI answers without a result.
 	errb.Reset()
 	cl.drainErr = nil
-	cl.drainRes = &proto.DrainResult{Node: "devmac", Scope: proto.DrainHere, Draining: true, Here: true, Note: client.OlderDaemonDrain}
-	if code := a.Execute(context.Background(), []string{"drain", "devmac"}); code != 1 || !strings.Contains(errb.String(), "from here only") {
+	cl.drainRes = &proto.DrainResult{Node: "server", Scope: proto.DrainHere, Draining: true, Here: true, Note: client.OlderDaemonDrain}
+	if code := a.Execute(context.Background(), []string{"drain", "server"}); code != 1 || !strings.Contains(errb.String(), "from here only") {
 		t.Fatal(code, errb.String())
 	}
 }
@@ -387,21 +387,21 @@ func TestDrainAndResumeSayWhatHappened(t *testing.T) {
 func TestStatusMarksMachinesSeenThroughAPeer(t *testing.T) {
 	st := sampleState()
 	st.Nodes = append(st.Nodes,
-		proto.NodeState{Info: proto.NodeInfo{Name: "laptop", CPUs: 8, MemTotal: 16 << 30}, Status: proto.NodeOnline, Via: "devmac",
-			Free: proto.Resources{CPUs: 6, Mem: 8 << 30}, Accepts: true, Reason: "seen through devmac"},
-		proto.NodeState{Info: proto.NodeInfo{Name: "mini", CPUs: 8}, Status: proto.NodeOffline, Via: "devmac", Accepts: true,
-			Reason: "not seen: only devmac links it, and devmac has not answered since Nov 19 14:03:00"})
+		proto.NodeState{Info: proto.NodeInfo{Name: "laptop", CPUs: 8, MemTotal: 16 << 30}, Status: proto.NodeOnline, Via: "server",
+			Free: proto.Resources{CPUs: 6, Mem: 8 << 30}, Accepts: true, Reason: "seen through server"},
+		proto.NodeState{Info: proto.NodeInfo{Name: "spare", CPUs: 8}, Status: proto.NodeOffline, Via: "server", Accepts: true,
+			Reason: "not seen: only server links it, and server has not answered since Nov 19 14:03:00"})
 	a, out, errb := testApp(&stateClient{st: st})
 	if code := a.Execute(context.Background(), []string{"status"}); code != 0 {
 		t.Fatal(code, errb.String())
 	}
 	s := out.String()
-	for _, want := range []string{"laptop (through devmac)", "6 of 8 cpus free", "seen through devmac", "mini (through devmac)", "not seen: only devmac links it"} {
+	for _, want := range []string{"laptop (through server)", "6 of 8 cpus free", "seen through server", "spare (through server)", "not seen: only server links it"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("status lacks %q:\n%s", want, s)
 		}
 	}
-	if strings.Contains(s, "mini (through devmac)  offline  0 of") {
+	if strings.Contains(s, "spare (through server)  offline  0 of") {
 		t.Fatalf("a machine not seen shows room:\n%s", s)
 	}
 }
@@ -411,9 +411,9 @@ func TestStatusMarksMachinesSeenThroughAPeer(t *testing.T) {
 func TestStatusShowsTheAcceptRule(t *testing.T) {
 	st := sampleState()
 	st.Nodes = append(st.Nodes, proto.NodeState{Info: proto.NodeInfo{Name: "laptop", CPUs: 8}, Status: proto.NodeOnline, Accepts: true,
-		Link: proto.LinkInfo{Connected: true}, AcceptRule: &proto.AcceptRule{Refuse: []string{"lkland=gate"}}})
+		Link: proto.LinkInfo{Connected: true}, AcceptRule: &proto.AcceptRule{Refuse: []string{"class=ci"}}})
 	a, out, errb := testApp(&stateClient{st: st})
-	if code := a.Execute(context.Background(), []string{"status"}); code != 0 || !strings.Contains(out.String(), "refuses lkland=gate") {
+	if code := a.Execute(context.Background(), []string{"status"}); code != 0 || !strings.Contains(out.String(), "refuses class=ci") {
 		t.Fatal(code, out.String(), errb.String())
 	}
 }

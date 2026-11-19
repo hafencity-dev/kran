@@ -218,13 +218,13 @@ func TestSetNameKeepsOtherKeys(t *testing.T) {
 // TestAcceptRuleKeysLoad: accept.pinned_only, refuse and take (SPEC §6.11).
 func TestAcceptRuleKeysLoad(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.toml")
-	os.WriteFile(p, []byte("[accept]\npinned_only = true\nrefuse = [\"lkland=gate\", \"owner:ci\"]\ntake = [\"small\"]\nstart_drained = true\n"), 0o600)
+	os.WriteFile(p, []byte("[accept]\npinned_only = true\nrefuse = [\"class=ci\", \"owner:ci\"]\ntake = [\"small\"]\nstart_drained = true\n"), 0o600)
 	c, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := c.Accept
-	if !a.PinnedOnly || !a.StartDrained || len(a.Refuse) != 2 || a.Refuse[0] != "lkland=gate" || len(a.Take) != 1 {
+	if !a.PinnedOnly || !a.StartDrained || len(a.Refuse) != 2 || a.Refuse[0] != "class=ci" || len(a.Take) != 1 {
 		t.Fatalf("%+v", a)
 	}
 }

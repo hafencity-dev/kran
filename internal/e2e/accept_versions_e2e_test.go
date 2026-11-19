@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// TestE2EAcceptRuleAcrossVersions: b refuses jobs labelled lkland=gate
+// TestE2EAcceptRuleAcrossVersions: b refuses jobs labelled class=ci
 // (when it runs this version; an older b has no rule), c takes anything,
 // a is the origin, each of a and b this version or an older one
 // (KRAN_E2E_OLD_BIN). A labelled job must never run on a b that refuses
@@ -18,9 +18,9 @@ import (
 func TestE2EAcceptRuleAcrossVersions(t *testing.T) {
 	old := os.Getenv("KRAN_E2E_OLD_BIN")
 	for _, tc := range []struct {
-		name         string
-		aOld, bOld   bool
-		bRefusesGate bool
+		name       string
+		aOld, bOld bool
+		bRefuses   bool
 	}{
 		{"new-origin-new-node", false, false, true},
 		{"old-origin-new-node", true, false, true},
@@ -39,7 +39,7 @@ func TestE2EAcceptRuleAcrossVersions(t *testing.T) {
 			if tc.bOld {
 				bo.Bin = old
 			} else {
-				bo.AcceptExtra = `refuse = ["lkland=gate"]`
+				bo.AcceptExtra = `refuse = ["class=ci"]`
 			}
 			opts["b"] = bo
 			c := newCluster(t, []string{"a", "b", "c"}, opts)
@@ -56,20 +56,20 @@ func TestE2EAcceptRuleAcrossVersions(t *testing.T) {
 			}
 			// Labelled jobs that must leave a.
 			for i := 0; i < 3; i++ {
-				r := a.kran(runOpts{dir: repo, timeout: 90 * time.Second}, append([]string{"run", "--remote", "--label", "lkland=gate", "--label", "lkland.side=walls", "--"}, where...)...)
+				r := a.kran(runOpts{dir: repo, timeout: 90 * time.Second}, append([]string{"run", "--remote", "--label", "class=ci", "--label", "step=lint", "--"}, where...)...)
 				t.Logf("a: labelled --remote #%d: exit %d on %q (%s) %s", i, r.code, ran(r), r.dur.Round(time.Second), strings.TrimSpace(string(r.stderr)))
 				if r.code != 0 {
 					t.Fatalf("labelled --remote: %s", r)
 				}
-				if tc.bRefusesGate && ran(r) == "b" {
+				if tc.bRefuses && ran(r) == "b" {
 					t.Fatalf("a labelled job ran on b, which refuses it")
 				}
 			}
 			// Pinned to b, labelled.
-			r := a.kran(runOpts{dir: repo, timeout: 90 * time.Second}, append([]string{"run", "--no-fallback", "-n", "b", "--label", "lkland=gate", "--"}, where...)...)
+			r := a.kran(runOpts{dir: repo, timeout: 90 * time.Second}, append([]string{"run", "--no-fallback", "-n", "b", "--label", "class=ci", "--"}, where...)...)
 			t.Logf("a: labelled -n b: exit %d on %q (%s)\n%s", r.code, ran(r), r.dur.Round(time.Second), r.stderr)
-			if tc.bRefusesGate {
-				if r.code == 0 || ran(r) != "" || !strings.Contains(string(r.stderr), "lkland=gate") {
+			if tc.bRefuses {
+				if r.code == 0 || ran(r) != "" || !strings.Contains(string(r.stderr), "class=ci") {
 					t.Fatalf("labelled -n b must fail and name the label: %s", r)
 				}
 			} else if r.code != 0 || ran(r) != "b" {
@@ -78,7 +78,7 @@ func TestE2EAcceptRuleAcrossVersions(t *testing.T) {
 			// Pinned to b, unlabelled.
 			r = a.kran(runOpts{dir: repo, timeout: 90 * time.Second}, append([]string{"run", "--no-fallback", "-n", "b", "--"}, where...)...)
 			t.Logf("a: unlabelled -n b: exit %d on %q (%s)\n%s", r.code, ran(r), r.dur.Round(time.Second), r.stderr)
-			if tc.aOld && tc.bRefusesGate {
+			if tc.aOld && tc.bRefuses {
 				// An older origin does not say the job's labels: b cannot
 				// judge and refuses; the job fails at once, no loop.
 				if r.code == 0 || !strings.Contains(string(r.stderr), "cannot tell") {

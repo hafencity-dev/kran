@@ -10,7 +10,7 @@ import (
 
 // What a machine takes from other machines (SPEC §6.11).
 
-const gateLabel = "lkland=gate"
+const ciLabel = "class=ci"
 
 // acceptCluster: a (origin) and b with rule (and the others named, plain);
 // real schedulers unless fake.
@@ -53,17 +53,17 @@ func failure(res *cliResult, err error) string {
 }
 
 func labelled(spec proto.JobSpec) proto.JobSpec {
-	spec.Labels = map[string]string{"lkland": "gate", "lkland.side": "walls"}
+	spec.Labels = map[string]string{"class": "ci", "step": "lint"}
 	return spec
 }
 
 // TestAcceptRuleKeepsTheSchedulerAway: b refuses jobs labelled
-// lkland=gate, c takes anything. a's scheduler never sends one to b (b
+// class=ci, c takes anything. a's scheduler never sends one to b (b
 // never sees an admission to refuse): labelled --remote jobs run on c, an
 // auto one here or on c; an unlabelled job pinned to b runs there. The
 // status carries the rule.
 func TestAcceptRuleKeepsTheSchedulerAway(t *testing.T) {
-	_, a, b := acceptCluster(t, proto.AcceptRule{Refuse: []string{gateLabel}}, false, "c")
+	_, a, b := acceptCluster(t, proto.AcceptRule{Refuse: []string{ciLabel}}, false, "c")
 	ws := workspaceDir(t, map[string]string{"f": "x"})
 	ctx, cancel := testContext(30 * time.Second)
 	defer cancel()
@@ -95,7 +95,7 @@ func TestAcceptRuleKeepsTheSchedulerAway(t *testing.T) {
 	if n := b.logs.count("accept: refused"); n != 0 {
 		t.Fatalf("b had to refuse %d jobs: a's scheduler sent them\n%s", n, b.logs.all())
 	}
-	if r := viewOf(a, "b").AcceptRule; r == nil || r.Summary() != "refuses lkland=gate" {
+	if r := viewOf(a, "b").AcceptRule; r == nil || r.Summary() != "refuses class=ci" {
 		t.Fatalf("a's view of b's rule: %+v", r)
 	}
 }
@@ -103,14 +103,14 @@ func TestAcceptRuleKeepsTheSchedulerAway(t *testing.T) {
 // TestAcceptRuleNamedJobFailsWithItsSentence: a job pinned to b that b
 // refuses fails at once and says why; one b takes runs there.
 func TestAcceptRuleNamedJobFailsWithItsSentence(t *testing.T) {
-	_, a, _ := acceptCluster(t, proto.AcceptRule{Refuse: []string{gateLabel}}, false)
+	_, a, _ := acceptCluster(t, proto.AcceptRule{Refuse: []string{ciLabel}}, false)
 	ws := workspaceDir(t, map[string]string{"f": "x"})
 	ctx, cancel := testContext(30 * time.Second)
 	defer cancel()
 	spec := labelled(shSpec(ws, "echo should-not-run"))
 	spec.Req.Node = "b"
 	_, err := runCLI(ctx, a.sock(), spec, cliOpts{})
-	want := "b does not take jobs with lkland=gate (its accept.refuse); run it without -n b or on another machine"
+	want := "b does not take jobs with class=ci (its accept.refuse); run it without -n b or on another machine"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("pinned labelled: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestAcceptRulePinnedOnly(t *testing.T) {
 // ignores b's rule (a fake one, as an older or misbehaving kran) sends a
 // labelled job there: b refuses it ("refused"), and the job runs here.
 func TestAcceptRuleHoldsWhenTheSchedulerDoesNot(t *testing.T) {
-	_, a, b := acceptCluster(t, proto.AcceptRule{Refuse: []string{gateLabel}}, true)
+	_, a, b := acceptCluster(t, proto.AcceptRule{Refuse: []string{ciLabel}}, true)
 	ws := workspaceDir(t, map[string]string{"f": "x"})
 	ctx, cancel := testContext(30 * time.Second)
 	defer cancel()
@@ -165,7 +165,7 @@ func TestAcceptRuleHoldsWhenTheSchedulerDoesNot(t *testing.T) {
 // without the job's labels and pin (an older origin) is refused by a rule
 // that needs them, with what to do; a rule on owners alone judges it.
 func TestAcceptRuleOlderOriginIsRefusedWhenTheRuleNeedsLabels(t *testing.T) {
-	c, a, b := acceptCluster(t, proto.AcceptRule{Refuse: []string{gateLabel}}, false)
+	c, a, b := acceptCluster(t, proto.AcceptRule{Refuse: []string{ciLabel}}, false)
 	_ = c
 	sess, err := a.daemon().peers.session("b")
 	if err != nil {
@@ -184,7 +184,7 @@ func TestAcceptRuleOlderOriginIsRefusedWhenTheRuleNeedsLabels(t *testing.T) {
 		t.Fatalf("admit with facts, no label: %v", err)
 	}
 	peerOneShot(ctx, sess, proto.PeerJobCancel, "t0lder00002", nil, nil)
-	body.Labels = map[string]string{"lkland": "gate"}
+	body.Labels = map[string]string{"class": "ci"}
 	if err := peerOneShot(ctx, sess, proto.PeerAdmit, "t0lder00003", body, nil); peerCode(err) != codeRefused {
 		t.Fatalf("admit with the refused label: %v", err)
 	}
@@ -214,14 +214,14 @@ func TestAcceptRuleOlderOriginIsRefusedWhenTheRuleNeedsLabels(t *testing.T) {
 // only other machine refuses it fails at once with that machine's
 // sentence, instead of waiting for it.
 func TestAcceptRuleRemoteOnlyToRefusersFailsAtOnce(t *testing.T) {
-	_, a, b := acceptCluster(t, proto.AcceptRule{Refuse: []string{gateLabel}}, false)
+	_, a, b := acceptCluster(t, proto.AcceptRule{Refuse: []string{ciLabel}}, false)
 	ws := workspaceDir(t, map[string]string{"f": "x"})
 	ctx, cancel := testContext(30 * time.Second)
 	defer cancel()
 	spec := labelled(shSpec(ws, "echo should-not-run"))
 	spec.Req.Prefer = proto.PreferRemote
 	why := failure(runCLI(ctx, a.sock(), spec, cliOpts{}))
-	if !strings.Contains(why, "b does not take jobs with lkland=gate (its accept.refuse)") || !strings.Contains(why, "no other machine takes it") {
+	if !strings.Contains(why, "b does not take jobs with class=ci (its accept.refuse)") || !strings.Contains(why, "no other machine takes it") {
 		t.Fatalf("--remote labelled: %s", why)
 	}
 	if n := b.logs.count("accept: refused"); n != 0 {

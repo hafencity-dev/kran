@@ -36,7 +36,7 @@ kran status                             # machines, free CPU and memory, queue
 kran top                                # live terminal view        kran ui   # web dashboard
 kran jobs [--why]                       # history; --why shows where each job ran and why
 kran logs [-f] [job]   kran cancel <job>
-kran drain devmac / kran resume devmac  # pause / resume a machine, from any linked machine
+kran drain laptop / kran resume laptop  # pause / resume a machine, from any linked machine
 kran upgrade                            # update kran here and on every linked machine
 kran doctor [--fix]                     # find and repair what is wrong
 ```

@@ -1277,8 +1277,8 @@ button act on the machine they name, typed on any machine linked with it:
   records who asked (the name the asker is linked as) and when (its clock),
   and answers with its state. Its status stream carries `draining`,
   `drained_by` and `drained_at`, so every machine linked with it shows it
-  draining, with the same reason (`devmac is draining (drained from gx10 at
-  Nov 19 14:03; undo: kran resume devmac)`), and no scheduler places on it.
+  draining, with the same reason (`laptop is draining (drained from desktop
+  at Nov 19 14:03; undo: kran resume laptop)`), and no scheduler places on it.
   A resume also lifts a drain the asking machine holds for it itself.
 * `--here` keeps the effect on the machine where it is typed: it stops (or
   starts again) sending new jobs to that peer; other machines are not
@@ -1287,8 +1287,8 @@ button act on the machine they name, typed on any machine linked with it:
 * The machine cannot be asked (not connected, or its kran is older and
   answers `bad_request`, unknown method): a drain is held here only, a
   resume lifts only what is held here. Both say so and fail (the API with
-  HTTP 409, the CLI with exit 1): `devmac runs kran 0.1.12-24-g…, which
-  does not know this yet (…); drained here only: gx10 sends it no new jobs,
+  HTTP 409, the CLI with exit 1): `laptop runs kran 0.1.12, which
+  does not know this yet (…); drained here only: desktop sends it no new jobs,
   other machines still do`.
 * The result is the named machine's state afterwards
   (`proto.DrainResult`). A call whose outcome is not the state asked for
@@ -1367,7 +1367,7 @@ A term is `key` (the job carries label `key`, any value), `key=value`
 (that label with that value; `kran run --label key=value`), or
 `owner:<x>` (the job's owner kind, `human`, `claude`, `codex`, `agent`,
 `ci`, or its owner ID or name exactly, as `KRAN_OWNER` sets them). A refusal
-is one sentence: `laptop does not take jobs with lkland=gate (its
+is one sentence: `laptop does not take jobs with class=ci (its
 accept.refuse)`, `laptop takes only jobs that name it (kran run -n
 laptop; its accept.pinned_only)`.
 
@@ -1384,7 +1384,7 @@ The rule is enforced twice:
   refuses: code `refused`. An origin that does not say the job's labels
   and pin in `admit` (older than this version) gets `refused` with
   `laptop takes only some jobs (its accept rule) and cannot tell whether
-  this is one: gx10 runs an older kran that does not say; upgrade it` when
+  this is one: desktop runs an older kran that does not say; upgrade it` when
   the rule depends on labels or the pin (a rule on owners alone is judged
   from what every origin sends). An older origin treats `refused` as a
   failed start: the job is excluded from that machine and placed elsewhere
@@ -1393,7 +1393,7 @@ The rule is enforced twice:
   from trying there for a while.
 
 `kran status` shows the rule in a few words (`takes only jobs that name it;
-refuses lkland=gate`). A machine older than this version has no rule and
+refuses class=ci`). A machine older than this version has no rule and
 takes everything.
 
 Why the machine says it and not the caller: a caller-side constraint

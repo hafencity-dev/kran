@@ -403,7 +403,7 @@ func (a *App) drainCommand(verb string) *cobra.Command {
 		Use:               verb + " [--here] <machine>",
 		Short:             short,
 		Long:              long,
-		Example:           "  kran " + verb + " devmac\n  kran " + verb + " --here devmac",
+		Example:           "  kran " + verb + " laptop\n  kran " + verb + " --here laptop",
 		Args:              oneArg("machine", "machine names are in `kran status`"),
 		ValidArgsFunction: completeNodes,
 		RunE: func(cmd *cobra.Command, args []string) error {
