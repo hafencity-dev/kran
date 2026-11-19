@@ -1659,9 +1659,9 @@ new figure. A machine that cannot be asked (offline, or older and answering
 1 (`laptop runs kran 0.1.12, which does not know this yet …; nothing
 changed`). A reserve is the machine's own: there is no "here only"
 meaning. A reserve of all the machine's CPUs or memory, or more, is
-refused with its figures (`laptop has 12 CPUs and 48.0 GiB; a reserve of
-64.0 GiB would leave kran nothing; nothing changed`); to take a machine
-out, drain it (§6.9).
+refused with its figures (`laptop has 12 CPUs and 48 GiB; a reserve of
+4 CPUs and 64 GiB would leave kran nothing there; nothing changed`); to
+take a machine out, drain it (§6.9).
 
 `NodeState.reserve` is the reserve in force, `reserve_by` and
 `reserve_at` who set it and when (absent: from the configuration).

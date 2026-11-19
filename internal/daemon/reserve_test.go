@@ -194,3 +194,61 @@ func TestReserveThroughARelay(t *testing.T) {
 		t.Fatalf("b changed through an older relay: %+v", r.Reserve)
 	}
 }
+
+// Review B3: a reserve of all the machine's memory or CPUs, or more, is
+// refused with its figures, from a peer and on the machine itself; nothing
+// changes.
+func TestReserveLargerThanTheMachineIsRefused(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	startAll(c, "a", "b")
+	for _, tc := range []struct {
+		on   *testNode
+		body reserveBody
+	}{
+		{a, reserveBody{Mem: mem(64 << 30)}},  // the fake machine has 64 GiB
+		{a, reserveBody{CPUs: cpus(16)}},      // and 16 CPUs
+		{b, reserveBody{Mem: mem(100 << 30)}}, // on the machine itself
+	} {
+		_, err := setReserve(t, tc.on, "b", tc.body)
+		msg, ok := conflict(err)
+		if !ok || !strings.Contains(msg, "b has 16 CPUs and 64 GiB") || !strings.Contains(msg, "nothing changed") {
+			t.Fatalf("%+v from %s: %v", tc.body, tc.on.name, err)
+		}
+	}
+	if r := viewOf(b, "b"); r.Reserve != (proto.Resources{CPUs: 2, Mem: 8 << 30}) || r.ReserveBy != "" {
+		t.Fatalf("b changed: %+v by %q", r.Reserve, r.ReserveBy)
+	}
+	// Just below the machine is taken.
+	if _, err := setReserve(t, a, "b", reserveBody{CPUs: cpus(15), Mem: mem(63 << 30)}); err != nil {
+		t.Fatalf("15 CPUs and 63 GiB: %v", err)
+	}
+}
+
+// Review D7: a request relayed through c is judged by the machine it came
+// from (a), not by the relay: pause_from names a → taken; names only c →
+// refused.
+func TestReserveThroughARelayIsJudgedByTheAsker(t *testing.T) {
+	for _, tc := range []struct {
+		from  []string
+		taken bool
+	}{{[]string{"a"}, true}, {[]string{"c"}, false}} {
+		c := newCluster(t, "a", "b", "c")
+		linkOnly(c, [2]string{"a", "c"}, [2]string{"c", "b"})
+		c.nodes["b"].cfg.Accept.PauseFrom = tc.from
+		startAll(c, "b", "c")
+		a := c.nodes["a"]
+		a.start()
+		waitLinked(c, "a", "c")
+		waitVia(t, a, "b", "c", proto.NodeOnline, "seen through c")
+		_, err := setReserve(t, a, "b", reserveBody{CPUs: cpus(3)})
+		if tc.taken && err != nil {
+			t.Fatalf("pause_from %v: %v", tc.from, err)
+		}
+		if !tc.taken {
+			if msg, ok := conflict(err); !ok || !strings.Contains(msg, "a may not") {
+				t.Fatalf("pause_from %v: %v", tc.from, err)
+			}
+		}
+	}
+}

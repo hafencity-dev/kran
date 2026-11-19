@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -77,4 +78,37 @@ func TestSliceFollowsTheReserve(t *testing.T) {
 		t.Fatalf("calls %q", calls)
 	}
 	var _ reserveSlice = s
+}
+
+// Review B3: a raised reserve never sets kran.slice's MemoryMax below what
+// the jobs in it use at that moment; the limit follows their use down as
+// they end, until the new reserve's figure is reached.
+func TestSliceRaisedReserveNeverCutsRunningJobs(t *testing.T) {
+	var calls []string
+	cur, avail := int64(20<<30), int64(16<<30)
+	s := &systemdSlice{reserve: 8 << 30, logf: t.Logf, available: true,
+		run: func(ctx context.Context, args ...string) (string, error) {
+			if args[0] == "set-property" {
+				calls = append(calls, args[3])
+			}
+			if args[0] == "show" {
+				return "/user.slice/kran.slice", nil
+			}
+			return "", nil
+		},
+		readFile: func(string) ([]byte, error) { return []byte(fmt.Sprintf("%d\n", cur)), nil },
+	}
+	s.meminfo = func() (int64, int64, error) { return 64 << 30, avail, nil }
+	want := func(g int64) string { return fmt.Sprintf("MemoryMax=%d", g) }
+	s.Refresh() // 20 + 16 - 8
+	s.SetReserve(32 << 30)
+	s.Refresh() // 20 + 16 - 32 = 4 GiB, but the jobs use 20
+	cur, avail = 10<<30, 26<<30
+	s.Refresh() // they ended down to 10
+	cur, avail = 2<<30, 34<<30
+	s.Refresh() // 2 + 34 - 32 = 4 is above their 2 GiB: the new figure
+	exp := []string{want(28 << 30), want(20 << 30), want(10 << 30), want(4 << 30)}
+	if strings.Join(calls, " ") != strings.Join(exp, " ") {
+		t.Fatalf("MemoryMax %q, want %q", calls, exp)
+	}
 }

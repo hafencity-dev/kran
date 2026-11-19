@@ -38,8 +38,15 @@ type systemdSlice struct {
 	mu        sync.Mutex
 	available bool
 	last      int64
-	failed    bool
-	cgroup    string // the slice's cgroup path, asked once (a systemctl fork)
+	// floor keeps MemoryMax at or above what the slice's jobs used when the
+	// reserve last rose (SPEC §6.13: a raised reserve never stops a running
+	// job), lowered to what they use at every refresh as they end; 0: none.
+	floor int64
+	// raised: the reserve rose since the last refresh; it takes the floor
+	// from the slice's use then.
+	raised bool
+	failed bool
+	cgroup string // the slice's cgroup path, asked once (a systemctl fork)
 }
 
 const sliceStep = 64 << 20 // don't bother systemd for smaller changes
@@ -94,7 +101,18 @@ func (s *systemdSlice) compute(ctx context.Context) (int64, error) {
 			s.cgroup = "" // gone (the slice was stopped): ask again next time
 		}
 	}
-	return sliceMax(cur, avail, total, s.reserve), nil
+	m := sliceMax(cur, avail, total, s.reserve)
+	// What the jobs in the slice use when the reserve rises is never cut:
+	// the floor starts there and only follows their use down.
+	if s.raised {
+		s.floor, s.raised = max(s.floor, cur), false
+	} else if s.floor > 0 {
+		s.floor = min(s.floor, cur)
+	}
+	if s.floor <= m {
+		s.floor = 0
+	}
+	return max(m, s.floor), nil
 }
 
 func sliceMax(cur, avail, total, reserve int64) int64 {
@@ -113,6 +131,9 @@ func sliceMax(cur, avail, total, reserve int64) int64 {
 func (s *systemdSlice) SetReserve(r int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r > s.reserve {
+		s.raised = true
+	}
 	s.reserve = r
 	s.last = 0 // apply at the next refresh, however small the change
 }

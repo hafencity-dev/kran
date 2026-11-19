@@ -70,13 +70,16 @@ const (
 	// codePauseRefused: the node takes a drain or resume only from the
 	// machines its accept.pause_from names (SPEC §6.9).
 	codePauseRefused = "pause_refused"
-	codeBusy         = "busy"
-	codeMaxJobs      = "max_jobs"
-	codeUnknownJob   = "unknown_job"
-	codeJobStarted   = "job_started"
-	codeBadRequest   = "bad_request"
-	codeInternal     = "internal"
-	codeNoSlot       = "slot"
+	// codeReserveRefused: the node refuses a reserve of all its CPUs or
+	// memory, or more (SPEC §6.13).
+	codeReserveRefused = "reserve_refused"
+	codeBusy           = "busy"
+	codeMaxJobs        = "max_jobs"
+	codeUnknownJob     = "unknown_job"
+	codeJobStarted     = "job_started"
+	codeBadRequest     = "bad_request"
+	codeInternal       = "internal"
+	codeNoSlot         = "slot"
 	// codeSlotsBusy: every workspace slot of the job's repository stayed
 	// in use for SlotWait (SPEC §6.7): the node is full for that job, not
 	// broken. An older target answers codeNoSlot with "no free workspace

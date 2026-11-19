@@ -473,7 +473,8 @@ func (a *App) reserveCommand() *cobra.Command {
 		Long: "Sets the room the machine named keeps free from kran's jobs (its accept.reserve_cpus and\n" +
 			"reserve_mem), for every machine, typed on any machine linked with it: say, while someone works on\n" +
 			"that laptop. Either flag alone changes only that part. It survives restarts until --clear returns\n" +
-			"the machine to its configuration. Running jobs keep running; new ones meet the reserve. When the\n" +
+			"the machine to its configuration. Running jobs keep running; new ones meet the reserve. A reserve of\n" +
+			"all the machine's CPUs or memory is refused (drain it to take it out). When the\n" +
 			"machine cannot be asked (offline, or an older kran there), nothing changes, the command says why\n" +
 			"and exits 1.",
 		Example:           "  kran reserve laptop --cpus 4 --mem 12G\n  kran reserve laptop --clear",

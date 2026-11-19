@@ -157,6 +157,29 @@ func (d *Daemon) setSelfReserve(b reserveBody, by string) {
 func fmtCPUNum(c float64) string { return strings.TrimSuffix(fmt.Sprintf("%.1f", c), ".0") }
 
 // selfReserveResult is this node's reserve as a ReserveResult.
+// reserveRefusal says why this machine refuses the reserve b would leave
+// it with: all of its CPUs or memory, or more (SPEC §6.13: that would take
+// it out of the mesh without a word; a drain does that and says so). ""
+// when it takes it.
+func (d *Daemon) reserveRefusal(b reserveBody) string {
+	if b.Clear {
+		return ""
+	}
+	r := d.reserve()
+	if b.CPUs != nil {
+		r.CPUs = *b.CPUs
+	}
+	if b.Mem != nil {
+		r.Mem = *b.Mem
+	}
+	info := d.nodeInfo()
+	if (info.CPUs > 0 && r.CPUs >= float64(info.CPUs)) || (info.MemTotal > 0 && r.Mem >= info.MemTotal) {
+		return fmt.Sprintf("%s has %d CPUs and %s; a reserve of %s CPUs and %s would leave kran nothing there; nothing changed",
+			d.self, info.CPUs, humanBytes(info.MemTotal), fmtCPUNum(r.CPUs), humanBytes(r.Mem))
+	}
+	return ""
+}
+
 func (d *Daemon) selfReserveResult() proto.ReserveResult {
 	by, at := d.reserveSetBy()
 	return proto.ReserveResult{Node: d.self, Reserve: d.reserve(), By: by, At: at}
@@ -182,6 +205,10 @@ func (d *Daemon) handleNodeReserve(ps *peerSession, pc *peerConn, req rawPeerReq
 	if !d.pauseAllowed(asker) {
 		pc.fail(codePauseRefused, "%s takes a drain, resume or reserve only from %s (its accept.pause_from); %s may not",
 			d.self, strings.Join(d.cfg.Accept.PauseFrom, ", "), asker)
+		return
+	}
+	if why := d.reserveRefusal(b); why != "" {
+		pc.fail(codeReserveRefused, "%s", why)
 		return
 	}
 	d.setSelfReserve(b, by)
@@ -249,6 +276,9 @@ func (d *Daemon) setReserve(ctx context.Context, name string, b reserveBody, thr
 		if b.For != "" {
 			by = b.For
 		}
+		if why := d.reserveRefusal(b); why != "" {
+			return d.selfReserveResult(), &drainError{http.StatusConflict, why, "to take " + d.self + " out, drain it: kran drain " + d.self}
+		}
 		d.setSelfReserve(b, by)
 		return d.selfReserveResult(), nil
 	}
@@ -287,6 +317,8 @@ func (d *Daemon) setReserve(ctx context.Context, name string, b reserveBody, thr
 	}
 	hint := "type kran reserve on " + name + " itself, or try again when it is online"
 	switch {
+	case peerCode(err) == codeReserveRefused:
+		return res, &drainError{http.StatusConflict, err.Error(), "to take " + name + " out, drain it: kran drain " + name}
 	case peerCode(err) == codePauseRefused:
 		return res, &drainError{http.StatusConflict, err.Error() + "; nothing changed", "ask on a machine it names, or change its accept.pause_from"}
 	case peerCode(err) == codeBadRequest && !isUnknownMethod(err):
