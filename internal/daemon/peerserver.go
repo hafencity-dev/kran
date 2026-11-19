@@ -320,7 +320,7 @@ func (t *targetSide) handleSlotAcquire(ps *peerSession, pc *peerConn, req rawPee
 	slot, err := t.d.deps.Exec.AcquireSlot(ctx, b.RepoID, b.Hint, b.Runtime)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			pc.fail(codeNoSlot, "no free workspace slot on %s for %s", t.d.self, t.d.t.SlotWait)
+			pc.fail(codeSlotsBusy, "all workspace slots of this repository on %s are in use (no free one for %s)", t.d.self, t.d.t.SlotWait)
 			return
 		}
 		pc.fail(codeNoSlot, "acquire slot on %s: %v", t.d.self, err)

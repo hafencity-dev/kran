@@ -77,8 +77,13 @@ const (
 	codeBadRequest   = "bad_request"
 	codeInternal     = "internal"
 	codeNoSlot       = "slot"
-	codeDisk         = "disk_floor"
-	codeNotLinked    = "not_linked"
+	// codeSlotsBusy: every workspace slot of the job's repository stayed
+	// in use for SlotWait (SPEC §6.7): the node is full for that job, not
+	// broken. An older target answers codeNoSlot with "no free workspace
+	// slot" instead (slotsBusy).
+	codeSlotsBusy = "slots_busy"
+	codeDisk      = "disk_floor"
+	codeNotLinked = "not_linked"
 )
 
 type peerError struct {

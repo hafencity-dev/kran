@@ -234,7 +234,13 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 		if ctx.Err() != nil {
 			return
 		}
-		if code := peerCode(pe.err); code == codeBusy || code == codeMaxJobs {
+		code := peerCode(pe.err)
+		if slotsBusy(pe.err) {
+			// Every slot of the repository stayed in use there (SPEC §6.7):
+			// full for this job, like a busy node, never a failure.
+			code = codeBusy
+		}
+		if code == codeBusy || code == codeMaxJobs {
 			// Another origin filled the node first (our view of it lags by
 			// up to one metrics interval): it is busy, not broken.
 			why := strings.TrimPrefix(pe.err.Error(), "admission: ")
@@ -275,6 +281,19 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 		lastFail = pe
 		ticket = d.deps.Sched.Reject(e.id, p.Node, pe.err)
 	}
+}
+
+// slotsBusy reports a slot.acquire that found every workspace slot of the
+// repository in use for SlotWait: code slots_busy, or from an older target
+// code slot with its "no free workspace slot" message.
+func slotsBusy(err error) bool {
+	switch peerCode(err) {
+	case codeSlotsBusy:
+		return true
+	case codeNoSlot:
+		return strings.Contains(err.Error(), "no free workspace slot")
+	}
+	return false
 }
 
 // cancelOnTarget sends job.cancel (TERM, no lease renewal) to a target;
