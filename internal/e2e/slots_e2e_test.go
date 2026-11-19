@@ -14,7 +14,8 @@ import (
 // TestE2ESlotsFollowTheMachine (SPEC §6.7): five jobs of one repository,
 // pinned to b. Each marks that it started and waits until five have
 // started (or a release file appears), so they can all end only if b runs
-// five at once; no timing is asserted.
+// five at once; no timing is asserted. Each asks for 0.1 CPU, so that on a
+// loaded machine the CPUs never bind before the slots do.
 //
 //   - b of this version with slots_per_repo = 6: the five run at once.
 //   - b of this version with slots_per_repo = 4: four run, the fifth waits
@@ -62,7 +63,7 @@ func TestE2ESlotsFollowTheMachine(t *testing.T) {
 			script := fmt.Sprintf(`mktemp %s/s.XXXXXX >/dev/null; i=0; while [ "$(ls %s | wc -l)" -lt 5 ] && [ ! -e %s ]; do sleep 0.2; i=$((i+1)); [ $i -gt 1500 ] && exit 3; done; echo "on=${KRAN_NODE:-here}"`, marks, marks, release)
 			var procs []*cliProc
 			for i := 0; i < 5; i++ {
-				procs = append(procs, a.startKran(runOpts{dir: repo, timeout: 5 * time.Minute}, "run", "--remote", "-n", "b", "--sh", script))
+				procs = append(procs, a.startKran(runOpts{dir: repo, timeout: 5 * time.Minute}, "run", "--remote", "-n", "b", "--cpus", "0.1", "--sh", script))
 			}
 			if !tc.atOnce {
 				ok := poll(3*time.Minute, func() bool {
