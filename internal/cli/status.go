@@ -109,6 +109,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 		}
 		if r := n.AcceptRule.Summary(); r != "" {
 			detail += " · " + r
+			if f := n.FreeOutsideHold; f != nil {
+				detail += fmt.Sprintf(" (%.0f cpus, %s free for other jobs)", f.CPUs, humanBytes(f.Mem))
+			}
 		}
 		for _, rt := range n.Info.Runtimes {
 			if rt.Problem != nil && rt.Reason != "" {

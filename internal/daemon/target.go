@@ -230,6 +230,8 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 		sess: sess, reservedAt: d.now(), phaseCh: make(chan struct{})}
 	job := j.asJob()
 	job.Estimate.Duration = b.Duration
+	// What a hold judges (SPEC §6.12); an older origin sends neither.
+	job.Spec.Labels, job.Spec.Req.Node = b.Labels, b.Node
 	job.Spec.Workspace.RepoID = b.RepoID
 	pl, err := d.deps.Sched.Admit(job, b.Runtime)
 	if err != nil {

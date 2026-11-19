@@ -43,7 +43,7 @@ func (s *sched) relieveOrigin(j *sjob, self *cand, fits []*cand) (*cand, string)
 	}
 	limit := self.total() * (1 + relieveMaxSlowdown*busy)
 	for _, c := range fits { // best first
-		if c.v.self || c.total() > limit || !c.v.keepsSpare(c.rt, c.cpu, c.mem, relieveSpare) {
+		if c.v.self || c.total() > limit || !c.v.keepsSpare(c.rt, c.needCPU, c.needMem, relieveSpare) {
 			continue
 		}
 		return c, fmt.Sprintf("; %s is busy (%s): relieving it is worth up to %.0f%% longer", s.opts.Origin, why, relieveMaxSlowdown*busy*100)

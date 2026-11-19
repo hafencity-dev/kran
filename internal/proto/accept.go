@@ -12,6 +12,18 @@ type AcceptRule struct {
 	PinnedOnly bool     `json:"pinned_only,omitempty"`
 	Refuse     []string `json:"refuse,omitempty"`
 	Take       []string `json:"take,omitempty"`
+	// Hold keeps room back for a class of jobs (config accept.hold, SPEC
+	// §6.12); nil: none. It refuses nothing.
+	Hold *AcceptHold `json:"hold,omitempty"`
+}
+
+// AcceptHold is room a machine keeps for the jobs that match For: a job
+// that matches may use the whole machine; any other job fits only while
+// CPUs and Mem stay free after it.
+type AcceptHold struct {
+	CPUs float64  `json:"cpus"`
+	Mem  int64    `json:"mem"`
+	For  []string `json:"for"`
 }
 
 // AcceptJob is what a rule judges a job by.
@@ -21,9 +33,35 @@ type AcceptJob struct {
 	Owner  Owner
 }
 
-// Empty reports whether the rule takes everything.
+// Empty reports whether the rule takes everything and holds nothing back.
 func (r *AcceptRule) Empty() bool {
-	return r == nil || (!r.PinnedOnly && len(r.Refuse) == 0 && len(r.Take) == 0)
+	return r == nil || (!r.PinnedOnly && len(r.Refuse) == 0 && len(r.Take) == 0 && r.Hold == nil)
+}
+
+// HeldFrom is the room held back from j (SPEC §6.12): the hold when j
+// does not match its For terms, else nothing. A job's need counts as its
+// own plus this in every check of whether it fits.
+func (r *AcceptRule) HeldFrom(j AcceptJob) Resources {
+	if r == nil || r.Hold == nil {
+		return Resources{}
+	}
+	for _, t := range r.Hold.For {
+		if AcceptTermMatches(t, j) {
+			return Resources{}
+		}
+	}
+	return Resources{CPUs: r.Hold.CPUs, Mem: r.Hold.Mem}
+}
+
+// Back is the hold as a wait or refusal says it: "holds 12 CPUs and
+// 10.0 GiB back for jobs with class=ci".
+func (h *AcceptHold) Back() string {
+	return fmt.Sprintf("holds %g CPUs and %.1f GiB back for jobs with %s", h.CPUs, float64(h.Mem)/(1<<30), strings.Join(h.For, " or "))
+}
+
+// Text is the hold in a few words: "12 CPUs, 10.0 GiB held for class=ci".
+func (h *AcceptHold) Text() string {
+	return fmt.Sprintf("%g CPUs, %.1f GiB held for %s", h.CPUs, float64(h.Mem)/(1<<30), strings.Join(h.For, " or "))
 }
 
 // NeedsJobFacts reports whether judging needs the job's labels or pin,
@@ -35,6 +73,7 @@ func (r *AcceptRule) NeedsJobFacts() bool {
 	if r.PinnedOnly {
 		return true
 	}
+	// A hold never refuses: a job it cannot judge counts as not matching.
 	for _, t := range append(append([]string{}, r.Refuse...), r.Take...) {
 		if !strings.HasPrefix(t, "owner:") {
 			return true
@@ -112,6 +151,9 @@ func (r *AcceptRule) Summary() string {
 	}
 	if len(r.Refuse) > 0 {
 		parts = append(parts, "refuses "+strings.Join(r.Refuse, ", "))
+	}
+	if r.Hold != nil {
+		parts = append(parts, r.Hold.Text())
 	}
 	return strings.Join(parts, "; ")
 }

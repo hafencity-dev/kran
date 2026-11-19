@@ -428,3 +428,16 @@ func TestResumeSaysWhoCouldNotTell(t *testing.T) {
 		t.Fatal(code, out.String(), errb.String())
 	}
 }
+
+// TestStatusShowsTheHeldRoom: the room a machine holds back, and what is
+// free for other jobs (SPEC §6.12).
+func TestStatusShowsTheHeldRoom(t *testing.T) {
+	st := sampleState()
+	st.Nodes = append(st.Nodes, proto.NodeState{Info: proto.NodeInfo{Name: "server", CPUs: 20, MemTotal: 64 << 30}, Status: proto.NodeOnline, Accepts: true,
+		Free: proto.Resources{CPUs: 18, Mem: 40 << 30}, FreeOutsideHold: &proto.Resources{CPUs: 6, Mem: 30 << 30},
+		AcceptRule: &proto.AcceptRule{Hold: &proto.AcceptHold{CPUs: 12, Mem: 10 << 30, For: []string{"class=ci"}}}})
+	a, out, errb := testApp(&stateClient{st: st})
+	if code := a.Execute(context.Background(), []string{"status"}); code != 0 || !strings.Contains(out.String(), "12 CPUs, 10.0 GiB held for class=ci (6 cpus, 30.0 GiB free for other jobs)") {
+		t.Fatal(code, out.String(), errb.String())
+	}
+}

@@ -352,6 +352,10 @@ type NodeState struct {
 	// AcceptRule is what the machine takes from other machines (SPEC
 	// §6.11); nil: everything (also every machine older than that).
 	AcceptRule *AcceptRule `json:"accept_rule,omitempty"`
+	// FreeOutsideHold is Free without the room the machine holds back for
+	// a class of jobs (SPEC §6.12): what any job outside that class may
+	// use. nil when the machine holds nothing back.
+	FreeOutsideHold *Resources `json:"free_outside_hold,omitempty"`
 }
 
 // DrainScope says where a drain or resume took effect.

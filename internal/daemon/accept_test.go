@@ -23,10 +23,13 @@ func acceptCluster(t *testing.T, rule proto.AcceptRule, fake bool, others ...str
 	}
 	b.cfg.Accept.Rule = rule
 	b.logs = &logCapture{}
+	// b's own admission is always the real scheduler's; with fake, a's
+	// placement ignores b's rule (an older or misbehaving origin).
+	b.real = true
 	if fake {
 		a.place = preferRemote("b")
 	} else {
-		a.real, b.real = true, true
+		a.real = true
 	}
 	b.start()
 	a.start()

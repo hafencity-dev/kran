@@ -50,22 +50,32 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	est := job.Estimate
 	normalizeEstimate(&est)
 	res := proto.Resources{CPUs: math.Min(est.CPUs, v.capCPU(rv)), Mem: est.Mem}
+	held := st.AcceptRule.HeldFrom(proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner})
 	reason := "admitted"
 	switch {
 	case res.Mem > v.capMem(rv):
+		if held != (proto.Resources{}) {
+			return Placement{}, &AdmitError{Code: "busy", Reason: fmt.Sprintf("%s: needs %s, more than it has, and it %s",
+				self, fmtBytes(res.Mem), st.AcceptRule.Hold.Back())}
+		}
 		if !v.empty(rv) {
 			return Placement{}, &AdmitError{Code: "busy", Reason: fmt.Sprintf("%s: needs %s, more than it has; it runs only when %s is idle",
 				self, fmtBytes(res.Mem), self)}
 		}
 		res.Mem = v.capMem(rv)
 		reason = "admitted alone (larger than this node)"
-	case !v.fits(rv, res.CPUs, res.Mem, false):
+	case !v.fits(rv, res.CPUs+held.CPUs, res.Mem+held.Mem, false):
 		// The pool that keeps it out, named: the origin shows this as why
 		// the start failed here.
-		sh := v.shortage(rv, res.CPUs, res.Mem, false)
+		sh := v.shortage(rv, res.CPUs+held.CPUs, res.Mem+held.Mem, false)
 		has := "has"
 		if sh.p == v.vm && v.vm != nil {
 			has = "its Linux VM has"
+		}
+		if held != (proto.Resources{}) {
+			// Room held back for a class of jobs (SPEC §6.12) is not this
+			// job's: refused as busy, so any origin places it elsewhere.
+			sh.note += ", but it " + st.AcceptRule.Hold.Back()
 		}
 		return Placement{}, &AdmitError{Code: "busy", Reason: fmt.Sprintf("%s: needs %s and %s, %s %s and %s free%s",
 			self, fmtCPUs(res.CPUs), fmtBytes(res.Mem), has, fmtCPUs(nonNeg(sh.freeCPU)), fmtBytes(sh.freeMem), sh.note)}

@@ -50,6 +50,26 @@ type AcceptConfig struct {
 	// PauseFrom names the linked machines that may drain or resume this
 	// one (SPEC §6.9); empty: every linked machine. Its own user always may.
 	PauseFrom []string `toml:"pause_from"`
+	// Hold keeps room back for a class of jobs (SPEC §6.12).
+	Hold HoldConfig `toml:"hold"`
+}
+
+// HoldConfig is [accept.hold]: CPUs and Mem stay free for the jobs that
+// match For (the accept rule's terms); every other job fits only while
+// they stay free after it.
+type HoldConfig struct {
+	CPUs int      `toml:"cpus"`
+	Mem  string   `toml:"mem"`
+	For  []string `toml:"for"`
+}
+
+// Set reports whether a hold is configured.
+func (h HoldConfig) Set() bool { return h.CPUs > 0 || h.Mem != "" || len(h.For) > 0 }
+
+// MemBytes is accept.hold.mem in bytes (0 when unset or invalid).
+func (h HoldConfig) MemBytes() int64 {
+	n, _ := ParseSize(h.Mem)
+	return n
 }
 
 type SubmitConfig struct {
@@ -150,6 +170,27 @@ func (c *Config) Validate() error {
 	for _, n := range c.Accept.PauseFrom {
 		if !ValidName(n) {
 			errs = append(errs, fmt.Errorf("accept.pause_from: %q is not a machine name (1-32 chars of a-z, 0-9, - and _)", n))
+		}
+	}
+	if h := c.Accept.Hold; h.Set() {
+		if h.CPUs < 0 {
+			errs = append(errs, errors.New("accept.hold.cpus must be 0 or more"))
+		}
+		if h.Mem != "" {
+			if _, err := ParseSize(h.Mem); err != nil {
+				errs = append(errs, fmt.Errorf("accept.hold.mem: %w", err))
+			}
+		}
+		if h.CPUs == 0 && h.Mem == "" {
+			errs = append(errs, errors.New("accept.hold holds nothing: set cpus, mem or both"))
+		}
+		if len(h.For) == 0 {
+			errs = append(errs, errors.New("accept.hold.for is empty: name the jobs the room is held for (\"key\", \"key=value\" or \"owner:<kind or id>\")"))
+		}
+		for _, t := range h.For {
+			if !proto.ValidAcceptTerm(t) {
+				errs = append(errs, fmt.Errorf("accept.hold.for: %q is not a term; use \"key\", \"key=value\" (a job label) or \"owner:<kind or id>\"", t))
+			}
 		}
 	}
 	if _, err := ParseSize(c.Accept.ReserveMem); err != nil {

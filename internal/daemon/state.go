@@ -91,6 +91,7 @@ func (d *Daemon) peerStates(snap scheduler.Snapshot) []proto.NodeState {
 		if r := snap.Unavailable[ns.Info.Name]; r != "" && ns.Status == proto.NodeOnline {
 			ns.Reason = r
 		}
+		withHoldFree(&ns)
 		nodes = append(nodes, ns)
 	}
 	return nodes
@@ -120,6 +121,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Guests:        d.target.guests(),
 	}
 	ns.AcceptRule = d.acceptRule()
+	withHoldFree(&ns)
 	if on, by, at := d.peers.selfDrain(); on {
 		ns.Status, ns.Reason = proto.NodeDraining, drainReason(d.self, by, at)
 		ns.DrainedBy, ns.DrainedAt = by, at

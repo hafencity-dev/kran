@@ -82,6 +82,9 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 		UIListen:         c.UI.Listen,
 		ContainerEnabled: c.Runtime.Container.Enabled,
 	}
+	if h := c.Accept.Hold; h.Set() {
+		nc.Accept.Rule.Hold = &proto.AcceptHold{CPUs: float64(h.CPUs), Mem: h.MemBytes(), For: h.For}
+	}
 	if b := c.Runtime.Container.CacheBudget; b != "" {
 		nc.CacheBudget, _ = config.ParseSize(b)
 	}

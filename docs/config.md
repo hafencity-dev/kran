@@ -17,6 +17,10 @@ pause_from = []               # who may pause or resume this machine; [] = every
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>)
 refuse = []                   # e.g. ["class=ci"]: never take a job with that label
 take = []                     # when set, take only jobs that match one of these
+[accept.hold]                 # optional: keep room for one class of jobs
+cpus = 12                     # e.g.: every other job leaves 12 CPUs ...
+mem = "10GiB"                 # ... and 10 GiB free
+for = ["class=ci"]            # the class (same terms as refuse/take)
 [submit]
 prefer = "auto"               # auto | local | remote
 [ui]
@@ -28,6 +32,8 @@ enabled = "auto"              # auto | true | false
 `start_drained = true` suits a machine that is not always free (a laptop): it joins drained and takes no job until someone types `kran resume <it>` on any linked machine (or uses the dashboard). From then on the last drain or resume holds across restarts. An older kran does not know the key and refuses the file, so write it only once the machine runs this version.
 
 `pinned_only`, `refuse` and `take` say which jobs of other machines this one takes (its own jobs are never judged). A term is `key` or `key=value` (a label: `kran run --label key=value`) or `owner:<kind|id>` (`owner:ci`, or the owner ID that `KRAN_OWNER` sets). Every scheduler skips a machine whose rule refuses a job, and the machine itself refuses it too, so an older kran elsewhere cannot place it there either. A job pinned to a machine that refuses it fails at once and says why. For example, a laptop that should take every job except those its callers label `class=ci` (say, jobs that must not be cut short when the lid closes): `refuse = ["class=ci"]`, and everything else still goes there automatically. Like `start_drained`, these keys are refused by an older kran: write them after the upgrade.
+
+`[accept.hold]` lets everyone use a machine while room stays ready for one class of jobs that must start at once (say, a build machine that serves CI jobs as they come and anything else in between): a job of the class may use the whole machine, any other job (the machine's own too) only while the held room stays free after it. Running jobs are never stopped for it. `kran status` shows the hold and what is free for other jobs. Like the other new keys, write it after the upgrade.
 
 Unknown keys and bad values are reported with file, line and what to change. kran writes only `name` here (during `kran setup --name`); the rest stays yours.
 

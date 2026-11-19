@@ -160,12 +160,12 @@ func (s *sched) mayPass(j *sjob, c *cand, holds map[string]hold, now time.Time, 
 	}
 	// What the passer takes, by the same charges as its admission (the
 	// hold not counted, as for fitsIgnoringHold).
-	for _, pc := range c.v.charges(c.rt, c.mem, true) {
+	for _, pc := range c.v.charges(c.rt, c.needMem, true) {
 		e, ok := sh.extra[pc.p]
 		if !ok {
 			continue // a pool the held job does not use
 		}
-		if pc.mem > e.ledger || lacks(pc.live, e.live) || c.cpu > e.cpu+1e-9 {
+		if pc.mem > e.ledger || lacks(pc.live, e.live) || c.needCPU > e.cpu+1e-9 {
 			return false
 		}
 	}

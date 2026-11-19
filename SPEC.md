@@ -184,6 +184,10 @@ pause_from = []               # who may drain or resume this machine; [] = every
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>) (§6.11)
 refuse = []                   # never take a job that matches one of these: "key", "key=value" (labels), "owner:<kind|id>"
 take = []                     # when set, take only jobs that match one of these (same terms)
+[accept.hold]                 # room kept back for a class of jobs (§6.12); absent: none
+cpus = 0                      # CPUs every other job must leave free
+mem = ""                      # memory every other job must leave free, e.g. "10GiB"
+for = []                      # the class: the same terms as refuse/take
 [submit]
 prefer = "auto"               # auto | local | remote
 [ui]
@@ -1427,6 +1431,35 @@ rule on the machine holds against every caller at once and needs no
 change in callers. The two do not exclude each other: a caller that wants
 fixed machines already has `--node`, and labels let a caller mark a class
 of jobs that machines can refuse.
+
+### 6.12 Room held back for a class of jobs (`[accept.hold]`)
+
+A machine may keep room for one class of jobs that must start at once
+when they come, and still let every other job use it. `[accept.hold]`
+names the room (`cpus`, `mem`) and the class (`for`, terms as in §6.11).
+A job of the class may use the whole machine; any other job, the
+machine's own included, fits there only while that room stays free after
+it. One hold per machine; nothing running is ever stopped for it.
+
+* How it is counted: in every check of whether a job outside the class
+  fits (placement, the wait estimate, the short-job rule, passing a
+  waiting job, the room of a VM runtime and the host memory it charges),
+  its need counts as its own plus the held room; it is booked with its own
+  size. A job larger than any machine never runs alone on one that holds
+  room back from it.
+* Enforced twice, like §6.11: by every scheduler (the hold travels in the
+  machine's `accept_rule`) and by the machine's own admission, which
+  refuses such a job with code `busy` and the reason (`server: needs 4 CPUs
+  and 2.0 GiB, has 14 CPUs and 40.0 GiB free, but it holds 12 CPUs and 10.0
+  GiB back for jobs with class=ci`). An origin, also an older one, treats
+  that as a full machine: the job goes elsewhere or here; a job pinned
+  there waits for room and says why. An origin that does not say the job's
+  labels (older than §6.11) has its jobs judged as outside the class.
+* What others see: `free` stays the machine's whole free room (what a job
+  of the class gets); `free_outside_hold` is what any other job may use.
+  `kran status`: `… · 12 CPUs, 10.0 GiB held for class=ci (6 cpus, 30.0 GiB
+  free for other jobs)`.
+* A machine older than this version holds nothing back.
 
 ## 7. Public types (`internal/proto`)
 

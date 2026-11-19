@@ -8,6 +8,17 @@ import (
 
 // What this machine takes from other machines (SPEC §6.11).
 
+// withHoldFree sets what a job outside a node's hold may use (SPEC
+// §6.12): its free room without the held part.
+func withHoldFree(ns *proto.NodeState) {
+	if ns.AcceptRule == nil || ns.AcceptRule.Hold == nil {
+		ns.FreeOutsideHold = nil
+		return
+	}
+	h := ns.AcceptRule.Hold
+	ns.FreeOutsideHold = &proto.Resources{CPUs: max(0, ns.Free.CPUs-h.CPUs), Mem: max(0, ns.Free.Mem-h.Mem)}
+}
+
 // acceptRule is this node's accept rule for status (nil: takes everything).
 func (d *Daemon) acceptRule() *proto.AcceptRule {
 	if d.cfg.Accept.Rule.Empty() {

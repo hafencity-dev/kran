@@ -34,14 +34,17 @@ func TestLoadPartialKeepsDefaults(t *testing.T) {
 
 func TestLoadErrorsAreHelpful(t *testing.T) {
 	cases := map[string]string{
-		"name = \"Bad Name\"\n":                   "try \"bad-name\"",
-		"[submit]\nprefer = \"sometimes\"":        "auto, local or remote",
-		"[accept]\nreserve_mem = \"lots\"":        "invalid size",
-		"nme = \"x\"\n":                           "unknown field",
-		"name = = 1":                              "config.toml:1",
-		"[accept]\nrefuse = [\"has space\"]":      "accept.refuse: \"has space\" is not a term",
-		"[accept]\ntake = [\"owner:\"]":           "accept.take: \"owner:\" is not a term",
-		"[accept]\npause_from = [\"Not A Name\"]": "accept.pause_from: \"Not A Name\" is not a machine name",
+		"name = \"Bad Name\"\n":                                  "try \"bad-name\"",
+		"[submit]\nprefer = \"sometimes\"":                       "auto, local or remote",
+		"[accept]\nreserve_mem = \"lots\"":                       "invalid size",
+		"nme = \"x\"\n":                                          "unknown field",
+		"name = = 1":                                             "config.toml:1",
+		"[accept]\nrefuse = [\"has space\"]":                     "accept.refuse: \"has space\" is not a term",
+		"[accept]\ntake = [\"owner:\"]":                          "accept.take: \"owner:\" is not a term",
+		"[accept]\npause_from = [\"Not A Name\"]":                "accept.pause_from: \"Not A Name\" is not a machine name",
+		"[accept.hold]\ncpus = 4\n":                              "accept.hold.for is empty",
+		"[accept.hold]\nfor = [\"class=ci\"]\n":                  "accept.hold holds nothing",
+		"[accept.hold]\ncpus = 4\nmem = \"lots\"\nfor = [\"x\"]": "accept.hold.mem",
 	}
 	for body, want := range cases {
 		p := filepath.Join(t.TempDir(), "config.toml")
@@ -227,5 +230,19 @@ func TestAcceptRuleKeysLoad(t *testing.T) {
 	a := c.Accept
 	if !a.PinnedOnly || !a.StartDrained || len(a.Refuse) != 2 || a.Refuse[0] != "class=ci" || len(a.Take) != 1 {
 		t.Fatalf("%+v", a)
+	}
+}
+
+// TestHeldRoomKeysLoad: [accept.hold] (SPEC §6.12).
+func TestHeldRoomKeysLoad(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(p, []byte("[accept.hold]\ncpus = 12\nmem = \"10GiB\"\nfor = [\"class=ci\", \"owner:ci\"]\n"), 0o600)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := c.Accept.Hold
+	if !h.Set() || h.CPUs != 12 || h.MemBytes() != 10<<30 || len(h.For) != 2 {
+		t.Fatalf("%+v", h)
 	}
 }
