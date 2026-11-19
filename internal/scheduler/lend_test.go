@@ -447,3 +447,38 @@ func TestLendVMJobAndHostCharge(t *testing.T) {
 		t.Fatalf("b: %+v", pl)
 	}
 }
+
+// The VM pool's own ledger reads bookings: a container job asks 30 of the
+// VM's 38 schedulable GiB and uses 2; a second one of 20 GiB fits in the
+// VM only once the first lends.
+func TestLendVMPoolLedger(t *testing.T) {
+	clk := &fakeClock{t0}
+	mac := func(now time.Time) proto.NodeState {
+		n := vmHost(now)
+		n.Bookings = proto.BookingsUse
+		n.Metrics.MemPressureMeasured = true
+		return n
+	}
+	s := schedAt(t, clk, "here", smallOrigin(t0), mac(t0))
+	if pl := placed(t, s.Submit(newJob("a", "x", 4, 30*gib, 3600, onNode("there")))); pl.Runtime != proto.RuntimeContainer {
+		t.Fatalf("a: %+v", pl)
+	}
+	use := proto.Resources{CPUs: 1, Mem: 2 * gib}
+	clk.Advance(2 * time.Second)
+	s.UpdateJobUsage("a", use)
+	s.UpdateNode(mac(clk.Now()))
+	tb := s.Submit(newJob("b", "y", 4, 20*gib, 600, onNode("there")))
+	pending(t, tb)
+	if r := reason(s, "b"); !strings.Contains(r, "there's Linux VM has") {
+		t.Fatalf("reason %q", r)
+	}
+	for d := time.Duration(0); d < lendWarmup; d += 2 * time.Second {
+		clk.Advance(2 * time.Second)
+		s.UpdateJobUsage("a", use)
+		s.UpdateNode(mac(clk.Now()))
+		s.UpdateNode(smallOrigin(clk.Now()))
+	}
+	if pl := placed(t, tb); pl.Runtime != proto.RuntimeContainer || pl.Alloc.Mem != 20*gib {
+		t.Fatalf("b: %+v", pl)
+	}
+}
