@@ -297,11 +297,11 @@ func TestProxyOOMScoreRewriteInvariant(t *testing.T) {
 		name, hc string
 		want     map[string]any
 	}
-	for _, score := range []int{ctrOOMScoreDefault, ctrOOMScoreExplicit} {
+	for _, score := range []int{ctrOOMScoreBorrower, ctrOOMScoreDefault, ctrOOMScoreExplicit} {
 		s := float64(score)
 		higher := float64(score)
 		if score < 1000 {
-			higher = 700
+			higher = float64(score + 50)
 		}
 		for _, c := range []tc{
 			{"(a) none asked", `{"Memory":1073741824}`, map[string]any{"Memory": float64(1 << 30), "OomScoreAdj": s}},
