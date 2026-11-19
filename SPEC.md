@@ -653,7 +653,9 @@ that does not say (older) never has a booking lent, by any scheduler.
   true`); a job of the node's `[accept.hold]` class on that node (§6.12:
   the held room is only real if its own jobs keep their asks); anything
   while the host is short of memory (guard (c) below: pressure, under a
-  tenth available, available below the owner's reserve); a job whose
+  tenth available, available below the owner's reserve); a job in a VM
+  while the VM is short (no good reading from inside it, or under a tenth
+  of its memory available there), though the host is fine; a job whose
   readings stopped or that was restored after a restart, until it is
   measured again for its warm-up. A job's firm flag and hold class
   survive a restart of the machine it runs on.
@@ -661,13 +663,21 @@ that does not say (older) never has a booking lent, by any scheduler.
   asked for, its own included, exceeds kran's capacity there runs on
   lent memory: it is a *borrower* (`Placement.borrows`). When the machine
   (or its VM) runs out, the kernel ends the process with the highest
-  badness; kran gives a borrower the highest `oom_score_adj` (1000; a
-  container job that is not one gets 900 without `--mem`, 500 with it, as
-  ordered in §6.8; a native Linux job that is not one keeps the default),
-  so the kernel ends the borrower before any job it borrowed from. Its
-  end reason says so: `kran: job ended because mac ran short of memory it
+  badness: its resident memory plus `oom_score_adj` thousandths of the
+  machine's (or VM's) memory. kran gives a borrower the highest score,
+  1000, and a container job that may lend memory there (a *lender*:
+  the node lends memory, the job has a learned need, it is not firm, not
+  of the hold class, has no Docker socket) the score its owner's own
+  containers have, 0; a native lender keeps the score it inherits (0 on
+  a usual machine; lowering it needs privilege). A borrower's badness is
+  then at least the whole memory, a lender's at most the whole memory, so
+  the kernel ends every borrower before any lender, of any size. Other
+  container jobs keep 900 without `--mem` and 500 with it (§6.8). Its end
+  reason says so: `kran: job ended because mac ran short of memory it
   had borrowed (jobs there grew back into what they had lent); rerun it,
-  or run the jobs that must not be squeezed with --firm`. kran does not
+  or run the jobs that must not be squeezed with --firm`. The origin
+  passes `borrows` and `lends_mem` with the start; a target decides them
+  by its own admission. kran does not
   rerun it by itself: a job that started runs at most once (§6.1 step 8),
   its output has been shown. What "never worse than local" means here: a
   lender, a job that got its room first, is never the one ended for
@@ -680,7 +690,9 @@ Every check of room reads bookings and the ask bounds: placement, a
 pinned job, the wait estimate, the short-job rule, backfill, relieving
 the origin, the node's own admission (`Admit`), a job restored after a
 restart, the not-yet-reported sums, the VM pool and the host memory a VM
-job is charged with. A job outside a node's hold class needs its ask plus
+job is charged with. (The backfill shadow and the wait estimate look
+ahead to what running jobs give back when they end; each has its own
+test of that.) A job outside a node's hold class needs its ask plus
 the held room free beside the others' *asks* too, so lent room never
 counts into the held room. One table-driven test (`TestFitPathsTable`)
 holds each of these paths against each dimension (booking or ask, hold,
@@ -694,7 +706,16 @@ A node reports `allocated` (what its kran jobs were admitted with, as
 before), `booked` (their bookings now: less where it lends), `in_use`
 (what they use, measured), `lends` and `ask_limit` (the ask bounds as
 CPUs and bytes). `kran status`, `kran top` and the dashboard show
-`booked 6 cpus, 12.0 GiB · using 1.2 cpus, 3.4 GiB · lent 2 cpus`.
+per machine `asked 12 cpus, 48.0 GiB · booked 6 cpus, 12.0 GiB · using
+1.2 cpus, 3.4 GiB` (without "asked" where nothing is lent), and per
+running job what it asked for, is booked at now and uses (§6.6;
+`Job.booked`).
+
+The asks the bounds count are the jobs' allocs: under §6.6 that is what
+was measured for a job (at most its flag), so `mem_asks` bounds a wave of
+jobs growing back to what they were measured to need. A job may grow
+beyond that to its cap; that is §6.6's choice, bounded by the cap, the
+reserve and the kill order above.
 
 Mixed versions (`TestE2EBookingsAcrossVersions`):
 
@@ -1491,14 +1512,19 @@ pass, anything that holds the memory is stopped).
   thousandths of the VM's or host's memory. kran starts every job container
   (and its setup container) with `--oom-score-adj`: 1000 for a job that
   runs on lent memory (a borrower, §6.3), 900 for a job without `--mem`,
-  500 for one with `--mem` (`ctrLimitArgs`). The machine's own
-  containers sit at Docker's 0, so kran's jobs go first, a borrower before
-  every other, a job without `--mem` before one that asked for its
-  memory. In a 39.1 GiB VM, 1000 adds 39.1 GiB, 900 adds 35.2 GiB and 500
-  adds 19.6 GiB to a job's own size. A native Linux job that is a
-  borrower has its processes' `oom_score_adj` set to 1000 when it starts
-  (raising it needs no privilege; children inherit it); the kernel's
-  memory-cgroup OOM inside kran.slice orders by the same score. kran's helpers
+  500 for one with `--mem`, and 0 for a job that may lend memory where
+  memory is lent (a lender, §6.3: as its owner's own containers, so
+  lending never puts it in more danger than running it by hand)
+  (`ctrLimitArgs`). The machine's own containers sit at Docker's 0, so
+  kran's jobs go first, a borrower before every other process of any size,
+  a job without `--mem` before one that asked for its memory. In a
+  39.1 GiB VM, 1000 adds 39.1 GiB, 900 adds 35.2 GiB and 500 adds
+  19.6 GiB to a job's own size. A native Linux job that is a borrower has
+  its `oom_score_adj` set to 1000 just after it started (the supervisor's
+  `runStep`, the CLI's `startLocal`, through `oomscore.Raise`, the only
+  place kran writes one; raising it needs no privilege; what it starts
+  afterwards inherits it); the kernel's memory-cgroup OOM inside
+  kran.slice orders by the same score. kran's helpers
   (the sync helper, the cache trim) stay at 0 and so come after every job.
   A container a job creates through kran's Docker proxy (a test database, a
   compose service) gets at least the job's own score in its `POST
