@@ -186,6 +186,7 @@ enabled = true
 reserve_cpus = 2              # never scheduled; owner's headroom
 reserve_mem = "8GiB"
 disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB
+slots_per_repo = 0            # workspace slots one repository may have here per location; 0 = one per two CPUs, at least 4 (§6.7)
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained until `kran resume` (§6.9)
@@ -933,12 +934,53 @@ pass, anything that holds the memory is stopped).
 * Target: `blobs/<sha[:2]>/<sha>` content-addressed store (shared by all
   repos), `slots/<repoID>/<n>/` working dirs. A job takes a free slot of its
   repo (preferring the slot last used by the same worktree, then any free,
-  else creates one up to 4 per repo, else waits — reason `slot`). Slot update
+  else creates one while the repo has fewer than the node's slots per
+  repository, else waits). Slot update
   is in place: write changed files via temp+rename (from blob store: clone
   `clonefile` on APFS / `FICLONE` where supported / copy), delete files not in
   the manifest, except dependency and cache dirs that setup or the tools
   maintain themselves (`keep`, default: `node_modules/`, `.next/cache/`,
   `target/`, `.venv/`, `.turbo/`, `.pnpm-store/`). Then set modes + mtimes.
+* **Slots per repository follow the machine.** A node may hold
+  `accept.slots_per_repo` slots of one repository per location (its own
+  disk; the Docker volume on macOS); 0, the default, means one per two
+  CPUs of the node, at least 4 (4 was a constant before: a 28-CPU
+  machine ran at most four jobs of one repository at 24 % CPU busy while
+  jobs of that repository waited). A slot costs disk: the repository's
+  files, cloned from the blob store where the file system can
+  (`clonefile`/`FICLONE`, else copied), plus what its setup installs
+  (`node_modules`, `.venv`) and the build caches kept in it. So beyond 4
+  slots a new one is made only while the disk it lives on keeps its
+  reserve (§6.2) free after it, counting the new slot as large as the
+  repository's files (the manifest's size); below that the repository
+  keeps the slots it has. A new slot is seeded from the blob store,
+  which already holds every file of the repository after its first sync
+  there: nothing but the manifest crosses the link, and the setup step
+  runs once for that slot. (Copying a warm sibling with its installed
+  dependencies would also save the setup; not done: a sibling in use may
+  be mid-write.) A job reuses the free slot its worktree used last, then
+  the free slot used most recently, so a new slot is made only when more
+  jobs of the repository run at once than ever before; the reaper deletes
+  slots beyond the first 4 that nobody used for a day (the first 4 after
+  3 days, as before), and idle slots first whenever the disk keeps less
+  than its reserve (§6.2). A node reports its slots (`NodeState.slots`:
+  slots per repository, per repository and location how many exist and
+  how many are in use, and where no new slot can be made now) and each
+  runtime where its jobs' slots live (`Runtime.slot_loc`).
+* **A slot is a resource the scheduler counts.** A remote candidate whose
+  node has no free slot for the job's repository in that runtime's
+  location (in use: the node's report, or this scheduler's own
+  placements there if more) is not chosen; the job waits elsewhere or in
+  the queue with `all 4 workspace slots of this repository on mac are in
+  use`, and the node's own admission refuses it (`busy`) the same way.
+  A placed job that still finds no free slot within `SlotWait` (60 s; the
+  target answers code `slots_busy`, an older target `slot` with "no free
+  workspace slot") goes back to the queue like a job refused as busy: it
+  is never failed for that alone, also with `--remote` or `--node`.
+  Mixed versions: a node that does not report slots (older) keeps its 4
+  and the scheduler does not count them; a job that then finds them all
+  in use waits in the queue as above (a newer origin) or, from an older
+  origin, fails over as before.
 * Unchanged syncs are cheap (30k files: well under a second): the target
   scans the slot once per sync (directories listed in parallel, only
   manifest paths stat'ed) and, when its blob store already holds every

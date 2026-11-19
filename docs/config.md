@@ -11,6 +11,7 @@ enabled = true
 reserve_cpus = 2              # never scheduled: your own headroom
 reserve_mem = "8GiB"
 max_jobs = 0                  # 0 = limited only by resources
+slots_per_repo = 0            # jobs of one repository that may run here at once; 0 = one per two CPUs, at least 4
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained, take no job until `kran resume`
 pause_from = []               # who may pause or resume this machine; [] = every linked machine (guards against mistakes, not against a program that holds a link key)
@@ -28,6 +29,8 @@ listen = "127.0.0.1:7270"     # "" disables; "tailscale" binds the tailscale add
 [runtime.container]
 enabled = "auto"              # auto | true | false
 ```
+
+`slots_per_repo` is how many workspace copies (slots) of one repository the machine keeps for jobs of other machines, and so how many such jobs run there at once. The default follows the machine: one per two CPUs, at least 4. Beyond 4, a new slot is made only while the disk keeps `disk_reserve` free after it; slots beyond 4 that nobody used for a day are deleted. A machine whose slots of a repository are all in use is not chosen for another job of it: the job waits elsewhere or in the queue and says so.
 
 `start_drained = true` suits a machine that is not always free (a laptop): it joins drained and takes no job until someone types `kran resume <it>` on any linked machine (or uses the dashboard). From then on the last drain or resume holds across restarts. An older kran does not know the key and refuses the file, so write it only once the machine runs this version.
 
