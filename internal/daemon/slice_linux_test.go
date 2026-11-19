@@ -80,39 +80,77 @@ func TestSliceFollowsTheReserve(t *testing.T) {
 	var _ reserveSlice = s
 }
 
-// Review B3 and round 2 R1: a raised reserve never lowers kran.slice's
-// MemoryMax under the jobs in it: it stays at the limit in force before the
-// rise, so they can still grow (here from 20 to 24 GiB), and falls only as
-// they end, to their use plus as much again at most, until the new
-// reserve's figure is reached.
-func TestSliceRaisedReserveNeverCutsRunningJobs(t *testing.T) {
-	var calls []string
-	cur, avail := int64(20<<30), int64(16<<30)
+// raisedSlice is kran.slice with jobs whose use (cur), the machine's
+// available memory (avail) and the slice's jobs (jobs) the test sets.
+func raisedSlice(t *testing.T, cur, avail *int64, jobs *[]string, calls *[]string) *systemdSlice {
 	s := &systemdSlice{reserve: 8 << 30, logf: t.Logf, available: true,
 		run: func(ctx context.Context, args ...string) (string, error) {
 			if args[0] == "set-property" {
-				calls = append(calls, args[3])
+				*calls = append(*calls, args[3])
 			}
 			if args[0] == "show" {
 				return "/user.slice/kran.slice", nil
 			}
 			return "", nil
 		},
-		readFile: func(string) ([]byte, error) { return []byte(fmt.Sprintf("%d\n", cur)), nil },
+		readFile: func(string) ([]byte, error) { return []byte(fmt.Sprintf("%d\n", *cur)), nil },
+		jobs:     func(string) []string { return *jobs },
 	}
-	s.meminfo = func() (int64, int64, error) { return 64 << 30, avail, nil }
-	want := func(g int64) string { return fmt.Sprintf("MemoryMax=%d", g) }
+	s.meminfo = func() (int64, int64, error) { return 64 << 30, *avail, nil }
+	return s
+}
+
+func maxes(gs ...int64) string {
+	var out []string
+	for _, g := range gs {
+		out = append(out, fmt.Sprintf("MemoryMax=%d", g))
+	}
+	return strings.Join(out, " ")
+}
+
+// Review B3, rounds 2 and 3 R1: a raised reserve never lowers kran.slice's
+// MemoryMax under the jobs in it: it stays at the limit in force before the
+// rise, so they can still grow (here from 20 to 24 GiB). It falls only as
+// their use falls, to their use plus the whole room the old limit left
+// them (8 GiB), and goes once none of the jobs that ran at the rise is
+// left: then new jobs meet the reserve's figure.
+func TestSliceRaisedReserveNeverCutsRunningJobs(t *testing.T) {
+	var calls []string
+	cur, avail, jobs := int64(20<<30), int64(16<<30), []string{"kran-local-a.scope"}
+	s := raisedSlice(t, &cur, &avail, &jobs, &calls)
 	s.Refresh() // 20 + 16 - 8
 	s.SetReserve(32 << 30)
 	s.Refresh() // 20 + 16 - 32 = 4 GiB, but the jobs use 20: the limit stays 28
 	cur, avail = 24<<30, 12<<30
-	s.Refresh() // they grow to 24: still 28 (review R1: room to grow)
+	s.Refresh() // they grow to 24: still 28
 	cur, avail = 10<<30, 26<<30
-	s.Refresh() // they ended down to 10: 10 + its 8 of headroom = 18
-	cur, avail = 2<<30, 34<<30
-	s.Refresh() // 2 + 2 = 4, the new figure (2 + 34 - 32)
-	exp := []string{want(28 << 30), want(28 << 30), want(18 << 30), want(4 << 30)}
-	if strings.Join(calls, " ") != strings.Join(exp, " ") {
-		t.Fatalf("MemoryMax %q, want %q", calls, exp)
+	s.Refresh() // their use falls to 10: 10 + 8 of headroom = 18
+	cur, avail, jobs = 2<<30, 34<<30, nil
+	s.Refresh() // they ended: 2 + 34 - 32 = 4, the new figure
+	if got, want := strings.Join(calls, " "), maxes(28<<30, 28<<30, 18<<30, 4<<30); got != want {
+		t.Fatalf("MemoryMax %q, want %q", got, want)
+	}
+}
+
+// Review round 3 R1: a job that more than doubles after the rise keeps
+// growing. It used 2 GiB under a limit of 20 GiB when the reserve rose: a
+// compile, then a link that needs 12 GiB. The limit stays 20 GiB while it
+// runs (as much again as it used, 4 GiB, would have ended the link), and
+// goes to the reserve's figure once it ended.
+func TestSliceRaisedReserveLetsAJobMoreThanDouble(t *testing.T) {
+	var calls []string
+	cur, avail, jobs := int64(2<<30), int64(26<<30), []string{"kran-local-link.scope"}
+	s := raisedSlice(t, &cur, &avail, &jobs, &calls)
+	s.Refresh() // 2 + 26 - 8 = 20
+	s.SetReserve(32 << 30)
+	s.Refresh() // 2 + 26 - 32 < 1 GiB, but the job keeps 20
+	cur, avail = 6<<30, 22<<30
+	s.Refresh() // the compile at 6: still 20
+	cur, avail = 12<<30, 16<<30
+	s.Refresh() // the link at 12: still 20
+	cur, avail, jobs = 0, 28<<30, nil
+	s.Refresh() // it ended: 0 + 28 - 32: the floor of 1 GiB
+	if got, want := strings.Join(calls, " "), maxes(20<<30, 20<<30, 1<<30); got != want {
+		t.Fatalf("MemoryMax %q, want %q", got, want)
 	}
 }
