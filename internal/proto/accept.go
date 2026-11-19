@@ -72,10 +72,11 @@ func (r *AcceptRule) Refuses(self string, j AcceptJob) string {
 }
 
 // AcceptTermMatches: "key" (label present), "key=value" (label value),
-// "owner:x" (owner kind, ID or name).
+// "owner:x" (owner kind or ID; never the free-text display name, which
+// anything may contain).
 func AcceptTermMatches(t string, j AcceptJob) bool {
 	if o, ok := strings.CutPrefix(t, "owner:"); ok {
-		return o != "" && (o == string(j.Owner.Kind) || o == j.Owner.ID || o == j.Owner.Name)
+		return o != "" && (o == string(j.Owner.Kind) || o == j.Owner.ID)
 	}
 	if k, v, ok := strings.Cut(t, "="); ok {
 		got, has := j.Labels[k]

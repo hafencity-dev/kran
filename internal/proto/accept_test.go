@@ -9,6 +9,7 @@ func TestAcceptRuleRefuses(t *testing.T) {
 	plain := AcceptJob{Owner: Owner{Kind: OwnerHuman, ID: "me"}}
 	named := AcceptJob{Node: "laptop"}
 	ciOwner := AcceptJob{Owner: Owner{Kind: OwnerCI, ID: "build"}}
+	namedCI := AcceptJob{Owner: Owner{Kind: OwnerHuman, ID: "me", Name: "ci"}}
 	cases := []struct {
 		rule AcceptRule
 		job  AcceptJob
@@ -20,6 +21,9 @@ func TestAcceptRuleRefuses(t *testing.T) {
 		{AcceptRule{Refuse: []string{"class"}}, labelled, "laptop does not take jobs with class (its accept.refuse)"},
 		{AcceptRule{Refuse: []string{"class=other"}}, labelled, ""},
 		{AcceptRule{Refuse: []string{"owner:ci"}}, ciOwner, "laptop does not take jobs with owner:ci (its accept.refuse)"},
+		// Only kind and ID count, never the display name (review A, F4).
+		{AcceptRule{Refuse: []string{"owner:ci"}}, namedCI, ""},
+		{AcceptRule{Take: []string{"owner:ci"}}, namedCI, "laptop takes only jobs with owner:ci (its accept.take)"},
 		{AcceptRule{Refuse: []string{"owner:runner:host1"}}, labelled, "laptop does not take jobs with owner:runner:host1 (its accept.refuse)"},
 		{AcceptRule{Take: []string{"small", "owner:human"}}, plain, ""},
 		{AcceptRule{Take: []string{"small"}}, labelled, "laptop takes only jobs with small (its accept.take)"},

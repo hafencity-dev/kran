@@ -1378,7 +1378,8 @@ optional; an empty rule takes everything, as before:
 A term is `key` (the job carries label `key`, any value), `key=value`
 (that label with that value; `kran run --label key=value`), or
 `owner:<x>` (the job's owner kind, `human`, `claude`, `codex`, `agent`,
-`ci`, or its owner ID or name exactly, as `KRAN_OWNER` sets them). A refusal
+`ci`, or its owner ID exactly, as `KRAN_OWNER` sets it; never the free-text
+display name). A refusal
 is one sentence: `laptop does not take jobs with class=ci (its
 accept.refuse)`, `laptop takes only jobs that name it (kran run -n
 laptop; its accept.pinned_only)`.
