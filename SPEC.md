@@ -1683,9 +1683,12 @@ the relay, and for that machine only as far as the relay is trusted
 its restarts; it changes its capacity and its status reserve at once,
 so new jobs meet it at once. Running jobs are never stopped for it: on
 Linux, kran.slice's limit (what the machine can spare less the reserve,
-§6.8) never falls below what the jobs in it use when the reserve rises;
-from there it follows their use down as they end, until it reaches the
-new figure. A machine that cannot be asked (offline, or older and answering
+§6.8) stays where it was when the reserve rises, so the jobs in it keep
+the room they had to grow; from there it falls only as they end: to what
+they use plus as much again, at most the room they had before the rise,
+until it reaches the new figure. A job that is still compiling or linking
+when the owner raises the reserve keeps growing; only new jobs meet the
+reserve at once. A machine that cannot be asked (offline, or older and answering
 `bad_request`) changes nothing anywhere: the command says why and exits
 1 (`laptop runs kran 0.1.12, which does not know this yet …; nothing
 changed`). A reserve is the machine's own: there is no "here only"
