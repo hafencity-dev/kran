@@ -77,13 +77,15 @@ type Placement struct {
 }
 
 type Snapshot struct {
-	Queue     []string                   // job IDs in dispatch order
-	Reasons   map[string]string          // job ID → why waiting
-	Allocated map[string]proto.Resources // node → Σ allocations
-	// InUse is node → what the jobs this scheduler counts there use, as
-	// last measured.
-	InUse map[string]proto.Resources
-	Free  map[string]proto.Resources // node → admissible now (the host pool)
+	Queue   []string          // job IDs in dispatch order
+	Reasons map[string]string // job ID → why waiting
+	// Allocated is node → Σ the bookings of the jobs this scheduler counts
+	// there; Lent node → what they asked for and do not count now (SPEC
+	// §6.3); InUse node → what they use, as last measured.
+	Allocated map[string]proto.Resources
+	Lent      map[string]proto.Resources
+	InUse     map[string]proto.Resources
+	Free      map[string]proto.Resources // node → admissible now (the host pool)
 	// FreeByRuntime is what a job of a runtime with memory of its own
 	// (proto.Runtime.OwnMemory) would be admitted with now, node → runtime
 	// → room. Runtimes that share the host pool are not listed.

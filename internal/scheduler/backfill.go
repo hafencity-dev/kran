@@ -96,10 +96,10 @@ func (v *nodeView) shadowOf(h hold, now time.Time) shadow {
 			if c.p == v.vm && !a.vm {
 				continue
 			}
-			r[i].cpu += a.res.CPUs
-			r[i].ledger += a.res.Mem
+			r[i].cpu += a.book.CPUs
+			r[i].ledger += a.book.Mem
 			if v.returnsLive(c.p, a) {
-				r[i].live += a.res.Mem
+				r[i].live += a.book.Mem
 			}
 		}
 	}

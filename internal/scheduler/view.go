@@ -413,6 +413,11 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 
 	// Allocations: this scheduler's own (and, on the self node, foreign
 	// admits). A peer's report also counts jobs other origins placed there.
+	// Each counts its booking (lend.go): its ask, or less while it lends
+	// what it does not use.
+	for _, a := range e.allocs {
+		a.book = a.booking(st, now)
+	}
 	var ownCPU, vmCPU float64
 	var ownMem, vmMem int64
 	ownCount := 0
@@ -425,16 +430,16 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	notReported := 0
 	for _, a := range e.allocs {
 		v.allocs = append(v.allocs, a)
-		ownCPU += a.res.CPUs
-		ownMem += a.res.Mem
+		ownCPU += a.book.CPUs
+		ownMem += a.book.Mem
 		ownCount++
 		if a.vm {
-			vmCPU += a.res.CPUs
-			vmMem += a.res.Mem
+			vmCPU += a.book.CPUs
+			vmMem += a.book.Mem
 		}
 		if !inReport[a.job] {
-			notReportedCPU += a.res.CPUs
-			notReportedMem += a.res.Mem
+			notReportedCPU += a.book.CPUs
+			notReportedMem += a.book.Mem
 			notReported++
 		}
 	}
@@ -573,21 +578,22 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	return v
 }
 
-// pendingMem is the part of an allocation the node's live metrics (sampled
-// at mt) do not show as used yet: the job may still grow into it.
+// pendingMem is the part of an allocation's booking the node's live
+// metrics (sampled at mt) do not show as used yet: the job may still grow
+// into it.
 func pendingMem(a *allocation, mt time.Time, local bool) int64 {
 	if !a.at.Before(mt) {
-		return a.res.Mem // placed after the sample
+		return a.book.Mem // placed after the sample
 	}
 	if a.live != nil {
-		return max(0, a.res.Mem-a.live.Mem)
+		return max(0, a.book.Mem-a.live.Mem)
 	}
 	ramp := rampRemote
 	if local {
 		ramp = rampLocal
 	}
 	if mt.Sub(a.at) < ramp {
-		return a.res.Mem
+		return a.book.Mem
 	}
 	return 0
 }
@@ -600,7 +606,7 @@ func visibleCPUOf(a *allocation, mt time.Time) float64 {
 	if a.live != nil {
 		return a.live.CPUs
 	}
-	return a.res.CPUs
+	return a.book.CPUs
 }
 
 // fits reports whether need fits the runtime's pools now. cpu is the
@@ -684,10 +690,10 @@ func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, now time.Time) flo
 			if c.p == v.vm && !a.vm {
 				continue
 			}
-			cur[i].freeCPU += a.res.CPUs
-			cur[i].ledger += a.res.Mem
+			cur[i].freeCPU += a.book.CPUs
+			cur[i].ledger += a.book.Mem
 			if v.returnsLive(c.p, a) {
-				cur[i].live += a.res.Mem
+				cur[i].live += a.book.Mem
 			}
 		}
 		running--

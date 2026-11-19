@@ -103,19 +103,32 @@ func (j *sjob) activeExclusions(now time.Time) []string {
 }
 
 type allocation struct {
-	job     string
-	node    string
-	rt      proto.RuntimeKind
-	vm      bool // counts against the node's container VM pool too
-	res     proto.Resources
-	at      time.Time
-	end     time.Time // expected end, for wait estimates
-	live    *proto.Resources
-	liveAt  time.Time
-	foreign bool // admitted for another origin (Admit), or restored (Restore)
-	vmKnown bool // vm was derived from the node's runtimes (false: restored before they were known)
-	repo    string
-	pl      Placement
+	job  string
+	node string
+	rt   proto.RuntimeKind
+	vm   bool // counts against the node's container VM pool too
+	// res is the job's ask: what it was admitted with (Placement.Alloc,
+	// which its cap is derived from). book is what it counts in the
+	// current pass (lend.go): res, or less while it lends what it does not
+	// use. Set by view for every allocation it counts, and by place and
+	// Admit for a new one.
+	res    proto.Resources
+	book   proto.Resources
+	firm   bool // never lends (Requirements.Firm)
+	at     time.Time
+	end    time.Time // expected end, for wait estimates
+	live   *proto.Resources
+	liveAt time.Time
+	// liveSince is the first of the readings since which the job has been
+	// measured without a gap; peakMem the most memory it used; cpuPeaks the
+	// most CPUs per lendCPUBucket of the last lendCPUWindow (lend.go).
+	liveSince time.Time
+	peakMem   int64
+	cpuPeaks  []cpuPeak
+	foreign   bool // admitted for another origin (Admit), or restored (Restore)
+	vmKnown   bool // vm was derived from the node's runtimes (false: restored before they were known)
+	repo      string
+	pl        Placement
 	// passed is the held job this one went ahead of (backfill.go), "" when
 	// it was placed in turn; passedFirst: because it ends before that one
 	// can start (else it fits in room that one does not need).
@@ -608,9 +621,7 @@ func (s *sched) UpdateJobUsage(jobID string, live proto.Resources) {
 	if a == nil {
 		return
 	}
-	l := live
-	a.live = &l
-	a.liveAt = s.opts.Now()
+	a.observe(live, s.opts.Now())
 }
 
 func (s *sched) learnSyncCost(repo, node string, sec float64) {
@@ -636,6 +647,7 @@ func (s *sched) Snapshot() Snapshot {
 		Queue:         append([]string(nil), s.order...),
 		Reasons:       make(map[string]string, len(s.order)),
 		Allocated:     make(map[string]proto.Resources, len(s.nodes)),
+		Lent:          make(map[string]proto.Resources, len(s.nodes)),
 		InUse:         make(map[string]proto.Resources, len(s.nodes)),
 		Free:          make(map[string]proto.Resources, len(s.nodes)),
 		FreeByRuntime: map[string]map[proto.RuntimeKind]proto.Resources{},
@@ -667,14 +679,16 @@ func (s *sched) Snapshot() Snapshot {
 			}
 		}
 		snap.Running[name] = v.running
-		var use proto.Resources
+		var lent, use proto.Resources
 		for _, a := range v.e.allocs {
+			lent.CPUs += a.res.CPUs - a.book.CPUs
+			lent.Mem += a.res.Mem - a.book.Mem
 			if a.live != nil {
 				use.CPUs += a.live.CPUs
 				use.Mem += a.live.Mem
 			}
 		}
-		snap.InUse[name] = use
+		snap.Lent[name], snap.InUse[name] = lent, use
 		ids := make([]string, 0, len(v.e.allocs))
 		for id := range v.e.allocs {
 			ids = append(ids, id)
