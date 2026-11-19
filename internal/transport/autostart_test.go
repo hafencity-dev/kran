@@ -4,6 +4,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net"
 	"path/filepath"
 	"strings"
@@ -85,5 +86,68 @@ func TestEnsureDaemonReportsEarlyExit(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "stopped right after starting") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// fakeDaemonAt opens sock like a starting daemon would.
+func fakeDaemonAt(t *testing.T, sock string) {
+	t.Helper()
+	l, err := ListenUnix(sock)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+}
+
+// TestAutostartStartsTheInstalledService: with a service installed, an
+// on-demand start goes through it (its settings), never a bare daemon;
+// when it cannot be started, nothing is started; without one, the daemon
+// is spawned on demand as before.
+func TestAutostartStartsTheInstalledService(t *testing.T) {
+	old := serviceGrace
+	serviceGrace = 10 * time.Millisecond
+	defer func() { serviceGrace = old }()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var spawns atomic.Int32
+	spawn := func(sock string) spawnFunc {
+		return func() (func() error, error) {
+			spawns.Add(1)
+			fakeDaemonAt(t, sock)
+			return func() error { <-ctx.Done(); return nil }, nil
+		}
+	}
+
+	dir := shortDir(t)
+	sock, lock := filepath.Join(dir, "a.sock"), filepath.Join(dir, "a.lock")
+	var started atomic.Int32
+	service := func(context.Context) (bool, error) { started.Add(1); fakeDaemonAt(t, sock); return true, nil }
+	if err := ensureDaemon(ctx, sock, lock, serviceFirst(ctx, service, spawn(sock))); err != nil || started.Load() != 1 || spawns.Load() != 0 {
+		t.Fatalf("installed service: err %v, service starts %d, bare spawns %d", err, started.Load(), spawns.Load())
+	}
+
+	sock, lock = filepath.Join(dir, "b.sock"), filepath.Join(dir, "b.lock")
+	broken := func(context.Context) (bool, error) {
+		return true, errors.New("the kran service is installed on this machine but could not be started")
+	}
+	err := ensureDaemon(ctx, sock, lock, serviceFirst(ctx, broken, spawn(sock)))
+	if err == nil || !strings.Contains(err.Error(), "could not be started") || spawns.Load() != 0 {
+		t.Fatalf("service that cannot start: err %v, bare spawns %d", err, spawns.Load())
+	}
+
+	sock, lock = filepath.Join(dir, "c.sock"), filepath.Join(dir, "c.lock")
+	none := func(context.Context) (bool, error) { return false, nil }
+	if err := ensureDaemon(ctx, sock, lock, serviceFirst(ctx, none, spawn(sock))); err != nil || spawns.Load() != 1 {
+		t.Fatalf("no service: err %v, bare spawns %d", err, spawns.Load())
 	}
 }

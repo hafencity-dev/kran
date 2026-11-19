@@ -160,7 +160,27 @@ func autostart(ctx context.Context, sock string) error {
 	if os.Getenv("KRAN_NO_AUTOSTART") != "" {
 		return nil
 	}
-	return ensureDaemon(ctx, sock, filepath.Join(paths.RuntimeDir(), "daemon-start.lock"), spawnDaemon)
+	return ensureDaemon(ctx, sock, filepath.Join(paths.RuntimeDir(), "daemon-start.lock"), serviceFirst(ctx, StartService, spawnDaemon))
+}
+
+// serviceFirst starts the installed service when there is one, else
+// spawns a daemon on demand.
+func serviceFirst(ctx context.Context, start func(context.Context) (bool, error), spawn spawnFunc) spawnFunc {
+	if start == nil {
+		return spawn
+	}
+	return func() (func() error, error) {
+		handled, err := start(ctx)
+		if !handled {
+			return spawn()
+		}
+		if err != nil {
+			return nil, err
+		}
+		// The service manager owns the daemon: nothing of ours to wait
+		// for but its socket.
+		return func() error { <-ctx.Done(); return ctx.Err() }, nil
+	}
 }
 
 // HoldStartLock takes the lock autostart takes before spawning a daemon, so

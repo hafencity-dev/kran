@@ -9,6 +9,7 @@ Run `kran doctor` first. Add `--fix` to repair permissions, a missing key, and t
 - `kran service restart` waits only while a job is starting (syncing or setup); queued and running jobs carry over the restart and reattach. `--force` restarts immediately.
 - On Linux the service stops at logout unless lingering is on: `loginctl enable-linger $USER`.
 - macOS without a GUI login (a headless Mac Studio): launch agents cannot load there. kran does not need one: its daemon starts on demand when a job or a linked machine connects, and `kran doctor` reports this as `on-demand`. To keep the daemon running permanently, run `kran service install --system` (installs a launch daemon in `/Library/LaunchDaemons` that runs as you; asks for your password once; preview with `--dry-run`).
+- A linked machine that connects while this machine's kran service is installed but not running starts that service (with its settings: its environment, its container engine's address), never a daemon of its own without them. If the service cannot be started, the linked machine is told why ("the kran service is installed on this machine but could not be started (…); start it there: kran service start") and no daemon starts. Only where no service is installed, or a launch agent cannot load (no GUI login), does a daemon start on demand.
 - No user systemd bus over SSH ("Failed to connect to bus"): `export XDG_RUNTIME_DIR=/run/user/$(id -u)` and retry.
 
 ## Linking

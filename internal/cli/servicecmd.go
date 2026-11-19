@@ -321,3 +321,38 @@ func modeLabel(mode, manager string) string {
 	}
 	return manager
 }
+
+// startInstalledService is transport.StartService for `kran serve
+// --stdio`: it starts this machine's installed kran service (the user's,
+// else the system one) so an on-demand start gets the service's settings.
+// handled false when none is installed, when a per-user launch agent
+// cannot load (no GUI login on a Mac: the documented on-demand case), or
+// when the service manager cannot be asked at all (the start then works
+// as before).
+func (a *App) startInstalledService(ctx context.Context) (bool, error) {
+	for _, system := range []bool{false, true} {
+		m, err := a.serviceManagerFor(system)
+		if err != nil {
+			continue
+		}
+		st, err := m.Status(ctx)
+		if err != nil || !st.Installed {
+			continue
+		}
+		if st.NoGUI && !system {
+			continue
+		}
+		if st.Running {
+			return true, nil // starting or restarting: its socket follows
+		}
+		if err := m.Start(ctx); err != nil {
+			kind := "kran service"
+			if system {
+				kind = "kran system service"
+			}
+			return true, fmt.Errorf("the %s is installed on this machine but could not be started (%v), and kran does not start a daemon without its settings; start it there: kran service start", kind, err)
+		}
+		return true, nil
+	}
+	return false, nil
+}

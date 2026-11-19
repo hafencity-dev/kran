@@ -167,6 +167,15 @@ start runs the daemon: fatal errors and crash traces only, cut to its
 last 64 KiB above 1 MiB; under systemd that goes to the journal),
 `jobs/<id>/` (spool, status), `slots/`, `blobs/`, `bin/<os>-<arch>/kran`.
 
+On-demand start: `kran serve --stdio` (the forced command a linked
+machine's ssh runs) finds no daemon on the peer socket. Where kran's
+service is installed here (the user's, else the system one) it starts that
+service through its manager and waits for its socket, so the daemon runs
+with the service's settings; if that start fails it says so to the peer
+and starts nothing. Only where no service is installed, a per-user launch
+agent cannot load (no GUI login on a Mac), or the service manager cannot be
+asked, it spawns `kran daemon` itself, as the only way to serve.
+
 ## 5. Configuration (all optional)
 
 ### `~/.config/kran/config.toml`

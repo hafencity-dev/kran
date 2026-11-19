@@ -83,6 +83,9 @@ func (a *App) serveCommand() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
+			// An installed service is started with its settings, never
+			// replaced by a bare daemon (SPEC §9 on-demand start).
+			transport.StartService = a.startInstalledService
 			if code := transport.ServeStdioAs(ctx, peer); code != 0 {
 				return &ExitError{Code: code}
 			}

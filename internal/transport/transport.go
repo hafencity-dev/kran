@@ -55,3 +55,14 @@ const ExitDaemonDown = 69
 // ExitSocketDenied is the exit code when the peer socket exists but cannot be
 // opened (EX_NOPERM).
 const ExitSocketDenied = 77
+
+// StartService, when set (by `kran serve --stdio`), starts this
+// machine's installed kran service through its service manager, so a peer
+// that dials a machine whose service is installed but not running gets
+// the daemon with the service's settings (its environment, its runtime's
+// address). handled false: no service is installed (or none that can load
+// here, such as a launch agent on a Mac without a GUI login), and the
+// daemon is started on demand as before. handled true with an error: the
+// service is installed but could not be started; no daemon is started
+// without its settings.
+var StartService func(ctx context.Context) (handled bool, err error)
