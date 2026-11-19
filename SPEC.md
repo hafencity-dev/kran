@@ -1362,7 +1362,12 @@ with what it sees through others, so the view reaches exactly one hop.
 * A drain or resume of it (§6.9: CLI, `kran top`, the dashboard) goes to
   the peer as `mesh.drain` `{on, node}`; the peer asks the machine with
   `node.drain` `{on, for}`, and the machine records `a through c` as who
-  drained it. A request that came that way is never passed on again, and it
+  drained it. Of that, `c` is the machine's own reading of who asked (the
+  session's linked name); `a` is what c wrote. A kran relay writes the
+  name of its own authenticated session with the asker, but a relay that
+  runs other code could write any name: `drained from X through Y` vouches
+  for Y, and for X only as far as Y is trusted. The same holds for
+  `accept.pause_from` judging a passed-on request by X (§6.9). A request that came that way is never passed on again, and it
   never changes the relay's own `--here` hold of that machine (that is its
   user's): a resume says when the relay still holds it, and when the
   machine cannot be asked nothing is held anywhere ("nothing changed").
