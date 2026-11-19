@@ -93,6 +93,9 @@ type Snapshot struct {
 	// guard). No entry while the runtime's own room decides.
 	Guard   map[string]map[proto.RuntimeKind]string
 	Running map[string]int // node → jobs
+	// HoldInUse is node → what the jobs of its hold class booked there
+	// (SPEC §6.12), for nodes that hold room back.
+	HoldInUse map[string]proto.Resources
 	//
 	// Jobs lists the job IDs counted in Allocated per node (fill
 	// proto.NodeState.AllocatedJobs of the self node from Jobs[self]).

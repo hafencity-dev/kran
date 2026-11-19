@@ -116,6 +116,9 @@ type allocation struct {
 	vmKnown bool // vm was derived from the node's runtimes (false: restored before they were known)
 	repo    string
 	pl      Placement
+	// facts is what the node's accept rule judges the job by: whether it
+	// is of the node's hold class (SPEC §6.12), against the rule in force.
+	facts proto.AcceptJob
 	// passed is the held job this one went ahead of (backfill.go), "" when
 	// it was placed in turn; passedFirst: because it ends before that one
 	// can start (else it fits in room that one does not need).
@@ -667,6 +670,12 @@ func (s *sched) Snapshot() Snapshot {
 			}
 		}
 		snap.Running[name] = v.running
+		if r := v.e.st.AcceptRule; r != nil && r.Hold != nil {
+			if snap.HoldInUse == nil {
+				snap.HoldInUse = map[string]proto.Resources{}
+			}
+			snap.HoldInUse[name] = v.classUse
+		}
 		var use proto.Resources
 		for _, a := range v.e.allocs {
 			if a.live != nil {

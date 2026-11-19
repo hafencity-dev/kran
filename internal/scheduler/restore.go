@@ -33,7 +33,8 @@ func (s *sched) Restore(job *proto.Job, pl Placement) {
 	end := now.Add(left)
 	pl.JobID = id
 	a := &allocation{job: id, node: pl.Node, rt: pl.Runtime, res: pl.Alloc, at: now, end: end,
-		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl}
+		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl,
+		facts: proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner}}
 	if e.st.Info.Name != "" {
 		a.vm, a.vmKnown = runsInVM(e.st.Info, pl.Runtime)
 	}

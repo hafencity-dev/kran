@@ -170,6 +170,27 @@ type nodeView struct {
 	vmWhy string
 	// vmMeasured: vmGrow comes from the node's reading of what the VM holds.
 	vmMeasured bool
+	// classUse is what the jobs of the node's hold class booked there
+	// (SPEC §6.12): the hold is held only beyond it (heldFrom).
+	classUse proto.Resources
+}
+
+// heldFrom is the room the node holds back from a job of these facts now
+// (SPEC §6.12): its hold, less what the class's jobs already booked there,
+// never below nothing; nothing for a job of the class.
+func (v *nodeView) heldFrom(j proto.AcceptJob) proto.Resources {
+	h := v.e.st.AcceptRule.HeldFrom(j)
+	if h == (proto.Resources{}) {
+		return h
+	}
+	return proto.Resources{CPUs: math.Max(0, h.CPUs-v.classUse.CPUs), Mem: max(0, h.Mem-v.classUse.Mem)}
+}
+
+// inHoldClass reports whether a job of these facts is of the node's hold
+// class: the node holds nothing back from it while it holds room.
+func inHoldClass(st proto.NodeState, j proto.AcceptJob) bool {
+	r := st.AcceptRule
+	return r != nil && r.Hold != nil && r.HeldFrom(j) == (proto.Resources{})
 }
 
 func (v *nodeView) pools(rt rtView) []*pool {
@@ -288,8 +309,9 @@ type shortage struct {
 }
 
 // shortage finds the first pool, the runtime's own first, that cannot
-// take a job of cpu and mem in rt.
-func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool) shortage {
+// take a job of cpu and mem in rt (heldCPU of cpu is held back from it,
+// SPEC §6.12: cpuFits).
+func (v *nodeView) shortage(rt rtView, cpu, heldCPU float64, mem int64, ignoreHolds bool) shortage {
 	for _, c := range v.charges(rt, mem, ignoreHolds) {
 		ledger, live, freeCPU := c.p.ledgerFree(), c.p.liveFree(), c.p.freeCPU()
 		if ignoreHolds {
@@ -297,7 +319,7 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool)
 			live += c.p.holdLive
 			freeCPU += c.p.holdCPU
 		}
-		sh := shortage{p: c.p, mem: c.mem > ledger || lacks(c.live, live), cpu: cpu > freeCPU*cpuOvercommit+1e-9,
+		sh := shortage{p: c.p, mem: c.mem > ledger || lacks(c.live, live), cpu: !cpuFits(cpu, heldCPU, freeCPU),
 			freeMem: min(ledger, live), freeCPU: freeCPU}
 		if !sh.mem && !sh.cpu {
 			continue
@@ -423,6 +445,19 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	var notReportedCPU float64
 	var notReportedMem int64
 	notReported := 0
+	// The class's bookings (SPEC §6.12): this scheduler's own, and those
+	// of them the node's report does not list yet.
+	var ownClass, unreportedClass proto.Resources
+	for _, a := range e.allocs {
+		if inHoldClass(st, a.facts) {
+			ownClass.CPUs += a.res.CPUs
+			ownClass.Mem += a.res.Mem
+			if !inReport[a.job] {
+				unreportedClass.CPUs += a.res.CPUs
+				unreportedClass.Mem += a.res.Mem
+			}
+		}
+	}
 	for _, a := range e.allocs {
 		v.allocs = append(v.allocs, a)
 		ownCPU += a.res.CPUs
@@ -459,6 +494,17 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		v.running = max(st.Running, ownCount)
 	}
 	foreignCPU := v.host.allocCPU - ownCPU // kran jobs of other origins on a peer
+	switch u := st.HoldInUse; {
+	case v.self || u == nil:
+		// The node itself, or one that does not say (older): what this
+		// scheduler knows of.
+		v.classUse = ownClass
+	case st.AllocatedJobs != nil:
+		v.classUse = proto.Resources{CPUs: u.CPUs + unreportedClass.CPUs, Mem: u.Mem + unreportedClass.Mem}
+	default:
+		// Without job IDs the report and our placements may overlap.
+		v.classUse = proto.Resources{CPUs: math.Max(u.CPUs, ownClass.CPUs), Mem: max(u.Mem, ownClass.Mem)}
+	}
 
 	// Runtimes this node offers to this origin.
 	if v.self {
@@ -603,9 +649,17 @@ func visibleCPUOf(a *allocation, mt time.Time) float64 {
 	return a.res.CPUs
 }
 
+// cpuFits reports whether a job of cpu CPUs fits free CPUs, heldCPU of
+// cpu being room held back from it (SPEC §6.12). The overcommit applies to
+// the job's own CPUs only: the held room must be free in full, so the job
+// fits while own ≤ (free − held) × cpuOvercommit.
+func cpuFits(cpu, heldCPU, free float64) bool {
+	return cpu-heldCPU <= (free-heldCPU)*cpuOvercommit+1e-9
+}
+
 // fits reports whether need fits the runtime's pools now. cpu is the
-// clamped CPU need.
-func (v *nodeView) fits(rt rtView, cpu float64, mem int64, ignoreHolds bool) bool {
+// clamped CPU need, heldCPU the part of it held back (cpuFits).
+func (v *nodeView) fits(rt rtView, cpu, heldCPU float64, mem int64, ignoreHolds bool) bool {
 	for _, c := range v.charges(rt, mem, ignoreHolds) {
 		ledger, live, freeCPU := c.p.ledgerFree(), c.p.liveFree(), c.p.freeCPU()
 		if ignoreHolds {
@@ -613,7 +667,7 @@ func (v *nodeView) fits(rt rtView, cpu float64, mem int64, ignoreHolds bool) boo
 			live += c.p.holdLive
 			freeCPU += c.p.holdCPU
 		}
-		if c.mem > ledger || lacks(c.live, live) || cpu > freeCPU*cpuOvercommit+1e-9 {
+		if c.mem > ledger || lacks(c.live, live) || !cpuFits(cpu, heldCPU, freeCPU) {
 			return false
 		}
 	}
@@ -665,15 +719,28 @@ func (v *nodeView) empty(rt rtView) bool {
 // running jobs end as estimated and nothing else arrives. +Inf when it
 // would not fit even with every known job gone (non-kran load, foreign
 // jobs with unknown ends).
-func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, now time.Time) float64 {
-	if v.fits(rt, cpu, mem, false) {
+//
+// cpu and mem are the job's own need; hold is the node's whole hold when the
+// job is outside its class (SPEC §6.12), else nothing. What is held at each
+// step is the hold less what the class's jobs still running then booked:
+// a class job that ends gives the hold back.
+func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, hold proto.Resources, now time.Time) float64 {
+	classLeft := v.classUse
+	heldNow := func() proto.Resources {
+		if hold == (proto.Resources{}) {
+			return hold
+		}
+		return proto.Resources{CPUs: math.Max(0, hold.CPUs-classLeft.CPUs), Mem: max(0, hold.Mem-classLeft.Mem)}
+	}
+	h := heldNow()
+	if v.fits(rt, cpu+h.CPUs, h.CPUs, mem+h.Mem, false) {
 		return 0
 	}
 	type state struct {
 		freeCPU      float64
 		ledger, live int64
 	}
-	cs := v.charges(rt, mem, false)
+	cs := v.charges(rt, mem+h.Mem, false)
 	cur := make([]state, len(cs))
 	for i, c := range cs {
 		cur[i] = state{c.p.freeCPU(), c.p.ledgerFree(), c.p.liveFree()}
@@ -691,9 +758,16 @@ func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, now time.Time) flo
 			}
 		}
 		running--
+		if inHoldClass(v.e.st, a.facts) {
+			classLeft.CPUs -= a.res.CPUs
+			classLeft.Mem -= a.res.Mem
+		}
+		// What is held now: the charges for the job's need with it (the
+		// same pools, in the same order).
+		h := heldNow()
 		ok := true
-		for i, c := range cs {
-			if c.mem > cur[i].ledger || lacks(c.live, cur[i].live) || cpu > cur[i].freeCPU*cpuOvercommit+1e-9 {
+		for i, c := range v.charges(rt, mem+h.Mem, false) {
+			if c.mem > cur[i].ledger || lacks(c.live, cur[i].live) || !cpuFits(cpu+h.CPUs, h.CPUs, cur[i].freeCPU) {
 				ok = false
 			}
 		}
@@ -736,7 +810,7 @@ const shortCPUOvercommit = 2.0
 // fitsShort is the admission check for short local jobs: memory must fit,
 // CPU only within shortCPUOvercommit × capacity. ignoreHolds leaves room
 // held for a starving job out (backfill.go decides whether that is fine).
-func (v *nodeView) fitsShort(rt rtView, cpu float64, mem int64, ignoreHolds bool) bool {
+func (v *nodeView) fitsShort(rt rtView, cpu, heldCPU float64, mem int64, ignoreHolds bool) bool {
 	for _, c := range v.charges(rt, mem, ignoreHolds) {
 		p := c.p
 		ledger, live, holdCPU := p.ledgerFree(), p.liveFree(), p.holdCPU
@@ -745,7 +819,8 @@ func (v *nodeView) fitsShort(rt rtView, cpu float64, mem int64, ignoreHolds bool
 			live += p.holdLive
 			holdCPU = 0
 		}
-		if c.mem > ledger || lacks(c.live, live) || p.allocCPU+holdCPU+cpu > shortCPUOvercommit*p.capCPU+1e-9 {
+		// Overcommitted is only the room beside the hold (SPEC §6.12).
+		if c.mem > ledger || lacks(c.live, live) || p.allocCPU+holdCPU+cpu-heldCPU > shortCPUOvercommit*(p.capCPU-heldCPU)+1e-9 {
 			return false
 		}
 	}

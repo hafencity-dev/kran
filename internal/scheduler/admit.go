@@ -50,11 +50,15 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	est := job.Estimate
 	normalizeEstimate(&est)
 	res := proto.Resources{CPUs: math.Min(est.CPUs, v.capCPU(rv)), Mem: est.Mem}
-	held := st.AcceptRule.HeldFrom(proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner})
+	facts := proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner}
+	// Held back from it: the hold less the class's bookings here (SPEC
+	// §6.12), exact in the CPU check (cpuFits), as on every origin.
+	held := v.heldFrom(facts)
+	outside := st.AcceptRule.HeldFrom(facts) != (proto.Resources{})
 	reason := "admitted"
 	switch {
 	case res.Mem > v.capMem(rv):
-		if held != (proto.Resources{}) {
+		if outside {
 			return Placement{}, &AdmitError{Code: "busy", Reason: fmt.Sprintf("%s: needs %s, more than it has, and it %s",
 				self, fmtBytes(res.Mem), st.AcceptRule.Hold.Back())}
 		}
@@ -64,15 +68,15 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		}
 		res.Mem = v.capMem(rv)
 		reason = "admitted alone (larger than this node)"
-	case !v.fits(rv, res.CPUs+held.CPUs, res.Mem+held.Mem, false):
+	case !v.fits(rv, res.CPUs+held.CPUs, held.CPUs, res.Mem+held.Mem, false):
 		// The pool that keeps it out, named: the origin shows this as why
 		// the start failed here.
-		sh := v.shortage(rv, res.CPUs+held.CPUs, res.Mem+held.Mem, false)
+		sh := v.shortage(rv, res.CPUs+held.CPUs, held.CPUs, res.Mem+held.Mem, false)
 		has := "has"
 		if sh.p == v.vm && v.vm != nil {
 			has = "its Linux VM has"
 		}
-		if held != (proto.Resources{}) {
+		if outside {
 			// Room held back for a class of jobs (SPEC §6.12) is not this
 			// job's: refused as busy, so any origin places it elsewhere.
 			sh.note += ", but it " + st.AcceptRule.Hold.Back()
@@ -87,7 +91,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	}
 	pl := Placement{JobID: id, Node: self, Runtime: kind, Alloc: res, Reason: reason}
 	a := &allocation{
-		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, at: now,
+		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, at: now, facts: facts,
 		end:     now.Add(time.Duration(est.Duration * float64(time.Second))),
 		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl,
 	}
