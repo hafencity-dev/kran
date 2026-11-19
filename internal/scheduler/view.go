@@ -78,6 +78,7 @@ const (
 	guardNone         = ""
 	guardUnmeasured   = "unmeasured"    // no good reading from inside the runtime
 	guardHostShort    = "short"         // the host is short of memory
+	guardPlaced       = "placed"        // what placed jobs still take would leave the host below its reserve
 	guardNoPressure   = "no-pressure"   // the host's memory pressure is not measured
 	guardNoCompressed = "no-compressed" // a host that compresses memory does not say how much
 )
@@ -90,6 +91,8 @@ func guardNote(guard, node string) string {
 		return fmt.Sprintf(" (its Linux VM is not measured from inside, so the job must fit %s too)", node)
 	case guardHostShort:
 		return fmt.Sprintf(" (%s is short of memory, so the job must fit it too)", node)
+	case guardPlaced:
+		return fmt.Sprintf(" (jobs placed on %s would take it below its reserve, so the job must fit it too)", node)
 	case guardNoPressure:
 		return fmt.Sprintf(" (%s does not report its memory pressure, so the job must fit it too)", node)
 	case guardNoCompressed:
@@ -105,6 +108,8 @@ func guardWords(guard string) string {
 		return "not measured from inside"
 	case guardHostShort:
 		return "the host is short of memory"
+	case guardPlaced:
+		return "placed jobs would take the host below its reserve"
 	case guardNoPressure:
 		return "the host's memory pressure is not reported"
 	case guardNoCompressed:
@@ -548,8 +553,9 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			// available memory: jobs on the host with all of it, jobs in
 			// the VM with what they claimed of the host. With that the
 			// host is below the owner's reserve, the buffer for whatever
-			// kran does not measure.
-			v.vmGuard, v.vmGrow = guardHostShort, 0
+			// kran does not measure. The host is not short now (that is
+			// guardHostShort): the reason says what is (SPEC §6.3, (c')).
+			v.vmGuard, v.vmGrow = guardPlaced, 0
 		}
 		if v.vmGuard == guardNone {
 			claimed := min(pendingVM, v.vmGrow)

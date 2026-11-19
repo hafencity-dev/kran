@@ -660,10 +660,10 @@ func TestRoomHostBelowItsReserveOnceAdmittedJobsGrow(t *testing.T) {
 	s.UpdateNode(n)
 	_, err := s.Admit(newJob("c", "x", 2, 8*gib, 60), proto.RuntimeContainer)
 	var ae *AdmitError
-	if want := "there: needs 2 CPUs and 8.0 GiB, has 28 CPUs and 0 MiB free of its live memory (18.0 GiB available, less the 8.0 GiB reserve and 14.0 GiB placed jobs have not used yet) (there is short of memory, so the job must fit it too)"; !errors.As(err, &ae) || ae.Reason != want {
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 28 CPUs and 0 MiB free of its live memory (18.0 GiB available, less the 8.0 GiB reserve and 14.0 GiB placed jobs have not used yet) (jobs placed on there would take it below its reserve, so the job must fit it too)"; !errors.As(err, &ae) || ae.Reason != want {
 		t.Fatalf("a job charged with nothing on a host that will be below its reserve\n got %v\nwant %q", err, want)
 	}
-	if g := s.Snapshot().Guard["there"][proto.RuntimeContainer]; g != "the host is short of memory" {
+	if g := s.Snapshot().Guard["there"][proto.RuntimeContainer]; g != "placed jobs would take the host below its reserve" {
 		t.Errorf("guard = %q", g)
 	}
 }
@@ -691,7 +691,7 @@ func TestRoomHostBelowItsReserveOnceJobsInRuntimeGrow(t *testing.T) {
 	s.UpdateNode(n)
 	_, err := s.Admit(newJob("c2", "x", 2, 8*gib, 60), proto.RuntimeContainer)
 	var ae *AdmitError
-	if want := "there: needs 2 CPUs and 8.0 GiB, has 28 CPUs and 0 MiB free of its live memory (12.0 GiB available, less the 8.0 GiB reserve and 16.0 GiB placed jobs have not used yet) (there is short of memory, so the job must fit it too)"; !errors.As(err, &ae) || ae.Reason != want {
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 28 CPUs and 0 MiB free of its live memory (12.0 GiB available, less the 8.0 GiB reserve and 16.0 GiB placed jobs have not used yet) (jobs placed on there would take it below its reserve, so the job must fit it too)"; !errors.As(err, &ae) || ae.Reason != want {
 		t.Fatalf("a second job charged with nothing on a host that will be below its reserve\n got %v\nwant %q", err, want)
 	}
 	// With the host at 14 GiB it ends at its reserve: not short.
