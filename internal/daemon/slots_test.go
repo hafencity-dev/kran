@@ -40,7 +40,15 @@ func TestLostSlotRaceWaitsInsteadOfFailing(t *testing.T) {
 		}
 		return false
 	})
-	time.Sleep(4 * time.Second) // one more full SlotWait: still not failed
+	// Two more lost races (each a full SlotWait): still not failed.
+	b.exec.mu.Lock()
+	tries := b.exec.acquireTries
+	b.exec.mu.Unlock()
+	waitFor(t, 30*time.Second, "two more lost races", func() bool {
+		b.exec.mu.Lock()
+		defer b.exec.mu.Unlock()
+		return b.exec.acquireTries >= tries+2
+	})
 	select {
 	case res := <-done:
 		t.Fatalf("the job ended while every slot was in use: %+v", res.exit)

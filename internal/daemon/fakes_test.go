@@ -461,8 +461,11 @@ type fakeExec struct {
 	starting int
 	putBlobs int
 	acquires int
-	releases int
-	runtimes []proto.Runtime // nil: one native runtime
+	// acquireTries counts AcquireSlot calls, those that waited and gave
+	// up included.
+	acquireTries int
+	releases     int
+	runtimes     []proto.Runtime // nil: one native runtime
 	// startMemAvail: StartRequest.MemAvailable of the last Start.
 	startMemAvail int64
 	diffed        []*proto.Manifest // manifests Diff was called with
@@ -484,6 +487,7 @@ func (x *fakeExec) Refresh(ctx context.Context) error { return nil }
 
 func (x *fakeExec) AcquireSlot(ctx context.Context, repoID, hint string, rt proto.RuntimeKind) (proto.SlotRef, error) {
 	x.mu.Lock()
+	x.acquireTries++
 	gate := x.acquireGate
 	x.mu.Unlock()
 	if gate != nil {
