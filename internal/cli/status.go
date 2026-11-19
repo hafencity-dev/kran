@@ -154,6 +154,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 				age = humanDuration(now.Sub(j.QueuedAt).Truncate(time.Second))
 			}
 			reason := ""
+			if j.State == proto.JobRunning {
+				reason = j.BookingWords() // what it asked for, is booked at and uses (SPEC §6.6)
+			}
 			if j.State == proto.JobQueued && j.Reason != "" {
 				reason = j.Reason
 				if !strings.HasPrefix(reason, "waiting") { // the scheduler's reasons already start with it
