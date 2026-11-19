@@ -675,6 +675,14 @@ type Estimate struct {
 	// RepoSamples counts the runs of the job's family in its repo that a
 	// "repo:" estimate (or duration) is built from.
 	RepoSamples int `json:"repo_samples,omitempty"`
+	// LearnedMem is the memory this command is known to need, LearnedRuns
+	// the runs it rests on: 3 or more of its own (largest peak, p90 from
+	// 10, × 1.25), else 10 or more of its family in its repository (the
+	// largest peak any of them had, × 1.25). 0: not known. A node that
+	// lends memory books a job at it from admission and never lends below
+	// it (SPEC §6.3).
+	LearnedMem  int64 `json:"learned_mem,omitempty"`
+	LearnedRuns int   `json:"learned_runs,omitempty"`
 	// ResultOnly: the command is a check (tests, vet, type check, lint)
 	// whose result is its output and exit code; it writes no file the
 	// caller would need afterwards, so where it runs costs nothing but time.

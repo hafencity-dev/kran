@@ -220,6 +220,14 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 		}
 	}
 	est.DurationSource = durSource
+	// What kran has learned this command needs (SPEC §6.3, lending): its
+	// own runs, else its family in this repository.
+	switch {
+	case len(learned.peaks) >= learnedMemRuns:
+		est.LearnedMem, est.LearnedRuns = learnedMem(learned.peaks, 0), len(learned.peaks)
+	case ge.memRuns >= learnedFamilyRuns:
+		est.LearnedMem, est.LearnedRuns = int64(float64(ge.maxMem)*memHeadroom), ge.memRuns
+	}
 
 	// A caller's --cpus/--mem (or a rule's) caps what was measured; with
 	// nothing measured it is the booking, as before.
@@ -351,6 +359,14 @@ func (e *estimator) learn(samples []store.Sample, fam string) learned {
 	l.peaks = mems
 	return l
 }
+
+// The runs behind a learned need (Estimate.LearnedMem): a command's own,
+// or its family's in its repository, where one run says less about the
+// next.
+const (
+	learnedMemRuns    = 3
+	learnedFamilyRuns = 10
+)
 
 // learnedMem is the memory estimate from a fingerprint's own peaks, by the
 // repo-family rule (group.go, SPEC §6.6): the largest peak, p90 from ten

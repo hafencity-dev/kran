@@ -165,6 +165,9 @@ type groupEst struct {
 	duration float64
 	cpus     float64
 	mem      int64
+	// memRuns are the runs with a peak; maxMem the largest of them.
+	memRuns int
+	maxMem  int64
 }
 
 // estimate blends the group's measurements with the static default d.
@@ -174,6 +177,12 @@ func (g *group) estimate(d familyDefault) groupEst {
 		return ge
 	}
 	ge.runs = len(g.Runs)
+	for _, r := range g.Runs {
+		if r.M > 0 {
+			ge.memRuns++
+			ge.maxMem = max(ge.maxMem, r.M)
+		}
+	}
 	var durs, cpus []float64
 	var mems []int64
 	for _, r := range g.Runs {

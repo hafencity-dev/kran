@@ -444,3 +444,35 @@ func TestP90(t *testing.T) {
 		t.Errorf("p90 of 1..20 = %d, want 18", got)
 	}
 }
+
+// The learned need (SPEC §6.3): from 3 runs of the command itself, else
+// from 10 runs of its family in its repository (largest peak × 1.25);
+// none before.
+func TestLearnedNeed(t *testing.T) {
+	e := NewWithOptions(nil, Options{Self: "here"})
+	spec := proto.JobSpec{Argv: []string{"go", "test", "./a/..."}, Workspace: proto.Workspace{RepoID: "r"}}
+	fp := e.Fingerprint(&spec)
+	for i := 0; i < 2; i++ {
+		e.Observe(finished(spec, fp, "here", proto.JobSucceeded, 60, 60, 2*gib, t0.Add(time.Duration(i)*time.Minute)))
+	}
+	if est := e.Estimate(&spec, fp, 20); est.LearnedMem != 0 {
+		t.Fatalf("two runs: learned %d", est.LearnedMem)
+	}
+	e.Observe(finished(spec, fp, "here", proto.JobSucceeded, 60, 60, 4*gib, t0.Add(3*time.Minute)))
+	if est := e.Estimate(&spec, fp, 20); est.LearnedMem != 5*gib || est.LearnedRuns != 3 {
+		t.Fatalf("three runs (largest 4 GiB): learned %.2f GiB from %d", float64(est.LearnedMem)/float64(gib), est.LearnedRuns)
+	}
+	// Another command of the family in the repo: its family's runs (10).
+	other := proto.JobSpec{Argv: []string{"go", "test", "./b/..."}, Workspace: proto.Workspace{RepoID: "r"}}
+	ofp := e.Fingerprint(&other)
+	if est := e.Estimate(&other, ofp, 20); est.LearnedMem != 0 {
+		t.Fatalf("3 family runs: learned %d", est.LearnedMem)
+	}
+	for i := 0; i < 7; i++ {
+		s := proto.JobSpec{Argv: []string{"go", "test", fmt.Sprintf("./c%d/...", i)}, Workspace: proto.Workspace{RepoID: "r"}}
+		e.Observe(finished(s, e.Fingerprint(&s), "here", proto.JobSucceeded, 60, 60, 3*gib, t0.Add(time.Duration(10+i)*time.Minute)))
+	}
+	if est := e.Estimate(&other, ofp, 20); est.LearnedMem != 5*gib || est.LearnedRuns != 10 {
+		t.Fatalf("10 family runs (largest 4 GiB): learned %.2f GiB from %d", float64(est.LearnedMem)/float64(gib), est.LearnedRuns)
+	}
+}
