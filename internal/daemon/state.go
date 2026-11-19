@@ -125,7 +125,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Slots:           d.slotState(),
 		InUse:           resourcesPtr(snap.InUse[d.self]),
 		HoldInUse:       holdInUse(snap, d.self),
-		MeasuredBooking: true,
+		MeasuredBooking: d.cfg.Accept.measuredBooking(),
 	}
 	ns.AcceptRule = d.acceptRule()
 	ns.ReserveBy, ns.ReserveAt = d.reserveSetBy()

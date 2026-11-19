@@ -33,12 +33,21 @@ func TestCapComesFromTheFlagNotTheBooking(t *testing.T) {
 
 // A node says it books by measurement, across the link (SPEC §6.6).
 func TestMeasuredBookingTravels(t *testing.T) {
-	c := newCluster(t, "a", "b")
-	a, b := c.nodes["a"], c.nodes["b"]
-	b.start()
-	a.start()
-	waitFor(t, 10e9, "b says it books by measurement", func() bool {
-		ns := viewOf(a, "b")
-		return ns.Status == proto.NodeOnline && ns.MeasuredBooking
-	})
+	for _, on := range []bool{true, false} {
+		c := newCluster(t, "a", "b")
+		a, b := c.nodes["a"], c.nodes["b"]
+		if !on {
+			// accept.measured_booking = false (review round 2 M3).
+			b.cfg.Accept.MeasuredBooking = &on
+		}
+		b.start()
+		a.start()
+		waitFor(t, 10e9, "b's status at a", func() bool { return viewOf(a, "b").Status == proto.NodeOnline })
+		if got := viewOf(a, "b").MeasuredBooking; got != on {
+			t.Fatalf("measured_booking %v: b says %v at a", on, got)
+		}
+		if got := viewOf(b, "b").MeasuredBooking; got != on {
+			t.Fatalf("measured_booking %v: b's own view says %v", on, got)
+		}
+	}
 }

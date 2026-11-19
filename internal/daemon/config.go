@@ -42,6 +42,14 @@ type AcceptConfig struct {
 	// PauseFrom is accept.pause_from (SPEC §6.9): who may drain or resume
 	// this machine; empty: every linked machine.
 	PauseFrom []string
+	// MeasuredBooking is accept.measured_booking (nil: on; SPEC §6.6).
+	MeasuredBooking *bool
+}
+
+// measuredBooking reports whether this node books flagged jobs by
+// measurement (proto.NodeState.MeasuredBooking): on unless turned off.
+func (a AcceptConfig) measuredBooking() bool {
+	return a.MeasuredBooking == nil || *a.MeasuredBooking
 }
 
 // DefaultUIListen is the default UI address.
@@ -75,9 +83,10 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			MaxJobs:     c.Accept.MaxJobs,
 			Nice:        c.Accept.Nice,
 
-			StartDrained: c.Accept.StartDrained,
-			Rule:         proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take},
-			PauseFrom:    c.Accept.PauseFrom,
+			StartDrained:    c.Accept.StartDrained,
+			Rule:            proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take},
+			PauseFrom:       c.Accept.PauseFrom,
+			MeasuredBooking: c.Accept.MeasuredBooking,
 		},
 		Prefer:           c.Submit.Prefer,
 		SlotsPerRepo:     c.Accept.SlotsPerRepo,

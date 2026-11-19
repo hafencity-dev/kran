@@ -37,7 +37,10 @@ type AcceptConfig struct {
 	// SlotsPerRepo is how many workspace slots one repository may have
 	// here per location (SPEC §6.7); 0 = one per two CPUs, at least 4.
 	SlotsPerRepo int `toml:"slots_per_repo"`
-	Nice         int `toml:"nice"`
+	// MeasuredBooking: book a flagged job at what kran measured for it,
+	// capped by the flag (SPEC §6.6); false books the flag. nil: true.
+	MeasuredBooking *bool `toml:"measured_booking"`
+	Nice            int   `toml:"nice"`
 	// StartDrained: a machine whose pause state was never set (by
 	// `kran drain` or `kran resume`, from anywhere) starts drained, so it
 	// joins the mesh without taking a job until it is resumed. After that
