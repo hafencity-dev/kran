@@ -580,8 +580,9 @@ cannot stand behind the charge above:
 * (c) the host is short of memory: its memory pressure counts for the
   score (Linux memory PSI ≥ 10 %, macOS memorystatus pressure above 75),
   less than a tenth of its memory is available, or its available memory,
-  less what jobs admitted on the host itself have not used yet, is below
-  the owner's reserve. Under pressure the host takes memory back
+  less what admitted jobs will still take from it (jobs on the host
+  itself: all they have not used yet; jobs in the runtime: their charge),
+  is below the owner's reserve. Under pressure the host takes memory back
   from what is idle, a VM's memory first, and a job that touches it costs
   the host memory although the VM holds it already. The reserve is what
   absorbs everything kran does not measure; below it nothing does, so also

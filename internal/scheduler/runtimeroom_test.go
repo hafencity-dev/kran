@@ -667,3 +667,37 @@ func TestRoomHostBelowItsReserveOnceAdmittedJobsGrow(t *testing.T) {
 		t.Errorf("guard = %q", g)
 	}
 }
+
+// The look-ahead also counts what jobs already admitted into the runtime
+// will still take from the host. A container job of 16 GiB has claimed the
+// 6 GiB that are free inside the VM; then another program takes the host
+// from 30 to 12 GiB available. Once the first job has taken its pages the
+// host is at 6 GiB, under its reserve of 8: a second container job waits
+// although it is charged with nothing.
+func TestRoomHostBelowItsReserveOnceJobsInRuntimeGrow(t *testing.T) {
+	clk := &fakeClock{t0}
+	n := vmHost(t0)
+	n.Self = true
+	n.Metrics.MemAvailable = 30 * gib
+	inside(&n, 40*gib, 38*gib, 6*gib)
+	s := schedAt(t, clk, "there", n)
+	if _, err := s.Admit(newJob("c1", "x", 2, 16*gib, 600), proto.RuntimeContainer); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(5 * time.Second)
+	n.Metrics.Time = clk.Now()
+	n.Metrics.MemAvailable = 12 * gib
+	inside(&n, 40*gib, 38*gib, 6*gib)
+	s.UpdateNode(n)
+	_, err := s.Admit(newJob("c2", "x", 2, 8*gib, 60), proto.RuntimeContainer)
+	var ae *AdmitError
+	if want := "there: needs 2 CPUs and 8.0 GiB, has 28 CPUs and 0 MiB free (there is short of memory, so the job must fit it too)"; !errors.As(err, &ae) || ae.Reason != want {
+		t.Fatalf("a second job charged with nothing on a host that will be below its reserve\n got %v\nwant %q", err, want)
+	}
+	// With the host at 14 GiB it ends at its reserve: not short.
+	n.Metrics.MemAvailable = 14 * gib
+	s.UpdateNode(n)
+	if _, err := s.Admit(newJob("c2", "x", 2, 8*gib, 60), proto.RuntimeContainer); err != nil {
+		t.Fatalf("the host ends at its reserve, not below: %v", err)
+	}
+}

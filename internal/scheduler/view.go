@@ -443,10 +443,12 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			}
 			visibleCPU += visibleCPUOf(a, m.Time)
 		}
-		if v.vmGuard == guardNone && m.MemAvailable-pending < st.Reserve.Mem {
-			// What jobs admitted on the host have not used yet will come
-			// off its available memory: with that it is below the owner's
-			// reserve, the buffer for whatever kran does not measure.
+		if v.vmGuard == guardNone && m.MemAvailable-pending-min(pendingVM, v.vmGrow) < st.Reserve.Mem {
+			// What admitted jobs have not used yet will come off the host's
+			// available memory: jobs on the host with all of it, jobs in
+			// the VM with what they claimed of the host. With that the
+			// host is below the owner's reserve, the buffer for whatever
+			// kran does not measure.
 			v.vmGuard, v.vmGrow = guardHostShort, 0
 		}
 		if v.vmGuard == guardNone {
