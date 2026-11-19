@@ -86,6 +86,9 @@ type UpgradeResult struct {
 	// Options.Exact; "" when it was not asked).
 	Daemon string
 	Notes  []string
+	// prep prepares the peer's Linux runtime for the version before its
+	// service is restarted into it (once; nil: nothing to prepare).
+	prep func(kranPath string) error
 }
 
 // Upgrade brings an already linked peer to the version of o.SelfPath/o.Version:
@@ -150,23 +153,47 @@ func Upgrade(ctx context.Context, name string, o Options) (*UpgradeResult, error
 
 	r := &Result{}
 	src := binarySource{o: &o, r: o.runner()}
-	var before func(*Info) error
 	runtimeCh := false
-	if rOS == "darwin" {
-		// A Mac runs its container jobs with the linux binary of the same
-		// version. It is copied (and checked there) before the Mac's own
-		// binary, in either direction: a failure up to the binary's rename
-		// leaves the Mac running what it ran, with at most the new
-		// version's runtime added to its cache, where nothing uses it yet.
-		before = func(cur *Info) error {
-			if cur == nil || cur.CacheDir == "" {
-				return nil // a kran that does not say where its cache is: after, as before
-			}
+	// The peer's Linux runtime is prepared for the version before anything
+	// that runs there is replaced or restarted (SPEC §6.8): once, by the
+	// version's own binary.
+	prepared := false
+	prepare := func(newKran, installed string) error {
+		if prepared {
+			return nil
+		}
+		note, err := c.prepareRuntime(ctx, name, o.Version, newKran, installed, o.Force)
+		if err != nil {
+			return err
+		}
+		prepared = true
+		if note != "" {
+			res.Notes = append(res.Notes, note)
+		}
+		return nil
+	}
+	before := func(cur *Info) error {
+		if cur == nil || cur.CacheDir == "" {
+			// Nothing installed there (nothing runs, nothing to lose), or a
+			// kran that does not say where its cache is: after, as before.
+			return nil
+		}
+		if rOS == "darwin" {
+			// A Mac runs its container jobs with the linux binary of the
+			// same version. It is copied (and checked there) before the
+			// Mac's own binary, in either direction: a failure up to the
+			// binary's rename leaves the Mac running what it ran, with at
+			// most the new version's files added to its cache, where
+			// nothing uses them yet.
 			if note := pushLinuxRuntime(ctx, c, src, cur.CacheDir, o.Version, rArch, &runtimeCh); note != "" {
 				return errors.New(note)
 			}
-			return nil
 		}
+		staged, err := stageKran(ctx, c, src, cur.CacheDir, o.Version, rOS, rArch)
+		if err != nil {
+			return err
+		}
+		return prepare(staged, cur.KranPath)
 	}
 	kranPath, info, changed, err := ensureKran(ctx, &o, c, src, rOS, rArch, home, r, before)
 	if err != nil {
@@ -188,6 +215,9 @@ func Upgrade(ctx context.Context, name string, o Options) (*UpgradeResult, error
 		}
 		res.Installed = res.Installed || ch
 	}
+	// A restart without a new binary (the binary is the version already,
+	// its daemon is not): the installed kran is the version's own.
+	res.prep = func(kranPath string) error { return prepare(kranPath, kranPath) }
 	return res.finish(ctx, c, &o, kranPath, info)
 }
 
@@ -200,6 +230,9 @@ func pathDir(p string) string {
 
 func (res *UpgradeResult) finish(ctx context.Context, c *sshClient, o *Options, kranPath string, info *Info) (*UpgradeResult, error) {
 	if res.Installed {
+		if err := res.prepareFirst(kranPath, info); err != nil {
+			return res, err
+		}
 		o.progress("restart", "Restarting kran on "+res.Name)
 		args := []string{"service", "restart"}
 		if o.Force {
@@ -230,6 +263,9 @@ func (res *UpgradeResult) finish(ctx context.Context, c *sshClient, o *Options, 
 		}
 		if dv != want && !res.Restarted {
 			// The binary is right but the daemon still runs another one.
+			if err := res.prepareFirst(kranPath, now); err != nil {
+				return res, err
+			}
 			args := []string{"service", "restart"}
 			if o.Force {
 				args = append(args, "--force")
@@ -249,6 +285,22 @@ func (res *UpgradeResult) finish(ctx context.Context, c *sshClient, o *Options, 
 		res.Notes = append(res.Notes, fmt.Sprintf("%s still reports kran %s", res.Name, now.Version))
 	}
 	return res, nil
+}
+
+// prepareFirst prepares the peer's Linux runtime before a restart, when
+// that has not happened yet. A failure refuses the restart.
+func (res *UpgradeResult) prepareFirst(kranPath string, info *Info) error {
+	if res.prep == nil {
+		return nil
+	}
+	if err := res.prep(kranPath); err != nil {
+		v := "?"
+		if info != nil {
+			v = info.Version
+		}
+		return fmt.Errorf("%w; the binary on %s is kran %s, its daemon was not restarted", err, res.Name, v)
+	}
+	return nil
 }
 
 func orNone(v string) string {

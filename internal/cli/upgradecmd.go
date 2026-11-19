@@ -31,6 +31,12 @@ type upgrader struct {
 	// does not need one (a Linux node, or container jobs switched off).
 	FetchLinux func(ctx context.Context, ver string) (path string, err error)
 	Install    func(src, dst string) error
+	// PrepareRuntime prepares this node's Linux runtime for target before
+	// anything is replaced (SPEC §6.8): bin is target's own binary (in the
+	// cache, beside the installed one; the installed one when it already
+	// is target). It returns a line to show, or the error that refuses the
+	// upgrade here. nil: not prepared (tests).
+	PrepareRuntime func(ctx context.Context, bin, target string, force bool) (note string, err error)
 	// Prepare readies the local restart before anything is replaced: it
 	// holds new jobs and waits until no job would be lost (or, with force,
 	// says what would be). An error means nothing was changed. nil: none.
@@ -75,7 +81,13 @@ A build between releases (--version 0.1.12-5-gf7c1755) comes only from the
 binary cache, checked against the SHA256SUMS that ` + "`make cache`" + ` wrote
 beside it; it is never downloaded or built. --version installs exactly that
 version, also an older one (the way back). --local-only touches this machine
-only, -n <machine> that linked machine only.`,
+only, -n <machine> that linked machine only.
+
+A machine with a container runtime is switched only after the new
+version has prepared its Linux runtime there (its runner image found or
+built, by the new version's own binary, while the old daemon keeps
+serving). When that fails, the machine keeps what it runs and the command
+says so and exits 1.`,
 		Example: "  kran upgrade\n  kran upgrade --check\n  kran upgrade --version 0.4.1 --force\n" +
 			"  kran upgrade --version 0.1.12-5-gf7c1755 --local-only\n  kran upgrade --version 0.1.12-5-gf7c1755 -n devmac",
 		Args: cobra.NoArgs,
@@ -111,7 +123,11 @@ func (a *App) newUpgrader(self string, f upgradeFlags) *upgrader {
 	if cfg, err := config.Load(""); err == nil {
 		enabled = cfg.Runtime.Container.Enabled
 	}
-	return a.upgraderFor(self, f, lo, runtime.GOOS, enabled)
+	u := a.upgraderFor(self, f, lo, runtime.GOOS, enabled)
+	// This node's own engine is asked only by the real command (tests of
+	// the wiring above never reach a machine's Docker).
+	u.PrepareRuntime = a.prepareRuntimeHere
+	return u
 }
 
 // containerJobsOff reads runtime.container.enabled the way the daemon does.
@@ -317,6 +333,23 @@ func (u *upgrader) replaceHere(ctx context.Context, f upgradeFlags, target, cur,
 		var err error
 		if linuxPath, err = u.FetchLinux(ctx, target); err != nil {
 			return "", fmt.Errorf("cannot get the linux runtime of kran %s that container jobs on this node need: %w. Nothing was changed. Retry `kran upgrade`, or set runtime.container.enabled = false in the config if this node should not run container jobs", target, err)
+		}
+	}
+	// The Linux runtime of the new version is prepared here by that
+	// version's own binary while the old daemon keeps serving (SPEC §6.8):
+	// when its runner image can be neither found nor built, this node
+	// keeps what it runs. Before the hold below: a build may take minutes.
+	if u.PrepareRuntime != nil {
+		bin := src
+		if bin == "" {
+			bin = u.Self
+		}
+		note, err := u.PrepareRuntime(ctx, bin, target, f.Force)
+		if err != nil {
+			return "", fmt.Errorf("%v. Nothing was changed: this machine still runs kran %s", err, running)
+		}
+		if note != "" {
+			fmt.Fprintln(u.Out, note)
 		}
 	}
 	// The restart's precondition before anything is replaced: a restart

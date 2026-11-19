@@ -64,6 +64,46 @@ func init() {
 	}
 }
 
+// fakePrepare is `kran internal prepare-runtime [--find V]` of the fake
+// kran. Files in the state dir script it: fake-prepare-old lists the
+// versions that do not know the command (older than it), fake-prepare-fail
+// holds the engine's error for a failed prepare, fake-prepare-state another
+// state than "none", fake-images the versions whose runner image is there.
+// Every call is noted in events.log (as is a service restart).
+func fakePrepare(args []string, sd string) int {
+	if b, _ := os.ReadFile(filepath.Join(sd, "fake-prepare-old")); strings.Contains("\n"+string(b)+"\n", "\n"+version.Version+"\n") {
+		os.Stderr.WriteString("Error: unknown command \"prepare-runtime\" for \"kran internal\"\n")
+		return 1
+	}
+	fakeEvent(sd, "prepare "+version.Version+" "+strings.Join(args, " "))
+	if len(args) == 2 && args[0] == "--find" {
+		state := "missing"
+		if b, _ := os.ReadFile(filepath.Join(sd, "fake-images")); strings.Contains("\n"+string(b)+"\n", "\n"+args[1]+"\n") {
+			state = "exists"
+		}
+		os.Stdout.WriteString(`{"state":"` + state + `","version":"` + args[1] + `","image":"kran-runner:` + args[1] + `"}` + "\n")
+		return 0
+	}
+	if b, err := os.ReadFile(filepath.Join(sd, "fake-prepare-fail")); err == nil {
+		os.Stdout.WriteString(`{"state":"failed","version":"` + version.Version + `","error":` + strconv.Quote(strings.TrimSpace(string(b))) + "}\n")
+		os.Stderr.WriteString("kran: " + string(b))
+		return 1
+	}
+	state := "none"
+	if b, err := os.ReadFile(filepath.Join(sd, "fake-prepare-state")); err == nil {
+		state = strings.TrimSpace(string(b))
+	}
+	os.Stdout.WriteString(`{"state":"` + state + `","version":"` + version.Version + `","image":"kran-runner:` + version.Version + `","detail":"built in 41s"}` + "\n")
+	return 0
+}
+
+func fakeEvent(sd, line string) {
+	os.MkdirAll(sd, 0o700)
+	f, _ := os.OpenFile(filepath.Join(sd, "events.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f.WriteString(line + "\n")
+	f.Close()
+}
+
 func fakeKran(args []string) int {
 	if len(args) == 0 {
 		return 2
@@ -102,6 +142,9 @@ func fakeKran(args []string) int {
 		}
 		return 0
 	case "internal":
+		if len(args) > 1 && args[1] == "prepare-runtime" {
+			return fakePrepare(args[2:], sd)
+		}
 		return InternalMain(args[1:], os.Stdin, os.Stdout, os.Stderr)
 	case "service":
 		if _, err := os.Stat(filepath.Join(sd, "no-service")); err == nil {
@@ -112,6 +155,7 @@ func fakeKran(args []string) int {
 		f, _ := os.OpenFile(filepath.Join(sd, "service.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		f.WriteString(strings.Join(args[1:], " ") + "\n")
 		f.Close()
+		fakeEvent(sd, "service "+strings.Join(args[1:], " "))
 		if len(args) > 1 && args[1] == "restart" {
 			// The restarted daemon runs this binary, unless the test
 			// says it stays on another version.

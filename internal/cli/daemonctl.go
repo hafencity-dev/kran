@@ -161,6 +161,7 @@ func (a *App) internalCommand() *cobra.Command {
 		},
 	})
 	a.addInternalLink(cmd)
+	cmd.AddCommand(a.prepareRuntimeCommand())
 	return cmd
 }
 
