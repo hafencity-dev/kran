@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -25,8 +26,13 @@ type pool struct {
 	allocCPU float64 // Σ admitted kran jobs
 	allocMem int64
 	// liveMem is what the live metrics say is free after the reserve and
-	// after memory that admitted jobs have not touched yet.
-	liveMem int64
+	// after memory that admitted jobs have not touched yet: liveAvail less
+	// liveReserve less livePending, kept apart so a wait reason can say
+	// which of them left so little.
+	liveMem     int64
+	liveAvail   int64
+	liveReserve int64
+	livePending int64
 	// cpuPenalty is non-kran CPU load beyond the owner's reserve.
 	cpuPenalty float64
 	holdCPU    float64 // held for a starving job during this pass
@@ -268,10 +274,15 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool)
 		if !sh.mem && !sh.cpu {
 			continue
 		}
+		if sh.mem {
+			sh.note = boundNote(c.p, c.mem > ledger)
+		}
 		if c.p == &v.host && v.inVM(rt) && c.mem <= ledger && lacks(c.live, live) {
 			// The VM has room; the host's live memory is what is missing.
-			if sh.note = guardNote(v.vmGuard, v.name); sh.note == "" {
-				sh.note = fmt.Sprintf(" and its Linux VM would take %s more of it", fmtBytes(c.live))
+			if g := guardNote(v.vmGuard, v.name); g != "" {
+				sh.note += g
+			} else {
+				sh.note += fmt.Sprintf(" and its Linux VM would take %s more of it", fmtBytes(c.live))
 			}
 		}
 		return sh
@@ -281,6 +292,27 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool)
 		cpus = math.Min(cpus, p.freeCPU())
 	}
 	return shortage{freeMem: v.room(rt).Mem, freeCPU: cpus}
+}
+
+// boundNote says which bound left a pool's memory so small, after "<pool>
+// has … free": what kran has booked there (the ledger), or its live memory,
+// with the figures it is made of.
+func boundNote(p *pool, ledger bool) string {
+	if ledger || p.liveMem >= unlimited {
+		return fmt.Sprintf(" of what kran may book there (%s, %s of it booked)", fmtBytes(p.capMem), fmtBytes(p.allocMem+p.holdMem))
+	}
+	out := " of its live memory (" + fmtBytes(p.liveAvail) + " available"
+	var less []string
+	if p.liveReserve > 0 {
+		less = append(less, "the "+fmtBytes(p.liveReserve)+" reserve")
+	}
+	if p.livePending > 0 {
+		less = append(less, fmtBytes(p.livePending)+" placed jobs have not used yet")
+	}
+	if len(less) > 0 {
+		out += ", less " + strings.Join(less, " and ")
+	}
+	return out + ")"
 }
 
 // room is the largest job the runtime would admit now: CPUs of its
@@ -423,6 +455,9 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 					v.vmGrow = in.MemFree + grow
 				}
 			}
+			if vp.liveMem < unlimited {
+				vp.liveAvail, vp.livePending = vp.liveMem+pending, pending
+			}
 			vp.cpuPenalty = math.Max(0, rm.CPUBusy*float64(rv.rt.CPUs)-visible)
 			vp.press = vmPressure(v.host.press, rm.CPUBusy)
 		}
@@ -457,6 +492,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			pendingVM = claimed
 		}
 		v.host.liveMem = m.MemAvailable - st.Reserve.Mem - pending - pendingVM
+		v.host.liveAvail, v.host.liveReserve, v.host.livePending = m.MemAvailable, st.Reserve.Mem, pending+pendingVM
 		busy := m.CPUBusy * float64(info.CPUs)
 		nonKran := math.Max(0, busy-visibleCPU)
 		v.host.cpuPenalty = math.Max(0, nonKran-st.Reserve.CPUs)

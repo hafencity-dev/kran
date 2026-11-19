@@ -604,7 +604,12 @@ cannot stand behind the charge above:
   absorbs everything kran does not measure; below it nothing does, so also
   a job charged with nothing waits.
 
-The wait reason says which: `<node> has 600 MiB free (its Linux VM is
+Every wait reason and refusal that names a pool's free memory says which
+bound left it: `<node> has 2.0 GiB free of its live memory (10.0 GiB
+available, less the 8.0 GiB reserve and 3.0 GiB placed jobs have not used
+yet)`, or `… free of what kran may book there (88.0 GiB, 86.0 GiB of it
+booked)` (the ledger). The clauses below follow it; the examples leave it
+out. The wait reason says which: `<node> has 600 MiB free (its Linux VM is
 not measured from inside, so the job must fit <node> too)`, `… (<node>
 does not report its memory pressure, so the job must fit it too)`, `…
 (<node> does not report its compressed memory, so the job must fit it
