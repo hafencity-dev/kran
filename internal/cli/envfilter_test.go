@@ -67,3 +67,61 @@ func TestFilterEnvMoreSecrets(t *testing.T) {
 		t.Fatal("an explicitly forwarded URL with a password must pass")
 	}
 }
+
+// Names that mark key material are secrets: KEY, KEK, P12, PEM or CERT as
+// a whole element of the name (between underscores or at an end, in any
+// case), as signing keys, key-encryption keys, certificate bundles and
+// their base64 forms are commonly named.
+func TestFilterEnvDropsKeyMaterial(t *testing.T) {
+	dropped := []string{
+		"LK_OPERATOR_KEY", "OPENROUTER_KEY", "KEY", "KEY_ID", "RELEASE_SIGNING_KEY_B64", "DEPLOY_KEY_PEM",
+		"BACKUP_KEK_B64", "KEK", "APPLE_P12_B64", "P12_PASSWORD_FILE", "TLS_PEM", "PEM_BUNDLE",
+		"CLIENT_CERT", "CERT_B64", "SSL_CERT_FILE", "npm_config_key", "npm_config_cert",
+	}
+	var env []string
+	for _, n := range dropped {
+		env = append(env, n+"=x")
+	}
+	if got := FilterEnv(env, nil); len(got) != 0 {
+		t.Fatalf("key material forwarded: %v", got)
+	}
+	// Asked for by name, it is forwarded as any secret is.
+	if got := FilterEnv([]string{"OPENROUTER_KEY=x"}, []string{"OPENROUTER_KEY"}); got["OPENROUTER_KEY"] != "x" {
+		t.Fatalf("an explicitly forwarded key must pass: %v", got)
+	}
+}
+
+// A name that merely contains those letters, inside a longer word, is not
+// key material.
+func TestFilterEnvKeepsNamesThatOnlyContainTheLetters(t *testing.T) {
+	kept := []string{
+		"MONKEY", "KEYBOARD_LAYOUT", "HOTKEY_MODE", "DONKEY_KONG", "KEKS", "PEMBROKE", "CERTAINLY_NOT",
+		"NODE_EXTRA_CA_CERTS", "P123", "MY_P12X", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_KEYS",
+	}
+	var env []string
+	want := map[string]string{}
+	for _, n := range kept {
+		env = append(env, n+"=x")
+		want[n] = "x"
+	}
+	if got := FilterEnv(env, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %v\nwant %v", got, want)
+	}
+}
+
+// git's configuration in the environment (GIT_CONFIG_COUNT with its
+// GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n> pairs, and the older
+// GIT_CONFIG_PARAMETERS) carries values such as an http.extraHeader with
+// a token. It is dropped as one set: a count forwarded without its pairs
+// makes every git command on the target fail.
+func TestFilterEnvDropsGitConfigFromTheEnvironment(t *testing.T) {
+	env := []string{
+		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer x",
+		"GIT_CONFIG_KEY_1=user.name", "GIT_CONFIG_VALUE_1=me", "GIT_CONFIG_PARAMETERS='core.askpass'='x'",
+		"GIT_AUTHOR_NAME=me", "GIT_CONFIG_GLOBAL=/dev/null",
+	}
+	want := map[string]string{"GIT_AUTHOR_NAME": "me", "GIT_CONFIG_GLOBAL": "/dev/null"}
+	if got := FilterEnv(env, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %v\nwant %v", got, want)
+	}
+}

@@ -16,6 +16,15 @@ var (
 	hostEnvSuffix   = []string{"_SOCK", "_SOCKET"}
 	secretEnvPrefix = []string{"AWS_", "GH_", "GITHUB_", "ANTHROPIC_", "OPENAI_"}
 	secretEnvRe     = regexp.MustCompile(`(?i)(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|PRIVATE|CREDENTIAL|API_KEY|APIKEY|ACCESS_KEY|(^|_)AUTH(_|$))`)
+	// keyMaterialRe: a name with KEY, KEK, P12, PEM or CERT as a whole
+	// element (between underscores or at an end) names key material, such
+	// as SIGNING_KEY_B64, BACKUP_KEK, APPLE_P12_B64 or CLIENT_CERT; a name
+	// that only contains the letters (MONKEY, KEYBOARD_LAYOUT) does not.
+	keyMaterialRe = regexp.MustCompile(`(?i)(^|_)(KEY|KEK|P12|PEM|CERT)(_|$)`)
+	// gitConfigEnvRe: git's configuration in the environment, which can
+	// carry credentials (an http.extraHeader). Dropped as one set: a
+	// GIT_CONFIG_COUNT without its pairs makes every git command fail.
+	gitConfigEnvRe = regexp.MustCompile(`^GIT_CONFIG_(COUNT|PARAMETERS|KEY_[0-9]+|VALUE_[0-9]+)$`)
 	// urlCredRe finds a password in a URL value (postgres://u:pw@host).
 	urlCredRe = regexp.MustCompile(`://[^/@\s]*:[^/@\s]*@`)
 	// alwaysEnv is forwarded no matter what else matches.
@@ -51,8 +60,14 @@ func isHostEnv(name string) bool {
 	return strings.HasPrefix(name, "KRAN_") && name != "KRAN_OWNER"
 }
 
+// isSecretEnv reports whether name names a secret (SPEC §6.5): a
+// credential word, key material, a vendor prefix, or git's configuration
+// in the environment. Only names are judged here; a value is judged only
+// for a password inside a URL (urlCredRe). A dropped name is reported
+// nowhere, neither its name nor its value.
 func isSecretEnv(name string) bool {
-	return hasAnyPrefix(name, secretEnvPrefix) || secretEnvRe.MatchString(name)
+	return hasAnyPrefix(name, secretEnvPrefix) || secretEnvRe.MatchString(name) ||
+		keyMaterialRe.MatchString(name) || gitConfigEnvRe.MatchString(name)
 }
 
 // FilterEnv applies SPEC §6.5 to environ ("K=V" entries). explicit lists the

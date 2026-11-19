@@ -749,10 +749,19 @@ Forward all env vars **except**: host-specific (`PATH`, `HOME`, `USER`,
 `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOTOOLCHAIN`, `NVM_*`, `PNPM_HOME`,
 `npm_config_cache`, `*_SOCK`, `*_SOCKET`, `LD_*`, `DYLD_*`, `KRAN_*` except
 `KRAN_OWNER`) and secrets (name matches `/(TOKEN|SECRET|PASSWORD|PASSWD|
-PASSPHRASE|PRIVATE|CREDENTIAL|API_KEY|APIKEY|ACCESS_KEY|(^|_)AUTH(_|$))/i`
-or `AWS_*`, `GH_*`, `GITHUB_*`, `ANTHROPIC_*`, `OPENAI_*`, or the value is a
-URL with a password, `scheme://user:pass@…`) unless listed in `.kran.toml
-env.forward` or `--env NAME`. `TERM`, `COLORTERM`, `NO_COLOR`,
+PASSPHRASE|PRIVATE|CREDENTIAL|API_KEY|APIKEY|ACCESS_KEY|(^|_)AUTH(_|$))/i`;
+or it names key material, `/(^|_)(KEY|KEK|P12|PEM|CERT)(_|$)/i`: one of
+those words as a whole element of the name, between underscores or at an
+end (`SIGNING_KEY_B64`, `BACKUP_KEK`, `CLIENT_CERT`; not `MONKEY` or
+`KEYBOARD_LAYOUT`); or it is git's configuration in the environment,
+`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>` and
+`GIT_CONFIG_PARAMETERS`, dropped together because a count without its pairs
+makes every git command fail; or `AWS_*`, `GH_*`, `GITHUB_*`,
+`ANTHROPIC_*`, `OPENAI_*`; or the value is a URL with a password,
+`scheme://user:pass@…`) unless listed in `.kran.toml env.forward` or
+`--env NAME`. A dropped variable is not reported anywhere, by name or by
+value; a secret forwarded by `.kran.toml` is named (never its value) in
+one line on stderr. `TERM`, `COLORTERM`, `NO_COLOR`,
 `FORCE_COLOR`, `CI`, `LANG`, `LC_*` (unless the name looks like a secret),
 `TZ` are forwarded. The target sets
 `PATH` (runtime default + toolchains), `HOME` (native: real; container: the

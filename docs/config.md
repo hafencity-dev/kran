@@ -52,7 +52,7 @@ Flags on `kran run` override rules.
 
 ## Environment forwarding
 
-Forwarded: everything except host-specific variables (`PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `TMPDIR`, `XDG_*`, `SSH_*`, `DISPLAY`, `GOPATH`, `GOCACHE`, `NVM_*`, `*_SOCK`, `LD_*`, `DYLD_*`, `KRAN_*` except `KRAN_OWNER`, ...) and secrets (names containing TOKEN, SECRET, PASSWORD, PRIVATE, CREDENTIAL, API_KEY, ACCESS_KEY; `AWS_*`, `GH_*`, `GITHUB_*`, `ANTHROPIC_*`, `OPENAI_*`). Always forwarded: `TERM`, `COLORTERM`, `NO_COLOR`, `FORCE_COLOR`, `CI`, `LANG`, `LC_*`, `TZ`. Opt in with `env.forward` or `kran run --env NAME`.
+Forwarded: everything except host-specific variables (`PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `TMPDIR`, `XDG_*`, `SSH_*`, `DISPLAY`, `GOPATH`, `GOCACHE`, `NVM_*`, `*_SOCK`, `LD_*`, `DYLD_*`, `KRAN_*` except `KRAN_OWNER`, ...) and secrets (names containing TOKEN, SECRET, PASSWORD, PRIVATE, CREDENTIAL, API_KEY, ACCESS_KEY; names with KEY, KEK, P12, PEM or CERT as a whole word between underscores or at an end, such as `SIGNING_KEY_B64` or `CLIENT_CERT` but not `MONKEY`; git's `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`; `AWS_*`, `GH_*`, `GITHUB_*`, `ANTHROPIC_*`, `OPENAI_*`; a URL value with a password). Dropped variables are not listed anywhere. Always forwarded: `TERM`, `COLORTERM`, `NO_COLOR`, `FORCE_COLOR`, `CI`, `LANG`, `LC_*`, `TZ`. Opt in with `env.forward` or `kran run --env NAME`.
 
 ## Locations
 
