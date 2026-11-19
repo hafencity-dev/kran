@@ -381,3 +381,27 @@ func TestDrainAndResumeSayWhatHappened(t *testing.T) {
 		t.Fatal(code, errb.String())
 	}
 }
+
+// TestStatusMarksMachinesSeenThroughAPeer: a machine this one does not
+// link is named with the peer it is seen through (SPEC §6.10).
+func TestStatusMarksMachinesSeenThroughAPeer(t *testing.T) {
+	st := sampleState()
+	st.Nodes = append(st.Nodes,
+		proto.NodeState{Info: proto.NodeInfo{Name: "laptop", CPUs: 8, MemTotal: 16 << 30}, Status: proto.NodeOnline, Via: "devmac",
+			Free: proto.Resources{CPUs: 6, Mem: 8 << 30}, Accepts: true, Reason: "seen through devmac"},
+		proto.NodeState{Info: proto.NodeInfo{Name: "mini", CPUs: 8}, Status: proto.NodeOffline, Via: "devmac", Accepts: true,
+			Reason: "not seen: only devmac links it, and devmac has not answered since Nov 19 14:03:00"})
+	a, out, errb := testApp(&stateClient{st: st})
+	if code := a.Execute(context.Background(), []string{"status"}); code != 0 {
+		t.Fatal(code, errb.String())
+	}
+	s := out.String()
+	for _, want := range []string{"laptop (through devmac)", "6 of 8 cpus free", "seen through devmac", "mini (through devmac)", "not seen: only devmac links it"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("status lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "mini (through devmac)  offline  0 of") {
+		t.Fatalf("a machine not seen shows room:\n%s", s)
+	}
+}

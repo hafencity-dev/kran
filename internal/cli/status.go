@@ -73,6 +73,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 		if n.Self {
 			name += " (this machine)"
 		}
+		if n.Via != "" {
+			name += " (through " + n.Via + ")"
+		}
 		status := string(n.Status)
 		switch n.Status {
 		case proto.NodeOnline:

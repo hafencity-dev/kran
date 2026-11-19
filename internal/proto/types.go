@@ -340,6 +340,11 @@ type NodeState struct {
 	// running an older kran.
 	DrainedBy string    `json:"drained_by,omitempty"`
 	DrainedAt time.Time `json:"drained_at,omitempty"`
+	// Via names the linked machine this one is seen through (it is not
+	// linked with the answering machine itself): its figures are that
+	// machine's view, nothing is placed on it from here, and a drain or
+	// resume of it goes through Via. Empty for directly linked machines.
+	Via string `json:"via,omitempty"`
 }
 
 // DrainScope says where a drain or resume took effect.

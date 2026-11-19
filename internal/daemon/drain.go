@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -30,7 +29,12 @@ const drainAskTimeout = 15 * time.Second
 
 type nodeDrainBody struct {
 	On bool `json:"on"`
+	// For: the machine the asker passes the request on for (mesh.drain,
+	// SPEC §6.10); "" when the asker asks for itself.
+	For string `json:"for,omitempty"`
 }
+
+func decodeBody(req rawPeerRequest, v any) error { return json.Unmarshal(req.Body, v) }
 
 // nodeDrainAnswer is the peer's own drain state after a node.drain.
 type nodeDrainAnswer struct {
@@ -185,6 +189,9 @@ func (d *Daemon) handleNodeDrain(ps *peerSession, pc *peerConn, req rawPeerReque
 		return
 	}
 	by := ps.name()
+	if b.For != "" {
+		by = b.For + " through " + by
+	}
 	if d.peers.setSelfDrained(b.On, by) {
 		verb := "resumed"
 		if b.On {
@@ -231,14 +238,31 @@ func (d *Daemon) handleDrain(on bool) http.HandlerFunc {
 // drain drains or resumes the named machine (SPEC §6.9) and returns its
 // state afterwards; a *drainError when that is not the state asked for.
 func (d *Daemon) drain(ctx context.Context, name string, on, here bool) (proto.DrainResult, error) {
+	return d.drainAs(ctx, name, on, here, "", true)
+}
+
+// drainAs is drain on behalf of forName (a linked machine that passed the
+// request on with mesh.drain; "" for this machine's own user). through
+// lets it pass the request on to the peer a machine is seen through; a
+// request that came that way is never passed on again.
+func (d *Daemon) drainAs(ctx context.Context, name string, on, here bool, forName string, through bool) (proto.DrainResult, error) {
 	verb := map[bool]string{true: "drain", false: "resume"}[on]
 	if name == d.self {
-		d.peers.setSelfDrained(on, d.self)
+		by := d.self
+		if forName != "" {
+			by = forName
+		}
+		d.peers.setSelfDrained(on, by)
 		d.publishSelf()
 		d.deps.Sched.Kick()
 		return d.drainResult(name, proto.DrainMesh, ""), nil
 	}
 	p := d.peers.get(name)
+	if p == nil && through {
+		if via := d.viaPeer(name); via != "" {
+			return d.drainThrough(ctx, name, via, on, here)
+		}
+	}
 	if p == nil {
 		return proto.DrainResult{}, &drainError{http.StatusNotFound, "no machine named " + name, "machine names are in `kran status`"}
 	}
@@ -259,7 +283,7 @@ func (d *Daemon) drain(ctx context.Context, name string, on, here bool) (proto.D
 	sess, err := d.peers.session(name)
 	if err == nil {
 		actx, cancel := context.WithTimeout(ctx, drainAskTimeout)
-		err = peerOneShot(actx, sess, proto.PeerNodeDrain, "", nodeDrainBody{On: on}, &ans)
+		err = peerOneShot(actx, sess, proto.PeerNodeDrain, "", nodeDrainBody{On: on, For: forName}, &ans)
 		cancel()
 	}
 	if err == nil {
@@ -280,7 +304,7 @@ func (d *Daemon) drain(ctx context.Context, name string, on, here bool) (proto.D
 	// The machine could not be asked: say why, and do what this machine can.
 	why := fmt.Sprintf("%s could not be asked (%v)", name, err)
 	hint := "kran " + verb + " " + name + " again when it is online, or type it on " + name
-	if peerCode(err) == codeBadRequest && strings.Contains(err.Error(), "unknown method") {
+	if isUnknownMethod(err) {
 		v := p.nodeState().Info.Version
 		if v == "" {
 			v = "an older version"

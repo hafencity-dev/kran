@@ -1320,6 +1320,35 @@ An older asker's `kran resume` of a machine that drained itself still
 prints "accepts jobs again" and changes nothing there: that is the older
 asker's own code; upgrading it ends that.
 
+### 6.10 The whole mesh in one view (one hop)
+
+`kran status`, `kran top`, the dashboard and `/api/v1/state` show this
+machine, the machines it links directly, and the machines THOSE link that
+this one does not: every `MeshEvery` (5 s) the daemon asks each connected
+peer `mesh.nodes`, bounded by `MeshAsk` (3 s) per peer, all peers at once.
+A peer answers with the machines it links directly, as it sees them, never
+with what it sees through others, so the view reaches exactly one hop.
+
+* Such a machine appears once (through the first linking peer by name),
+  never this machine or a directly linked one, so a ring of links shows
+  no loops. It carries `via` (the peer) and the reason `seen through c`
+  (`kran status` adds `(through c)` to its name). Its figures are the
+  peer's view: shown, never used.
+* Nothing is placed on it: the scheduler never learns of it. `--node` of
+  such a machine is refused like an unknown name; link it to run jobs
+  there.
+* When the peer is not connected or has not answered for 3 `MeshEvery`,
+  the machine is shown `offline` with `not seen: only c links it, and c has
+  not answered since …`, with nothing free and no running jobs.
+* A drain or resume of it (§6.9: CLI, `kran top`, the dashboard) goes to
+  the peer as `mesh.drain` `{on, node}`; the peer asks the machine with
+  `node.drain` `{on, for}`, and the machine records `a through c` as who
+  drained it. A request that came that way is never passed on again.
+  `--here` does not apply (nothing goes there from here anyway).
+* A peer that does not know `mesh.nodes` contributes nothing (asked again
+  after a minute); one that does not know `mesh.drain` makes a drain
+  through it fail with `… cannot pass a drain on yet; nothing changed`.
+
 ## 7. Public types (`internal/proto`)
 
 See `internal/proto/*.go` — the source of truth. JSON field names are
@@ -1378,7 +1407,8 @@ yamux session over the ssh stdio. Each yamux stream begins with a
 target side delegates to `execenv.Manager` (§10). Methods: `hello`,
 `metrics.subscribe`, `slot.acquire`, `slot.diff`, `blob.put`, `slot.commit`,
 `job.start`, `job.attach`, `job.heartbeat`, `job.signal`, `job.resize`,
-`job.cancel`, `slot.release`, `mesh.peers`, `node.drain` (§6.9). Version negotiation in `hello`
+`job.cancel`, `slot.release`, `mesh.peers`, `node.drain` (§6.9),
+`mesh.nodes`, `mesh.drain` (§6.10). Version negotiation in `hello`
 (major must match; minor may differ).
 
 Workspace sync (protocol 1.1, `internal/daemon/syncproto.go`): a 1.1
@@ -1406,8 +1436,10 @@ is a no-op.
 * Peer auth = SSH with dedicated key + forced command + pinned host key.
   `restrict` disables forwarding/pty/agent.
 * What a link allows, and nothing more: a linked machine may place jobs on
-  this one (within `accept.*`), read its state and metrics, follow and stop
-  the jobs it placed there, and drain or resume this machine (§6.9). A link
+  this one (within `accept.*`), read its state and metrics and those of the
+  machines it links (§6.10), follow and stop the jobs it placed there, and
+  drain or resume this machine and, through it, a machine it links (§6.9,
+  §6.10). A link
   is the trust of one owner's machines in each other; there is no shell,
   no file access outside a job's slot, and no relaying to third machines.
 * Secrets never synced (§6.7) nor forwarded (§6.5) by default.

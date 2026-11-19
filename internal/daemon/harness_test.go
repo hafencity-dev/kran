@@ -56,6 +56,8 @@ func testTiming() Timing {
 	t.CLIDropGrace = 2 * time.Second
 	t.StdinWindow = 64 << 10
 	t.StdinQueue = 256 << 10
+	t.MeshEvery = 100 * time.Millisecond
+	t.MeshAsk = time.Second
 	return t
 }
 

@@ -1,0 +1,269 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
+	"github.com/hafencity-dev/kran/internal/transport"
+)
+
+// The whole mesh in one view, one hop (SPEC §6.10). Every MeshEvery this
+// daemon asks each connected peer for the machines THAT peer links
+// directly (mesh.nodes) and shows the ones it does not link itself, marked
+// with the peer they are seen through. They are shown only: the scheduler
+// never learns of them, so nothing is placed there. A drain or resume of
+// such a machine goes through the peer (mesh.drain), which asks it as
+// in §6.9; never further.
+
+// meshOldRetry: how long a peer that does not know mesh.nodes is left
+// alone on the same session before it is asked again.
+const meshOldRetry = time.Minute
+
+type meshView struct {
+	mu   sync.Mutex
+	seen map[string]*viaEntry // linked peer → its last answer
+	// sigs: what was last published per machine seen through a peer.
+	sigs map[string]string
+}
+
+type viaEntry struct {
+	nodes []proto.NodeState
+	at    time.Time // the last answer
+	old   time.Time // when it answered "unknown method" (zero: it knows it)
+	// oldSess: the session that answered so; a new session (the peer
+	// restarted, maybe upgraded) is asked at once.
+	oldSess transport.Session
+}
+
+func (d *Daemon) meshLoop(ctx context.Context) {
+	tk := time.NewTicker(d.t.MeshEvery)
+	defer tk.Stop()
+	for {
+		d.refreshMesh(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+		}
+	}
+}
+
+// refreshMesh asks every connected peer once, in parallel, each bounded
+// by MeshAsk, then publishes what changed.
+func (d *Daemon) refreshMesh(ctx context.Context) {
+	peers := d.peers.list()
+	linked := map[string]bool{}
+	var wg sync.WaitGroup
+	for _, p := range peers {
+		linked[p.cfg.Name] = true
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d.askMesh(ctx, p)
+		}()
+	}
+	wg.Wait()
+	d.mesh.mu.Lock()
+	for name := range d.mesh.seen {
+		if !linked[name] {
+			delete(d.mesh.seen, name) // unlinked since
+		}
+	}
+	d.mesh.mu.Unlock()
+	d.publishVia()
+}
+
+// askMesh asks one peer for the machines it links.
+func (d *Daemon) askMesh(ctx context.Context, p *peer) {
+	name := p.cfg.Name
+	now := d.now()
+	d.mesh.mu.Lock()
+	e := d.mesh.seen[name]
+	if e == nil {
+		e = &viaEntry{}
+		d.mesh.seen[name] = e
+	}
+	s := p.active()
+	skip := !e.old.IsZero() && e.oldSess == s && now.Sub(e.old) < meshOldRetry
+	d.mesh.mu.Unlock()
+	if s == nil || skip {
+		return
+	}
+	actx, cancel := context.WithTimeout(ctx, d.t.MeshAsk)
+	defer cancel()
+	var nodes []proto.NodeState
+	err := peerOneShot(actx, s, proto.PeerMeshNodes, "", nil, &nodes)
+	d.mesh.mu.Lock()
+	defer d.mesh.mu.Unlock()
+	switch {
+	case err == nil:
+		e.nodes, e.at, e.old, e.oldSess = nodes, d.now(), time.Time{}, nil
+	case isUnknownMethod(err):
+		// An older kran: it contributes nothing.
+		e.nodes, e.old, e.oldSess = nil, d.now(), s
+	}
+	// Any other failure keeps the last answer; it goes stale by itself.
+}
+
+func isUnknownMethod(err error) bool {
+	return peerCode(err) == codeBadRequest && strings.Contains(err.Error(), "unknown method")
+}
+
+// handleMeshNodes answers mesh.nodes: the machines this one links
+// directly, as it sees them (never what it sees through others).
+func (d *Daemon) handleMeshNodes(pc *peerConn) {
+	nodes := d.peerStates(d.deps.Sched.Snapshot())
+	for i := range nodes {
+		nodes[i].Guests, nodes[i].AllocatedJobs = nil, nil
+	}
+	pc.respond(nodes)
+}
+
+// viaNodes are the machines seen through linked peers that this one does
+// not link itself: each once (through the first peer by name), never this
+// machine or a directly linked one, so a ring of links shows no loops. A
+// machine whose peer is not connected, or has not answered for 3
+// MeshEvery, is shown offline ("not seen") with nothing free.
+func (d *Daemon) viaNodes() []proto.NodeState {
+	if d.mesh == nil {
+		return nil
+	}
+	direct := map[string]bool{d.self: true}
+	live := map[string]bool{}
+	for _, p := range d.peers.list() {
+		direct[p.cfg.Name] = true
+		live[p.cfg.Name] = p.active() != nil
+	}
+	now := d.now()
+	d.mesh.mu.Lock()
+	defer d.mesh.mu.Unlock()
+	vias := make([]string, 0, len(d.mesh.seen))
+	for name := range d.mesh.seen {
+		vias = append(vias, name)
+	}
+	sort.Strings(vias)
+	added := map[string]bool{}
+	var out []proto.NodeState
+	for _, via := range vias {
+		e := d.mesh.seen[via]
+		fresh := live[via] && !e.at.IsZero() && now.Sub(e.at) <= 3*d.t.MeshEvery
+		nodes := append([]proto.NodeState(nil), e.nodes...)
+		sort.Slice(nodes, func(i, j int) bool { return nodes[i].Info.Name < nodes[j].Info.Name })
+		for _, n := range nodes {
+			name := n.Info.Name
+			if name == "" || direct[name] || added[name] || n.Via != "" || n.Self {
+				continue
+			}
+			added[name] = true
+			v := n
+			v.Via = via
+			v.Link = proto.LinkInfo{}
+			v.Guests, v.AllocatedJobs = nil, nil
+			if !fresh {
+				v.Status = proto.NodeOffline
+				v.Reason = fmt.Sprintf("not seen: only %s links it, and %s has not answered since %s", via, via, e.at.Local().Format("Jan 2 15:04:05"))
+				v.Free, v.FreeByRuntime, v.RuntimeGuard, v.Running = proto.Resources{}, nil, nil, 0
+				v.LastSeen = e.at
+			} else if n.Reason != "" {
+				v.Reason = "seen through " + via + ": " + n.Reason
+			} else {
+				v.Reason = "seen through " + via
+			}
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// viaPeer is the linked peer a machine is seen through ("" when none).
+func (d *Daemon) viaPeer(name string) string {
+	for _, n := range d.viaNodes() {
+		if n.Info.Name == name {
+			return n.Via
+		}
+	}
+	return ""
+}
+
+// publishVia sends the UI every machine seen through a peer whose view
+// changed (status, reason, room, running jobs).
+func (d *Daemon) publishVia() {
+	for _, n := range d.viaNodes() {
+		sig := fmt.Sprintf("%s|%s|%s|%.1f|%d|%d", n.Via, n.Status, n.Reason, n.Free.CPUs, n.Free.Mem, n.Running)
+		d.mesh.mu.Lock()
+		changed := d.mesh.sigs[n.Info.Name] != sig
+		d.mesh.sigs[n.Info.Name] = sig
+		d.mesh.mu.Unlock()
+		if changed {
+			d.bus.publish(proto.EventNode, n)
+		}
+	}
+}
+
+type meshDrainBody struct {
+	On   bool   `json:"on"`
+	Node string `json:"node"`
+}
+
+// handleMeshDrain serves mesh.drain: a linked machine asks this one to
+// drain or resume a machine this one links (on the asker's behalf).
+func (d *Daemon) handleMeshDrain(ps *peerSession, pc *peerConn, req rawPeerRequest) {
+	var b meshDrainBody
+	if err := decodeBody(req, &b); err != nil || b.Node == "" {
+		pc.fail(codeBadRequest, "malformed mesh.drain")
+		return
+	}
+	ctx, cancel := context.WithTimeout(d.lifetime(), drainAskTimeout+5*time.Second)
+	defer cancel()
+	res, err := d.drainAs(ctx, b.Node, b.On, false, ps.name(), false)
+	if err != nil {
+		pc.fail(codeDrainRefused, "%v", err)
+		return
+	}
+	pc.respond(res)
+}
+
+// drainThrough drains or resumes a machine seen through the linked peer
+// via (SPEC §6.10).
+func (d *Daemon) drainThrough(ctx context.Context, name, via string, on, here bool) (proto.DrainResult, error) {
+	verb := map[bool]string{true: "drain", false: "resume"}[on]
+	if here {
+		return proto.DrainResult{}, &drainError{409,
+			fmt.Sprintf("%s is linked only with %s, so nothing goes there from here anyway; --here applies to directly linked machines", name, via), ""}
+	}
+	var res proto.DrainResult
+	sess, err := d.peers.session(via)
+	if err == nil {
+		actx, cancel := context.WithTimeout(ctx, drainAskTimeout+10*time.Second)
+		err = peerOneShot(actx, sess, proto.PeerMeshDrain, "", meshDrainBody{On: on, Node: name}, &res)
+		cancel()
+	}
+	if err == nil {
+		res.Node = name
+		if p := d.peers.get(via); p != nil {
+			d.askMesh(ctx, p) // show the new state at once
+			d.publishVia()
+		}
+		if res.Mesh != on {
+			return res, &drainError{409, fmt.Sprintf("%s did not %s (through %s): it reports draining=%v", name, verb, via, res.Mesh), ""}
+		}
+		return res, nil
+	}
+	hint := "type kran " + verb + " " + name + " on " + via + " or on " + name + " itself"
+	switch {
+	case isUnknownMethod(err):
+		v := ""
+		if p := d.peers.get(via); p != nil {
+			v = p.nodeState().Info.Version
+		}
+		return res, &drainError{409, fmt.Sprintf("%s is linked only with %s, which runs kran %s and cannot pass a %s on yet; nothing changed", name, via, v, verb), hint}
+	case peerCode(err) == codeDrainRefused:
+		return res, &drainError{409, fmt.Sprintf("through %s: %v", via, err), hint}
+	}
+	return res, &drainError{409, fmt.Sprintf("%s is linked only with %s, which could not be asked (%v); nothing changed", name, via, err), hint}
+}

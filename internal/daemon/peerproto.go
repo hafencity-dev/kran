@@ -62,6 +62,9 @@ const (
 	codeHelloFirst   = "hello_first"
 	codeNotAccepting = "not_accepting"
 	codeDraining     = "draining"
+	// codeDrainRefused: a mesh.drain could not drain or resume the
+	// machine named (the message says why).
+	codeDrainRefused = "drain_refused"
 	codeBusy         = "busy"
 	codeMaxJobs      = "max_jobs"
 	codeUnknownJob   = "unknown_job"

@@ -43,6 +43,8 @@ kran doctor [--fix]                     # find and repair what is wrong
 
 `kran drain <machine>` (or `kran pause`) pauses the machine it names for every machine: it finishes its running jobs and takes no new ones until `kran resume <machine>`, typed on any linked machine, or the Drain/Resume button in `kran top` and the dashboard. The pause survives restarts; `kran status` shows who paused it and when. If the machine cannot be asked (offline, or an older kran there), the command pauses it from this machine only, says so and exits 1. `--here` does that on purpose: only this machine stops sending it jobs. A machine that should join paused (a laptop that is not always free) sets `accept.start_drained = true`. Any linked machine may pause or resume another; that, running jobs and reading its state is all a link allows.
 
+`kran status`, `kran top` and the dashboard also show the machines your linked machines link, one hop away, marked `(through <machine>)` with that machine's figures: a laptop linked to one machine sees the whole mesh and can pause any of it. Nothing is placed on a machine that is not linked here; when the machine in between is offline, the ones behind it show as `not seen`.
+
 A job that runs on another machine works on a synced copy of your files: files it creates stay there. Use `--local` for commands whose output files you need here.
 
 `kran run` flags: `-l/--local`, `-r/--remote`, `-n/--node`, `--gpu`, `--cpus`, `--mem`, `--any-os`, `-i/--stdin`, `-q/--quiet`, `--json-events`, `--priority`, `--label k=v`, `--no-fallback`, `--env NAME`, `--sh`. `kran run --help` has examples.

@@ -47,6 +47,13 @@ const (
 	// Any linked machine may ask. An older peer answers code bad_request
 	// (unknown method).
 	PeerNodeDrain = "node.drain"
+	// PeerMeshNodes asks the peer for the machines it links directly, as
+	// it sees them ([]NodeState; never the machines it sees through
+	// others). PeerMeshDrain (body {"on", "node"}) asks it to drain or
+	// resume one of them on the asker's behalf (one hop, never further).
+	// An older peer answers code bad_request (unknown method) to both.
+	PeerMeshNodes = "mesh.nodes"
+	PeerMeshDrain = "mesh.drain"
 	// the peer's current time (body {"time"}), to measure the
 	// clock offset over the live session.
 	PeerClock = "clock"

@@ -20,20 +20,8 @@ import (
 func (d *Daemon) State() proto.State {
 	snap := d.deps.Sched.Snapshot()
 	nodes := []proto.NodeState{d.selfNodeState(snap)}
-	for _, p := range d.peers.list() {
-		ns := p.nodeState()
-		if f, ok := snap.Free[ns.Info.Name]; ok {
-			ns.Free = f
-			// This scheduler's view of the peer, like Free: it knows of
-			// placements the peer's own report does not show yet.
-			ns.FreeByRuntime = snap.FreeByRuntime[ns.Info.Name]
-			ns.RuntimeGuard = snap.Guard[ns.Info.Name]
-		}
-		if r := snap.Unavailable[ns.Info.Name]; r != "" && ns.Status == proto.NodeOnline {
-			ns.Reason = r
-		}
-		nodes = append(nodes, ns)
-	}
+	nodes = append(nodes, d.peerStates(snap)...)
+	nodes = append(nodes, d.viaNodes()...)
 	jobs := d.jobs.snapshot()
 	pos := make(map[string]int, len(snap.Queue))
 	for i, id := range snap.Queue {
@@ -85,6 +73,27 @@ func (d *Daemon) State() proto.State {
 		st.Owners = append(st.Owners, *owners[k])
 	}
 	return st
+}
+
+// peerStates are the directly linked peers as this daemon sees them (what
+// it also answers to mesh.nodes).
+func (d *Daemon) peerStates(snap scheduler.Snapshot) []proto.NodeState {
+	var nodes []proto.NodeState
+	for _, p := range d.peers.list() {
+		ns := p.nodeState()
+		if f, ok := snap.Free[ns.Info.Name]; ok {
+			ns.Free = f
+			// This scheduler's view of the peer, like Free: it knows of
+			// placements the peer's own report does not show yet.
+			ns.FreeByRuntime = snap.FreeByRuntime[ns.Info.Name]
+			ns.RuntimeGuard = snap.Guard[ns.Info.Name]
+		}
+		if r := snap.Unavailable[ns.Info.Name]; r != "" && ns.Status == proto.NodeOnline {
+			ns.Reason = r
+		}
+		nodes = append(nodes, ns)
+	}
+	return nodes
 }
 
 // selfNodeState describes this node: gross capacity, the scheduler's own

@@ -56,10 +56,18 @@ func startAll(c *cluster, names ...string) {
 	for _, n := range names {
 		c.nodes[n].start()
 	}
+	waitLinked(c, names...)
+}
+
+// waitLinked waits until each of names sees each other one online.
+func waitLinked(c *cluster, names ...string) {
 	for _, a := range names {
 		for _, b := range names {
 			if a != b {
-				c.waitOnline(a, b)
+				waitFor(c.t, 10*time.Second, b+" online at "+a, func() bool {
+					ns := viewOf(c.nodes[a], b)
+					return ns.Status == proto.NodeOnline && ns.Link.Connected && ns.Info.CPUs > 0
+				})
 			}
 		}
 	}
@@ -239,19 +247,17 @@ func TestDrainOverAOneWayLink(t *testing.T) {
 	waitView(t, a, "a", proto.NodeDraining, "drained from b")
 }
 
-// TestDrainNeedsALink: a machine with no link to b cannot drain it: the
-// name is unknown to its daemon, and a session to b that is not linked
-// gets nothing past hello.
+// TestDrainNeedsALink: a machine with no link to b, and no link to a
+// machine that links b, cannot drain it: the name is unknown to its
+// daemon, and a session to b that is not linked gets nothing past hello.
+// (One hop through a linked machine is allowed: TestDrainThroughThePeerThatLinksIt.)
 func TestDrainNeedsALink(t *testing.T) {
-	c := newCluster(t, "a", "b", "z")
-	a, b, z := c.nodes["a"], c.nodes["b"], c.nodes["z"]
-	// z is linked with a only.
-	z.peers.set([]PeerConfig{{Name: "a", ID: "a-id", Addresses: []string{"mem"}, Direction: "both"}})
-	a.peers.set([]PeerConfig{{Name: "b", ID: "b-id", Addresses: []string{"mem"}, Direction: "both"}, {Name: "z", ID: "z-id", Addresses: []string{"mem"}, Direction: "both"}})
-	b.peers.set([]PeerConfig{{Name: "a", ID: "a-id", Addresses: []string{"mem"}, Direction: "both"}})
+	c := newCluster(t, "a", "b", "y", "z")
+	b, z := c.nodes["b"], c.nodes["z"]
+	linkOnly(c, [2]string{"a", "b"}, [2]string{"z", "y"})
 	startAll(c, "a", "b")
-	z.start()
-	c.waitOnline("z", "a")
+	startAll(c, "z", "y")
+	time.Sleep(5 * z.timing.MeshEvery) // z's mesh view has settled: it shows y only
 
 	if _, err := setDrain(t, z, "b", true, false); !client.IsNotFound(err) {
 		t.Fatalf("z drains b without a link: %v", err)

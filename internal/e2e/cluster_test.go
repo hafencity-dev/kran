@@ -56,6 +56,22 @@ type nodeOpts struct {
 	// command), "" = the one under test: another version for mixed-version
 	// tests.
 	Bin string
+	// Links names the nodes this one is linked with (nil: every other
+	// one); links must be listed on both sides.
+	Links []string
+}
+
+// linked reports whether n lists other in its peers.toml.
+func (n *knode) linked(other string) bool {
+	if n.opts.Links == nil {
+		return true
+	}
+	for _, l := range n.opts.Links {
+		if l == other {
+			return true
+		}
+	}
+	return false
 }
 
 type cluster struct {
@@ -179,7 +195,7 @@ func (n *knode) writePeers() {
 	names := append([]string(nil), c.names...)
 	sort.Strings(names)
 	for _, name := range names {
-		if name == n.name {
+		if name == n.name || !n.linked(name) {
 			continue
 		}
 		p := c.nodes[name]
@@ -467,7 +483,7 @@ func (c *cluster) waitMesh(d time.Duration) {
 				return false
 			}
 			for _, b := range c.nodes {
-				if b == a || !b.running() || b.opts.NoAccept {
+				if b == a || !b.running() || b.opts.NoAccept || !a.linked(b.name) {
 					continue
 				}
 				ns, ok := nodeView(st, b.name)
