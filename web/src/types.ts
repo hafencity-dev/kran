@@ -100,6 +100,11 @@ export interface NodeState {
   running: number
   accepts: boolean
   last_seen?: string
+  // what its kran jobs use now, measured (absent: an older machine); allocated is what they were admitted with
+  in_use?: Resources
+  // who set the reserve with `kran reserve`, and when; absent: its configuration
+  reserve_by?: string
+  reserve_at?: string
 }
 
 export type JobState =

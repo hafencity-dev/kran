@@ -74,6 +74,24 @@ export async function drainNode(n: NodeState) {
   }
 }
 
+/** Sets what a machine keeps free from kran's jobs (`kran reserve`), or with clear returns it to its configuration. */
+export async function setReserve(n: NodeState, r: { cpus: number; memGiB: number } | 'clear'): Promise<boolean> {
+  const name = n.info.name
+  try {
+    if (r === 'clear') {
+      await api.reserve(name, { clear: true })
+      toast(`${name} keeps what its configuration says free again`)
+    } else {
+      await api.reserve(name, { cpus: r.cpus, mem: Math.round(r.memGiB * 2 ** 30) })
+      toast(`${name} keeps ${r.cpus} cores and ${r.memGiB} GiB free from kran's jobs`)
+    }
+    return true
+  } catch (e) {
+    report(e, `set what ${name} keeps free`)
+    return false
+  }
+}
+
 export async function resumeNode(n: NodeState) {
   try {
     await api.resume(n.info.name)

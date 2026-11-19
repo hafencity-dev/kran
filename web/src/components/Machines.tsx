@@ -1,5 +1,6 @@
 import { memo } from 'preact/compat'
-import { drainNode, resumeNode } from '../actions'
+import { useState } from 'preact/hooks'
+import { drainNode, resumeNode, setReserve } from '../actions'
 import { ago, bytes, command, cores, duration, gib, ms, osLabel, pct, rate, shortCommand } from '../format'
 import type { Sample, Snapshot } from '../store'
 import type { Job, NodeState, OwnerKind } from '../types'
@@ -145,6 +146,7 @@ const Berth = memo(function Berth({ node: n, jobs, samples, onOpenJob }: { node:
         <Strip kind="cpu" node={n} jobs={jobs} onOpenJob={onOpenJob} />
         <Strip kind="mem" node={n} jobs={jobs} onOpenJob={onOpenJob} />
         {jobs.length > 0 && <OnNode jobs={jobs} onOpen={onOpenJob} />}
+        {!offline && <Bookings node={n} />}
         {vm && !offline && (
           <p class="vm-note">
             Linux jobs run in its Docker VM: {vm.cpus} cores, {bytes(vm.mem)}
@@ -170,7 +172,10 @@ const Berth = memo(function Berth({ node: n, jobs, samples, onOpenJob }: { node:
           <Sparkline samples={samples} pick={s => s.mem} max={i.mem_total} label="Memory used" format={v => bytes(v)} />
         </div>
         {!offline && <VitalsList node={n} />}
-        <NodeAction node={n} />
+        <div class="node-actions">
+          <NodeAction node={n} />
+          {!offline && <ReserveControl node={n} />}
+        </div>
       </div>
     </article>
   )
@@ -225,6 +230,75 @@ function VitalsList({ node: n }: { node: NodeState }) {
         <dd class="num">{bytes(m.disk_free)}</dd>
       </div>
     </dl>
+  )
+}
+
+// What the machine's jobs booked and use now (SPEC §6.3), and what it
+// keeps free (§6.13).
+function Bookings({ node: n }: { node: NodeState }) {
+  const r = n.reserve
+  const keeps = (
+    <>
+      Keeps {cores(r.cpus)} cores and {bytes(r.mem)} free
+      {n.reserve_by ? ` (set from ${n.reserve_by})` : ''}.
+    </>
+  )
+  const a = n.allocated
+  if (!n.in_use || (a.cpus <= 0 && a.mem <= 0)) return <p class="vm-note booking-note">{keeps}</p>
+  return (
+    <p class="vm-note booking-note">
+      Jobs here booked {cores(a.cpus)} cores and {bytes(a.mem)}, use {cores(n.in_use.cpus)} cores and {bytes(n.in_use.mem)}. {keeps}
+    </p>
+  )
+}
+
+const gibOf = (b: number) => String(Math.round((b / 2 ** 30) * 10) / 10)
+
+// Changes what the machine keeps free from kran's jobs (`kran reserve`),
+// beside the Drain button.
+function ReserveControl({ node: n }: { node: NodeState }) {
+  const [open, setOpen] = useState(false)
+  const [cpus, setCpus] = useState('')
+  const [mem, setMem] = useState('')
+  const name = n.info.name
+  if (!open)
+    return (
+      <button type="button" class="btn btn-small" onClick={() => (setCpus(String(n.reserve.cpus)), setMem(gibOf(n.reserve.mem)), setOpen(true))}>
+        Keep free on {name}…
+      </button>
+    )
+  const c = Number(cpus)
+  const g = Number(mem)
+  const valid = cpus.trim() !== '' && mem.trim() !== '' && Number.isFinite(c) && Number.isFinite(g) && c >= 0 && g >= 0
+  return (
+    <form
+      class="reserve-form"
+      aria-label={`What ${name} keeps free from kran's jobs`}
+      onSubmit={async e => {
+        e.preventDefault()
+        if (valid && (await setReserve(n, { cpus: c, memGiB: g }))) setOpen(false)
+      }}
+    >
+      <label>
+        Cores
+        <input type="number" min="0" step="1" inputMode="numeric" value={cpus} onInput={e => setCpus((e.target as HTMLInputElement).value)} />
+      </label>
+      <label>
+        GiB
+        <input type="number" min="0" step="0.5" inputMode="decimal" value={mem} onInput={e => setMem((e.target as HTMLInputElement).value)} />
+      </label>
+      <button type="submit" class="btn btn-small" disabled={!valid}>
+        Keep free
+      </button>
+      {n.reserve_by && (
+        <button type="button" class="btn btn-small" onClick={async () => (await setReserve(n, 'clear')) && setOpen(false)}>
+          Back to its config
+        </button>
+      )}
+      <button type="button" class="btn btn-small btn-quiet" onClick={() => setOpen(false)}>
+        Cancel
+      </button>
+    </form>
   )
 }
 

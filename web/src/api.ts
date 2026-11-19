@@ -96,6 +96,7 @@ export const api = {
   priority: (id: string, priority: Priority) => post(`/api/v1/jobs/${enc(id)}/priority`, { priority }),
   drain: (node: string) => post(`/api/v1/nodes/${enc(node)}/drain`),
   resume: (node: string) => post(`/api/v1/nodes/${enc(node)}/resume`),
+  reserve: (node: string, body: { cpus?: number; mem?: number; clear?: boolean }) => post(`/api/v1/nodes/${enc(node)}/reserve`, body),
 }
 
 /** URL for an EventSource; EventSource cannot send headers, so the token rides in the query. */
