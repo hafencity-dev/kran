@@ -592,6 +592,14 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		pc.fail(codeBadRequest, "job.start before slot.commit")
 		return
 	}
+	// The accept rule once more, from the spec the job runs with (SPEC
+	// §6.11): whatever admit was told.
+	if why := t.d.refusesGuest(ps.name(), true, proto.AcceptJob{Node: b.Spec.Req.Node, Labels: b.Spec.Labels, Owner: b.Spec.Owner}); why != "" {
+		t.end(j, true)
+		t.d.logf("accept: refused job %s of %s at its start: %s", j.ID, ps.name(), why)
+		pc.fail(codeRefused, "%s", why)
+		return
+	}
 	// Attaches and cancels wait for the outcome (see handleJobCancel).
 	startDone := sync.OnceFunc(func() {
 		t.mu.Lock()

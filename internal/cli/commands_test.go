@@ -405,3 +405,15 @@ func TestStatusMarksMachinesSeenThroughAPeer(t *testing.T) {
 		t.Fatalf("a machine not seen shows room:\n%s", s)
 	}
 }
+
+// TestStatusShowsTheAcceptRule: a machine's accept rule in a few words
+// (SPEC §6.11).
+func TestStatusShowsTheAcceptRule(t *testing.T) {
+	st := sampleState()
+	st.Nodes = append(st.Nodes, proto.NodeState{Info: proto.NodeInfo{Name: "laptop", CPUs: 8}, Status: proto.NodeOnline, Accepts: true,
+		Link: proto.LinkInfo{Connected: true}, AcceptRule: &proto.AcceptRule{Refuse: []string{"lkland=gate"}}})
+	a, out, errb := testApp(&stateClient{st: st})
+	if code := a.Execute(context.Background(), []string{"status"}); code != 0 || !strings.Contains(out.String(), "refuses lkland=gate") {
+		t.Fatal(code, out.String(), errb.String())
+	}
+}

@@ -56,6 +56,11 @@ func (s *sched) dispatch(now time.Time) {
 	// bursts) then cost one evaluation per shape, not per job.
 	memo := map[string]string{}
 	for _, j := range queue {
+		if why := s.refusedEverywhere(j); why != "" {
+			s.removeQueued(j)
+			j.t.resolve(Placement{}, &UnplaceableError{Reason: why})
+			continue
+		}
 		key := ""
 		// While a node is held, whether a job may pass the held one depends
 		// on its duration and sync cost too, which the shape leaves out.

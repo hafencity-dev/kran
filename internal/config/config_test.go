@@ -34,11 +34,13 @@ func TestLoadPartialKeepsDefaults(t *testing.T) {
 
 func TestLoadErrorsAreHelpful(t *testing.T) {
 	cases := map[string]string{
-		"name = \"Bad Name\"\n":            "try \"bad-name\"",
-		"[submit]\nprefer = \"sometimes\"": "auto, local or remote",
-		"[accept]\nreserve_mem = \"lots\"": "invalid size",
-		"nme = \"x\"\n":                    "unknown field",
-		"name = = 1":                       "config.toml:1",
+		"name = \"Bad Name\"\n":              "try \"bad-name\"",
+		"[submit]\nprefer = \"sometimes\"":   "auto, local or remote",
+		"[accept]\nreserve_mem = \"lots\"":   "invalid size",
+		"nme = \"x\"\n":                      "unknown field",
+		"name = = 1":                         "config.toml:1",
+		"[accept]\nrefuse = [\"has space\"]": "accept.refuse: \"has space\" is not a term",
+		"[accept]\ntake = [\"owner:\"]":      "accept.take: \"owner:\" is not a term",
 	}
 	for body, want := range cases {
 		p := filepath.Join(t.TempDir(), "config.toml")
@@ -210,5 +212,19 @@ func TestSetNameKeepsOtherKeys(t *testing.T) {
 	p2 := filepath.Join(t.TempDir(), "new", "config.toml")
 	if err := SetName(p2, "devmac"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestAcceptRuleKeysLoad: accept.pinned_only, refuse and take (SPEC §6.11).
+func TestAcceptRuleKeysLoad(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(p, []byte("[accept]\npinned_only = true\nrefuse = [\"lkland=gate\", \"owner:ci\"]\ntake = [\"small\"]\nstart_drained = true\n"), 0o600)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := c.Accept
+	if !a.PinnedOnly || !a.StartDrained || len(a.Refuse) != 2 || a.Refuse[0] != "lkland=gate" || len(a.Take) != 1 {
+		t.Fatalf("%+v", a)
 	}
 }

@@ -119,6 +119,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Running:       snap.Running[d.self],
 		Guests:        d.target.guests(),
 	}
+	ns.AcceptRule = d.acceptRule()
 	if on, by, at := d.peers.selfDrain(); on {
 		ns.Status, ns.Reason = proto.NodeDraining, drainReason(d.self, by, at)
 		ns.DrainedBy, ns.DrainedAt = by, at

@@ -61,6 +61,7 @@ type sjob struct {
 	fp          string
 	repo        string
 	req         proto.Requirements
+	accept      proto.AcceptJob // what an accept rule judges (SPEC §6.11)
 	noFallback  bool
 	interactive bool
 	t           *ticket
@@ -227,6 +228,7 @@ func (s *sched) Submit(job *proto.Job) Ticket {
 		fp:          job.Fingerprint,
 		repo:        job.Spec.Workspace.RepoID,
 		req:         job.Spec.Req,
+		accept:      proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner},
 		noFallback:  job.Spec.NoFallback,
 		interactive: job.Spec.TTY != nil,
 		t:           newTicket(id),
@@ -469,7 +471,9 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 	// A node that is full (another origin got there first; our view of it
 	// lags) is busy, not broken: no breaker, no used-up remote attempt.
 	var ae *AdmitError
-	busy := errors.As(err, &ae) && (ae.Code == "busy" || ae.Code == "max_jobs")
+	// A node whose accept rule refuses the job (SPEC §6.11) is not broken
+	// either; the job just never goes there.
+	busy := errors.As(err, &ae) && (ae.Code == "busy" || ae.Code == "max_jobs" || ae.Code == "refused")
 	if node != s.opts.Origin && !busy {
 		j.rejects++
 		if n := s.nodes[node]; n != nil {

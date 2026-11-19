@@ -59,6 +59,8 @@ type nodeOpts struct {
 	// Links names the nodes this one is linked with (nil: every other
 	// one); links must be listed on both sides.
 	Links []string
+	// AcceptExtra is added to the [accept] section (e.g. a refuse rule).
+	AcceptExtra string
 }
 
 // linked reports whether n lists other in its peers.toml.
@@ -174,13 +176,14 @@ reserve_cpus = %d
 reserve_mem = %q
 max_jobs = %d
 nice = 10
+%s
 [submit]
 prefer = %q
 [ui]
 listen = "127.0.0.1:0"
 [runtime.container]
 enabled = %q
-`, n.name, !o.NoAccept, o.ReserveCPUs, o.ReserveMem, o.MaxJobs, o.Prefer, o.Container)
+`, n.name, !o.NoAccept, o.ReserveCPUs, o.ReserveMem, o.MaxJobs, o.AcceptExtra, o.Prefer, o.Container)
 	must(n.c.t, os.WriteFile(filepath.Join(n.cfgDir, "config.toml"), []byte(cfg), 0o600))
 }
 

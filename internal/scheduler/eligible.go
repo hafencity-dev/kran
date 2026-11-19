@@ -130,6 +130,12 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 		if !st.Accepts {
 			return no(whyStatus, "not accepting jobs (accept.enabled is off there)")
 		}
+		if why := st.AcceptRule.Refuses(name, j.accept); why != "" {
+			// The machine does not take this job: it is simply not
+			// considered (refusedEverywhere fails a job that may run
+			// nowhere else).
+			return nil, &ineligible{node: name, kind: whyPolicy, reason: why}
+		}
 		if st.Info.CPUs == 0 && st.Info.MemTotal == 0 {
 			return no(whyUnknown, "resources not known yet")
 		}
@@ -329,6 +335,40 @@ func versionParts(v string) []int {
 		if end < len(p) {
 			break // "1.25rc1"
 		}
+	}
+	return out
+}
+
+// refusedEverywhere returns why j can run nowhere when every machine its
+// flags allow is another machine whose accept rule refuses it (SPEC
+// §6.11): a job pinned to such a machine, or a --remote job. "" while any
+// allowed machine may take it, or its rule is not known yet (it has not
+// reported: the job waits for it as for any machine).
+func (s *sched) refusedEverywhere(j *sjob) string {
+	var why []string
+	for _, name := range s.nodeNames() {
+		if !s.policyAllows(j, name) {
+			continue
+		}
+		e := s.nodes[name]
+		if name == s.opts.Origin || e == nil || e.st.Info.CPUs == 0 && e.st.Info.MemTotal == 0 {
+			return ""
+		}
+		w := e.st.AcceptRule.Refuses(name, j.accept)
+		if w == "" {
+			return ""
+		}
+		why = append(why, w)
+	}
+	if len(why) == 0 {
+		return ""
+	}
+	out := strings.Join(why, "; ")
+	switch {
+	case j.req.Node != "":
+		out += "; run it without -n " + j.req.Node + " or on another machine"
+	case j.req.Prefer == proto.PreferRemote:
+		out += "; no other machine takes it (rerun without --remote to run it here)"
 	}
 	return out
 }

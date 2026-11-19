@@ -345,6 +345,9 @@ type NodeState struct {
 	// machine's view, nothing is placed on it from here, and a drain or
 	// resume of it goes through Via. Empty for directly linked machines.
 	Via string `json:"via,omitempty"`
+	// AcceptRule is what the machine takes from other machines (SPEC
+	// §6.11); nil: everything (also every machine older than that).
+	AcceptRule *AcceptRule `json:"accept_rule,omitempty"`
 }
 
 // DrainScope says where a drain or resume took effect.

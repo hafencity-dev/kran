@@ -257,6 +257,17 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			ticket = d.deps.Sched.Reject(e.id, p.Node, &scheduler.AdmitError{Code: code, Reason: why})
 			continue
 		}
+		if peerCode(pe.err) == codeRefused {
+			// The node's accept rule does not take the job (SPEC §6.11):
+			// not a broken node; the job goes elsewhere or fails if it
+			// may run only there.
+			why := strings.TrimPrefix(pe.err.Error(), "admission: ")
+			e.unplace()
+			e.setState(proto.JobQueued, why)
+			lastFail = pe
+			ticket = d.deps.Sched.Reject(e.id, p.Node, &scheduler.AdmitError{Code: codeRefused, Reason: why})
+			continue
+		}
 		d.notable("warn", p.Node, e.id, "job %s: %s failed before the job started: %v", e.id, p.Node, pe.err)
 		d.peers.recordFailure(p.Node, pe.err)
 		e.unplace()

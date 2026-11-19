@@ -13,6 +13,9 @@ reserve_mem = "8GiB"
 max_jobs = 0                  # 0 = limited only by resources
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained, take no job until `kran resume`
+pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>)
+refuse = []                   # e.g. ["lkland=gate"]: never take a job with that label
+take = []                     # when set, take only jobs that match one of these
 [submit]
 prefer = "auto"               # auto | local | remote
 [ui]
@@ -22,6 +25,8 @@ enabled = "auto"              # auto | true | false
 ```
 
 `start_drained = true` suits a machine that is not always free (a laptop): it joins drained and takes no job until someone types `kran resume <it>` on any linked machine (or uses the dashboard). From then on the last drain or resume holds across restarts. An older kran does not know the key and refuses the file, so write it only once the machine runs this version.
+
+`pinned_only`, `refuse` and `take` say which jobs of other machines this one takes (its own jobs are never judged). A term is `key` or `key=value` (a label: `kran run --label key=value`) or `owner:<kind|id>` (`owner:ci`, or the owner ID that `KRAN_OWNER` sets). Every scheduler skips a machine whose rule refuses a job, and the machine itself refuses it too, so an older kran elsewhere cannot place it there either. A job pinned to a machine that refuses it fails at once and says why. For example, a laptop that should never get a class of jobs that must not sleep: `refuse = ["lkland=gate"]`, and everything else still goes there automatically. Like `start_drained`, these keys are refused by an older kran: write them after the upgrade.
 
 Unknown keys and bad values are reported with file, line and what to change. kran writes only `name` here (during `kran setup --name`); the rest stays yours.
 

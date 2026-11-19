@@ -180,6 +180,9 @@ disk_reserve = ""             # free space kran keeps on the disks it fills (cac
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained until `kran resume` (§6.9)
+pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>) (§6.11)
+refuse = []                   # never take a job that matches one of these: "key", "key=value" (labels), "owner:<kind|id>"
+take = []                     # when set, take only jobs that match one of these (same terms)
 [submit]
 prefer = "auto"               # auto | local | remote
 [ui]
@@ -492,7 +495,8 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
 ### 6.3 Placement policy (`internal/scheduler`)
 
 Eligibility filters, each failing filter gives a reason string:
-* node online, not draining (§6.9), accept.enabled;
+* node online, not draining (§6.9), accept.enabled, its accept rule
+  takes the job (§6.11);
 * `--local` → origin only; `--node` → that node only (a name that is
   neither this machine nor in `peers.toml` is a usage error, exit 2; a
   linked node that is offline makes the job wait for it, and the CLI says
@@ -1348,6 +1352,57 @@ with what it sees through others, so the view reaches exactly one hop.
 * A peer that does not know `mesh.nodes` contributes nothing (asked again
   after a minute); one that does not know `mesh.drain` makes a drain
   through it fail with `… cannot pass a drain on yet; nothing changed`.
+
+### 6.11 What a machine takes (`accept.pinned_only`, `refuse`, `take`)
+
+A machine may say which jobs of OTHER machines it takes; its own jobs
+(submitted on it) are never judged. The rule has three parts, all
+optional; an empty rule takes everything, as before:
+
+* `pinned_only = true`: only jobs that name it (`kran run -n <it>`).
+* `refuse = [terms]`: never a job that matches one of the terms.
+* `take = [terms]`: when set, only jobs that match one of the terms.
+
+A term is `key` (the job carries label `key`, any value), `key=value`
+(that label with that value; `kran run --label key=value`), or
+`owner:<x>` (the job's owner kind, `human`, `claude`, `codex`, `agent`,
+`ci`, or its owner ID or name exactly, as `KRAN_OWNER` sets them). A refusal
+is one sentence: `laptop does not take jobs with lkland=gate (its
+accept.refuse)`, `laptop takes only jobs that name it (kran run -n
+laptop; its accept.pinned_only)`.
+
+The rule is enforced twice:
+
+* By every scheduler that would place there: the machine's status carries
+  `accept_rule`, and a machine whose rule refuses a job is simply not
+  considered for it (the job goes elsewhere or runs here, never waits for
+  it). A job that may run only on machines that refuse it (pinned with
+  `--node`, or `--remote` with every other machine refusing) fails at once
+  with their sentences.
+* By the machine's own admission (`admit`, and again at `job.start` from
+  the job's spec), so an older or misbehaving origin cannot place what it
+  refuses: code `refused`. An origin that does not say the job's labels
+  and pin in `admit` (older than this version) gets `refused` with
+  `laptop takes only some jobs (its accept rule) and cannot tell whether
+  this is one: gx10 runs an older kran that does not say; upgrade it` when
+  the rule depends on labels or the pin (a rule on owners alone is judged
+  from what every origin sends). An older origin treats `refused` as a
+  failed start: the job is excluded from that machine and placed elsewhere
+  or here, a pinned one fails at once; it does not loop. Its breaker on
+  that machine may open after three refusals in a row, which only keeps it
+  from trying there for a while.
+
+`kran status` shows the rule in a few words (`takes only jobs that name it;
+refuses lkland=gate`). A machine older than this version has no rule and
+takes everything.
+
+Why the machine says it and not the caller: a caller-side constraint
+("only on machines that will not sleep") needs every caller to know and
+send it, and protects nothing from a caller that forgets or is older; a
+rule on the machine holds against every caller at once and needs no
+change in callers. The two do not exclude each other: a caller that wants
+fixed machines already has `--node`, and labels let a caller mark a class
+of jobs that machines can refuse.
 
 ## 7. Public types (`internal/proto`)
 

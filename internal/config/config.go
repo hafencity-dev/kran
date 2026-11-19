@@ -40,6 +40,13 @@ type AcceptConfig struct {
 	// joins the mesh without taking a job until it is resumed. After that
 	// the last drain or resume holds across restarts.
 	StartDrained bool `toml:"start_drained"`
+	// What this machine takes from other machines (SPEC §6.11): only jobs
+	// that name it, never a job matching a Refuse term, and (when set)
+	// only jobs matching a Take term. Terms: "key", "key=value" (labels),
+	// "owner:<kind|id>".
+	PinnedOnly bool     `toml:"pinned_only"`
+	Refuse     []string `toml:"refuse"`
+	Take       []string `toml:"take"`
 }
 
 type SubmitConfig struct {
@@ -126,6 +133,16 @@ func (c *Config) Validate() error {
 	}
 	if c.Accept.Nice < 0 || c.Accept.Nice > 19 {
 		errs = append(errs, errors.New("accept.nice must be between 0 and 19"))
+	}
+	for _, l := range []struct {
+		key   string
+		terms []string
+	}{{"accept.refuse", c.Accept.Refuse}, {"accept.take", c.Accept.Take}} {
+		for _, t := range l.terms {
+			if !proto.ValidAcceptTerm(t) {
+				errs = append(errs, fmt.Errorf("%s: %q is not a term; use \"key\", \"key=value\" (a job label) or \"owner:<kind or id>\"", l.key, t))
+			}
+		}
 	}
 	if _, err := ParseSize(c.Accept.ReserveMem); err != nil {
 		errs = append(errs, fmt.Errorf("accept.reserve_mem: %w", err))

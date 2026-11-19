@@ -107,6 +107,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 		if !n.Accepts && !n.Self {
 			detail += " · not accepting jobs"
 		}
+		if r := n.AcceptRule.Summary(); r != "" {
+			detail += " · " + r
+		}
 		for _, rt := range n.Info.Runtimes {
 			if rt.Problem != nil && rt.Reason != "" {
 				detail += " · no container jobs"

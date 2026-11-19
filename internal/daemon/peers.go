@@ -744,6 +744,8 @@ func (p *peer) nodeState() proto.NodeState {
 		Reserve:  st.Reserve,
 		Accepts:  st.Accepts,
 		LastSeen: p.lastSeen,
+
+		AcceptRule: st.AcceptRule,
 	}
 	ns.Info.Name = p.cfg.Name
 	if ns.Info.ID == "" {

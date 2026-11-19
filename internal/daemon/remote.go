@@ -57,7 +57,8 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 
 	actx, cancel := rpc(30 * time.Second)
 	err = peerOneShot(actx, sess, proto.PeerAdmit, e.id, admitBody{Origin: d.self, Alloc: p.Alloc, Runtime: p.Runtime,
-		Duration: job.Estimate.Duration, RepoID: spec.Workspace.RepoID, Owner: spec.Owner, Argv: spec.Argv}, nil)
+		Duration: job.Estimate.Duration, RepoID: spec.Workspace.RepoID, Owner: spec.Owner, Argv: spec.Argv,
+		Facts: true, Labels: spec.Labels, Node: spec.Req.Node}, nil)
 	cancel()
 	if peerCode(err) == codeJobStarted {
 		// Restarted before we persisted the start: it runs; follow it.
@@ -186,6 +187,11 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		if c, _, _ := e.canceled(); c {
 			// Canceled while it started: stop it there, whatever it did.
 			go abandon()
+			return fail(fmt.Errorf("start: %w", err))
+		}
+		if peerCode(err) == codeRefused {
+			// The target's accept rule refused the job before starting
+			// anything (SPEC §6.11): place it again.
 			return fail(fmt.Errorf("start: %w", err))
 		}
 		// The target may have started the job although its answer was

@@ -65,15 +65,17 @@ const (
 	// codeDrainRefused: a mesh.drain could not drain or resume the
 	// machine named (the message says why).
 	codeDrainRefused = "drain_refused"
-	codeBusy         = "busy"
-	codeMaxJobs      = "max_jobs"
-	codeUnknownJob   = "unknown_job"
-	codeJobStarted   = "job_started"
-	codeBadRequest   = "bad_request"
-	codeInternal     = "internal"
-	codeNoSlot       = "slot"
-	codeDisk         = "disk_floor"
-	codeNotLinked    = "not_linked"
+	// codeRefused: the node's accept rule does not take the job (SPEC §6.11).
+	codeRefused    = "refused"
+	codeBusy       = "busy"
+	codeMaxJobs    = "max_jobs"
+	codeUnknownJob = "unknown_job"
+	codeJobStarted = "job_started"
+	codeBadRequest = "bad_request"
+	codeInternal   = "internal"
+	codeNoSlot     = "slot"
+	codeDisk       = "disk_floor"
+	codeNotLinked  = "not_linked"
 )
 
 type peerError struct {
@@ -119,6 +121,12 @@ type admitBody struct {
 	RepoID   string            `json:"repo_id,omitempty"`
 	Owner    proto.Owner       `json:"owner"`
 	Argv     []string          `json:"argv,omitempty"`
+	// What the target's accept rule judges (SPEC §6.11): the job's
+	// labels and --node pin. Facts says they are sent (an origin older
+	// than that sends neither).
+	Facts  bool              `json:"accept_facts,omitempty"`
+	Labels map[string]string `json:"labels,omitempty"`
+	Node   string            `json:"node,omitempty"`
 }
 
 type slotAcquireBody struct {
@@ -178,7 +186,9 @@ type peerStatus struct {
 	DrainedBy string    `json:"drained_by,omitempty"`
 	DrainedAt time.Time `json:"drained_at,omitempty"`
 	Degraded  string    `json:"degraded,omitempty"`
-	MaxJobs   int       `json:"max_jobs,omitempty"`
+	// AcceptRule: what this node takes from others (SPEC §6.11).
+	AcceptRule *proto.AcceptRule `json:"accept_rule,omitempty"`
+	MaxJobs    int               `json:"max_jobs,omitempty"`
 	// The node's own scheduler totals (its local jobs and admitted
 	// guests); AllocatedJobs lists what Allocated counts.
 	Allocated     proto.Resources `json:"allocated"`

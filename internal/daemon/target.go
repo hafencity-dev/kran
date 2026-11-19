@@ -222,6 +222,10 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 		j.sess = sess
 		return nil
 	}
+	if why := d.refusesGuest(origin, b.Facts, proto.AcceptJob{Node: b.Node, Labels: b.Labels, Owner: b.Owner}); why != "" {
+		d.logf("accept: refused job %s of %s at admission: %s", id, origin, why)
+		return &admitError{codeRefused, why}
+	}
 	j := &tjob{ID: id, Origin: origin, Alloc: b.Alloc, Runtime: b.Runtime, Owner: b.Owner, Argv: b.Argv,
 		sess: sess, reservedAt: d.now(), phaseCh: make(chan struct{})}
 	job := j.asJob()
@@ -366,6 +370,7 @@ func (t *targetSide) status() peerStatus {
 	if on, by, at := d.peers.selfDrain(); on {
 		st.DrainedBy, st.DrainedAt = by, at
 	}
+	st.AcceptRule = d.acceptRule()
 	t.mu.Lock()
 	for _, j := range t.jobs {
 		if !j.ended {

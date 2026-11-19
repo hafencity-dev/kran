@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/config"
+	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // NodeConfig is this node's config.toml with defaults applied.
@@ -35,6 +36,8 @@ type AcceptConfig struct {
 	Nice        int
 	// StartDrained is accept.start_drained (config.AcceptConfig).
 	StartDrained bool
+	// Rule is accept.pinned_only, refuse and take (SPEC §6.11).
+	Rule proto.AcceptRule
 }
 
 // DefaultUIListen is the default UI address.
@@ -69,6 +72,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			Nice:        c.Accept.Nice,
 
 			StartDrained: c.Accept.StartDrained,
+			Rule:         proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take},
 		},
 		Prefer:           c.Submit.Prefer,
 		UIListen:         c.UI.Listen,
