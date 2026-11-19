@@ -190,8 +190,14 @@ func (d *Daemon) handleNodeDrain(ps *peerSession, pc *peerConn, req rawPeerReque
 		return
 	}
 	by := ps.name()
+	asker := by
 	if b.For != "" {
-		by = b.For + " through " + by
+		by, asker = b.For+" through "+by, b.For
+	}
+	if !d.pauseAllowed(asker) {
+		pc.fail(codePauseRefused, "%s takes a drain or resume only from %s (its accept.pause_from); %s may not",
+			d.self, strings.Join(d.cfg.Accept.PauseFrom, ", "), asker)
+		return
 	}
 	if d.peers.setSelfDrained(b.On, by) {
 		verb := "resumed"
@@ -317,6 +323,11 @@ func (d *Daemon) drainAs(ctx context.Context, name string, on, here bool, forNam
 		return res, nil
 	}
 
+	if peerCode(err) == codePauseRefused {
+		// The machine says this one may not: nothing is held anywhere.
+		return d.drainResult(name, proto.DrainMesh, ""), &drainError{http.StatusConflict, err.Error() + "; nothing changed",
+			"ask on a machine it names, or change its accept.pause_from"}
+	}
 	// The machine could not be asked: say why, and do what this machine can.
 	why := fmt.Sprintf("%s could not be asked (%v)", name, err)
 	hint := "kran " + verb + " " + name + " again when it is online, or type it on " + name
@@ -387,4 +398,18 @@ func (d *Daemon) stillHeld(res proto.DrainResult) (proto.DrainResult, error) {
 		fmt.Sprintf("%s takes jobs again, but %s still %s it with a drain of %s own (drained from %s only): no new job comes from there",
 			res.Node, who, verb, own, res.HeldBy[0]),
 		"type kran resume " + res.Node + " on " + res.HeldBy[0]}
+}
+
+// pauseAllowed reports whether asker may drain or resume this machine
+// (accept.pause_from; empty: every linked machine).
+func (d *Daemon) pauseAllowed(asker string) bool {
+	if len(d.cfg.Accept.PauseFrom) == 0 {
+		return true
+	}
+	for _, n := range d.cfg.Accept.PauseFrom {
+		if n == asker {
+			return true
+		}
+	}
+	return false
 }

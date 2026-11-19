@@ -405,3 +405,31 @@ func TestResumeOfItselfSaysWhoStillHoldsIt(t *testing.T) {
 		t.Fatalf("b resumes itself, a cannot say: %+v %v", res, err)
 	}
 }
+
+// TestPauseFromLimitsWhoMayPause: b takes a drain or resume only from a
+// (accept.pause_from). c's drain and resume are refused, nothing is held
+// on c; a's work; b's own user always may.
+func TestPauseFromLimitsWhoMayPause(t *testing.T) {
+	cl := newCluster(t, "a", "b", "c")
+	a, b, c := cl.nodes["a"], cl.nodes["b"], cl.nodes["c"]
+	b.cfg.Accept.PauseFrom = []string{"a"}
+	startAll(cl, "a", "b", "c")
+	_, err := setDrain(t, c, "b", true, false)
+	if msg, ok := conflict(err); !ok || !strings.Contains(msg, "b takes a drain or resume only from a (its accept.pause_from); c may not") || !strings.Contains(msg, "nothing changed") {
+		t.Fatalf("c drains b: %v", err)
+	}
+	if c.daemon().peers.isDrained("b") || viewOf(b, "b").Status != proto.NodeOnline {
+		t.Fatal("c's refused drain changed something")
+	}
+	if res, err := setDrain(t, a, "b", true, false); err != nil || !res.Mesh {
+		t.Fatalf("a drains b: %+v %v", res, err)
+	}
+	waitView(t, b, "b", proto.NodeDraining, "drained from a")
+	if _, err := setDrain(t, c, "b", false, false); err == nil {
+		t.Fatal("c resumed b")
+	}
+	if res, err := setDrain(t, b, "b", false, false); err != nil || res.Draining {
+		t.Fatalf("b resumes itself: %+v %v", res, err)
+	}
+	waitView(t, b, "b", proto.NodeOnline, "")
+}

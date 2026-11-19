@@ -13,6 +13,7 @@ reserve_mem = "8GiB"
 max_jobs = 0                  # 0 = limited only by resources
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained, take no job until `kran resume`
+pause_from = []               # who may pause or resume this machine; [] = every linked machine
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>)
 refuse = []                   # e.g. ["class=ci"]: never take a job with that label
 take = []                     # when set, take only jobs that match one of these

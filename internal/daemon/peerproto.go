@@ -66,16 +66,19 @@ const (
 	// machine named (the message says why).
 	codeDrainRefused = "drain_refused"
 	// codeRefused: the node's accept rule does not take the job (SPEC §6.11).
-	codeRefused    = "refused"
-	codeBusy       = "busy"
-	codeMaxJobs    = "max_jobs"
-	codeUnknownJob = "unknown_job"
-	codeJobStarted = "job_started"
-	codeBadRequest = "bad_request"
-	codeInternal   = "internal"
-	codeNoSlot     = "slot"
-	codeDisk       = "disk_floor"
-	codeNotLinked  = "not_linked"
+	codeRefused = "refused"
+	// codePauseRefused: the node takes a drain or resume only from the
+	// machines its accept.pause_from names (SPEC §6.9).
+	codePauseRefused = "pause_refused"
+	codeBusy         = "busy"
+	codeMaxJobs      = "max_jobs"
+	codeUnknownJob   = "unknown_job"
+	codeJobStarted   = "job_started"
+	codeBadRequest   = "bad_request"
+	codeInternal     = "internal"
+	codeNoSlot       = "slot"
+	codeDisk         = "disk_floor"
+	codeNotLinked    = "not_linked"
 )
 
 type peerError struct {

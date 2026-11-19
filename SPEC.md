@@ -180,6 +180,7 @@ disk_reserve = ""             # free space kran keeps on the disks it fills (cac
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained until `kran resume` (§6.9)
+pause_from = []               # who may drain or resume this machine; [] = every linked machine (§6.9)
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>) (§6.11)
 refuse = []                   # never take a job that matches one of these: "key", "key=value" (labels), "owner:<kind|id>"
 take = []                     # when set, take only jobs that match one of these (same terms)
@@ -1315,7 +1316,12 @@ request is served only on a session past `hello`, which only a machine in
 this machine's `peers.toml` passes (§9); a machine linked one-way (it
 only receives) is drained over the session its sender opened, and it can
 drain its sender over the same session. A machine with no link to it has
-no such session; requests are never relayed through a third machine.
+no such session. `accept.pause_from = ["name", …]` narrows it: only the
+machines named may drain or resume this one (its own user always may); any
+other gets `pause_refused` (`server takes a drain or resume only from desktop
+(its accept.pause_from); laptop may not; nothing changed`) and nothing is
+held anywhere. A request passed on through a relay (§6.10) is judged by the
+machine it was passed on for. Use it for a machine others depend on.
 
 Mixed versions (from `TestE2EDrainAcrossVersions`, real binaries):
 

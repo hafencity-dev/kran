@@ -38,6 +38,9 @@ type AcceptConfig struct {
 	StartDrained bool
 	// Rule is accept.pinned_only, refuse and take (SPEC §6.11).
 	Rule proto.AcceptRule
+	// PauseFrom is accept.pause_from (SPEC §6.9): who may drain or resume
+	// this machine; empty: every linked machine.
+	PauseFrom []string
 }
 
 // DefaultUIListen is the default UI address.
@@ -73,6 +76,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 
 			StartDrained: c.Accept.StartDrained,
 			Rule:         proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take},
+			PauseFrom:    c.Accept.PauseFrom,
 		},
 		Prefer:           c.Submit.Prefer,
 		UIListen:         c.UI.Listen,

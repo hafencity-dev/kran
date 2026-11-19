@@ -47,6 +47,9 @@ type AcceptConfig struct {
 	PinnedOnly bool     `toml:"pinned_only"`
 	Refuse     []string `toml:"refuse"`
 	Take       []string `toml:"take"`
+	// PauseFrom names the linked machines that may drain or resume this
+	// one (SPEC §6.9); empty: every linked machine. Its own user always may.
+	PauseFrom []string `toml:"pause_from"`
 }
 
 type SubmitConfig struct {
@@ -142,6 +145,11 @@ func (c *Config) Validate() error {
 			if !proto.ValidAcceptTerm(t) {
 				errs = append(errs, fmt.Errorf("%s: %q is not a term; use \"key\", \"key=value\" (a job label) or \"owner:<kind or id>\"", l.key, t))
 			}
+		}
+	}
+	for _, n := range c.Accept.PauseFrom {
+		if !ValidName(n) {
+			errs = append(errs, fmt.Errorf("accept.pause_from: %q is not a machine name (1-32 chars of a-z, 0-9, - and _)", n))
 		}
 	}
 	if _, err := ParseSize(c.Accept.ReserveMem); err != nil {
