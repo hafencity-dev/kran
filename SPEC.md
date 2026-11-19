@@ -795,7 +795,12 @@ CPUs free, est. 1m3s vs 2m32s here (slowed ~2.5x by memory pressure 40%,
 full swap)".
 Tie-break: origin first, then lowest load. Jobs with estimated duration under
 5 s or sync cost greater than estimated savings stay local; another node
-wins only when it finishes at least 5% (and 1 s) sooner.
+wins only when it finishes at least 5% (and 1 s) sooner. Only a measured
+duration (the command's own runs, or its repository's family) makes a job
+that short: a family default never does (unknown is not short, §6.6). A
+short job needs only memory on the origin (its CPUs may be overcommitted
+twice), except a job the origin holds room back from (§6.12): it must fit
+beside the held room by the ordinary rule.
 
 **Relieving a busy origin.** The score asks only which node finishes this
 job first, so a busy origin keeps jobs another node runs about as fast, and
@@ -1631,8 +1636,10 @@ it. One hold per machine; nothing running is ever stopped for it.
   held part, so a job outside the class fits only while `own ≤ (free −
   held) × 1.25` (CPUs) and `own ≤ free − held` (memory). On a machine with
   22 free CPUs and 12 held, jobs outside the class get at most 10 × 1.25
-  booked CPUs, never the 14 that overcommitting the held room let in. A
-  job of the class fits against the whole free room, as any job does.
+  booked CPUs, never the 14 that overcommitting the held room let in. The
+  short-job rule's double CPU overcommit (§6.3) never applies to a job the
+  machine holds room back from. A job of the class fits against the whole
+  free room, as any job does.
 * What is held while the class runs: the held room is the hold less what
   the class's jobs already booked on the machine, never below nothing
   (`held = max(0, hold − class bookings)`, CPUs and memory each). So the
