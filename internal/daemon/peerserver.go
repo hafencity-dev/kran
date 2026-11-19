@@ -625,6 +625,9 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		Nice:         t.d.cfg.Accept.Nice,
 		Origin:       ps.name(),
 		OnPhase:      j.setPhase,
+		// Its place in the kernel's kill order (SPEC §6.3, §6.8).
+		Borrower: j.Borrows,
+		LendsMem: j.LendsMem,
 	})
 	cancel()
 	if err != nil {

@@ -185,3 +185,33 @@ func TestLocalScopeKeepsTheCommandLine(t *testing.T) {
 		t.Fatalf("the job got %q, want %q", got, arg)
 	}
 }
+
+// TestLocalBorrowerGoesFirst (SPEC §6.3): a local job on lent memory runs
+// with oom_score_adj 1000, so the kernel ends it before any job it
+// borrowed from, and when the kernel did, its end reason says so.
+func TestLocalBorrowerGoesFirst(t *testing.T) {
+	fakeSystemd(t, "oom-kill")
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := tmpFile(t, "o")
+	p, lerr := startLocal(localJob{JobID: "tborrow", Node: "box", Argv: []string{"sh", "-c", "read x; cat /proc/self/oom_score_adj; kill -TERM $$"},
+		Dir: t.TempDir(), Env: os.Environ(), Envelope: &proto.LocalEnvelope{Slice: "kran.slice", Borrower: true},
+		ScopeProbe: func(int64) bool { return true }, Stdio: localStdio{In: inR, Out: out, Err: tmpFile(t, "e")}})
+	inR.Close()
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	inW.Write([]byte("go\n"))
+	inW.Close()
+	ex := <-p.Done()
+	if !strings.Contains(ex.Reason, "job ended because the machine on box ran short of memory") ||
+		!strings.Contains(ex.Reason, "it ran on memory other jobs there had lent") || !strings.Contains(ex.Reason, "--firm") {
+		t.Fatalf("%+v", ex)
+	}
+	b, _ := os.ReadFile(out.Name())
+	if strings.TrimSpace(string(b)) != "1000" {
+		t.Fatalf("the borrower ran with oom_score_adj %q, want 1000", b)
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 
+	"github.com/hafencity-dev/kran/internal/oomscore"
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
@@ -383,6 +384,12 @@ func (s *supervisor) runStep(setup bool) stepResult {
 		cgBefore = s.cg.usage()
 	}
 	err = s.startCmd(cmd)
+	if err == nil && s.spec.Borrower && s.spec.Docker == nil {
+		// A native job on lent memory goes first in the kernel's kill
+		// order (SPEC §6.3); what it starts inherits the score.
+		// Should it fail, the job runs with the score it inherited.
+		_ = oomscore.Raise(cmd.Process.Pid, oomscore.Borrower)
+	}
 	for _, c := range closers {
 		c.Close()
 	}
@@ -832,6 +839,10 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 			exit.Code = proto.ExitSignalBase + int(syscall.SIGKILL)
 		}
 		exit.Signal = "KILL"
+		if r != killOOM && s.spec.Borrower && !(res.peakSeen && res.peak >= s.spec.MemMax*9/10) {
+			exit.Reason = s.borrowedReason()
+			break
+		}
 		if r != killOOM && res.peakSeen && res.peak < s.spec.MemMax/2 {
 			// Killed far below its cap: not the cap but the VM or host
 			// ran out of memory, and the kernel picked this job (kran's
@@ -849,6 +860,9 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 		exit.State = proto.JobFailed
 		exit.Reason = fmt.Sprintf("the kernel's out-of-memory killer ended a process of the job on %s: %s ran out of memory (the job has no memory cap of its own)",
 			s.spec.Node, s.memWhere())
+		if s.spec.Borrower {
+			exit.Reason = s.borrowedReason()
+		}
 	case r == killCanceled:
 		exit.State = proto.JobCanceled
 		exit.Reason = "canceled"
@@ -898,6 +912,13 @@ func (s *supervisor) passedOn(sig string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sent[sig]
+}
+
+// borrowedReason is the end reason of a job on lent memory that the
+// kernel ended (SPEC §6.3): it went first in the kill order, as it should.
+func (s *supervisor) borrowedReason() string {
+	return fmt.Sprintf("job ended because %s ran short of memory it had borrowed (jobs there grew back into what they had lent); rerun it, or run the jobs that must not be squeezed with --firm",
+		s.memWhere())
 }
 
 // memWhere names what ran out of memory for a job without a cap of its

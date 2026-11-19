@@ -448,6 +448,7 @@ func (d *Daemon) localEnvelope(e *jobEntry, p scheduler.Placement) *proto.LocalE
 			"KRAN_JOB_ID": e.id,
 			"KRAN_NODE":   d.self,
 		},
+		Borrower: p.Borrows,
 	}
 	// SPEC §6.8: --mem caps a job; without it only a job that kran.slice
 	// does not bound (no systemd user session here) keeps the node's

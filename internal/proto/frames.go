@@ -124,6 +124,9 @@ type LocalEnvelope struct {
 	Slice string `json:"slice,omitempty"`
 	// Env is merged into the child's environment (KRAN_JOB_ID etc.).
 	Env map[string]string `json:"env,omitempty"`
+	// Borrower: the job runs on memory other jobs lent (SPEC §6.3): it
+	// goes first in the kernel's kill order, and its end reason says so.
+	Borrower bool `json:"borrower,omitempty"`
 }
 
 type Started struct {

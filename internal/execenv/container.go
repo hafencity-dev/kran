@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/hafencity-dev/kran/internal/dockercli"
+	"github.com/hafencity-dev/kran/internal/oomscore"
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/version"
 )
@@ -837,11 +838,17 @@ func (m *manager) dockerMaps(ctx context.Context, dk *dockerEnv, s *slot, root, 
 // not kran's sits at 0 (Docker's default; dockerd -500, containerd -999),
 // so a positive score puts kran's job containers first, and a larger one
 // puts a job without --mem before one that asked for its memory (the land
-// gate's sides do). In devmac's 39.1 GiB VM, 1000 adds 39.1 GiB (a job
-// without --mem goes before any other process of any size) and 500 adds
+// gate's sides do). In a 39.1 GiB VM, 900 adds 35.2 GiB (a job without
+// --mem goes before any other process but a much larger one) and 500 adds
 // 19.6 GiB (a job with --mem goes before any non-kran process up to
 // 19.6 GiB larger than itself, a 6 GiB Postgres or Qdrant easily, and
-// after a job without --mem unless it is 19.6 GiB larger than that one).
+// after a job without --mem unless it is 15.6 GiB larger than that one).
+// Where memory is lent (SPEC §6.3), a job that runs on lent memory (a
+// borrower) gets 1000, the most there is: it goes before every other
+// process, of any size, so the kernel never ends a job it borrowed from
+// while it lives. A job that may lend memory gets 0, the score its owner's
+// own containers have: lending never puts it in more danger than running
+// it by hand would.
 // kran's helpers (sync helper, cache trim) stay at 0: they are small, so
 // they come after every job, and a negative score would rank them above
 // the machine's own containers and fail on rootless Docker. Raising a
@@ -850,8 +857,10 @@ func (m *manager) dockerMaps(ctx context.Context, dk *dockerEnv, s *slot, root, 
 // is set only here, when kran creates its own job container: never with
 // `docker update`, never through /proc, never on a container kran finds.
 const (
-	ctrOOMScoreDefault  = 1000 // a job without --mem: the node's default cap
-	ctrOOMScoreExplicit = 500  // a job whose memory was asked for (--mem)
+	ctrOOMScoreBorrower = oomscore.Borrower // a job on lent memory (SPEC §6.3)
+	ctrOOMScoreDefault  = 900               // a job without --mem: the node's default cap
+	ctrOOMScoreExplicit = 500               // a job whose memory was asked for (--mem)
+	ctrOOMScoreLender   = 0                 // a job that may lend memory: as its owner's own
 )
 
 // ctrLimitArgs are a job container's resource arguments: open files, the
@@ -883,6 +892,12 @@ func ctrLimitArgs(spec *superSpec, rootless bool) []string {
 func ctrOOMScore(spec *superSpec, rootless bool) (int, bool) {
 	if rootless {
 		return 0, false
+	}
+	switch {
+	case spec.Borrower:
+		return ctrOOMScoreBorrower, true
+	case spec.LendsMem:
+		return ctrOOMScoreLender, true
 	}
 	if spec.MemMax > 0 && !spec.MemDefault {
 		return ctrOOMScoreExplicit, true

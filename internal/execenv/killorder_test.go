@@ -20,9 +20,10 @@ import (
 )
 
 // TestCtrLimitArgsKillOrder: a job container's resource arguments, exactly,
-// for the kinds of job (SPEC §6.8 kill order). A job without --mem (the
-// node's default cap, or none) gets oom_score_adj 1000, one with --mem 500;
-// on rootless Docker kran sets neither the score nor the nofile limit.
+// for the kinds of job (SPEC §6.3, §6.8 kill order). A job on lent memory
+// (a borrower) gets oom_score_adj 1000, one without --mem (the node's
+// default cap, or none) 900, one with --mem 500, one that may lend memory
+// 0; on rootless Docker kran sets neither the score nor the nofile limit.
 // Never --oom-kill-disable.
 func TestCtrLimitArgsKillOrder(t *testing.T) {
 	for _, c := range []struct {
@@ -33,12 +34,18 @@ func TestCtrLimitArgsKillOrder(t *testing.T) {
 	}{
 		{"default cap (no --mem)", superSpec{MemMax: 8 * gib, MemDefault: true, CPUs: 2, Nice: 10}, false,
 			[]string{"--ulimit", "nofile=65536:524288", "--memory", "8589934592", "--memory-swap", "8589934592",
-				"--cpus", "2.00", "--cpu-shares", "256", "--oom-score-adj", "1000"}},
+				"--cpus", "2.00", "--cpu-shares", "256", "--oom-score-adj", "900"}},
 		{"explicit --mem 8G", superSpec{MemMax: 16 * gib, CPUs: 4}, false,
 			[]string{"--ulimit", "nofile=65536:524288", "--memory", "17179869184", "--memory-swap", "17179869184",
 				"--cpus", "4.00", "--oom-score-adj", "500"}},
 		{"no cap at all", superSpec{CPUs: 1}, false,
-			[]string{"--ulimit", "nofile=65536:524288", "--cpus", "1.00", "--oom-score-adj", "1000"}},
+			[]string{"--ulimit", "nofile=65536:524288", "--cpus", "1.00", "--oom-score-adj", "900"}},
+		{"borrower with --mem", superSpec{MemMax: 16 * gib, CPUs: 4, Borrower: true}, false,
+			[]string{"--ulimit", "nofile=65536:524288", "--memory", "17179869184", "--memory-swap", "17179869184",
+				"--cpus", "4.00", "--oom-score-adj", "1000"}},
+		{"lender without --mem", superSpec{MemMax: 8 * gib, MemDefault: true, CPUs: 2, LendsMem: true}, false,
+			[]string{"--ulimit", "nofile=65536:524288", "--memory", "8589934592", "--memory-swap", "8589934592",
+				"--cpus", "2.00", "--oom-score-adj", "0"}},
 		{"rootless Docker", superSpec{MemMax: 8 * gib, MemDefault: true}, true,
 			[]string{"--memory", "8589934592", "--memory-swap", "8589934592"}},
 	} {
@@ -52,8 +59,10 @@ func TestCtrLimitArgsKillOrder(t *testing.T) {
 			}
 		}
 	}
-	if ctrOOMScoreDefault <= ctrOOMScoreExplicit || ctrOOMScoreExplicit <= 0 || ctrOOMScoreDefault > 1000 {
-		t.Errorf("kill order %d (no --mem) > %d (--mem) > 0 (everything else) broken", ctrOOMScoreDefault, ctrOOMScoreExplicit)
+	if ctrOOMScoreBorrower != 1000 || ctrOOMScoreDefault >= ctrOOMScoreBorrower || ctrOOMScoreDefault <= ctrOOMScoreExplicit ||
+		ctrOOMScoreExplicit <= ctrOOMScoreLender || ctrOOMScoreLender != 0 {
+		t.Errorf("kill order 1000 = %d (borrower) > %d (no --mem) > %d (--mem) > %d = 0 (lender, everything else) broken",
+			ctrOOMScoreBorrower, ctrOOMScoreDefault, ctrOOMScoreExplicit, ctrOOMScoreLender)
 	}
 }
 
@@ -79,8 +88,10 @@ var scoreSetting = regexp.MustCompile(`OOMScoreAdjust=\s*[-+0-9]`)
 
 // TestOOMScoreOnlyAtCreateGuard holds that kran gives a kill-order score
 // only at create time: to job containers it creates, in their `docker run`
-// arguments, and to containers a job creates, in the proxy's rewrite of
-// that create request: the
+// arguments, to containers a job creates, in the proxy's rewrite of that
+// create request, and to a native job on lent memory just after kran
+// started it (oomscore.Raise, called by the supervisor's runStep and the
+// CLI's startLocal alone): the
 // literal --oom-score-adj lives in ctrLimitArgs alone, ctrLimitArgs is
 // called only where containerSpec builds a job's `docker run`, and no code
 // writes oom_score_adj, runs `docker update`, sets OOMScoreAdjust or
@@ -89,7 +100,8 @@ var scoreSetting = regexp.MustCompile(`OOMScoreAdjust=\s*[-+0-9]`)
 func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
-	var flagAt, callers, apiAt, envAt []string
+	var flagAt, callers, apiAt, envAt, raiseAt []string
+	raiser := filepath.Join("internal", "oomscore", "oomscore_linux.go") + ":Raise"
 	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -125,6 +137,7 @@ func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 					switch {
 					case strings.Contains(v, "--oom-score-adj"):
 						flagAt = append(flagAt, rel+":"+fn)
+					case strings.Contains(v, "oom_score_adj") && rel+":"+fn == raiser:
 					case strings.Contains(v, "oom_score_adj"), strings.Contains(v, "oom-kill-disable"),
 						scoreSetting.MatchString(v):
 						t.Errorf("%s: %s sets a kill-order score outside a job's docker run: %q", fset.Position(x.Pos()), fn, v)
@@ -144,6 +157,11 @@ func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 				case *ast.CallExpr:
 					if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "ctrLimitArgs" {
 						callers = append(callers, rel+":"+fn)
+					}
+					if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Raise" {
+						if pk, ok := sel.X.(*ast.Ident); ok && pk.Name == "oomscore" {
+							raiseAt = append(raiseAt, rel+":"+fn)
+						}
 					}
 					for _, a := range x.Args {
 						if bl, ok := a.(*ast.BasicLit); ok && bl.Kind == token.STRING && bl.Value == `"update"` {
@@ -184,6 +202,10 @@ func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 	if !only {
 		t.Errorf("Docker's OomScoreAdj/OomKillDisable are named at %q, want only in the proxy's create rewrite (%s)", apiAt, proxy)
 	}
+	if want := []string{filepath.Join("internal", "cli", "localexec.go") + ":startLocal",
+		filepath.Join("internal", "execenv", "supervise.go") + ":runStep"}; !reflect.DeepEqual(raiseAt, want) {
+		t.Errorf("oomscore.Raise is called from %q, want only %q (a native job on lent memory, just after its start)", raiseAt, want)
+	}
 	if want := []string{filepath.Join("internal", "execenv", "container.go") + ":containerSpec"}; !reflect.DeepEqual(callers, want) {
 		t.Errorf("ctrLimitArgs is called from %q, want only containerSpec's job docker run", callers)
 	}
@@ -211,6 +233,32 @@ func TestVMOutOfMemoryReason(t *testing.T) {
 	// that the VM ran out.
 	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 40 << 20}); !strings.HasPrefix(ex.Reason, "job hit its 8 GiB memory cap") {
 		t.Errorf("unmeasured: %+v", ex)
+	}
+}
+
+// TestBorrowerOutOfMemoryReason (SPEC §6.3): a job on lent memory that
+// the kernel ended says it ran on borrowed memory and how to avoid it,
+// with or without a cap of its own; at its own cap it is the cap.
+func TestBorrowerOutOfMemoryReason(t *testing.T) {
+	const want = "job ended because box ran short of memory it had borrowed (jobs there grew back into what they had lent); rerun it, or run the jobs that must not be squeezed with --firm"
+	s := &supervisor{spec: superSpec{Node: "box", MemMax: 8 << 30, Borrower: true}}
+	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 3 << 30, peakSeen: true}); ex.Reason != want || ex.Code != 137 {
+		t.Errorf("below its cap: %+v", ex)
+	}
+	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 3 << 30}); ex.Reason != want {
+		t.Errorf("unmeasured: %+v", ex)
+	}
+	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 8 << 30, peakSeen: true}); !strings.HasPrefix(ex.Reason, "job hit its 8 GiB memory cap on box") {
+		t.Errorf("at its cap: %+v", ex)
+	}
+	s.spec.MemMax = 0
+	if ex := s.mainExit(stepResult{code: 143, oom: true}); ex.Reason != want {
+		t.Errorf("no cap of its own: %+v", ex)
+	}
+	// Not a borrower: as before.
+	s.spec.Borrower = false
+	if ex := s.mainExit(stepResult{code: 143, oom: true}); strings.Contains(ex.Reason, "borrowed") {
+		t.Errorf("not a borrower: %+v", ex)
 	}
 }
 

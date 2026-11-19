@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/hafencity-dev/kran/internal/oomscore"
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/sysd"
 )
@@ -60,6 +61,7 @@ type localProc struct {
 	start    time.Time
 	scope    string
 	memMax   int64  // the scope's MemoryMax (0 = none)
+	borrower bool   // on lent memory (proto.LocalEnvelope.Borrower)
 	asked    int64  // the --mem behind memMax (0 = none asked)
 	capNote  string // where memMax came from without --mem
 	node     string // for the memory cap message
@@ -247,12 +249,18 @@ func startLocal(j localJob) (*localProc, *localError) {
 	if j.Envelope != nil && j.Envelope.Nice != 0 {
 		_ = syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, j.Envelope.Nice)
 	}
+	borrower := j.Envelope != nil && j.Envelope.Borrower
+	if borrower {
+		// On lent memory: first in the kernel's kill order (SPEC §6.3).
+		// Should it fail, the job runs with the score it inherited.
+		_ = oomscore.Raise(cmd.Process.Pid, oomscore.Borrower)
+	}
 	if capture != nil {
 		capture.started()
 	}
 	p := &localProc{
 		cmd: cmd, start: start, scope: scope, fgTTY: fg, node: j.Node, capture: capture, life: startLifeline(cmd.Process.Pid, j.Watcher),
-		interact: j.Interactive,
+		interact: j.Interactive, borrower: borrower,
 		Started:  proto.Started{JobID: j.JobID, PID: cmd.Process.Pid, PGID: cmd.Process.Pid, Scope: scope},
 		resultCh: make(chan proto.Exit, 1),
 	}
@@ -325,6 +333,16 @@ func (p *localProc) endReason(ex proto.Exit, result string) string {
 		journal = "; journalctl --user -u " + p.scope + " shows more"
 	}
 	if result == "oom-kill" {
+		borrowed := ""
+		if p.borrower {
+			borrowed = "; it ran on memory other jobs there had lent, so it went first when the machine ran short (jobs there grew back into what they had lent): rerun it, or run the jobs that must not be squeezed with --firm"
+		}
+		if p.memMax > 0 && p.borrower {
+			return fmt.Sprintf("the kernel's out-of-memory killer ended the job %s (its cap was %s)%s", where, humanBytes(p.memMax), borrowed)
+		}
+		if p.borrower {
+			return fmt.Sprintf("job ended because the machine %s ran short of memory%s%s", where, borrowed, journal)
+		}
 		if p.memMax > 0 {
 			from := ""
 			switch {

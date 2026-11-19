@@ -59,6 +59,11 @@ type StartRequest struct {
 	MemAvailable int64
 	Nice         int
 	Origin       string // origin node name (KRAN_ORIGIN)
+	// Borrower: the job runs on memory other jobs lent (SPEC §6.3): it goes
+	// first in the kernel's kill order (oom_score_adj 1000) and its end
+	// reason says so. LendsMem: it may lend memory: a container job of it
+	// ranks after every borrower (0, as if its owner ran it).
+	Borrower, LendsMem bool
 	// OnPhase is called on setup/running transitions.
 	OnPhase func(proto.Phase)
 }

@@ -26,9 +26,13 @@ type superSpec struct {
 	MemMax int64 `json:"mem_max"` // 0 = no cap
 	// MemDefault: MemMax is the node's default cap for a job without --mem
 	// (proto.DefaultMemCap), not one asked for.
-	MemDefault bool    `json:"mem_default,omitempty"`
-	CPUs       float64 `json:"cpus"`
-	Nice       int     `json:"nice"`
+	MemDefault bool `json:"mem_default,omitempty"`
+	// Borrower and LendsMem: its place in the kill order (SPEC §6.3, §6.8;
+	// StartRequest).
+	Borrower bool    `json:"borrower,omitempty"`
+	LendsMem bool    `json:"lends_mem,omitempty"`
+	CPUs     float64 `json:"cpus"`
+	Nice     int     `json:"nice"`
 
 	LeaseTTL    time.Duration `json:"lease_ttl"`
 	KillGrace   time.Duration `json:"kill_grace"`
