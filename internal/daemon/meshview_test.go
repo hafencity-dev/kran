@@ -218,3 +218,29 @@ func TestDrainThroughThePeerThatLinksIt(t *testing.T) {
 		t.Fatalf("e changed: %+v", own)
 	}
 }
+
+// TestMeshViewALiveRelayGoesFirst: c and d both link b, a links c and d.
+// With c down (it sorts first), a still shows b live through d, and a
+// pause of b goes through d; with both down, the sentence names both.
+func TestMeshViewALiveRelayGoesFirst(t *testing.T) {
+	c := newCluster(t, "a", "b", "c", "d")
+	linkOnly(c, [2]string{"a", "c"}, [2]string{"a", "d"}, [2]string{"c", "b"}, [2]string{"d", "b"})
+	for _, n := range []string{"b", "c", "d", "a"} {
+		c.nodes[n].start()
+	}
+	waitLinked(c, "b", "c")
+	waitLinked(c, "b", "d")
+	waitLinked(c, "a", "c")
+	waitLinked(c, "a", "d")
+	a := c.nodes["a"]
+	waitVia(t, a, "b", "c", proto.NodeOnline, "seen through c")
+	c.nodes["c"].stop()
+	waitVia(t, a, "b", "d", proto.NodeOnline, "seen through d")
+	res, err := setDrain(t, a, "b", true, false)
+	if err != nil || !res.Mesh || res.DrainedBy != "a through d" {
+		t.Fatalf("drain b with c down: %+v %v", res, err)
+	}
+	waitView(t, c.nodes["b"], "b", proto.NodeDraining, "drained from a through d")
+	c.nodes["d"].stop()
+	waitVia(t, a, "b", "c", proto.NodeOffline, "not seen: c and d link it, and none has answered since")
+}

@@ -390,7 +390,7 @@ func TestStatusMarksMachinesSeenThroughAPeer(t *testing.T) {
 		proto.NodeState{Info: proto.NodeInfo{Name: "laptop", CPUs: 8, MemTotal: 16 << 30}, Status: proto.NodeOnline, Via: "server",
 			Free: proto.Resources{CPUs: 6, Mem: 8 << 30}, Accepts: true, Reason: "seen through server"},
 		proto.NodeState{Info: proto.NodeInfo{Name: "spare", CPUs: 8}, Status: proto.NodeOffline, Via: "server", Accepts: true,
-			Reason: "not seen: only server links it, and server has not answered since Nov 19 14:03:00"})
+			Reason: "not seen: only server links it, and it has not answered since Nov 19 14:03:00"})
 	a, out, errb := testApp(&stateClient{st: st})
 	if code := a.Execute(context.Background(), []string{"status"}); code != 0 {
 		t.Fatal(code, errb.String())

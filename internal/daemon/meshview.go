@@ -125,10 +125,12 @@ func (d *Daemon) handleMeshNodes(pc *peerConn) {
 }
 
 // viaNodes are the machines seen through linked peers that this one does
-// not link itself: each once (through the first peer by name), never this
-// machine or a directly linked one, so a ring of links shows no loops. A
-// machine whose peer is not connected, or has not answered for 3
-// MeshEvery, is shown offline ("not seen") with nothing free.
+// not link itself: each once, never this machine or a directly linked one,
+// so a ring of links shows no loops. Relays that answered recently go
+// first (by name among them), so a machine two peers link is shown live
+// through the one that answers, and a pause goes there. A machine only
+// stale relays show (not connected, or no answer for 3 MeshEvery) is
+// offline ("not seen") with nothing free, naming every relay that links it.
 func (d *Daemon) viaNodes() []proto.NodeState {
 	if d.mesh == nil {
 		return nil
@@ -142,17 +144,37 @@ func (d *Daemon) viaNodes() []proto.NodeState {
 	now := d.now()
 	d.mesh.mu.Lock()
 	defer d.mesh.mu.Unlock()
-	vias := make([]string, 0, len(d.mesh.seen))
-	for name := range d.mesh.seen {
-		vias = append(vias, name)
+	type relay struct {
+		name  string
+		e     *viaEntry
+		fresh bool
 	}
-	sort.Strings(vias)
+	var relays []relay
+	for name, e := range d.mesh.seen {
+		relays = append(relays, relay{name, e, live[name] && !e.at.IsZero() && now.Sub(e.at) <= 3*d.t.MeshEvery})
+	}
+	sort.Slice(relays, func(i, j int) bool {
+		if relays[i].fresh != relays[j].fresh {
+			return relays[i].fresh
+		}
+		return relays[i].name < relays[j].name
+	})
+	// Every relay that links a machine, and the latest answer among them,
+	// for the "not seen" sentence.
+	linkedBy := map[string][]string{}
+	lastAt := map[string]time.Time{}
+	for _, r := range relays {
+		for _, n := range r.e.nodes {
+			linkedBy[n.Info.Name] = append(linkedBy[n.Info.Name], r.name)
+			if r.e.at.After(lastAt[n.Info.Name]) {
+				lastAt[n.Info.Name] = r.e.at
+			}
+		}
+	}
 	added := map[string]bool{}
 	var out []proto.NodeState
-	for _, via := range vias {
-		e := d.mesh.seen[via]
-		fresh := live[via] && !e.at.IsZero() && now.Sub(e.at) <= 3*d.t.MeshEvery
-		nodes := append([]proto.NodeState(nil), e.nodes...)
+	for _, r := range relays {
+		nodes := append([]proto.NodeState(nil), r.e.nodes...)
 		sort.Slice(nodes, func(i, j int) bool { return nodes[i].Info.Name < nodes[j].Info.Name })
 		for _, n := range nodes {
 			name := n.Info.Name
@@ -161,18 +183,24 @@ func (d *Daemon) viaNodes() []proto.NodeState {
 			}
 			added[name] = true
 			v := n
-			v.Via = via
+			v.Via = r.name
 			v.Link = proto.LinkInfo{}
 			v.Guests, v.AllocatedJobs = nil, nil
-			if !fresh {
+			if !r.fresh {
+				by := linkedBy[name]
+				sort.Strings(by)
+				since := lastAt[name].Local().Format("Jan 2 15:04:05")
+				v.Reason = fmt.Sprintf("not seen: only %s links it, and it has not answered since %s", by[0], since)
+				if len(by) > 1 {
+					v.Reason = fmt.Sprintf("not seen: %s link it, and none has answered since %s", strings.Join(by, " and "), since)
+				}
 				v.Status = proto.NodeOffline
-				v.Reason = fmt.Sprintf("not seen: only %s links it, and %s has not answered since %s", via, via, e.at.Local().Format("Jan 2 15:04:05"))
 				v.Free, v.FreeByRuntime, v.RuntimeGuard, v.Running = proto.Resources{}, nil, nil, 0
-				v.LastSeen = e.at
+				v.LastSeen = r.e.at
 			} else if n.Reason != "" {
-				v.Reason = "seen through " + via + ": " + n.Reason
+				v.Reason = "seen through " + r.name + ": " + n.Reason
 			} else {
-				v.Reason = "seen through " + via
+				v.Reason = "seen through " + r.name
 			}
 			out = append(out, v)
 		}

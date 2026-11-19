@@ -1342,8 +1342,11 @@ with what it sees through others, so the view reaches exactly one hop.
   such a machine is refused like an unknown name; link it to run jobs
   there.
 * When the peer is not connected or has not answered for 3 `MeshEvery`,
-  the machine is shown `offline` with `not seen: only c links it, and c has
-  not answered since …`, with nothing free and no running jobs.
+  the machine is shown `offline` with `not seen: only c links it, and it has
+  not answered since …` (or `c and d link it, and none has answered since …`), with nothing
+  free and no running jobs. Relays that answered recently go first: a
+  machine two peers link is shown live, and paused, through the one that
+  answers.
 * A drain or resume of it (§6.9: CLI, `kran top`, the dashboard) goes to
   the peer as `mesh.drain` `{on, node}`; the peer asks the machine with
   `node.drain` `{on, for}`, and the machine records `a through c` as who
