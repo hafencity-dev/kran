@@ -246,10 +246,7 @@ func (m *manager) dockerfile() string {
 	return runnerDockerfile
 }
 
-func (m *manager) imageTag() string {
-	v := strings.NewReplacer("+", "-", "/", "-").Replace(version.Version)
-	return m.ns + "-runner:" + v
-}
+func (m *manager) imageTag() string { return runnerTag(m.ns, version.Version) }
 
 // dockerCmd runs a docker CLI command and returns stdout; errors include
 // docker's stderr.

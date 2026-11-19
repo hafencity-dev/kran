@@ -6,12 +6,15 @@ import (
 	"compress/gzip"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +57,10 @@ type runnerImage struct {
 	// looked (nil: not asked yet). Asked once: the reaper removes the old
 	// images later.
 	usedBefore *bool
+	// noCacheAt: when a build was last retried without the build cache
+	// (at most once per prepareBackoff).
+	noCacheAt time.Time
+	useMu     sync.Mutex // serializes writes of the image-use record
 }
 
 // prepareBackoff spaces out the builds that start without a job after one
@@ -305,18 +312,167 @@ func (m *manager) buildImageLocked(ctx context.Context, dk *dockerEnv) error {
 	if err != nil {
 		return fmt.Errorf("runner image build context: %w", err)
 	}
-	_, err = dk.run(ctx, bctx, "build", "--quiet", "--tag", tag,
-		"--label", "kran.dockerfile="+m.dockerfileLabel(), "--label", "kran.ns="+m.ns, "-")
-	if err != nil {
-		return fmt.Errorf("%w: building the runner image failed: %v", ErrRuntimeUnavailable, err)
+	args := func(extra ...string) []string {
+		a := append([]string{"build", "--quiet"}, extra...)
+		return append(a, "--tag", tag, "--label", "kran.dockerfile="+m.dockerfileLabel(), "--label", "kran.ns="+m.ns, "-")
 	}
+	out, err := dk.runBuild(ctx, bctx, args()...)
+	if err != nil && ctx.Err() == nil && cacheSuspect(out) {
+		err = m.rebuildWithoutCache(ctx, dk, bctx, tag, buildFailure(err, out), args("--no-cache"))
+	} else if err != nil {
+		err = fmt.Errorf("%w: building the runner image failed: %s", ErrRuntimeUnavailable, buildFailure(err, out))
+	}
+	if err != nil {
+		return err
+	}
+	m.noteImageUse(tag, nil)
 	m.logf("built %s in %s", tag, time.Since(start).Round(time.Second))
 	return nil
 }
 
+// rebuildWithoutCache builds once more with --no-cache after a build that
+// failed on cached layers (SPEC §6.8), at most once per prepareBackoff: a
+// job starts a build at once, and each of them would otherwise download
+// the whole image again. first is why the cached build failed.
+func (m *manager) rebuildWithoutCache(ctx context.Context, dk *dockerEnv, bctx []byte, tag, first string, args []string) error {
+	m.img.mu.Lock()
+	last := m.img.noCacheAt
+	due := last.IsZero() || m.now().Sub(last) >= prepareBackoff
+	if due {
+		m.img.noCacheAt = m.now()
+	}
+	m.img.mu.Unlock()
+	if !due {
+		return fmt.Errorf("%w: building the runner image failed on cached layers (%s); it is built without the build cache again at %s",
+			ErrRuntimeUnavailable, first, last.Add(prepareBackoff).Local().Format("15:04:05"))
+	}
+	m.logf("building %s failed on cached layers (%s); building it once more without the build cache (this needs the network: the base image if it is not here, the package mirrors and the tool downloads the image is made of)", tag, first)
+	out, err := dk.runBuild(ctx, bctx, args...)
+	if err != nil {
+		return fmt.Errorf("%w: building the runner image failed on cached layers (%s) and also without the build cache (%s)",
+			ErrRuntimeUnavailable, first, buildFailure(err, out))
+	}
+	return nil
+}
+
+// runBuild runs a docker build and returns what it printed (both streams,
+// at most the last 256 KiB): a failed build's output says which steps
+// came from the cache.
+func (dk *dockerEnv) runBuild(ctx context.Context, stdin []byte, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, dk.cli, args...)
+	cmd.Env = dk.cliEnv
+	cmd.Stdin = bytes.NewReader(stdin)
+	var out tailBuffer
+	out.max = 256 << 10
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	return out.String(), err
+}
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	max int
+	b   []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if over := len(t.b) - t.max; over > 0 {
+		t.b = append(t.b[:0], t.b[over:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.b) }
+
+// buildFailure is a failed build's reason as one bounded line: the last
+// lines the engine printed (the error is at the end), else the exit error.
+func buildFailure(err error, out string) string {
+	var lines []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.Join(strings.Fields(l), " "); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) > 2 {
+		lines = lines[len(lines)-2:]
+	}
+	msg := strings.Join(lines, "; ")
+	if msg == "" {
+		msg = err.Error()
+	}
+	const max = 240
+	if r := []rune(msg); len(r) > max {
+		msg = "…" + string(r[len(r)-max:])
+	}
+	return msg
+}
+
+// cacheSuspect reports whether a failed build's output shows that the
+// build cache may be what failed: the failure came at the first step that
+// was not a cache hit, after at least one that was. A legacy builder fails
+// so when a cached layer's parent image is gone ("unknown parent image
+// ID"): every later build finds the same cache and fails the same way,
+// and only a build without the cache gets past it. A step that ran before
+// the failing one proves the cached chain could be built on: then the
+// failure is the step's own (a download, a command), and building again
+// without the cache would only repeat it.
+//
+// Two shapes of output are read, by their step markers only: a legacy
+// builder's "Step n/m" blocks ("Using cache" for a hit, "Running in" for a
+// step that ran), and, for any other builder, lines ending in "CACHED".
+func cacheSuspect(out string) bool {
+	lines := strings.Split(out, "\n")
+	legacy := false
+	hits, ran := 0, 0
+	stepHit, stepRan := false, false
+	closeStep := func() {
+		if stepHit {
+			hits++
+		} else if stepRan {
+			ran++
+		}
+		stepHit, stepRan = false, false
+	}
+	for _, l := range lines {
+		l = strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(l, "Step ") && strings.Contains(l, "/") && strings.Contains(l, " : "):
+			if legacy {
+				closeStep()
+			}
+			legacy = true
+		case legacy && l == "---> Using cache":
+			stepHit = true
+		case legacy && strings.HasPrefix(l, "---> Running in "):
+			stepRan = true
+		}
+	}
+	if legacy {
+		// The last step is the failing one: it does not count as one that ran.
+		return hits > 0 && ran == 0 && !stepHit
+	}
+	for _, l := range lines {
+		if strings.HasSuffix(strings.TrimSpace(l), " CACHED") {
+			return true
+		}
+	}
+	return false
+}
+
+// keptOtherImages is how many runner images of other kran versions the
+// reaper keeps, the ones this node used most recently: the version it ran
+// before (the way back, SPEC §6.8) and one prepared for the next.
+const keptOtherImages = 2
+
 // pruneImages removes runner images of other kran versions in this
-// namespace (left behind by upgrades). Images still used by a container
-// are kept by Docker; the next pass tries again.
+// namespace (left behind by upgrades), except the keptOtherImages this
+// node used most recently. It removes nothing while this version's image is not
+// built: a build may be reusing the layers of an image it would remove (a
+// legacy builder then fails with "unknown parent image ID" at its first
+// step that is not a cache hit), and the previous version's image is the
+// way back. Images still used by a container are kept by Docker; the next
+// pass tries again.
 func (m *manager) pruneImages(ctx context.Context) error {
 	dk, _ := m.docker()
 	if dk == nil {
@@ -339,6 +495,25 @@ func (m *manager) pruneImages(ctx context.Context) error {
 		return fmt.Errorf("list runner images: %w", err)
 	}
 	stale := staleRunnerImages(string(out), m.ns+"-runner", m.imageTag())
+	m.img.mu.Lock()
+	building := m.img.building != nil
+	m.img.mu.Unlock()
+	if building || !m.imageBuilt(ctx, dk) {
+		if len(stale) > 0 {
+			// Look again soon: the image is being built, or about to be.
+			m.img.mu.Lock()
+			m.img.lastPruned = m.now().Add(imageRetryAfter - imagePruneEvery)
+			m.img.mu.Unlock()
+		}
+		return nil
+	}
+	// This version's image is in use; the records of images that are gone go.
+	listed := map[string]bool{m.imageTag(): true}
+	for _, ref := range stale {
+		listed[ref] = true
+	}
+	m.noteImageUse(m.imageTag(), listed)
+	stale = m.olderThanKept(stale)
 	m.pruneStoppedContainers(ctx, dk)
 	kept := false
 	cur := m.imageID(ctx, dk, m.imageTag())
@@ -373,6 +548,66 @@ func (m *manager) pruneImages(ctx context.Context) error {
 		m.logf("reaper: removed dangling runner images: %s", r)
 	}
 	return nil
+}
+
+// olderThanKept returns the images of refs beyond the keptOtherImages
+// this node used most recently, by kran's own record (imageUses): the
+// engine's build times do not say that (a builder may stamp an image with
+// its base image's time). An image the record does not know counts as the
+// oldest.
+func (m *manager) olderThanKept(refs []string) []string {
+	if len(refs) <= keptOtherImages {
+		return nil
+	}
+	uses := m.imageUses()
+	sorted := append([]string(nil), refs...)
+	sort.SliceStable(sorted, func(a, b int) bool {
+		ua, ub := uses[sorted[a]], uses[sorted[b]]
+		if !ua.Equal(ub) {
+			return ua.After(ub)
+		}
+		return sorted[a] > sorted[b]
+	})
+	return sorted[keptOtherImages:]
+}
+
+// imageUsesFile records, per runner image tag, when this node's kran last
+// built it, found it for a version about to run, or ran on it.
+const imageUsesFile = "runner-images.json"
+
+func (m *manager) imageUses() map[string]time.Time {
+	uses := map[string]time.Time{}
+	if b, err := os.ReadFile(filepath.Join(m.l.state, imageUsesFile)); err == nil {
+		_ = json.Unmarshal(b, &uses)
+	}
+	return uses
+}
+
+// noteImageUse records that tag is in use now; keep, when set, drops the
+// records of tags that are gone.
+func (m *manager) noteImageUse(tag string, keep map[string]bool) {
+	m.setImageUse(tag, m.now(), keep)
+}
+
+func (m *manager) setImageUse(tag string, at time.Time, keep map[string]bool) {
+	m.img.useMu.Lock()
+	defer m.img.useMu.Unlock()
+	uses := m.imageUses()
+	for t := range uses {
+		if keep != nil && !keep[t] {
+			delete(uses, t)
+		}
+	}
+	uses[tag] = at.UTC()
+	b, err := json.Marshal(uses)
+	if err != nil {
+		return
+	}
+	p := filepath.Join(m.l.state, imageUsesFile)
+	tmp := p + fmt.Sprintf(".tmp.%d", os.Getpid())
+	if os.WriteFile(tmp, b, 0o600) != nil || os.Rename(tmp, p) != nil {
+		os.Remove(tmp)
+	}
 }
 
 // imageID is the ID of image ref ("" when unknown).

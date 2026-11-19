@@ -413,7 +413,18 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
   dangling runner images of its namespace (rebuilds of the same tag),
   stopped kran containers that are not a job's (a sync helper or trim left
   by a crash), runner images of other kran versions, and trims the
-  container runtime's shared caches (below). An old runner image that a
+  container runtime's shared caches (below). Of the other versions' runner
+  images it keeps the two this node used most recently (by kran's own
+  record in the state dir, `runner-images.json`: when this node's kran
+  last built an image, found it for a version about to run, or ran on it;
+  the engine's build times do not say that): the version it ran before,
+  which is the way back, and one prepared for a next version (§6.8). It
+  removes no runner image, and prunes no dangling one, while this
+  version's own image is not built: a build may be reusing the layers of
+  the image it would remove (a legacy builder then fails at its first step
+  that is not a cache hit, `unknown parent image ID`), and the previous
+  version's image is the only prepared runtime the node has; it looks
+  again after 5 minutes. An old runner image that a
   container still holds is released first: the old version's sync helper
   is removed (the next sync starts one from the current image) and so are
   stopped containers on it; while a job of the old version still runs on
@@ -921,6 +932,50 @@ pass, anything that holds the memory is stopped).
   be provided, leaves the Mac running what it ran (exit 1, `nothing was
   installed on <machine>, its binary is still <old>` or `its binary is
   still <old>`; the new version's runtime may stay in its cache, unused).
+  **An upgrade never leaves a node without a runtime it had.** Before an
+  upgrade replaces the binary or restarts the service on a node, in either
+  direction and on every path (`kran upgrade`, `--local-only`, `-n
+  <machine>`, a restart that only finishes a binary already in place), the
+  version asked for prepares its Linux runtime there while the old daemon
+  keeps serving. Its own binary does that: it is in the node's binary
+  cache beside the installed one (for a peer it is copied there and
+  checked first, `<cache>/bin/<version>/<os>-<arch>/kran`; a Mac's linux
+  runtime before it), and is run there as `kran internal prepare-runtime`.
+  That command finds or builds the runner image of exactly its version,
+  with its own recipe and Linux binary, the way its daemon would at its
+  start, without a daemon and without touching the one that runs (it
+  shares only the build lock in the state dir), and prints one JSON object:
+  `state` is `none` (this node has no container runtime: switched off, no
+  engine, or one kran cannot use; nothing to prepare, nothing to lose),
+  `lazy` (the engine holds no runner image of any version, so the node
+  never ran a container job: the first one builds it, as before),
+  `exists`, `built`, or `failed` with the engine's error as one bounded
+  line (exit 1). Only after `none`, `lazy`, `exists` or `built` is the
+  binary replaced and the service restarted; the new daemon then finds its
+  image and its container runtime is available at once. After `failed`
+  nothing is replaced and nothing restarted: the node keeps its binary,
+  its daemon and the runtime of the version it runs, `kran upgrade` exits
+  1 and says which node was left on which version (`the Linux runtime of
+  kran <v> could not be prepared on <node>, so <node> was left as it is
+  (…): <the engine's line>. …; nothing was installed on <node>, its binary
+  is still <old>`; locally `… Nothing was changed: this machine still runs
+  kran <old>`), and linked machines are not moved ahead of a local node
+  that was refused. The ways out are in the message: fix what the engine
+  reports and run the upgrade again, or set `runtime.container.enabled =
+  false` on a node that should not run container jobs. A node without a
+  container runtime is switched exactly as before.
+  A version older than this step cannot prepare itself (its binary prints
+  no such answer). It is switched to only when its runner image is already
+  on the node (the kran installed there looks: `kran internal
+  prepare-runtime --find <version>`; the reaper keeps the previous
+  version's image for this, §6.2) or the node has no container runtime;
+  otherwise the switch is refused (`kran <v> cannot prepare its Linux
+  runtime before the switch (it is older than that step) and its runner
+  image … is not on <node> …`) unless `--force` is given, which says what
+  it accepts (that version builds its image after the restart, and the
+  node runs no container job until then). When neither that version nor
+  the kran installed on the node knows the step, the switch goes ahead as
+  it did before this rule, and the command says so.
   `kran service restart` and `install` print the same line after the
   restart. Debian stable-slim with git, build-essential, pkg-config,
   ca-certificates, curl, wget, locales with common UTF-8 locales prebuilt,
@@ -943,12 +998,34 @@ pass, anything that holds the memory is stopped).
   HH:MM:SS); container jobs run elsewhere or wait for it`), so container
   jobs wait or run elsewhere instead of failing in setup; a failed build
   is said in the reason and retried after 5 minutes (a job may start one
-  sooner). A node that never ran one builds it lazily, so a node without
+  sooner). (After an upgrade by this version or a later one the image is
+  already there: the upgrade prepared it before the switch, above.) kran
+  does not choose the engine's builder: `docker build` uses BuildKit where
+  the node's Docker CLI has it (its default with the buildx plugin) and
+  the legacy builder elsewhere; forcing either would fail on the nodes
+  that have only the other. **A build that fails on cached layers is built
+  once more without the cache.** The class is read from the failed build's
+  own output, by its step markers only: the failure came at the first step
+  that was not a cache hit, after at least one that was (a legacy
+  builder's `Step n/m` blocks with `Using cache`, none with `Running in`
+  before the failing one; for another builder, a step marked `CACHED`). A
+  legacy builder fails so when a cached layer's parent image is gone, and
+  then every later build finds the same cache and fails the same way; a
+  step that ran before the failing one shows the cache could be built on,
+  so the failure is the step's own and is not retried. The retry is
+  `docker build --no-cache`, once per failed build and at most once per 5
+  minutes on a node (jobs start builds at once). It needs the network like
+  a first build: the base image if the engine does not hold it, the Debian
+  package mirrors, and the downloads of mise, the Docker CLI, compose and
+  buildx; on a node without it the retry fails with the engine's plain
+  reason. A build's failure is always one bounded line (the engine's last
+  two lines, at most 240 characters each side): `building the runner image
+  failed on cached layers (…) and also without the build cache (…)`. A node that never ran one builds it lazily, so a node without
   container jobs pays nothing: the first container job builds it (phase
   `setup`, "preparing the Linux runtime (first use, ~30 s)"); until then
   the runtime reports `first_use` but counts as available whenever Docker
   is reachable. A job that gives up waiting falls back as any prestart
-  failure; the build goes on. The reaper removes `kran-runner` images of other kran versions.
+  failure; the build goes on. The reaper removes `kran-runner` images of other kran versions except the two this node used last (§6.2).
   **Toolchains** via mise into volume `kran-tools`, lazily: the job's mise
   global config lists the origin's native version of every tool kran knows
   (go, node, python — same minor, as distribution pythons are patch

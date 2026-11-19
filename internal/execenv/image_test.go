@@ -128,19 +128,27 @@ func TestRunnerImageIsBuiltOnceOnFirstUse(t *testing.T) {
 func TestPruneImagesRemovesOtherVersionsOnly(t *testing.T) {
 	te := newTestEnv(t)
 	m := te.m
-	dk, dir := fakeDocker(t)
+	dk, dir := scriptedDocker(t)
 	forgetImage(m)
 	m.rtMu.Lock()
 	m.dk = dk
 	m.rtMu.Unlock()
+	// This version's image is built (the reaper removes nothing before).
+	if err := m.buildImageLocked(context.Background(), dk); err != nil {
+		t.Fatal(err)
+	}
 	cur := m.imageTag()
-	list := strings.Join([]string{cur, "kran-test-runner:0.0.1", "kran-test-runner:<none>", "other:1", "kran-test-sync:1"}, "\n") + "\n"
+	list := strings.Join([]string{cur, "kran-test-runner:0.0.1", "kran-test-runner:0.0.2", "kran-test-runner:0.0.3", "kran-test-runner:<none>", "other:1", "kran-test-sync:1"}, "\n") + "\n"
 	os.WriteFile(filepath.Join(dir, "images"), []byte(list), 0o600)
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	m.setImageUse("kran-test-runner:0.0.1", day.Add(48*time.Hour), nil)
+	m.setImageUse("kran-test-runner:0.0.3", day.Add(24*time.Hour), nil) // 0.0.2: not in the record (oldest)
 	if err := m.pruneImages(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	// Of the other versions the two this node used most recently stay.
 	b, _ := os.ReadFile(filepath.Join(dir, "removed"))
-	if string(b) != "kran-test-runner:0.0.1\n" {
+	if string(b) != "kran-test-runner:0.0.2\n" {
 		t.Fatalf("removed %q", b)
 	}
 	// Dangling images of this namespace (rebuilds of the same tag) go too.

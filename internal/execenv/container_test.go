@@ -323,19 +323,26 @@ echo "tmp=$(stat -c %a /tmp) tmpdir=$TMPDIR"; d=$(mktemp -d) && echo x > "$d/f" 
 
 	// A /tmp volume whose container was removed without it: the reaper
 	// removes it, and nothing else.
-	// After an upgrade the old runner image goes once nothing works on it:
-	// its sync helper and stopped containers are removed first.
+	// After upgrades the reaper keeps the two runner images of other
+	// versions this node used most recently (the way back, and one prepared for a next
+	// version) and removes older ones once nothing works on them: their
+	// sync helper and stopped containers are removed first.
 	t.Run("old-runner-image", func(t *testing.T) {
 		dk, _ := te.m.docker()
 		ctx := context.Background()
 		if err := te.m.ensureContainerReady(ctx, nil); err != nil {
 			t.Fatal(err)
 		}
-		old := te.m.ns + "-runner:0.0.1-old"
-		if _, err := dk.run(ctx, []byte("FROM "+te.m.imageTag()+"\nLABEL kran.test.old=1\n"), "build", "--quiet", "--tag", old, "--label", "kran.ns="+te.m.ns, "-"); err != nil {
-			t.Fatal(err)
+		olds := []string{te.m.ns + "-runner:0.0.1-old", te.m.ns + "-runner:0.0.2-old", te.m.ns + "-runner:0.0.3-old"}
+		for i, old := range olds { // built in this order: the first is the oldest
+			if _, err := dk.run(ctx, []byte(fmt.Sprintf("FROM %s\nLABEL kran.test.old=%d\n", te.m.imageTag(), i+1)), "build", "--quiet", "--tag", old, "--label", "kran.ns="+te.m.ns, "-"); err != nil {
+				t.Fatal(err)
+			}
+			defer dk.run(ctx, nil, "image", "rm", "--force", old)
+			// As a version that ran here would have left it in the record.
+			te.m.setImageUse(old, time.Now().Add(time.Duration(i-10)*time.Hour), nil)
 		}
-		defer dk.run(ctx, nil, "image", "rm", "--force", old)
+		old := olds[0]
 		syncName := te.m.ns + "-oldsync-" + newJobID()
 		if _, err := dk.run(ctx, nil, "run", "--detach", "--name", syncName, "--label", "kran.ns="+te.m.ns, "--label", "kran.role=sync", old, "sleep", "300"); err != nil {
 			t.Fatal(err)
@@ -351,12 +358,14 @@ echo "tmp=$(stat -c %a /tmp) tmpdir=$TMPDIR"; d=$(mktemp -d) && echo x > "$d/f" 
 			t.Fatal(err)
 		}
 		if _, err := dk.run(ctx, nil, "image", "inspect", old); err == nil {
-			t.Errorf("old runner image kept:\n%s", te.log.String())
+			t.Errorf("the oldest of three other versions' runner images was kept:\n%s", te.log.String())
 		}
 		assertNoContainer(t, te, syncName)
 		assertNoContainer(t, te, stopped)
-		if _, err := dk.run(ctx, nil, "image", "inspect", te.m.imageTag()); err != nil {
-			t.Errorf("current image removed: %v", err)
+		for _, kept := range append([]string{te.m.imageTag()}, olds[1:]...) {
+			if _, err := dk.run(ctx, nil, "image", "inspect", kept); err != nil {
+				t.Errorf("%s removed: %v\n%s", kept, err, te.log.String())
+			}
 		}
 	})
 
