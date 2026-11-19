@@ -117,3 +117,29 @@ func TestSlotsAdmitRefusesWhenFull(t *testing.T) {
 		t.Fatalf("fifth guest: %v", err)
 	}
 }
+
+// B3 (review): one repository's full slots do not hold back a job of
+// another repository with the same owner and shape in the same pass.
+func TestSlotsFullRepoDoesNotHoldAnotherRepo(t *testing.T) {
+	clk := &fakeClock{t0}
+	s := schedAt(t, clk, "here", origin(t0), slotPeer(t0, busySlots(4, 4)))
+	a := s.Submit(newJob("a", "x", 1, gib, 600, onNode("there")))
+	b := newJob("b", "x", 1, gib, 600, onNode("there"))
+	b.Spec.Workspace.RepoID = "repo-other"
+	tb := s.Submit(b)
+	pending(t, a)
+	if pl := placed(t, tb); pl.Node != "there" {
+		t.Fatalf("another repository's job: %+v", pl)
+	}
+	// The same with both queued before a pass (one pass judges both).
+	s2 := schedAt(t, clk, "here", origin(t0), slotPeer(t0, busySlots(4, 4)))
+	ja := newJob("a2", "x", 1, gib, 600, withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferRemote }))
+	jb := newJob("b2", "x", 1, gib, 600, withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferRemote }))
+	jb.Spec.Workspace.RepoID = "repo-other"
+	ta := s2.Submit(ja)
+	tb2 := s2.Submit(jb)
+	pending(t, ta)
+	if pl := placed(t, tb2); pl.Node != "there" {
+		t.Fatalf("--remote job of another repository: %+v (reason %q)", pl, reason(s2, "b2"))
+	}
+}

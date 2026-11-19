@@ -301,6 +301,9 @@ func (j *sjob) shapeKey() string {
 	// What an accept rule or a held room judges (SPEC §6.11, §6.12): two
 	// jobs that differ there may get different verdicts on one machine.
 	fmt.Fprintf(&b, "|%s:%s", j.accept.Owner.Kind, j.accept.Owner.ID)
+	// The repository: its workspace slots on a node may be full while
+	// another repository's are not (SPEC §6.7).
+	b.WriteString("|r:" + j.repo)
 	if len(j.accept.Labels) > 0 {
 		keys := make([]string, 0, len(j.accept.Labels))
 		for k := range j.accept.Labels {
