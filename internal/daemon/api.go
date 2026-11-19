@@ -269,8 +269,13 @@ func (d *Daemon) handleJobs(w http.ResponseWriter, r *http.Request) {
 	if jobs == nil {
 		jobs = []proto.Job{}
 	}
+	snap := d.deps.Sched.Snapshot()
 	for i := range jobs {
 		jobs[i] = publicJob(jobs[i])
+		if pl, ok := snap.Placements[jobs[i].Spec.ID]; ok && !jobs[i].State.Terminal() {
+			b := pl.Booked
+			jobs[i].Booked = &b
+		}
 	}
 	writeJSON(w, http.StatusOK, jobs)
 }

@@ -14,6 +14,15 @@ func TestBookingSummary(t *testing.T) {
 	if s, want := n.BookingSummary(), "booked 6 cpus, 12.0 GiB · using 1.2 cpus, 3.0 GiB"; s != want {
 		t.Errorf("%q, want %q", s, want)
 	}
+	// A node that lends says what was asked for beside the bookings.
+	n.Booked = &Resources{CPUs: 6, Mem: 12 << 30}
+	if s, want := n.BookingSummary(), "booked 6 cpus, 12.0 GiB · using 1.2 cpus, 3.0 GiB"; s != want {
+		t.Errorf("nothing lent: %q, want %q", s, want)
+	}
+	n.Booked = &Resources{CPUs: 2, Mem: 5 << 30}
+	if s, want := n.BookingSummary(), "asked 6 cpus, 12.0 GiB · booked 2 cpus, 5.0 GiB · using 1.2 cpus, 3.0 GiB"; s != want {
+		t.Errorf("lending: %q, want %q", s, want)
+	}
 	n.Allocated = Resources{}
 	if s := n.BookingSummary(); s != "" {
 		t.Errorf("nothing booked: %q", s)
@@ -50,6 +59,11 @@ func TestJobBookingWords(t *testing.T) {
 	j.Alloc = Resources{CPUs: 2, Mem: 3 << 30}
 	j.Live = &Resources{CPUs: 0.5, Mem: 1 << 30}
 	if s, want := j.BookingWords(), "asked 8 cpus, 12.0 GiB · booked 2 cpus, 3.0 GiB · using 0.5 cpus, 1.0 GiB"; s != want {
+		t.Errorf("%q, want %q", s, want)
+	}
+	// Lending: the booking now, below the alloc.
+	j.Booked = &Resources{CPUs: 1, Mem: 2 << 30}
+	if s, want := j.BookingWords(), "asked 8 cpus, 12.0 GiB · booked 1 cpus, 2.0 GiB · using 0.5 cpus, 1.0 GiB"; s != want {
 		t.Errorf("%q, want %q", s, want)
 	}
 }

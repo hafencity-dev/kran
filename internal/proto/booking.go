@@ -5,14 +5,20 @@ import (
 	"strings"
 )
 
-// BookingSummary says what the node's kran jobs booked and use now
-// (SPEC §6.3), e.g. "booked 6 cpus, 12.0 GiB · using 1.2 cpus, 3.4 GiB";
-// "" when nothing is booked there or the node does not say (older).
+// BookingSummary says what the node's kran jobs asked for, are booked at
+// and use now (SPEC §6.3), e.g. "asked 12 cpus, 48.0 GiB · booked 6 cpus,
+// 12.0 GiB · using 1.2 cpus, 3.4 GiB"; without "asked" where nothing is
+// lent (booked = asked) or the node does not say its bookings (older); ""
+// when nothing is booked there or the node does not say what it uses.
 func (n NodeState) BookingSummary() string {
 	if n.InUse == nil || (n.Allocated.CPUs <= 0 && n.Allocated.Mem <= 0) {
 		return ""
 	}
-	return "booked " + resWords(n.Allocated) + " · using " + resWords(*n.InUse)
+	s := "booked " + resWords(n.Allocated)
+	if b := n.Booked; b != nil && resWords(*b) != resWords(n.Allocated) {
+		s = "asked " + resWords(n.Allocated) + " · booked " + resWords(*b)
+	}
+	return s + " · using " + resWords(*n.InUse)
 }
 
 // BookingWords says what a placed job asked for, what it is booked at and
@@ -30,7 +36,11 @@ func (j Job) BookingWords() string {
 	if j.Spec.Req.Mem > 0 {
 		asked.Mem = j.Spec.Req.Mem
 	}
-	s := "asked " + resWords(asked) + " · booked " + resWords(j.Alloc)
+	booked := j.Alloc
+	if j.Booked != nil {
+		booked = *j.Booked // less where it lends (SPEC §6.3)
+	}
+	s := "asked " + resWords(asked) + " · booked " + resWords(booked)
 	if j.Live != nil {
 		s += " · using " + resWords(*j.Live)
 	}
