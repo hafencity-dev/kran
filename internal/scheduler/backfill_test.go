@@ -9,10 +9,10 @@ import (
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
-// heldGX10 replays 2026-11-15 on gx10: two prechecks run (20 GiB and 3.4
+// heldGX10 replays 2026-11-15 on gx10: two long check runs run (20 GiB and 3.4
 // CPUs asked each, 25 minutes estimated), a third waits for 30 GiB and
 // has starved past the boost, so gx10 is held for it. 16 GiB and 11 CPUs
-// are free beside the two running prechecks.
+// are free beside the two running long check runs.
 func heldGX10(t *testing.T) (*sched, *fakeClock, Ticket) {
 	t.Helper()
 	clk := &fakeClock{t0}
@@ -162,11 +162,11 @@ func TestBackfillDeterministicReasonsWithHolds(t *testing.T) {
 }
 
 // TestFreeMemoryCountsOnlyTheUnusedPartOfReservations: 2026-11-15 on gx10,
-// 58 GiB available, two prechecks asked 20 GiB each and use 3 GiB each.
+// 58 GiB available, two long check runs asked 20 GiB each and use 3 GiB each.
 // Free for placement is what is available (after the owner's reserve)
 // minus the part of each reservation not used yet: 58 − 8 − 2 × 17 =
 // 16 GiB, so a 14 GiB job starts. (Measured by process group the two
-// prechecks looked like 160 MiB each and the whole reservations counted
+// long check runs looked like 160 MiB each and the whole reservations counted
 // again: "8.5 GiB free". The daemon now measures local jobs by their
 // scope: TestLocalJobLiveUsageComesFromItsScope.)
 func TestFreeMemoryCountsOnlyTheUnusedPartOfReservations(t *testing.T) {
@@ -181,12 +181,12 @@ func TestFreeMemoryCountsOnlyTheUnusedPartOfReservations(t *testing.T) {
 	s.UpdateJobUsage("pre2", proto.Resources{CPUs: 2, Mem: 3 * gib})
 	g.Metrics.Time = clk.Now()
 	g.Metrics.MemAvailable = 58 * gib
-	g.Metrics.CPUBusy = 4.0 / 20 // the two prechecks' own load
+	g.Metrics.CPUBusy = 4.0 / 20 // the two long check runs' own load
 	s.UpdateNode(g)
 	if free := s.Snapshot().Free["gx10"]; free.Mem != 16*gib {
 		t.Errorf("free %s, want 16 GiB", fmtBytes(free.Mem))
 	} else if free.CPUs < 18-2*3.4-1e-9 {
-		t.Errorf("free %.1f CPUs: the prechecks' own load counted beside their CPUs", free.CPUs)
+		t.Errorf("free %.1f CPUs: the long check runs' own load counted beside their CPUs", free.CPUs)
 	}
 	if pl := placed(t, s.Submit(newJob("j14", "c", 2, 14*gib, 600, local))); pl.Node != "gx10" {
 		t.Fatalf("%+v", pl)

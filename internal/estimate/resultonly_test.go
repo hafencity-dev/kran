@@ -27,8 +27,8 @@ func TestResultOnly(t *testing.T) {
 		{argv: []string{"pytest", "-x", "tests/"}, want: true},
 		{argv: []string{"cargo", "clippy"}, want: true},
 
-		{argv: []string{"go", "build", "-o", "bin/lk", "./cmd/lk"}, want: false},
-		{argv: []string{"go", "build", "./cmd/lk"}, want: false},
+		{argv: []string{"go", "build", "-o", "bin/tool", "./cmd/tool"}, want: false},
+		{argv: []string{"go", "build", "./cmd/tool"}, want: false},
 		{argv: []string{"go", "test", "-coverprofile=c.out", "./..."}, want: false},
 		{argv: []string{"go", "test", "-c", "./internal/x"}, want: false},
 		{argv: []string{"go", "test", "./internal/x", "-update"}, want: false},
@@ -42,9 +42,9 @@ func TestResultOnly(t *testing.T) {
 		{shell: `pnpm install && pnpm vitest run`, want: false},
 		{argv: []string{"tsc", "-p", "tsconfig.json"}, want: false},
 		{shell: `sed -i 's/a/b/' x.go && go test ./...`, want: false},
-		{shell: `make walls`, want: false},
-		{shell: `bash .lkland-ship/remote-job.sh walls`, want: false},
-		{shell: `../../bin/lk testdb run -- go test ./internal/http/`, want: false},
+		{shell: `make check`, want: false},
+		{shell: `bash .ci/remote-job.sh lint`, want: false},
+		{shell: `../../bin/tool db run -- go test ./internal/http/`, want: false},
 		{shell: `go test $(go list ./... | grep -v e2e)`, want: true},
 		{shell: `go test $(make pkgs)`, want: false},
 		{shell: `cd x && ls`, want: false}, // nothing checked: not a check either

@@ -146,7 +146,7 @@ func TestMemCapAndUnits(t *testing.T) {
 	}
 	// A learned or default estimate never caps a job (SPEC §6.8): on
 	// 2026-11-15 an 8 GiB cap from an estimate killed a compiler of a
-	// precheck that had started running more tests than before.
+	// long check run that had started running more tests than before.
 	for _, alloc := range []int64{512 << 20, 6 * gib, 20 * gib} {
 		if c := memCap(alloc, 100*gib, false); c != 0 {
 			t.Errorf("estimate of %d: memCap = %d, want no cap", alloc, c)

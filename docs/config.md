@@ -5,7 +5,7 @@ Everything is optional. kran works with no files at all.
 ## `~/.config/kran/config.toml` (this machine)
 
 ```toml
-name = "gx10"                 # node name; default: short hostname, lowercased
+name = "server"               # node name; default: short hostname, lowercased
 [accept]                      # what this machine offers to others
 enabled = true
 reserve_cpus = 2              # never scheduled: your own headroom

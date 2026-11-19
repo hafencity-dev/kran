@@ -20,7 +20,7 @@ targets linux/darwin × arm64/amd64.
    elsewhere: a job runs exactly once (§6.1 step 8). kran is never on the
    critical path in a way that loses or hangs work.
    The daemon, the UI and the scheduler are optimizations, not dependencies.
-2. **Plug and play, KISS.** `curl … | sh` → `kran setup` → `kran link devmac`.
+2. **Plug and play, KISS.** `curl … | sh` → `kran setup` → `kran link mac`.
    No config files required. No open ports. No new credentials to manage.
    Every default is the right one for 90% of people.
 3. **Same result as local.** A job produces the same outcome it would locally:
@@ -31,7 +31,7 @@ targets linux/darwin × arm64/amd64.
    command's own; kran's own failures use documented codes. A Claude Code hook
    can wrap heavy commands automatically, so agents need to know nothing.
 5. **Observable.** Every decision has a human-readable reason ("waiting: needs
-   6 GiB, devmac has 3.1 GiB free"). `kran status`, `kran top`, `kran ui`.
+   6 GiB, mac has 3.1 GiB free"). `kran status`, `kran top`, `kran ui`.
 6. **Bulletproof.** Leases, supervisors and reapers guarantee no orphan
    processes, no leaked slots, no stuck queue, after any crash or network cut.
    Chaos tests prove it.
@@ -180,7 +180,7 @@ asked, it spawns `kran daemon` itself, as the only way to serve.
 
 ### `~/.config/kran/config.toml`
 ```toml
-name = "gx10"                 # node name; default: short hostname, lowercased
+name = "server"               # node name; default: short hostname, lowercased
 [accept]                      # what this node offers to others
 enabled = true
 reserve_cpus = 2              # never scheduled; owner's headroom
@@ -209,7 +209,7 @@ cache_budget = ""             # container jobs' shared caches; "" = min(20GiB, 1
 ### `peers.toml` (written by `kran link`, never edited by hand)
 ```toml
 [[peer]]
-name = "devmac"
+name = "mac"
 id = "…"                      # node ID (random 16-byte hex, generated at setup)
 addresses = ["100.64.0.2:22", "192.168.1.20:22"]  # tried in order, fastest wins and is remembered
 user = "acme"
@@ -524,13 +524,13 @@ Eligibility filters, each failing filter gives a reason string:
 * the job needs things only the origin has: cwd outside the workspace,
   `--sh` strings mentioning `localhost`/`127.0.0.1` ports, or an explicit
   `--local` rule → origin only. So does a command that runs a workspace
-  file git ignores (a locally built `bin/lk`; not in `sync.include`, not
+  file git ignores (a locally built `bin/tool`; not in `sync.include`, not
   under a directory the target maintains itself such as `node_modules`,
   `.venv`, `target`), a personal tool from `~/.local/bin`, `~/bin` or
   `~/go/bin` (not one kran provides: go, node, pnpm, python, …), or that
   changes into an existing directory outside the workspace: elsewhere it
   would fail with "No such file". Programs after a build step in the same
-  command line (`make lk && bin/lk docs check`) are not checked, since the
+  command line (`make tool && bin/tool docs check`) are not checked, since the
   command builds them where it runs.
 * disk floor ok on target.
 
@@ -688,7 +688,7 @@ adds 0.2; without PSI, run-queue oversubscription `1 − cpus/load1`. macOS:
 `1 − cpus/load1` and memory pressure (100 − memorystatus level) above 75
 scaled to at most 0.6; swap is not used (it grows on demand). A Linux VM's
 container runtime takes the host's slowdown plus its own CPU saturation.
-Reasons name a slowdown of 1.2× or more: "devmac (Linux container): 15.8
+Reasons name a slowdown of 1.2× or more: "mac (Linux container): 15.8
 CPUs free, est. 1m3s vs 2m32s here (slowed ~2.5x by memory pressure 40%,
 full swap)".
 Tie-break: origin first, then lowest load. Jobs with estimated duration under
@@ -714,8 +714,8 @@ may move for the origin's sake. The job takes only spare room: after it,
 the node keeps half of its CPUs and memory (of its Linux VM for a
 container job) free for jobs that must run there, such as a pinned or
 `--remote` job. Never for `--local`, `--node`, origin-only or GPU jobs. The
-reason says so: "devmac (Linux container): 12 CPUs free, est. 5m50s vs 5m
-here; gx10 is busy (I/O pressure 46%): relieving it is worth up to 12%
+reason says so: "mac (Linux container): 12 CPUs free, est. 5m50s vs 5m
+here; server is busy (I/O pressure 46%): relieving it is worth up to 12%
 longer".
 
 A job's record keeps the placement rationale in `place_reason`. Its
@@ -730,8 +730,8 @@ high 4, normal 2, low 1). Interactive (tty) jobs default to `high`. Every
 queued job carries a live `reason`. No job waits behind a job that cannot be
 admitted anywhere (no head-of-line blocking). Starvation guard: a job queued
 > 2 min goes first and holds its best node: later jobs see the room it
-needs as taken ("gx10 is held for a job that has waited longer"; its own
-reason ends "next in line on gx10"). **Backfill**: a later job still starts
+needs as taken ("server is held for a job that has waited longer"; its own
+reason ends "next in line on server"). **Backfill**: a later job still starts
 on a held node when that cannot delay the held job by the estimates: it
 fits beside the running jobs with the hold left out, and either ends (sync,
 setup and run) before the held job can start, the earliest time enough
@@ -1167,7 +1167,7 @@ pass, anything that holds the memory is stopped).
     daemon names kran.slice (its `MemoryMax` follows what the machine can
     spare), and a remote native job on a Linux target that runs jobs in
     scopes under the same slice. A learned estimate places and books such a
-    job (§6.3), and a command whose needs grew since (a precheck that runs
+    job (§6.3), and a command whose needs grew since (a long check run that runs
     more tests than last time) must not be killed for it;
   * without `--mem`, a job nothing above bounds keeps the node's **default
     cap** from its estimate: twice the estimate, at least 8 GiB, at most free
@@ -1185,9 +1185,9 @@ pass, anything that holds the memory is stopped).
 
   Never `MemoryHigh`: a throttled unit raises memory pressure for the whole
   user slice, which systemd-oomd answers by killing the slice's largest
-  cgroup (a whole agent session, a land gate). On a cap breach the job is
+  cgroup (a whole agent session, a CI gate). On a cap breach the job is
   OOM-killed and the reason says which cap it was: `kran: job hit its 6 GiB
-  memory cap on devmac (from --mem) — rerun with --mem 12G`, or `(the
+  memory cap on mac (from --mem) — rerun with --mem 12G`, or `(the
   node's default for a job without --mem: twice its estimate, at least 8
   GiB, as nothing above it bounds its memory; give it more with --mem)`;
   the estimate learns the peak. Linux local jobs: `MemoryMax` (with
@@ -1238,7 +1238,7 @@ pass, anything that holds the memory is stopped).
 
   A container the OOM killer ended while its measured peak was below half
   its cap is reported as `the kernel's out-of-memory killer ended the job
-  on devmac: devmac's Linux VM ran out of memory and took this job (its
+  on mac: mac's Linux VM ran out of memory and took this job (its
   highest measured use was 1 GiB of its 8 GiB cap)`, exit 137, not as a cap
   breach. Local and native jobs on Linux keep the score they inherit (a
   systemd scope takes no `OOMScoreAdjust`).
@@ -1247,11 +1247,11 @@ pass, anything that holds the memory is stopped).
   scope, read at every ending since systemd then stops the rest of the scope
   with TERM; `memory.events` `oom_kill` of a remote job cgroup; Docker's
   `OOMKilled`) gets the reason `the kernel's out-of-memory killer ended a
-  process of the job on gx10: the machine ran out of memory (the job has no
+  process of the job on server: the machine ran out of memory (the job has no
   memory cap of its own); journalctl --user -u kran-local-<id>.scope shows
-  more` (on a Mac: `devmac's Linux VM ran out of memory`); with a cap, the
+  more` (on a Mac: `mac's Linux VM ran out of memory`); with a cap, the
   cap message above. A job ended by a signal kran run (or the origin, for a
-  remote job) did not pass on gets `job ended by signal TERM on gx10` (not
+  remote job) did not pass on gets `job ended by signal TERM on server` (not
   for `PIPE`, nor `INT`, `QUIT` or `HUP` of a job on a terminal). The reason
   is `kran run`'s `kran:` line, `kran jobs --why`'s column and the line
   `kran logs` prints after the output of a job that did not succeed. A local
@@ -1272,7 +1272,7 @@ pass, anything that holds the memory is stopped).
 * Disk short: a remote job that fails (exit ≠ 0) while a disk it writes to
   was full keeps its exit code, but the supervisor marks it
   (`Exit.DiskShort`, `disk_short` in the job and the `exit` event) and the
-  reason says so (`kran: disk short: the Docker disk on devmac had 300 MiB
+  reason says so (`kran: disk short: the Docker disk on mac had 300 MiB
   free when the job failed; rerun it`). Full means the job's output
   contained an ENOSPC message (`No space left on device`, `ENOSPC`), or at
   its end less than 1 GiB was free on its slot's or job dir's disk (the
@@ -1640,4 +1640,4 @@ unset, every error says what to do next. `--json` everywhere it makes sense.
 * Chaos suite (`make chaos`): randomized kills of CLI/daemons/supervisors and
   connection cuts; invariant checks: no orphan processes, no leaked
   allocations, every job reaches a terminal state, queue drains.
-* Real-machine smoke test (`make smoke NODE=devmac`) against a linked node.
+* Real-machine smoke test (`make smoke NODE=mac`) against a linked node.

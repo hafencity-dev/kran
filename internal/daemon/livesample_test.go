@@ -36,7 +36,7 @@ func (p *refProber) JobUsage(ref metrics.UsageRef) (proto.Resources, error) {
 
 // TestLocalJobLiveUsageComesFromItsScope: a local job in a systemd scope
 // is measured by the scope's cgroup, which holds every process it started
-// (a precheck's tools move to process groups of their own: measured by its
+// (a long check run's tools move to process groups of their own: measured by its
 // process group it looked like 160 MiB while it used gigabytes, and the
 // scheduler counted its whole reservation again on top of what gx10
 // already used). A job without a scope, or whose scope cannot be read,

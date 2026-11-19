@@ -12,7 +12,7 @@ import (
 )
 
 // TestUnsyncedProgramStaysHome: a command that runs a git-ignored file of
-// the workspace (a locally built bin/lk) would fail on another node with
+// the workspace (a locally built bin/tool) would fail on another node with
 // "No such file", so it stays here; a command that builds it first, a
 // program in a directory the target rebuilds (node_modules) and a file
 // named in sync.include may leave.
@@ -37,7 +37,7 @@ func TestUnsyncedProgramStaysHome(t *testing.T) {
 	}
 	run("init", "-q")
 	write(".gitignore", "/bin/\nnode_modules/\n")
-	write("bin/lk", "#!/bin/sh\n")
+	write("bin/tool", "#!/bin/sh\n")
 	write("bin/tool.sh", "#!/bin/sh\n")
 	write("node_modules/.bin/vitest", "#!/bin/sh\n")
 	write("scripts/check.sh", "#!/bin/sh\n")
@@ -45,7 +45,7 @@ func TestUnsyncedProgramStaysHome(t *testing.T) {
 	run("add", "-A")
 	ws := proto.Workspace{Root: root, Git: true}
 	home := t.TempDir()
-	for _, tool := range []string{"lk", "go"} {
+	for _, tool := range []string{"tool", "go"} {
 		p := filepath.Join(home, ".local", "bin", tool)
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755)
@@ -59,18 +59,18 @@ func TestUnsyncedProgramStaysHome(t *testing.T) {
 		include []string
 		want    string // substring of the reason, "" = may leave
 	}{
-		{shell: "bin/lk docs check", want: "runs bin/lk"},
-		{shell: "./bin/lk docs check 2>&1 | tail -5", want: "runs ./bin/lk"},
-		{shell: "cd product/web && ../../bin/lk docs check", want: "runs ../../bin/lk"},
+		{shell: "bin/tool docs check", want: "runs bin/tool"},
+		{shell: "./bin/tool docs check 2>&1 | tail -5", want: "runs ./bin/tool"},
+		{shell: "cd product/web && ../../bin/tool docs check", want: "runs ../../bin/tool"},
 		{shell: "bash bin/tool.sh", want: "runs bin/tool.sh"},
-		{shell: "bin/lk docs check", cwd: "product/web"}, // product/web/bin/lk does not exist
-		{shell: "make lk && bin/lk docs check"},
-		{shell: "go build -o bin/lk ./cmd/lk && bin/lk docs check"},
+		{shell: "bin/tool docs check", cwd: "product/web"}, // product/web/bin/tool does not exist
+		{shell: "make tool && bin/tool docs check"},
+		{shell: "go build -o bin/tool ./cmd/tool && bin/tool docs check"},
 		{shell: "node_modules/.bin/vitest run src"},
 		{shell: "scripts/check.sh"},
-		{shell: "bin/lk docs check", include: []string{"bin/lk"}},
-		{shell: "go test ./..."},                                    // go from ~/.local/bin: kran provides it
-		{shell: "lk docs check", want: "runs lk from ~/.local/bin"}, // a personal tool
+		{shell: "bin/tool docs check", include: []string{"bin/tool"}},
+		{shell: "go test ./..."},                                        // go from ~/.local/bin: kran provides it
+		{shell: "tool docs check", want: "runs tool from ~/.local/bin"}, // a personal tool
 		{shell: "cd ../" + filepath.Base(outside) + " && go test ./...", want: "outside the workspace"},
 		{shell: "cd /nonexistent && go test ./..."}, // fails the same anywhere
 	} {

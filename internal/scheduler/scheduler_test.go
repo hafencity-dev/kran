@@ -1022,7 +1022,7 @@ func TestRelieveBusyOrigin(t *testing.T) {
 }
 
 // TestRelieveLeavesRoomForPinnedJobs: relieving checks fill at most half of
-// devmac's Linux VM; a pinned job like the land gate's walls run (12 CPUs,
+// devmac's Linux VM; a pinned job like a CI gate's lint run (12 CPUs,
 // 10 GiB) still starts at once.
 func TestRelieveLeavesRoomForPinnedJobs(t *testing.T) {
 	g := self(gx10(t0))
@@ -1043,9 +1043,9 @@ func TestRelieveLeavesRoomForPinnedJobs(t *testing.T) {
 	if moved == 0 || moved > 4 {
 		t.Fatalf("%d checks moved to devmac to relieve gx10, want 1..4 (half of a 16-CPU VM)", moved)
 	}
-	walls := newJob("walls", "gate", 12, 10*gib, 300, withReq(func(r *proto.Requirements) { r.Node = "devmac"; r.Prefer = proto.PreferRemote }))
-	if pl := placed(t, s.Submit(walls)); pl.Node != "devmac" {
-		t.Fatalf("walls placed %+v", pl)
+	lint := newJob("lint", "gate", 12, 10*gib, 300, withReq(func(r *proto.Requirements) { r.Node = "devmac"; r.Prefer = proto.PreferRemote }))
+	if pl := placed(t, s.Submit(lint)); pl.Node != "devmac" {
+		t.Fatalf("lint placed %+v", pl)
 	}
 }
 

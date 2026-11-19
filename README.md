@@ -13,7 +13,7 @@ curl -fsSL https://raw.githubusercontent.com/hafencity-dev/kran/main/install.sh 
 #    then run `kran setup`.
 
 # 2. Link a second machine (kran installs itself there).
-kran link devmac          # or just `kran link` and pick from a list
+kran link mac          # or just `kran link` and pick from a list
 
 # 3. Run something heavy, from any git repository.
 kran run -- go test ./...
@@ -23,14 +23,14 @@ If the installer says `~/.local/bin` is not on your PATH, add the line it prints
 
 `kran status` should now list both machines as `online`. `kran setup` creates this machine's identity and SSH key, installs the background service (systemd user unit or launchd agent) and, if Claude Code or Codex is installed, teaches them about kran (`kran agents uninstall` reverses that). It is safe to run again.
 
-`kran link` uses plain `ssh`, so your SSH config, agent and jump hosts just work; with a terminal it asks once for a password or a new host key. It installs the matching kran binary on the other machine, creates a dedicated key restricted to one forced command, pins the host key and checks both directions. If only one direction works it says so and how to enable both. `kran link devmac` names the machine `devmac` on both sides.
+`kran link` uses plain `ssh`, so your SSH config, agent and jump hosts just work; with a terminal it asks once for a password or a new host key. It installs the matching kran binary on the other machine, creates a dedicated key restricted to one forced command, pins the host key and checks both directions. If only one direction works it says so and how to enable both. `kran link mac` names the machine `mac` on both sides.
 
 ## Everyday use
 
 ```sh
 kran run -- cargo test                  # runs where it fits; same output, same exit code
 kran run --sh 'pnpm i && pnpm build'    # a shell string: pipes, &&, cd
-kran run -n devmac -- docker build .    # pin a machine
+kran run -n mac -- docker build .    # pin a machine
 kran run --local -- ./build.sh          # stay here, e.g. when you need the output files
 kran status                             # machines, free CPU and memory, queue
 kran top                                # live terminal view        kran ui   # web dashboard
@@ -62,7 +62,7 @@ Exit codes: the command's own; `125` kran failed after your command started (or 
 3. **Check every machine.** Online, accepting jobs, same OS (a Mac offers a Linux container when Docker is running), GPU if asked, toolchains, disk, and free CPU and memory after that machine's owner reserve; for a Linux container in a VM, the room in that VM (`kran status --json`: `free_by_runtime.container`; `free` is the machine's own pool). Free memory is what the machine has available minus the part of each running job's reservation it has not used yet. Memory is never overcommitted. What kran learned about a command books room for it; it caps a job's memory only where nothing else bounds it: `--mem` caps any job, and without it container jobs and jobs on macOS (or on Linux without systemd) get twice the estimate, at least 8 GiB, while local and native Linux jobs under kran.slice get no cap of their own.
 4. **Pick the earliest finish.** Wait + upload + setup + the duration scaled by that machine's learned speed. Short jobs, and jobs that cost more to upload than they save, stay local.
 5. **Run it.** Changed files are synced into a slot on the target (content-addressed, so repeats are cheap), the command runs under a supervisor, output streams back, and you get the exit code. `.env` files, keys and secret-looking environment variables are never sent unless you ask (`--env NAME` or `.kran.toml`).
-6. **Say so when waiting.** A job that has to wait says why on one line (`kran: waiting: needs 6 GiB, devmac has 3.1 GiB free`), only after two seconds. A job that has waited over two minutes holds its machine; smaller jobs still go ahead when they cannot delay it. `kran jobs --why` shows the reason behind every past placement, and how a job ended when its output does not say (a memory cap, the kernel's OOM killer, a signal).
+6. **Say so when waiting.** A job that has to wait says why on one line (`kran: waiting: needs 6 GiB, mac has 3.1 GiB free`), only after two seconds. A job that has waited over two minutes holds its machine; smaller jobs still go ahead when they cannot delay it. `kran jobs --why` shows the reason behind every past placement, and how a job ended when its output does not say (a memory cap, the kernel's OOM killer, a signal).
 
 Per-repository hints go in `.kran.toml`, machine settings in `~/.config/kran/config.toml`; see [docs/config.md](docs/config.md).
 
@@ -78,7 +78,7 @@ For scripts and agents: `kran status --json`, `kran jobs --json`, `kran run --js
 
 ## Troubleshooting
 
-Start with `kran doctor` (add `--fix` to repair what is safe to repair; `kran doctor devmac` focuses on one machine). Every finding says what to do next.
+Start with `kran doctor` (add `--fix` to repair what is safe to repair; `kran doctor mac` focuses on one machine). Every finding says what to do next.
 
 | Symptom | Likely cause and fix |
 |---|---|

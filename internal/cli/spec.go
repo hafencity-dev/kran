@@ -315,7 +315,7 @@ func originOnlyReason(spec proto.JobSpec, ws proto.Workspace, wsErr error, home 
 }
 
 // unsyncedProgram names a workspace file the command runs that would not
-// reach another node (ignored by git, like a locally built bin/lk), or "".
+// reach another node (ignored by git, like a locally built bin/tool), or "".
 // Run there, the job would fail with "No such file". Programs after a
 // build step (make, go build, a package script, …) are not checked: the
 // command may build them where it runs. Directories the target maintains
@@ -378,7 +378,7 @@ func unsyncedProgram(ctx context.Context, spec proto.JobSpec, ws proto.Workspace
 }
 
 // homeTool returns the directory a bare command name resolves to when that
-// is a personal bin directory in home (~/.local/bin/lk, ~/go/bin/x): such
+// is a personal bin directory in home (~/.local/bin/tool, ~/go/bin/x): such
 // tools exist only on this machine. Toolchains kran provides on a target
 // (mise installs, go, node, python, …) are not.
 func homeTool(name, home, pathEnv string) string {

@@ -15,7 +15,7 @@ import (
 func TestFlagsKeepLearnedDuration(t *testing.T) {
 	e := NewWithOptions(nil, Options{Self: "gx10"})
 	spec := proto.JobSpec{
-		Argv:      []string{"bash", "ci/job.sh", "walls"},
+		Argv:      []string{"bash", "ci/job.sh", "lint"},
 		Workspace: proto.Workspace{RepoID: "app"},
 		Req:       proto.Requirements{CPUs: 8, Mem: 12 * gib},
 	}
