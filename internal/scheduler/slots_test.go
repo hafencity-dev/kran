@@ -143,3 +143,26 @@ func TestSlotsFullRepoDoesNotHoldAnotherRepo(t *testing.T) {
 		t.Fatalf("--remote job of another repository: %+v (reason %q)", pl, reason(s2, "b2"))
 	}
 }
+
+// Measure, do not declare (SPEC §6.6): a job whose estimate is its
+// measured need capped by its flag is booked at that estimate on a node
+// that books by measurement, and at its flag on one that does not (older),
+// whose cap would come from the booking.
+func TestFlagIsACeilingOnlyWhereTheNodeSaysSo(t *testing.T) {
+	for _, measured := range []bool{true, false} {
+		clk := &fakeClock{t0}
+		n := linuxPeer(t0)
+		n.MeasuredBooking = measured
+		s := schedAt(t, clk, "here", origin(t0), n)
+		j := newJob("j", "x", 2, 3*gib, 600, onNode("there"), withReq(func(r *proto.Requirements) { r.CPUs, r.Mem = 8, 12*gib }))
+		j.Spec.Req.Node = "there"
+		pl := placed(t, s.Submit(j))
+		want := proto.Resources{CPUs: 2, Mem: 3 * gib}
+		if !measured {
+			want = proto.Resources{CPUs: 8, Mem: 12 * gib}
+		}
+		if pl.Alloc != want {
+			t.Errorf("measured_booking=%v: booked %+v, want %+v", measured, pl.Alloc, want)
+		}
+	}
+}

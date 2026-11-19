@@ -231,7 +231,19 @@ func (s *sched) syncSeconds(j *sjob, v *nodeView) float64 {
 
 func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand {
 	c := &cand{v: v, rt: rt, mem: j.est.Mem}
-	c.cpu = math.Min(j.est.CPUs, v.capCPU(rt))
+	cpus := j.est.CPUs
+	if !v.e.st.MeasuredBooking {
+		// A node that does not book by measurement (older) derives the
+		// job's cap from its booking: there it is booked at its flag, as
+		// before (SPEC §6.6).
+		if j.req.Mem > 0 {
+			c.mem = j.req.Mem
+		}
+		if j.req.CPUs > 0 {
+			cpus = j.req.CPUs
+		}
+	}
+	c.cpu = math.Min(cpus, v.capCPU(rt))
 	c.held = v.e.st.AcceptRule.HeldFrom(j.accept)
 	c.needCPU, c.needMem = c.cpu+c.held.CPUs, c.mem+c.held.Mem
 	c.oversize = c.mem > v.capMem(rt)
@@ -304,6 +316,9 @@ func (j *sjob) shapeKey() string {
 	// The repository: its workspace slots on a node may be full while
 	// another repository's are not (SPEC §6.7).
 	b.WriteString("|r:" + j.repo)
+	// The flags: a node that does not book by measurement books them
+	// instead of the estimate (SPEC §6.6).
+	fmt.Fprintf(&b, "|f:%g:%d", j.req.CPUs, j.req.Mem)
 	if len(j.accept.Labels) > 0 {
 		keys := make([]string, 0, len(j.accept.Labels))
 		for k := range j.accept.Labels {

@@ -30,3 +30,14 @@ func TestCapBoundedByRuntimeMemory(t *testing.T) {
 		t.Errorf("--mem 4G in a runtime with 6 GiB available: cap %d (default %v), want 6 GiB", c, def)
 	}
 }
+
+// A job booked at its measured 3 GiB and 2 CPUs under --mem 12G --cpus 8
+// starts with the limits its flags give (SPEC §6.6).
+func TestStartLimitsComeFromTheFlags(t *testing.T) {
+	const gib = int64(1) << 30
+	req := StartRequest{Alloc: proto.Resources{CPUs: 2, Mem: 3 * gib}}
+	req.Spec.Req = proto.Requirements{CPUs: 8, Mem: 12 * gib}
+	if got := startLimits(req); got != (proto.Resources{CPUs: 8, Mem: 12 * gib}) {
+		t.Fatalf("limits %+v, want the flags'", got)
+	}
+}

@@ -329,6 +329,12 @@ func (m *manager) docker() (*dockerEnv, string) {
 
 // slotLocFor maps a runtime to where its slots live: container slots on a
 // macOS node live in the Docker VM's volume; everywhere else on the host.
+// startLimits is what a started job's limits (its container's --cpus, its
+// memory cap) derive from: its booking, or what its caller asked for where
+// that is more (SPEC §6.6: a job booked below its flag keeps the limits the
+// flag gives).
+func startLimits(req StartRequest) proto.Resources { return req.Spec.Req.LimitsFor(req.Alloc) }
+
 func (m *manager) slotLocFor(rt proto.RuntimeKind) slotLoc {
 	if rt == proto.RuntimeContainer && (runtime.GOOS != "linux" || m.tun.forceVolume) {
 		return locVolume
@@ -570,14 +576,16 @@ func (m *manager) Start(ctx context.Context, req StartRequest) (Process, error) 
 		JobID: id, Node: m.opts.NodeName, Namespace: m.ns, Runtime: req.Runtime,
 		TTY: req.Spec.TTY, Stdin: req.Spec.Stdin, Nice: req.Nice,
 		LeaseTTL: m.tun.leaseTTL, KillGrace: m.tun.killGrace, SampleEvery: m.tun.sampleEvery,
-		CPUs: req.Alloc.CPUs, CtlPath: ctlPath(dir, id), Slot: req.Slot,
+		CPUs: startLimits(req).CPUs, CtlPath: ctlPath(dir, id), Slot: req.Slot,
 	}
 	// A native job goes into its own scope under kran.slice when systemd
 	// user scopes work here (below); a container job never does.
 	inSlice := (req.Runtime == proto.RuntimeNative || req.Runtime == "") && m.systemdRun != ""
 	// "Free at start" is the runtime's own available memory where it has
 	// memory of its own (the daemon passes it), else the host's.
-	spec.MemMax, spec.MemDefault = jobMemCap(req.Alloc.Mem, capAvailable(req.MemAvailable), req.Spec.Req.Mem > 0, req.Runtime, inSlice)
+	// The cap's base: the booking, or the caller's --mem where that is
+	// more (SPEC §6.6, §6.8).
+	spec.MemMax, spec.MemDefault = jobMemCap(startLimits(req).Mem, capAvailable(req.MemAvailable), req.Spec.Req.Mem > 0, req.Runtime, inSlice)
 	if m.tun.memMax > 0 {
 		spec.MemMax = m.tun.memMax
 	}
