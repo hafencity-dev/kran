@@ -375,23 +375,36 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
   taken, on the node's clock.
 
   *What the host holds for it.* On macOS, just before that read, the node
-  finds the machine's hypervisor process with `ps -A -o pid=,comm=`
-  (`com.apple.Virtualization.VirtualMachine`, which holds the memory of
-  every Virtualization.framework VM; `qemu-system-*`; `krunkit`) and reads
-  it with `footprint -p <pid> -f bytes --swapped`: the TOTAL row's Dirty
-  column, every page the process holds, resident or compressed or swapped
-  out, each once, as `inside.vm_touched`, and its Swapped column, what of
-  it the host compressed or swapped out, as `inside.vm_compressed`. (The
-  process's `ps` RSS is no such figure: on Virtualization.framework it was
-  read at up to 1.6 times the VM's size.) A VM there never gives memory
-  back, so what it touched it holds until it restarts. Read in that order,
-  a page the VM touches between the two reads shows as used inside and not
-  yet as held. No figure is sent, and `inside.vm_why` says why, when no
-  hypervisor process or more than one runs, when the tool's Dirty and its
-  `phys_footprint` differ by more than 2 % (at least 64 MiB), when it holds
-  less than the VM uses (`mem_total - mem_free`, less 256 MiB) or more than
-  the VM's memory and a tenth of it beside (not this VM's), and on every
-  other OS. Calibrated on Macs of 16 and 48 GiB by filling freshly started
+  reads what the host holds for kran's OWN VM: the one behind the container
+  runtime it talks to, found through that runtime's own files and never by
+  a process name alone. The engine's socket leads to its lima instance (lima
+  forwards it into `<instance>/sock/`, colima into
+  `<colima home>/<profile>/docker.sock` for the instance
+  `<colima home>/_lima/colima` or `colima-<profile>`; an instance is a
+  directory with `lima.yaml` and `ha.pid`); the instance's `ha.pid` must
+  name a running `limactl`; its VM is the qemu its `qemu.pid` names, if
+  qemu's arguments name the instance's directory, or else the one
+  `com.apple.Virtualization.VirtualMachine` process (which holds a
+  Virtualization.framework VM's memory) that has the instance's files open
+  (`lsof`). The tie is kept while that process lives, at most 5 minutes.
+  The node reads it with `footprint -p <pid> -f bytes --swapped`: the TOTAL
+  row's Dirty column, every page the process holds, resident or compressed
+  or swapped out, each once, as `inside.vm_touched`, and its Swapped
+  column, what of it the host compressed or swapped out, as
+  `inside.vm_compressed`. (The process's `ps` RSS is no such figure: on
+  Virtualization.framework it was read at up to 1.6 times the VM's size.) A
+  VM there never gives memory back, so what it touched it holds until it
+  restarts. Read in that order, a page the VM touches between the two reads
+  shows as used inside and not yet as held. No figure is sent, and
+  `inside.vm_why` says why, when the runtime is not served by a lima or
+  colima instance (Docker Desktop, OrbStack and the like: kran cannot tell
+  which VM is theirs), when the instance's host agent or VM process cannot
+  be found or more than one process has its files open, when a figure of
+  the tool does not parse, when its Dirty and its `phys_footprint` differ
+  by more than 2 % (at least 64 MiB), when it holds less than the VM uses
+  (`mem_total - mem_free`, less 256 MiB) or more than the VM's memory and a
+  tenth of it beside, and on every other OS. The log says each kind of
+  refusal once. Calibrated on Macs of 16 and 48 GiB by filling freshly started
   VMs in steps and comparing with what each host lost: the figure grew by
   what each step newly touched, as the host's available memory fell, and
   stood still when a job reused the VM's pages.

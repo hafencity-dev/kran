@@ -35,7 +35,7 @@ func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.
 	// page the VM touches in between shows as used inside and not yet as
 	// held, which the check below takes for a reading of another VM, never
 	// as room.
-	held := d.readVMHeld(ctx)
+	held := d.readVMHeld(ctx, info.Endpoint, now)
 	out, err := d.p.run(ctx, 5*time.Second, info.Binary, hostArgs(info.Host, "exec", helper, "cat", "/proc/meminfo")...)
 	if ctx.Err() != nil {
 		return

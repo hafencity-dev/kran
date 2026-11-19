@@ -3,27 +3,10 @@ package metrics
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
-
-// hypervisorProcs are the processes that hold a Linux VM's memory on a Mac,
-// by the name ps shows: Apple's Virtualization framework runs every VM in
-// an XPC service of this name (lima and colima with vz, Docker Desktop,
-// podman's applehv, …); qemu and krunkit hold the guest's memory themselves.
-var hypervisorProcs = []string{"com.apple.Virtualization.VirtualMachine", "qemu-system-", "krunkit"}
-
-func isHypervisor(comm string) bool {
-	base := filepath.Base(strings.TrimSpace(comm))
-	for _, p := range hypervisorProcs {
-		if strings.HasPrefix(base, p) {
-			return true
-		}
-	}
-	return false
-}
 
 // vmHeld is what the host holds for the runtime's VM (SPEC §6.2): every
 // page the VM touched, resident or compressed or swapped out, each once,
@@ -38,51 +21,23 @@ type vmHeld struct {
 
 func refused(kind, why string) vmHeld { return vmHeld{why: why, kind: kind} }
 
-// readVMHeld reads the footprint of the machine's one hypervisor process
-// with macOS's footprint tool. It reads nothing, and says why, on another
-// OS, without exactly one hypervisor process, or when the tool's figures
-// disagree with each other.
-func (d *dockerProbe) readVMHeld(ctx context.Context) vmHeld {
+// readVMHeld reads the footprint of the process that holds the memory of
+// kran's own VM (vmtie.go) with macOS's footprint tool. It reads nothing,
+// and says why, on another OS, when that process cannot be told apart from
+// every other VM's, or when the tool's figures disagree with each other.
+func (d *dockerProbe) readVMHeld(ctx context.Context, endpoint string, now time.Time) vmHeld {
 	if d.goos != "darwin" {
 		return refused("os", "kran reads what a VM holds only on macOS")
 	}
-	out, err := d.p.run(ctx, 3*time.Second, psPath(), "-A", "-o", "pid=,comm=")
-	if err != nil {
-		return refused("ps", "ps failed: "+firstLine(err.Error()))
+	pid, h := d.tieVM(ctx, endpoint, now)
+	if h.why != "" {
+		return h
 	}
-	pid, why := oneHypervisor(string(out))
-	if why != "" {
-		return refused("process", why)
-	}
-	out, err = d.p.run(ctx, 5*time.Second, "/usr/bin/footprint", "-p", strconv.Itoa(pid), "-f", "bytes", "--swapped")
+	out, err := d.p.run(ctx, 5*time.Second, "/usr/bin/footprint", "-p", strconv.Itoa(pid), "-f", "bytes", "--swapped")
 	if err != nil {
 		return refused("footprint", "footprint failed: "+firstLine(err.Error()))
 	}
 	return parseFootprint(string(out))
-}
-
-// oneHypervisor finds the one hypervisor process in `ps -A -o pid=,comm=`.
-func oneHypervisor(s string) (int, string) {
-	pid, n := 0, 0
-	for _, line := range strings.Split(s, "\n") {
-		f := strings.Fields(line)
-		if len(f) < 2 || !isHypervisor(strings.Join(f[1:], " ")) {
-			continue
-		}
-		p, err := strconv.Atoi(f[0])
-		if err != nil {
-			continue
-		}
-		pid = p
-		n++
-	}
-	switch {
-	case n == 0:
-		return 0, "no hypervisor process runs on this machine"
-	case n > 1:
-		return 0, fmt.Sprintf("%d hypervisor processes run on this machine, and kran cannot tell which holds its runtime", n)
-	}
-	return pid, ""
 }
 
 // parseFootprint reads `footprint -p <pid> -f bytes --swapped`: the TOTAL
