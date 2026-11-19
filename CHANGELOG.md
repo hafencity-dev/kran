@@ -11,6 +11,12 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 - An unmeasured command of family other (a wrapper script) is estimated at 10 minutes instead of 3 seconds, so it is never taken for a short job.
 - `kran doctor` points out an `accept.max_jobs` below what a machine's CPUs and memory would take.
 
+### Measure, do not declare
+
+- A caller's `--cpus`/`--mem` (or a rule's) is a ceiling once kran has measured the job (its own runs, else its family in the repository): the job is booked at the measured estimate, capped by the flag (`Estimate.source` says `learned, capped by flag`). The memory cap and a container's `--cpus` still come from the flag. With nothing measured, or on a machine running an older kran, the flag is booked as before.
+- Commands kran does not know (family "other", mostly wrapper scripts) learn per wrapper in each repository (`other:bash check.sh`), and an unknown wrapper starts from what the repository's other wrappers needed.
+- `kran status` shows per running job what it asked for, what it is booked at and what it uses now.
+
 ### Workspace slots follow the machine
 
 - A machine runs as many jobs of one repository at once as it has room for, not four: `accept.slots_per_repo` (0 = one slot per two CPUs, at least 4), bounded by the disk (beyond 4, a new slot only while the disk keeps its reserve after it; extra slots idle for a day are deleted). The scheduler counts slots: a machine whose slots of a repository are all in use is not chosen for another job of it, the job waits and says `all N workspace slots of this repository on <machine> are in use`, and the machine's admission refuses it as busy. A job that still loses the race for a slot goes back to the queue instead of failing (before: `no free workspace slot … for 1m0s`, then exit 125 with `--remote`). An older machine keeps its four and does not report slots.
