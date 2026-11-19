@@ -247,13 +247,49 @@ func TestHeldRoomKeysLoad(t *testing.T) {
 	}
 }
 
-// accept.bookings takes "use" or "ask" and nothing else.
-func TestAcceptBookings(t *testing.T) {
-	for v, ok := range map[string]bool{"": true, "use": true, "ask": true, "lend": false} {
+// accept.lend takes "cpus" and "mem" and nothing else; the ask bounds are
+// 1 or more, 0 for the defaults.
+func TestAcceptLend(t *testing.T) {
+	for _, tc := range []struct {
+		lend []string
+		ok   bool
+	}{{nil, true}, {[]string{}, true}, {[]string{"cpus"}, true}, {[]string{"cpus", "mem"}, true}, {[]string{"disk"}, false}} {
 		c := Defaults()
-		c.Accept.Bookings = v
-		if err := c.Validate(); (err == nil) != ok {
-			t.Errorf("bookings = %q: %v", v, err)
+		if tc.lend != nil {
+			l := tc.lend
+			c.Accept.Lend = &l
+		}
+		if err := c.Validate(); (err == nil) != tc.ok {
+			t.Errorf("lend = %q: %v", tc.lend, err)
+		}
+	}
+	for _, tc := range []struct {
+		cpu, mem float64
+		ok       bool
+	}{{0, 0, true}, {1, 1, true}, {2, 1.5, true}, {0.5, 0, false}, {0, 0.9, false}} {
+		c := Defaults()
+		c.Accept.CPUAsks, c.Accept.MemAsks = tc.cpu, tc.mem
+		if err := c.Validate(); (err == nil) != tc.ok {
+			t.Errorf("cpu_asks %g, mem_asks %g: %v", tc.cpu, tc.mem, err)
+		}
+	}
+	// Read from a file: [] is nothing, absent is the default.
+	dir := t.TempDir()
+	for body, want := range map[string]string{"": "<nil>", "lend = []\n": "[]", "lend = [\"cpus\", \"mem\"]\n": "[cpus mem]"} {
+		p := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(p, []byte("[accept]\n"+body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := "<nil>"
+		if c.Accept.Lend != nil {
+			got = fmt.Sprint(*c.Accept.Lend)
+		}
+		if got != want {
+			t.Errorf("%q: lend %s, want %s", body, got, want)
 		}
 	}
 }

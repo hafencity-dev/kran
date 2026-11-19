@@ -70,6 +70,16 @@ type tjob struct {
 	in          *stdinPump
 	startedHere bool
 	live        *proto.Resources // sampled every MetricsEvery
+	// What decides its lending here (SPEC §6.3), kept across a restart,
+	// and how its admission placed it: Borrows (on lent memory) and
+	// LendsMem (it may lend memory) set its place in the kill order.
+	Labels     map[string]string
+	Node       string
+	Firm       bool
+	LearnedMem int64
+	NoDocker   bool
+	Borrows    bool
+	LendsMem   bool
 }
 
 type tjobRecord struct {
@@ -79,6 +89,14 @@ type tjobRecord struct {
 	Slot    *proto.SlotRef    `json:"slot,omitempty"`
 	Owner   proto.Owner       `json:"owner"`
 	Argv    []string          `json:"argv,omitempty"`
+	// Lending (SPEC §6.3): a restored job keeps its firm flag and hold
+	// class; an older record has none (it lends CPUs only, as an older
+	// origin's job).
+	Labels     map[string]string `json:"labels,omitempty"`
+	Node       string            `json:"node,omitempty"`
+	Firm       bool              `json:"firm,omitempty"`
+	LearnedMem int64             `json:"learned_mem,omitempty"`
+	NoDocker   bool              `json:"no_docker,omitempty"`
 }
 
 const targetJobsKey = "target.jobs"
@@ -99,7 +117,8 @@ func (t *targetSide) persistLocked() {
 	recs := map[string]tjobRecord{}
 	for id, j := range t.jobs {
 		if j.started && !j.ended {
-			recs[id] = tjobRecord{Origin: j.Origin, Alloc: j.Alloc, Runtime: j.Runtime, Slot: j.Slot, Owner: j.Owner, Argv: j.Argv}
+			recs[id] = tjobRecord{Origin: j.Origin, Alloc: j.Alloc, Runtime: j.Runtime, Slot: j.Slot, Owner: j.Owner, Argv: j.Argv,
+				Labels: j.Labels, Node: j.Node, Firm: j.Firm, LearnedMem: j.LearnedMem, NoDocker: j.NoDocker}
 		}
 	}
 	b, _ := json.Marshal(recs)
@@ -145,6 +164,7 @@ func (t *targetSide) restore() {
 	for _, id := range active {
 		r := recs[id]
 		j := &tjob{ID: id, Origin: r.Origin, Alloc: r.Alloc, Runtime: r.Runtime, Slot: r.Slot, Owner: r.Owner, Argv: r.Argv,
+			Labels: r.Labels, Node: r.Node, Firm: r.Firm, LearnedMem: r.LearnedMem, NoDocker: r.NoDocker,
 			started: true, phaseCh: make(chan struct{}), reservedAt: t.d.now()}
 		t.jobs[id] = j
 		// Account for it again; it runs whether or not it still fits.
@@ -204,8 +224,9 @@ func (e *admitError) Error() string { return e.msg }
 
 func (j *tjob) asJob() *proto.Job {
 	return &proto.Job{
-		Spec:     proto.JobSpec{ID: j.ID, Argv: j.Argv, Owner: j.Owner},
-		Estimate: proto.Estimate{CPUs: j.Alloc.CPUs, Mem: j.Alloc.Mem, Source: "origin"},
+		Spec: proto.JobSpec{ID: j.ID, Argv: j.Argv, Owner: j.Owner, Labels: j.Labels,
+			Req: proto.Requirements{Node: j.Node, Firm: j.Firm, NoDocker: j.NoDocker}},
+		Estimate: proto.Estimate{CPUs: j.Alloc.CPUs, Mem: j.Alloc.Mem, Source: "origin", LearnedMem: j.LearnedMem},
 		Origin:   j.Origin,
 	}
 }
@@ -236,12 +257,13 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 		d.logf("accept: refused job %s of %s at admission: %s", id, origin, why)
 		return &admitError{codeRefused, why}
 	}
+	// What a hold judges (SPEC §6.12) and what decides lending (§6.3); an
+	// older origin sends none of them.
 	j := &tjob{ID: id, Origin: origin, Alloc: b.Alloc, Runtime: b.Runtime, Owner: b.Owner, Argv: b.Argv,
+		Labels: b.Labels, Node: b.Node, Firm: b.Firm, LearnedMem: b.LearnedMem, NoDocker: b.NoDocker,
 		sess: sess, reservedAt: d.now(), phaseCh: make(chan struct{})}
 	job := j.asJob()
 	job.Estimate.Duration = b.Duration
-	// What a hold judges (SPEC §6.12); an older origin sends neither.
-	job.Spec.Labels, job.Spec.Req.Node = b.Labels, b.Node
 	job.Spec.Workspace.RepoID = b.RepoID
 	pl, err := d.deps.Sched.Admit(job, b.Runtime)
 	if err != nil {
@@ -251,7 +273,7 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 		}
 		return &admitError{codeInternal, err.Error()}
 	}
-	j.Alloc = pl.Alloc
+	j.Alloc, j.Borrows, j.LendsMem = pl.Alloc, pl.Borrows, pl.LendsMem
 	t.jobs[id] = j
 	return nil
 }
@@ -381,13 +403,14 @@ func (t *targetSide) status() peerStatus {
 		Slots:           d.slotState(),
 		InUse:           resourcesPtr(snap.InUse[d.self]),
 		MeasuredBooking: true,
-		Bookings:        d.cfg.Accept.bookings(),
-		Lent:            resourcesPtr(snap.Lent[d.self]),
+		Lends:           d.cfg.Accept.lends(),
+		Booked:          resourcesPtr(snap.Booked[d.self]),
 	}
 	if on, by, at := d.peers.selfDrain(); on {
 		st.DrainedBy, st.DrainedAt = by, at
 	}
 	st.ReserveBy, st.ReserveAt = d.reserveSetBy()
+	st.AskLimit = d.cfg.Accept.askLimit(st.Capacity)
 	st.AcceptRule = d.acceptRule()
 	t.mu.Lock()
 	for _, j := range t.jobs {

@@ -122,9 +122,10 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Slots:           d.slotState(),
 		InUse:           resourcesPtr(snap.InUse[d.self]),
 		MeasuredBooking: true,
-		Bookings:        d.cfg.Accept.bookings(),
-		Lent:            resourcesPtr(snap.Lent[d.self]),
+		Lends:           d.cfg.Accept.lends(),
+		Booked:          resourcesPtr(snap.Booked[d.self]),
 	}
+	ns.AskLimit = d.cfg.Accept.askLimit(ns.Capacity)
 	ns.AcceptRule = d.acceptRule()
 	ns.ReserveBy, ns.ReserveAt = d.reserveSetBy()
 	withHoldFree(&ns)

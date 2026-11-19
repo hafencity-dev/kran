@@ -42,17 +42,39 @@ type AcceptConfig struct {
 	// PauseFrom is accept.pause_from (SPEC §6.9, §6.13): who may drain or
 	// resume this machine or set its reserve; empty: every linked machine.
 	PauseFrom []string
-	// Bookings is accept.bookings: "ask" keeps every job's whole booking;
-	// anything else ("use", "") lends what a running job does not use.
-	Bookings string
+	// Lend is accept.lend (nil: the default, CPUs only); CPUAsks and
+	// MemAsks accept.cpu_asks and mem_asks (0: the defaults).
+	Lend             *[]string
+	CPUAsks, MemAsks float64
 }
 
-// bookings is how this node books its jobs (proto.NodeState.Bookings).
-func (a AcceptConfig) bookings() string {
-	if a.Bookings == proto.BookingsAsk {
-		return proto.BookingsAsk
+// Defaults of what a node lends and how much may be asked for together
+// (SPEC §6.3): CPUs, an overcommitted one slows and kills nothing, at most
+// twice the CPUs kran may book; memory only where switched on, at most a
+// quarter over what kran may book.
+const (
+	defaultCPUAsks = 2.0
+	defaultMemAsks = 1.25
+)
+
+// lends is what this node lends (proto.NodeState.Lends).
+func (a AcceptConfig) lends() []string {
+	if a.Lend == nil {
+		return []string{proto.LendCPUs}
 	}
-	return proto.BookingsUse
+	return append([]string{}, *a.Lend...)
+}
+
+// askLimit is the most the jobs here may ask for together.
+func (a AcceptConfig) askLimit(capacity proto.Resources) *proto.Resources {
+	c, m := a.CPUAsks, a.MemAsks
+	if c <= 0 {
+		c = defaultCPUAsks
+	}
+	if m <= 0 {
+		m = defaultMemAsks
+	}
+	return &proto.Resources{CPUs: capacity.CPUs * c, Mem: int64(float64(capacity.Mem) * m)}
 }
 
 // DefaultUIListen is the default UI address.
@@ -89,7 +111,9 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			StartDrained: c.Accept.StartDrained,
 			Rule:         proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take},
 			PauseFrom:    c.Accept.PauseFrom,
-			Bookings:     c.Accept.Bookings,
+			Lend:         c.Accept.Lend,
+			CPUAsks:      c.Accept.CPUAsks,
+			MemAsks:      c.Accept.MemAsks,
 		},
 		Prefer:           c.Submit.Prefer,
 		SlotsPerRepo:     c.Accept.SlotsPerRepo,

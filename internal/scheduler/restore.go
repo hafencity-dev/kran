@@ -32,8 +32,13 @@ func (s *sched) Restore(job *proto.Job, pl Placement) {
 	}
 	end := now.Add(left)
 	pl.JobID = id
+	// Restored: it counts its ask until it is read again (SPEC §6.3), and
+	// keeps what decides whether it may lend at all.
 	a := &allocation{job: id, node: pl.Node, rt: pl.Runtime, res: pl.Alloc, book: pl.Alloc, firm: job.Spec.Req.Firm, at: now, end: end,
-		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl}
+		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl,
+		restored: true, learnedMem: est.LearnedMem, borrows: pl.Borrows,
+		facts:    proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner},
+		noDocker: job.Spec.Req.NoDocker}
 	if e.st.Info.Name != "" {
 		a.vm, a.vmKnown = runsInVM(e.st.Info, pl.Runtime)
 	}

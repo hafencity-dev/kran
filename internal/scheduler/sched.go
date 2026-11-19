@@ -112,13 +112,29 @@ type allocation struct {
 	// current pass (lend.go): res, or less while it lends what it does not
 	// use. Set by view for every allocation it counts, and by place and
 	// Admit for a new one.
-	res    proto.Resources
-	book   proto.Resources
-	firm   bool // never lends (Requirements.Firm)
-	at     time.Time
-	end    time.Time // expected end, for wait estimates
-	live   *proto.Resources
-	liveAt time.Time
+	res  proto.Resources
+	book proto.Resources
+	firm bool // never lends (Requirements.Firm)
+	// learnedMem is the job's learned need (Estimate.LearnedMem): its
+	// memory booking's floor where memory is lent; holdClass: it is of the
+	// node's hold class (never lends there); noMemLend: it never lends
+	// memory there (Docker socket, macOS native); restored: placed again
+	// after a restart, counts its ask until read; borrows: placed on lent
+	// memory, first in the kernel's kill order (SPEC §6.3).
+	learnedMem int64
+	holdClass  bool
+	noMemLend  bool
+	restored   bool
+	borrows    bool
+	// facts and noDocker let booking judge the hold class and memory
+	// lending against the node's current rule and OS, also for a job
+	// restored before its node's state was known.
+	facts    proto.AcceptJob
+	noDocker bool
+	at       time.Time
+	end      time.Time // expected end, for wait estimates
+	live     *proto.Resources
+	liveAt   time.Time
 	// liveSince is the first of the readings since which the job has been
 	// measured without a gap; peakMem the most memory it used; cpuPeaks the
 	// most CPUs per lendCPUBucket of the last lendCPUWindow (lend.go).
@@ -183,7 +199,8 @@ type sched struct {
 
 type hold struct {
 	job string
-	res proto.Resources
+	res proto.Resources // what it would be booked at
+	ask proto.Resources // what it asks for (SPEC §6.3, the ask bounds)
 	vm  bool
 }
 
@@ -647,7 +664,7 @@ func (s *sched) Snapshot() Snapshot {
 		Queue:         append([]string(nil), s.order...),
 		Reasons:       make(map[string]string, len(s.order)),
 		Allocated:     make(map[string]proto.Resources, len(s.nodes)),
-		Lent:          make(map[string]proto.Resources, len(s.nodes)),
+		Booked:        make(map[string]proto.Resources, len(s.nodes)),
 		InUse:         make(map[string]proto.Resources, len(s.nodes)),
 		Free:          make(map[string]proto.Resources, len(s.nodes)),
 		FreeByRuntime: map[string]map[proto.RuntimeKind]proto.Resources{},
@@ -664,7 +681,9 @@ func (s *sched) Snapshot() Snapshot {
 	}
 	for _, name := range s.nodeNames() {
 		v := s.view(name, now)
-		snap.Allocated[name] = proto.Resources{CPUs: v.host.allocCPU, Mem: v.host.allocMem}
+		// What the jobs there asked for (as before), and their bookings.
+		snap.Allocated[name] = proto.Resources{CPUs: v.host.askCPU, Mem: v.host.askMem}
+		snap.Booked[name] = proto.Resources{CPUs: v.host.allocCPU, Mem: v.host.allocMem}
 		snap.Free[name] = proto.Resources{CPUs: nonNeg(v.host.freeCPU()), Mem: max(0, v.host.freeMem())}
 		if v.vm != nil {
 			snap.FreeByRuntime[name] = map[proto.RuntimeKind]proto.Resources{v.vmRT.rt.Kind: v.room(v.vmRT)}
@@ -679,16 +698,14 @@ func (s *sched) Snapshot() Snapshot {
 			}
 		}
 		snap.Running[name] = v.running
-		var lent, use proto.Resources
+		var use proto.Resources
 		for _, a := range v.e.allocs {
-			lent.CPUs += a.res.CPUs - a.book.CPUs
-			lent.Mem += a.res.Mem - a.book.Mem
 			if a.live != nil {
 				use.CPUs += a.live.CPUs
 				use.Mem += a.live.Mem
 			}
 		}
-		snap.Lent[name], snap.InUse[name] = lent, use
+		snap.InUse[name] = use
 		ids := make([]string, 0, len(v.e.allocs))
 		for id := range v.e.allocs {
 			ids = append(ids, id)
@@ -701,7 +718,9 @@ func (s *sched) Snapshot() Snapshot {
 	}
 	for id, j := range s.jobs {
 		if j.alloc != nil {
-			snap.Placements[id] = j.alloc.pl
+			pl := j.alloc.pl
+			pl.Booked = j.alloc.book
+			snap.Placements[id] = pl
 		}
 	}
 	return snap

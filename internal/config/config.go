@@ -29,10 +29,14 @@ type AcceptConfig struct {
 	Enabled     bool   `toml:"enabled"`
 	ReserveCPUs int    `toml:"reserve_cpus"`
 	ReserveMem  string `toml:"reserve_mem"`
-	// Bookings is "use" (default: what a running job booked and does not
-	// use is lent to other jobs, SPEC §6.3) or "ask" (every job keeps its
-	// whole booking on this machine).
-	Bookings string `toml:"bookings"`
+	// Lend is what this machine lends to other jobs of what its running
+	// jobs booked and do not use (SPEC §6.3): "cpus", "mem"; nil = the
+	// default, CPUs only; [] = nothing.
+	Lend *[]string `toml:"lend"`
+	// CPUAsks and MemAsks bound what the jobs here may ask for together,
+	// as a multiple of what kran may book (0 = the default: 2 and 1.25).
+	CPUAsks float64 `toml:"cpu_asks"`
+	MemAsks float64 `toml:"mem_asks"`
 	// DiskReserve is the free space kran keeps on the disks it fills
 	// (this machine's, and the Docker disk) by trimming its caches and
 	// idle slots, e.g. "30GiB"; "" = max(25 GiB, 20%), at most 50 GiB.
@@ -204,10 +208,18 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
-	switch c.Accept.Bookings {
-	case "", proto.BookingsUse, proto.BookingsAsk:
-	default:
-		errs = append(errs, fmt.Errorf("accept.bookings = %q; use \"use\" (lend what a running job does not use) or \"ask\" (every job keeps its whole booking)", c.Accept.Bookings))
+	if c.Accept.Lend != nil {
+		for _, l := range *c.Accept.Lend {
+			if l != proto.LendCPUs && l != proto.LendMem {
+				errs = append(errs, fmt.Errorf("accept.lend: %q is not something kran lends; use [], [\"cpus\"] or [\"cpus\", \"mem\"]", l))
+			}
+		}
+	}
+	if c.Accept.CPUAsks != 0 && c.Accept.CPUAsks < 1 {
+		errs = append(errs, fmt.Errorf("accept.cpu_asks = %g; use 1 or more (0: the default, 2)", c.Accept.CPUAsks))
+	}
+	if c.Accept.MemAsks != 0 && c.Accept.MemAsks < 1 {
+		errs = append(errs, fmt.Errorf("accept.mem_asks = %g; use 1 or more (0: the default, 1.25)", c.Accept.MemAsks))
 	}
 	if _, err := ParseSize(c.Accept.ReserveMem); err != nil {
 		errs = append(errs, fmt.Errorf("accept.reserve_mem: %w", err))

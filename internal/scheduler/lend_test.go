@@ -10,13 +10,17 @@ import (
 )
 
 // Bookings follow use (SPEC §6.3, lend.go). The nodes are "here" (the
-// origin) and "there", a Linux peer with 16 CPUs and 64 GiB that lends:
-// capacity 14 CPUs and 60 GiB after its 2-CPU, 4-GiB reserve. Job "a" asks
-// 12 CPUs and 48 GiB and uses 1 CPU and 4 GiB; "b" asks 8 CPUs and 24 GiB.
-// Without lending b fits on no bound there: the ledger leaves 12 GiB, the
-// live memory 56 − 4 − 44 = 8 GiB, the CPUs 2 (× 1.25). Once a lends,
-// it books max(4 × 1.5, 4 + 1) = 6 GiB and max(1.5, 2) = 2 CPUs, and b fits
-// on every bound: ledger 54 GiB, live 56 − 4 − 2 = 50 GiB, 12 CPUs.
+// origin) and "there", a Linux peer with 16 CPUs and 64 GiB that lends CPUs
+// and memory: capacity 14 CPUs and 60 GiB after its 2-CPU, 4-GiB reserve,
+// and an ask limit of 28 CPUs (cpu_asks 2) and 75 GiB (mem_asks 1.25).
+// Job "a" asks 12 CPUs and 48 GiB, has a learned need of 5 GiB and uses 1
+// CPU and 4 GiB; "b" asks 8 CPUs and 24 GiB.
+//
+// From admission a books its learned need, 5 GiB, and all 12 CPUs. So b
+// waits for CPUs only: 2 free (× 1.25). After the warm-up a books
+// max(1.5, 2) = 2 CPUs and max(5, 4 × 1.5, 4 + 1) = 6 GiB, and b fits on
+// every bound: 12 CPUs, a ledger of 54 GiB, live 56 − 4 − 2 = 50 GiB, and
+// asks of 20 CPUs and 72 GiB within the limit.
 
 func lender(now time.Time) proto.NodeState {
 	return proto.NodeState{
@@ -25,9 +29,11 @@ func lender(now time.Time) proto.NodeState {
 			DiskTotal: 1800 * gib, SingleCoreScore: 1000,
 			Runtimes: []proto.Runtime{{Kind: proto.RuntimeNative, OS: "linux", Arch: "arm64", CPUs: 16, Mem: 64 * gib, Available: true}},
 		},
-		Status: proto.NodeOnline, Accepts: true, Bookings: proto.BookingsUse,
-		Reserve: proto.Resources{CPUs: 2, Mem: 4 * gib},
-		Link:    proto.LinkInfo{Connected: true, RTTMillis: 4, BandwidthBps: 100e6},
+		Status: proto.NodeOnline, Accepts: true,
+		Lends:    []string{proto.LendCPUs, proto.LendMem},
+		AskLimit: &proto.Resources{CPUs: 28, Mem: 75 * gib},
+		Reserve:  proto.Resources{CPUs: 2, Mem: 4 * gib},
+		Link:     proto.LinkInfo{Connected: true, RTTMillis: 4, BandwidthBps: 100e6},
 		Metrics: proto.NodeMetrics{Time: now, MemAvailable: 56 * gib, CPUBusy: 1.0 / 16, DiskFree: 900 * gib,
 			MemPressureMeasured: true},
 	}
@@ -43,6 +49,11 @@ func smallOrigin(now time.Time) proto.NodeState {
 var askA = proto.Resources{CPUs: 12, Mem: 48 * gib}
 var useA = proto.Resources{CPUs: 1, Mem: 4 * gib}
 
+// learned gives the job a learned memory need (Estimate.LearnedMem).
+func learned(mem int64) jobOpt { return func(j *proto.Job) { j.Estimate.LearnedMem = mem } }
+
+func firmJob() jobOpt { return withReq(func(r *proto.Requirements) { r.Firm = true }) }
+
 type lendEnv struct {
 	t    *testing.T
 	clk  *fakeClock
@@ -50,9 +61,15 @@ type lendEnv struct {
 	node func(time.Time) proto.NodeState
 }
 
-// lendSetup places a on there and returns the scheduler. mut changes how
-// "there" reports itself.
+// lendSetup places a (learned need 5 GiB unless aOpts say otherwise) on
+// there and returns the scheduler. mut changes how "there" reports itself.
 func lendSetup(t *testing.T, mut func(n *proto.NodeState), aOpts ...jobOpt) *lendEnv {
+	t.Helper()
+	return lendSetupUse(t, mut, useA, aOpts...)
+}
+
+// lendSetupUse is lendSetup with a's first reading of use.
+func lendSetupUse(t *testing.T, mut func(n *proto.NodeState), use proto.Resources, aOpts ...jobOpt) *lendEnv {
 	t.Helper()
 	clk := &fakeClock{t0}
 	node := func(now time.Time) proto.NodeState {
@@ -63,14 +80,15 @@ func lendSetup(t *testing.T, mut func(n *proto.NodeState), aOpts ...jobOpt) *len
 		return n
 	}
 	s := schedAt(t, clk, "here", smallOrigin(t0), node(t0))
-	pl := placed(t, s.Submit(newJob("a", "x", askA.CPUs, askA.Mem, 3600, append([]jobOpt{onNode("there")}, aOpts...)...)))
+	opts := append([]jobOpt{onNode("there"), learned(5 * gib)}, aOpts...)
+	pl := placed(t, s.Submit(newJob("a", "x", askA.CPUs, askA.Mem, 3600, opts...)))
 	if pl.Node != "there" || pl.Alloc != askA {
 		t.Fatalf("a: %+v", pl)
 	}
 	e := &lendEnv{t: t, clk: clk, s: s, node: node}
 	// The first reading comes after the placement.
 	clk.Advance(2 * time.Second)
-	e.step(0, useA)
+	e.step(0, use)
 	return e
 }
 
@@ -88,37 +106,80 @@ func (e *lendEnv) step(d time.Duration, use proto.Resources) {
 	}
 }
 
-func (e *lendEnv) booked() proto.Resources {
+func (e *lendEnv) bookedOf(id string) proto.Resources {
 	e.s.mu.Lock()
 	defer e.s.mu.Unlock()
 	e.s.view("there", e.clk.Now())
-	return e.s.jobs["a"].alloc.book
+	return e.s.jobs[id].alloc.book
 }
+
+func (e *lendEnv) booked() proto.Resources { return e.bookedOf("a") }
 
 func bJob(opts ...jobOpt) *proto.Job {
 	return newJob("b", "y", 8, 24*gib, 600, append([]jobOpt{onNode("there")}, opts...)...)
 }
 
-// First placement and a pinned job: b waits while a books its ask (the
-// warm-up), and starts beside a once a lends what it does not use.
+// First placement and a pinned job: a is booked at its learned memory
+// need from admission and at its CPU ask until its warm-up ends; b waits
+// for CPUs and starts beside a once a lends them. b's alloc stays its ask,
+// and it runs on lent room (Borrows): the asks there exceed capacity.
 func TestLendFirstPlacementOfPinnedJob(t *testing.T) {
 	e := lendSetup(t, nil)
-	e.step(lendWarmup-2*time.Second, useA)
-	if b := e.booked(); b != askA {
-		t.Fatalf("a books %+v during its warm-up, want its ask", b)
+	if b := e.booked(); b != (proto.Resources{CPUs: 12, Mem: 6 * gib}) {
+		t.Fatalf("a books %+v after its first reading, want 12 CPUs and 6 GiB (4 GiB used × 1.5)", b)
+	}
+	e.step(lendWarmup-4*time.Second, useA)
+	if b := e.booked(); b.CPUs != 12 {
+		t.Fatalf("a books %+v during its warm-up, want its 12 CPUs", b)
 	}
 	tb := e.s.Submit(bJob())
 	pending(t, tb)
 	if r := reason(e.s, "b"); !strings.Contains(r, "there has") {
 		t.Fatalf("reason %q", r)
 	}
-	e.step(2*time.Second, useA)
+	e.step(4*time.Second, useA)
 	if b := e.booked(); b != (proto.Resources{CPUs: 2, Mem: 6 * gib}) {
 		t.Fatalf("a books %+v after its warm-up, want 2 CPUs and 6 GiB", b)
 	}
 	pl := placed(t, tb)
 	if pl.Node != "there" || pl.Alloc != (proto.Resources{CPUs: 8, Mem: 24 * gib}) {
 		t.Fatalf("b: %+v (its alloc must stay its ask)", pl)
+	}
+	if !pl.Borrows {
+		t.Fatal("b runs on lent memory (72 GiB asked on 60) but is not marked a borrower")
+	}
+	if a := e.s.Snapshot().Placements["a"]; a.Borrows {
+		t.Fatal("a was placed into an empty node, yet is marked a borrower")
+	}
+}
+
+// Admission (SPEC §6.3): before its first reading a job is booked at its
+// learned need where memory is lent and it asked for more; otherwise at its
+// ask. The ask stays its alloc.
+func TestLendAdmissionBooksLearnedNeed(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lends []string
+		mem   int64 // what a asks
+		want  int64
+	}{
+		{"memory lent", []string{proto.LendCPUs, proto.LendMem}, 48 * gib, 5 * gib},
+		{"asked for less", []string{proto.LendCPUs, proto.LendMem}, 3 * gib, 3 * gib},
+		{"CPUs only", []string{proto.LendCPUs}, 48 * gib, 48 * gib},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &fakeClock{t0}
+			n := lender(t0)
+			n.Lends = tc.lends
+			s := schedAt(t, clk, "here", smallOrigin(t0), n)
+			pl := placed(t, s.Submit(newJob("a", "x", 12, tc.mem, 3600, onNode("there"), learned(5*gib))))
+			s.mu.Lock()
+			book := s.jobs["a"].alloc.book
+			s.mu.Unlock()
+			if book != (proto.Resources{CPUs: 12, Mem: tc.want}) || pl.Alloc.Mem != tc.mem {
+				t.Fatalf("booked %+v with alloc %+v, want %s booked and the ask as alloc", book, pl.Alloc, fmtBytes(tc.want))
+			}
+		})
 	}
 }
 
@@ -132,32 +193,69 @@ func TestLendFirstPlacementUnpinned(t *testing.T) {
 	}
 }
 
-// Nothing is lent on a node that keeps every ask (bookings = "ask"), on
-// one that does not say (older than lending), for a firm job, or while the
-// host is short of memory.
+// What is lent, case by case (SPEC §6.3). Memory only where the node's
+// lend list names it, for a job with a learned need; nothing for a firm
+// job, a job of the node's hold class, a host short of memory (pressure,
+// below its reserve) or without metrics, or an older node (no lend list).
+// In each case b (8 CPUs, 24 GiB) still waits: either a's CPUs or its
+// memory stay booked.
 func TestLendOnlyWhereAndWhenAllowed(t *testing.T) {
+	cpusOnly := proto.Resources{CPUs: 2, Mem: askA.Mem}
 	for _, tc := range []struct {
 		name string
 		mut  func(n *proto.NodeState)
 		opts []jobOpt
+		want proto.Resources
 	}{
-		{"node keeps asks", func(n *proto.NodeState) { n.Bookings = proto.BookingsAsk }, nil},
-		{"older node", func(n *proto.NodeState) { n.Bookings = "" }, nil},
-		{"firm job", nil, []jobOpt{withReq(func(r *proto.Requirements) { r.Firm = true })}},
-		{"host short of memory", func(n *proto.NodeState) { n.Metrics.MemPressure = 30 }, nil},
-		{"no metrics", func(n *proto.NodeState) { n.Metrics.Time = time.Time{} }, nil},
+		{"node lends nothing", func(n *proto.NodeState) { n.Lends = []string{} }, nil, askA},
+		{"older node", func(n *proto.NodeState) { n.Lends, n.AskLimit = nil, nil }, nil, askA},
+		{"node lends CPUs only", func(n *proto.NodeState) { n.Lends = []string{proto.LendCPUs} }, nil, cpusOnly},
+		{"no learned need", nil, []jobOpt{learned(0)}, cpusOnly},
+		{"firm job", nil, []jobOpt{firmJob()}, askA},
+		{"hold class", func(n *proto.NodeState) { *n = holdOn(*n, 1, gib) }, []jobOpt{classJob()}, askA},
+		{"host short of memory", func(n *proto.NodeState) { n.Metrics.MemPressure = 30 }, nil, askA},
+		{"below the reserve", func(n *proto.NodeState) {
+			if n.Metrics.Time.After(t0) {
+				n.Metrics.MemAvailable = 3 * gib // after a was placed
+			}
+		}, nil, askA},
+		{"no metrics", func(n *proto.NodeState) { n.Metrics.Time = time.Time{} }, nil, askA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := lendSetup(t, tc.mut, tc.opts...)
 			e.step(10*time.Minute, useA)
-			if b := e.booked(); b != askA {
-				t.Fatalf("a books %+v, want its ask", b)
+			if b := e.booked(); b != tc.want {
+				t.Fatalf("a books %+v, want %+v", b, tc.want)
 			}
-			if tc.mut != nil {
-				// Pending on every bound only where the node's figures stand.
-				pending(t, e.s.Submit(bJob()))
-			}
+			pending(t, e.s.Submit(bJob()))
 		})
+	}
+}
+
+// Memory is never lent for a job kran cannot rank in the kill order or
+// does not see in full: a container job with the Docker socket (its
+// sibling containers are not in its reading), a native job on macOS.
+func TestLendNoMemoryWhereKranDoesNotSeeIt(t *testing.T) {
+	st := lender(t0)
+	for _, tc := range []struct {
+		name     string
+		os       string
+		rt       proto.RuntimeKind
+		noDocker bool
+		want     bool
+	}{
+		{"native on Linux", "linux", proto.RuntimeNative, false, false},
+		{"native on macOS", "darwin", proto.RuntimeNative, false, true},
+		{"container with the Docker socket", "linux", proto.RuntimeContainer, false, true},
+		{"container without it", "linux", proto.RuntimeContainer, true, false},
+	} {
+		st.Info.OS = tc.os
+		if got := noMemLendOn(st, tc.rt, tc.noDocker); got != tc.want {
+			t.Errorf("%s: never lends memory %v, want %v", tc.name, got, tc.want)
+		}
+		if got := admissionMem(st, tc.rt, false, 48*gib, 5*gib, false, false, noMemLendOn(st, tc.rt, tc.noDocker)); (got == 48*gib) != tc.want {
+			t.Errorf("%s: booked at %s from admission", tc.name, fmtBytes(got))
+		}
 	}
 }
 
@@ -182,8 +280,19 @@ func TestLendGrowsBackAndKeepsMemoryPeak(t *testing.T) {
 	}
 }
 
-// A job whose readings stop counts its ask again, and lends again only
-// after a new warm-up.
+// The memory margin: a job using little books at least 1 GiB more than its
+// peak (review P14). a's learned need is below it here.
+func TestLendMemoryMarginForSmallJobs(t *testing.T) {
+	e := lendSetupUse(t, nil, proto.Resources{CPUs: 0.2, Mem: gib}, learned(gib/2))
+	e.step(lendWarmup, proto.Resources{CPUs: 0.2, Mem: gib})
+	if b := e.booked(); b.Mem != 2*gib {
+		t.Fatalf("a books %s using 1 GiB, want 2 GiB (its peak and the 1-GiB margin)", fmtBytes(b.Mem))
+	}
+}
+
+// A job whose readings stop counts its ask again. Its CPUs are lent again
+// only after a new warm-up; its memory with the next fresh reading, from
+// its learned need and peak.
 func TestLendStopsWhenReadingsStop(t *testing.T) {
 	e := lendSetup(t, nil)
 	e.step(lendWarmup, useA)
@@ -196,59 +305,120 @@ func TestLendStopsWhenReadingsStop(t *testing.T) {
 		t.Fatalf("a books %+v without a fresh reading, want its ask", b)
 	}
 	e.step(lendWarmup-2*time.Second, useA)
-	if b := e.booked(); b != askA {
+	if b := e.booked(); b != (proto.Resources{CPUs: 12, Mem: 6 * gib}) {
 		t.Fatalf("a books %+v before a new warm-up ended", b)
 	}
 	e.step(2*time.Second, useA)
-	if b := e.booked(); b.Mem != 6*gib {
+	if b := e.booked(); b != (proto.Resources{CPUs: 2, Mem: 6 * gib}) {
 		t.Fatalf("a books %+v after the new warm-up", b)
 	}
 }
 
-// The ask stays the job's alloc (its cap's source) and the node reports
-// what is booked, lent and in use.
-func TestLendKeepsAskAndReportsLent(t *testing.T) {
+// The ask stays the job's alloc (its cap's source). The node reports the
+// asks as allocated (review B4), and what is booked and in use beside them.
+func TestLendKeepsAskAndReportsBooked(t *testing.T) {
 	e := lendSetup(t, nil)
 	e.step(lendWarmup, useA)
 	snap := e.s.Snapshot()
 	if pl := snap.Placements["a"]; pl.Alloc != askA {
 		t.Fatalf("a's placement %+v: the alloc must stay the ask", pl)
 	}
-	if got := snap.Allocated["there"]; got != (proto.Resources{CPUs: 2, Mem: 6 * gib}) {
-		t.Errorf("allocated %+v", got)
+	if got := snap.Allocated["there"]; got != askA {
+		t.Errorf("allocated %+v, want the asks", got)
 	}
-	if got := snap.Lent["there"]; got != (proto.Resources{CPUs: 10, Mem: 42 * gib}) {
-		t.Errorf("lent %+v", got)
+	if got := snap.Booked["there"]; got != (proto.Resources{CPUs: 2, Mem: 6 * gib}) {
+		t.Errorf("booked %+v", got)
 	}
 	if got := snap.InUse["there"]; got != useA {
 		t.Errorf("in use %+v", got)
 	}
 }
 
+// The sum of asks on a node stays within its ask limit (SPEC §6.3), though
+// bookings leave room: CPUs (cpu_asks) and memory (mem_asks), each named.
+func TestLendAskLimits(t *testing.T) {
+	t.Run("cpus", func(t *testing.T) {
+		// An ask limit of 20 CPUs; a asks 12 and books 2.
+		e := lendSetup(t, func(n *proto.NodeState) { n.AskLimit = &proto.Resources{CPUs: 20, Mem: 75 * gib} })
+		e.step(lendWarmup, useA)
+		tk := e.s.Submit(newJob("d", "z", 9, 2*gib, 600, onNode("there")))
+		pending(t, tk)
+		if r := reason(e.s, "d"); !strings.Contains(r, "asked for 12 CPUs") || !strings.Contains(r, "cpu_asks") {
+			t.Fatalf("reason %q", r)
+		}
+		placed(t, e.s.Submit(newJob("f", "z", 8, 2*gib, 600, onNode("there"))))
+	})
+	t.Run("memory", func(t *testing.T) {
+		e := lendSetup(t, nil)
+		e.step(lendWarmup, useA)
+		// a asks 48 of the 75 GiB; bookings would leave 54.
+		tk := e.s.Submit(newJob("c", "y", 1, 28*gib, 600, onNode("there")))
+		pending(t, tk)
+		if r := reason(e.s, "c"); !strings.Contains(r, "mem_asks") {
+			t.Fatalf("reason %q", r)
+		}
+		placed(t, e.s.Submit(newJob("d", "y", 1, 27*gib, 600, onNode("there"))))
+	})
+}
+
+// The hold (SPEC §6.12) stands above the asks, never above bookings, and a
+// job of the hold class never lends (review B2, the reviewer's probe): a
+// 64-GiB node with 60 GiB capacity holds 4 CPUs and 8 GiB for class=ci. A
+// ci job asks 48 GiB and uses 4; it keeps its whole booking. A job outside
+// the class asking 24 GiB waits (48 + 24 + 8 > 60), and the next ci job of
+// 6 GiB starts at once.
+func TestLendHoldClassNeverLends(t *testing.T) {
+	e := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 4, 8*gib) }, classJob())
+	e.step(lendWarmup+time.Minute, useA)
+	if b := e.booked(); b != askA {
+		t.Fatalf("the ci job books %+v, want its ask", b)
+	}
+	pending(t, e.s.Submit(newJob("b", "y", 1, 24*gib, 600, onNode("there"))))
+	placed(t, e.s.Submit(newJob("ci2", "y", 1, 6*gib, 600, onNode("there"), classJob())))
+}
+
+// Lent room never counts into the held room: a job outside the class
+// lends, and another job outside it fits by bookings but not by asks
+// beside the hold, so it waits.
+func TestLendHeldRoomCountsAsks(t *testing.T) {
+	e := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) })
+	e.step(lendWarmup, useA)
+	if b := e.booked(); b.Mem != 6*gib {
+		t.Fatalf("a books %+v", b)
+	}
+	// Bookings: 6 + 10 + 8 held = 24 of 60. Asks: 48 + 10 + 8 = 66 > 60.
+	tk := e.s.Submit(newJob("b", "y", 1, 10*gib, 600, onNode("there")))
+	pending(t, tk)
+	if r := reason(e.s, "b"); !strings.Contains(r, "the room it holds back would be lent") {
+		t.Fatalf("reason %q", r)
+	}
+	placed(t, e.s.Submit(newJob("c", "y", 1, 4*gib, 600, onNode("there"))))
+}
+
 // The wait estimate counts what a running job gives back when it ends by
 // its booking: with a lending, its end frees only 6 GiB, so a job that
-// needs more than that waits for the job behind it.
+// needs more than that waits for the job behind it (review P7, P9).
 func TestLendWaitEstimateReadsBookings(t *testing.T) {
 	e := lendSetup(t, nil)
-	// d: another job there, 2 CPUs and 40 GiB, using all of it, ending
+	// d: another job there, 2 CPUs and 6 GiB, using all of it, ending
 	// after a (a ends in an hour, d in two).
-	d := placedOn(t, e, "d", 2, 6*gib, 7200)
-	_ = d
+	placedOn(t, e, "d", 2, 6*gib, 7200)
 	e.step(lendWarmup, useA)
 	e.s.mu.Lock()
 	defer e.s.mu.Unlock()
 	v := e.s.view("there", e.clk.Now())
 	rt := v.rts[0]
-	// 60 GiB ledger: a books 6, d 6: 48 free. 55 GiB need: fits once d
-	// ends too (54 free once a ends, 60 once d ends; were a counted by its
-	// ask, its end would free 48).
-	wait := v.waitFor(rt, 1, 55*gib, e.clk.Now())
-	if math.IsInf(wait, 1) {
-		t.Fatalf("wait %v", wait)
-	}
 	dEnd := e.s.jobs["d"].alloc.end.Sub(e.clk.Now()).Seconds()
-	if math.Abs(wait-dEnd) > 1 {
-		t.Fatalf("waits %.0f s, want d's end in %.0f s (a's end frees only its booking)", wait, dEnd)
+	// Memory: 60 GiB ledger, a books 6, d 6: 48 free; 55 GiB fits once d
+	// ends too (were a counted by its ask, its end would free 48 and
+	// d's end would not be needed). The live part: 56 − 4 − pending.
+	if wait := v.waitFor(rt, 1, 55*gib, ask{cpu: 1, mem: 55 * gib}, e.clk.Now()); math.IsInf(wait, 1) || math.Abs(wait-dEnd) > 1 {
+		t.Fatalf("55 GiB waits %.0f s, want d's end in %.0f s (a's end frees only its booking)", wait, dEnd)
+	}
+	// CPUs: a books 2, d 2: 10 free (× 1.25). 16 CPUs fit once d ends
+	// too (15 once a ends, 17.5 once d ends).
+	if wait := v.waitFor(rt, 16, gib, ask{cpu: 16, mem: gib}, e.clk.Now()); math.IsInf(wait, 1) || math.Abs(wait-dEnd) > 1 {
+		t.Fatalf("16 CPUs wait %.0f s, want d's end in %.0f s", wait, dEnd)
 	}
 }
 
@@ -261,7 +431,7 @@ func placedOn(t *testing.T, e *lendEnv, id string, cpus float64, mem int64, dur 
 }
 
 // Backfill: the shadow of a held job counts what running jobs give back
-// when they end by their bookings.
+// when they end by their bookings, in memory and CPUs (review P8, P10).
 func TestLendBackfillShadowReadsBookings(t *testing.T) {
 	e := lendSetup(t, nil)
 	placedOn(t, e, "d", 2, 6*gib, 7200)
@@ -269,45 +439,58 @@ func TestLendBackfillShadowReadsBookings(t *testing.T) {
 	e.s.mu.Lock()
 	defer e.s.mu.Unlock()
 	v := e.s.view("there", e.clk.Now())
-	sh := v.shadowOf(hold{job: "h", res: proto.Resources{CPUs: 1, Mem: 55 * gib}}, e.clk.Now())
 	dEnd := e.s.jobs["d"].alloc.end.Sub(e.clk.Now()).Seconds()
-	if math.IsInf(sh.start, 1) || math.Abs(sh.start-dEnd) > 1 {
-		t.Fatalf("the held job starts in %.0f s, want at d's end in %.0f s", sh.start, dEnd)
+	for _, need := range []proto.Resources{{CPUs: 1, Mem: 55 * gib}, {CPUs: 16, Mem: gib}} {
+		sh := v.shadowOf(hold{job: "h", res: need, ask: need}, e.clk.Now())
+		if math.IsInf(sh.start, 1) || math.Abs(sh.start-dEnd) > 1 {
+			t.Fatalf("a held job of %+v starts in %.0f s, want at d's end in %.0f s", need, sh.start, dEnd)
+		}
 	}
 }
 
 // The short-job rule (a short job stays on the origin and needs only
-// memory) reads the origin's bookings: a long job here that lends lets it
-// start at once.
+// memory) reads the origin's bookings: a long job here booked at its
+// learned need lets it start at once; where memory is not lent it waits.
 func TestLendShortJobOnOrigin(t *testing.T) {
-	clk := &fakeClock{t0}
-	here := func(now time.Time) proto.NodeState {
-		n := lender(now)
-		n.Info.Name, n.Self, n.Link = "here", true, proto.LinkInfo{}
-		return n
-	}
-	s := schedAt(t, clk, "here", here(t0))
-	placed(t, s.Submit(newJob("long", "x", 12, 50*gib, 3600, withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferLocal }))))
-	s.UpdateJobUsage("long", useA)
-	// During the warm-up the short job waits: it needs 20 GiB, the ledger
-	// leaves 10.
-	short := s.Submit(newJob("short", "y", 1, 20*gib, 3))
-	pending(t, short)
-	if r := reason(s, "short"); !strings.Contains(r, "too short to send elsewhere") {
-		t.Fatalf("reason %q", r)
-	}
-	for d := time.Duration(0); d < lendWarmup; d += 2 * time.Second {
-		clk.Advance(2 * time.Second)
-		s.UpdateJobUsage("long", useA)
-		s.UpdateNode(here(clk.Now()))
-	}
-	if pl := placed(t, short); pl.Node != "here" {
-		t.Fatalf("short: %+v", pl)
+	for _, tc := range []struct {
+		name   string
+		lends  []string
+		starts bool
+	}{
+		{"memory lent", []string{proto.LendCPUs, proto.LendMem}, true},
+		{"CPUs only", []string{proto.LendCPUs}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &fakeClock{t0}
+			here := func(now time.Time) proto.NodeState {
+				n := lender(now)
+				n.Info.Name, n.Self, n.Link, n.Lends = "here", true, proto.LinkInfo{}, tc.lends
+				return n
+			}
+			s := schedAt(t, clk, "here", here(t0))
+			placed(t, s.Submit(newJob("long", "x", 12, 50*gib, 3600, learned(5*gib),
+				withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferLocal }))))
+			clk.Advance(2 * time.Second)
+			s.UpdateJobUsage("long", useA)
+			s.UpdateNode(here(clk.Now()))
+			// It needs 20 GiB; by asks the ledger leaves 10.
+			short := s.Submit(newJob("short", "y", 1, 20*gib, 3))
+			if !tc.starts {
+				pending(t, short)
+				if r := reason(s, "short"); !strings.Contains(r, "too short to send elsewhere") {
+					t.Fatalf("reason %q", r)
+				}
+				return
+			}
+			if pl := placed(t, short); pl.Node != "here" {
+				t.Fatalf("short: %+v", pl)
+			}
+		})
 	}
 }
 
 // Relieving a busy origin sends a check where it keeps half the node
-// spare; a lending job's unused booking is spare.
+// spare; a lending job's unused booking is spare, by bookings and asks.
 func TestLendOriginRelief(t *testing.T) {
 	clk := &fakeClock{t0}
 	busyHere := func(now time.Time) proto.NodeState {
@@ -319,7 +502,7 @@ func TestLendOriginRelief(t *testing.T) {
 		return n
 	}
 	s := schedAt(t, clk, "here", busyHere(t0), lender(t0))
-	placed(t, s.Submit(newJob("a", "x", askA.CPUs, askA.Mem, 3600, onNode("there"))))
+	placed(t, s.Submit(newJob("a", "x", askA.CPUs, askA.Mem, 3600, onNode("there"), learned(5*gib))))
 	clk.Advance(2 * time.Second)
 	s.UpdateNode(lender(clk.Now()))
 	check := func(id string) Placement {
@@ -344,7 +527,7 @@ func TestLendOriginRelief(t *testing.T) {
 }
 
 // The machine's own admission (a job another origin places here) reads
-// its bookings.
+// its bookings, and keeps the guest's firm flag.
 func TestLendAdmitOnTarget(t *testing.T) {
 	clk := &fakeClock{t0}
 	me := func(now time.Time) proto.NodeState {
@@ -353,7 +536,7 @@ func TestLendAdmitOnTarget(t *testing.T) {
 		return n
 	}
 	s := schedAt(t, clk, "there", me(t0))
-	ja := newJob("a", "x", askA.CPUs, askA.Mem, 3600)
+	ja := newJob("a", "x", askA.CPUs, askA.Mem, 3600, learned(5*gib))
 	if _, err := s.Admit(ja, proto.RuntimeNative); err != nil {
 		t.Fatal(err)
 	}
@@ -376,98 +559,172 @@ func TestLendAdmitOnTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("b refused once a lends: %v", err)
 	}
-	if pl.Alloc != (proto.Resources{CPUs: 8, Mem: 24 * gib}) {
-		t.Fatalf("b's alloc %+v, want its ask", pl.Alloc)
+	if pl.Alloc != (proto.Resources{CPUs: 8, Mem: 24 * gib}) || !pl.Borrows {
+		t.Fatalf("b's placement %+v, want its ask as alloc, marked a borrower", pl)
 	}
 	// A firm guest lends nothing.
 	s2 := schedAt(t, &fakeClock{t0}, "there", me(t0))
-	firm := newJob("a", "x", askA.CPUs, askA.Mem, 3600, withReq(func(r *proto.Requirements) { r.Firm = true }))
-	if _, err := s2.Admit(firm, proto.RuntimeNative); err != nil {
+	if _, err := s2.Admit(newJob("a", "x", askA.CPUs, askA.Mem, 3600, firmJob(), learned(5*gib)), proto.RuntimeNative); err != nil {
 		t.Fatal(err)
 	}
 	s2.mu.Lock()
 	a := s2.foreign["a"]
 	s2.mu.Unlock()
-	if !a.firm {
-		t.Fatal("the admitted allocation does not keep the job's firm flag")
+	if !a.firm || a.book != askA {
+		t.Fatalf("the admitted firm allocation: firm %v, booked %+v", a.firm, a.book)
+	}
+}
+
+// A job restored after a restart counts its ask until it is read again,
+// keeps its firm flag (review P2) and lends by the node's current rule.
+func TestLendRestoreKeepsFirmAndAsk(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []jobOpt
+		want proto.Resources // after a warm-up of readings
+	}{
+		{"lends", nil, proto.Resources{CPUs: 2, Mem: 6 * gib}},
+		{"firm", []jobOpt{firmJob()}, askA},
+		{"hold class", []jobOpt{classJob()}, askA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &fakeClock{t0}
+			node := func(now time.Time) proto.NodeState {
+				n := lender(now)
+				if tc.name == "hold class" {
+					n = holdOn(n, 1, gib)
+				}
+				return n
+			}
+			s := schedAt(t, clk, "here", smallOrigin(t0))
+			j := newJob("a", "x", askA.CPUs, askA.Mem, 3600, append([]jobOpt{onNode("there"), learned(5 * gib)}, tc.opts...)...)
+			// Restored before its node's state is known.
+			s.Restore(j, Placement{JobID: "a", Node: "there", Runtime: proto.RuntimeNative, Alloc: askA})
+			s.UpdateNode(node(clk.Now()))
+			s.mu.Lock()
+			a := s.foreign["a"]
+			s.view("there", clk.Now())
+			got := a.book
+			s.mu.Unlock()
+			if got != askA {
+				t.Fatalf("restored, not read yet: booked %+v, want its ask", got)
+			}
+			for d := time.Duration(0); d <= lendWarmup; d += 2 * time.Second {
+				clk.Advance(2 * time.Second)
+				s.UpdateJobUsage("a", useA)
+				s.UpdateNode(node(clk.Now()))
+			}
+			s.mu.Lock()
+			s.view("there", clk.Now())
+			got = a.book
+			s.mu.Unlock()
+			if got != tc.want {
+				t.Fatalf("after its readings: booked %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 
 // A job in a VM runtime: the VM pool and the host memory it is charged
 // with read bookings. The evidence case: a host with 12 GiB available and
 // a 1-GiB reserve whose VM has touched all its memory, the host holding 17
-// GiB of it compressed; one container job booked 12 GiB and uses 0.4 GiB.
-// Before it lends, an 8-GiB container job waits, and the reason says that
-// placed jobs would take the host below its reserve (not that the host is
-// short of memory); once it lends the job starts.
+// GiB of it compressed; one container job (without the Docker socket)
+// asked 12 GiB, has a learned need of 1 GiB and uses 0.4 GiB. Where the
+// node lends memory, an 8-GiB container job starts beside it at once
+// (finding 1); where it lends CPUs only, the 8-GiB job waits, and the
+// reason says that placed jobs would take the host below its reserve (not
+// that the host is short of memory).
 func TestLendVMJobAndHostCharge(t *testing.T) {
-	clk := &fakeClock{t0}
-	avail := fgib(24) // when a is placed; then the host's own programs take more
-	laptop := func(now time.Time) proto.NodeState {
-		n := vmHost(now)
-		n.Info.MemTotal = 48 * gib
-		n.Info.Runtimes[0].Mem = 48 * gib
-		n.Info.Runtimes[1].Mem, n.Info.Runtimes[1].CPUs = fgib(25.4), 10
-		n.Reserve = proto.Resources{CPUs: 1, Mem: gib}
-		n.Bookings = proto.BookingsUse
-		n.Metrics.MemAvailable = avail
-		n.Metrics.MemPressure = 50
-		comp := fgib(15.9)
-		n.Metrics.MemCompressed = &comp
-		n.Metrics.Runtimes[proto.RuntimeContainer] = proto.RuntimeMetrics{CPUBusy: 0.05, MemAvailable: fgib(22.4)}
-		inside(&n, fgib(25.4), fgib(24), fgib(4.8))
-		n.Metrics.MemCompressed = &comp
-		in := n.Metrics.Runtimes[proto.RuntimeContainer].Inside
-		in.VMTouched, in.VMCompressed = fgib(26), fgib(16.9)
-		return n
-	}
-	s := schedAt(t, clk, "here", smallOrigin(t0), laptop(t0))
-	// The origin is Linux: on the Mac "there" only its Linux VM matches.
-	pl := placed(t, s.Submit(newJob("a", "x", 4, 12*gib, 3600, onNode("there"))))
-	if pl.Runtime != proto.RuntimeContainer {
-		t.Fatalf("a: %+v", pl)
-	}
-	use := proto.Resources{CPUs: 0.1, Mem: fgib(0.4)}
-	avail = fgib(12.2)
-	clk.Advance(2 * time.Second)
-	s.UpdateJobUsage("a", use)
-	s.UpdateNode(laptop(clk.Now()))
-	tb := s.Submit(newJob("b", "y", 4, 8*gib, 600, onNode("there")))
-	clk.Advance(time.Minute)
-	s.UpdateJobUsage("a", use)
-	s.UpdateNode(laptop(clk.Now()))
-	pending(t, tb)
-	for d := time.Duration(0); d <= lendWarmup; d += 2 * time.Second {
-		clk.Advance(2 * time.Second)
-		s.UpdateJobUsage("a", use)
-		s.UpdateNode(laptop(clk.Now()))
-		s.UpdateNode(smallOrigin(clk.Now()))
-	}
-	if pl := placed(t, tb); pl.Node != "there" || pl.Runtime != proto.RuntimeContainer {
-		t.Fatalf("b: %+v", pl)
+	for _, tc := range []struct {
+		name   string
+		lends  []string
+		starts bool
+	}{
+		{"memory lent", []string{proto.LendCPUs, proto.LendMem}, true},
+		{"CPUs only", []string{proto.LendCPUs}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &fakeClock{t0}
+			avail := fgib(24) // when a is placed; then the host's own programs take more
+			laptop := func(now time.Time) proto.NodeState {
+				n := vmHost(now)
+				n.Info.MemTotal = 48 * gib
+				n.Info.Runtimes[0].Mem = 48 * gib
+				n.Info.Runtimes[1].Mem, n.Info.Runtimes[1].CPUs = fgib(25.4), 10
+				n.Reserve = proto.Resources{CPUs: 1, Mem: gib}
+				n.Lends = tc.lends
+				n.Metrics.MemAvailable = avail
+				n.Metrics.MemPressure = 50
+				comp := fgib(15.9)
+				n.Metrics.MemCompressed = &comp
+				n.Metrics.Runtimes[proto.RuntimeContainer] = proto.RuntimeMetrics{CPUBusy: 0.05, MemAvailable: fgib(22.4)}
+				inside(&n, fgib(25.4), fgib(24), fgib(4.8))
+				n.Metrics.MemCompressed = &comp
+				in := n.Metrics.Runtimes[proto.RuntimeContainer].Inside
+				in.VMTouched, in.VMCompressed = fgib(26), fgib(16.9)
+				return n
+			}
+			noSock := withReq(func(r *proto.Requirements) { r.NoDocker = true })
+			s := schedAt(t, clk, "here", smallOrigin(t0), laptop(t0))
+			// The origin is Linux: on the Mac "there" only its Linux VM matches.
+			pl := placed(t, s.Submit(newJob("a", "x", 4, 12*gib, 3600, onNode("there"), learned(gib), noSock)))
+			if pl.Runtime != proto.RuntimeContainer {
+				t.Fatalf("a: %+v", pl)
+			}
+			use := proto.Resources{CPUs: 0.1, Mem: fgib(0.4)}
+			avail = fgib(12.2)
+			clk.Advance(2 * time.Second)
+			s.UpdateJobUsage("a", use)
+			s.UpdateNode(laptop(clk.Now()))
+			tb := s.Submit(newJob("b", "y", 4, 8*gib, 600, onNode("there"), noSock))
+			if tc.starts {
+				if pl := placed(t, tb); pl.Node != "there" || pl.Runtime != proto.RuntimeContainer {
+					t.Fatalf("b: %+v", pl)
+				}
+				return
+			}
+			for d := time.Duration(0); d <= lendWarmup; d += 2 * time.Second {
+				clk.Advance(2 * time.Second)
+				s.UpdateJobUsage("a", use)
+				s.UpdateNode(laptop(clk.Now()))
+				s.UpdateNode(smallOrigin(clk.Now()))
+			}
+			pending(t, tb)
+			if r := reason(s, "b"); !strings.Contains(r, "below its reserve") || strings.Contains(r, "short of memory") {
+				t.Fatalf("reason %q", r)
+			}
+		})
 	}
 }
 
-// The VM pool's own ledger reads bookings: a container job asks 30 of the
-// VM's 38 schedulable GiB and uses 2; a second one of 20 GiB fits in the
-// VM only once the first lends.
-func TestLendVMPoolLedger(t *testing.T) {
-	clk := &fakeClock{t0}
-	mac := func(now time.Time) proto.NodeState {
+// macVM is a Mac whose Linux VM (16 CPUs, 40 GiB) reads well inside.
+func macVM(lends []string, vmAvail int64) func(time.Time) proto.NodeState {
+	return func(now time.Time) proto.NodeState {
 		n := vmHost(now)
-		n.Bookings = proto.BookingsUse
-		n.Metrics.MemPressureMeasured = true
+		n.Lends = lends
+		inside(&n, 40*gib, vmAvail, vmAvail)
 		return n
 	}
+}
+
+// The VM pool's own ledger reads bookings, in CPUs (review P13) and
+// memory: a container job asks 12 of the VM's 16 CPUs and 30 of its 38
+// schedulable GiB, has a learned need of 3 GiB and uses 1 CPU and 2 GiB. A
+// second one of 8 CPUs and 20 GiB fits in the VM once the first lends its
+// CPUs; its memory was lent from admission.
+func TestLendVMPoolLedger(t *testing.T) {
+	clk := &fakeClock{t0}
+	mac := macVM([]string{proto.LendCPUs, proto.LendMem}, 38*gib)
+	noSock := withReq(func(r *proto.Requirements) { r.NoDocker = true })
 	s := schedAt(t, clk, "here", smallOrigin(t0), mac(t0))
-	if pl := placed(t, s.Submit(newJob("a", "x", 4, 30*gib, 3600, onNode("there")))); pl.Runtime != proto.RuntimeContainer {
+	if pl := placed(t, s.Submit(newJob("a", "x", 12, 30*gib, 3600, onNode("there"), learned(3*gib), noSock))); pl.Runtime != proto.RuntimeContainer {
 		t.Fatalf("a: %+v", pl)
 	}
 	use := proto.Resources{CPUs: 1, Mem: 2 * gib}
 	clk.Advance(2 * time.Second)
 	s.UpdateJobUsage("a", use)
 	s.UpdateNode(mac(clk.Now()))
-	tb := s.Submit(newJob("b", "y", 4, 20*gib, 600, onNode("there")))
+	tb := s.Submit(newJob("b", "y", 8, 20*gib, 600, onNode("there"), noSock))
 	pending(t, tb)
 	if r := reason(s, "b"); !strings.Contains(r, "there's Linux VM has") {
 		t.Fatalf("reason %q", r)
@@ -480,5 +737,59 @@ func TestLendVMPoolLedger(t *testing.T) {
 	}
 	if pl := placed(t, tb); pl.Runtime != proto.RuntimeContainer || pl.Alloc.Mem != 20*gib {
 		t.Fatalf("b: %+v", pl)
+	}
+}
+
+// Lending stops for a VM job when the VM itself is short, though the host
+// is fine (review fix-next 2): under a tenth of its memory available
+// inside, or no good reading from inside.
+func TestLendStopsWhenTheVMIsShort(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mut  func(n *proto.NodeState)
+	}{
+		{"VM short", func(n *proto.NodeState) { inside(n, 40*gib, 3*gib, gib) }},
+		{"no reading inside", func(n *proto.NodeState) {
+			rm := n.Metrics.Runtimes[proto.RuntimeContainer]
+			rm.Inside = nil
+			n.Metrics.Runtimes[proto.RuntimeContainer] = rm
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &fakeClock{t0}
+			good := macVM([]string{proto.LendCPUs, proto.LendMem}, 38*gib)
+			short := false
+			mac := func(now time.Time) proto.NodeState {
+				n := good(now)
+				if short {
+					tc.mut(&n)
+				}
+				return n
+			}
+			noSock := withReq(func(r *proto.Requirements) { r.NoDocker = true })
+			s := schedAt(t, clk, "here", smallOrigin(t0), mac(t0))
+			placed(t, s.Submit(newJob("a", "x", 12, 30*gib, 3600, onNode("there"), learned(3*gib), noSock)))
+			for d := time.Duration(0); d <= lendWarmup; d += 2 * time.Second {
+				clk.Advance(2 * time.Second)
+				s.UpdateJobUsage("a", proto.Resources{CPUs: 1, Mem: 2 * gib})
+				s.UpdateNode(mac(clk.Now()))
+			}
+			book := func() proto.Resources {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				s.view("there", clk.Now())
+				return s.jobs["a"].alloc.book
+			}
+			if b := book(); b != (proto.Resources{CPUs: 2, Mem: 3 * gib}) {
+				t.Fatalf("a books %+v while the VM is fine", b)
+			}
+			short = true
+			clk.Advance(2 * time.Second)
+			s.UpdateJobUsage("a", proto.Resources{CPUs: 1, Mem: 2 * gib})
+			s.UpdateNode(mac(clk.Now()))
+			if b := book(); b != (proto.Resources{CPUs: 12, Mem: 30 * gib}) {
+				t.Fatalf("a books %+v with the VM short, want its ask", b)
+			}
+		})
 	}
 }

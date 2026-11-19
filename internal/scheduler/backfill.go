@@ -58,6 +58,10 @@ type shadow struct {
 type spare struct {
 	cpu          float64
 	ledger, live int64
+	// backCPU and backMem are the asks given back by the jobs counted as
+	// ended (the ask bounds, SPEC §6.3).
+	backCPU float64
+	backMem int64
 }
 
 // shadowOf computes the shadow of hold h on v from v's current numbers
@@ -71,11 +75,13 @@ func (v *nodeView) shadowOf(h hold, now time.Time) shadow {
 	for i, c := range need {
 		p := c.p
 		// The held job's own hold is not in its way.
-		free[i] = spare{p.freeCPU() + p.holdCPU, p.ledgerFree() + p.holdMem, p.liveFree() + p.holdLive}
+		free[i] = spare{cpu: p.freeCPU() + p.holdCPU, ledger: p.ledgerFree() + p.holdMem, live: p.liveFree() + p.holdLive}
 	}
+	hak := ask{cpu: h.ask.CPUs, mem: h.ask.Mem}
 	fits := func(r []spare, running int) bool {
 		for i, c := range need {
-			if c.mem > r[i].ledger || lacks(c.live, r[i].live) || h.res.CPUs > r[i].cpu*cpuOvercommit+1e-9 {
+			if c.mem > r[i].ledger || lacks(c.live, r[i].live) || h.res.CPUs > r[i].cpu*cpuOvercommit+1e-9 ||
+				!c.p.asksFit(hak, r[i].backCPU, r[i].backMem) {
 				return false
 			}
 		}
@@ -87,7 +93,8 @@ func (v *nodeView) shadowOf(h hold, now time.Time) shadow {
 		for i, c := range need {
 			// The held job fits when h ≤ (r − c)·overcommit, so a passer may
 			// take at most r − h/overcommit CPUs (no overcommit on its side).
-			out[c.p] = spare{cpu: r[i].cpu - h.res.CPUs/cpuOvercommit, ledger: r[i].ledger - c.mem, live: r[i].live - c.live}
+			out[c.p] = spare{cpu: r[i].cpu - h.res.CPUs/cpuOvercommit, ledger: r[i].ledger - c.mem, live: r[i].live - c.live,
+				backCPU: r[i].backCPU, backMem: r[i].backMem}
 		}
 		return out
 	}
@@ -98,6 +105,8 @@ func (v *nodeView) shadowOf(h hold, now time.Time) shadow {
 			}
 			r[i].cpu += a.book.CPUs
 			r[i].ledger += a.book.Mem
+			r[i].backCPU += a.res.CPUs
+			r[i].backMem += a.res.Mem
 			if v.returnsLive(c.p, a) {
 				r[i].live += a.book.Mem
 			}
@@ -165,7 +174,9 @@ func (s *sched) mayPass(j *sjob, c *cand, holds map[string]hold, now time.Time, 
 		if !ok {
 			continue // a pool the held job does not use
 		}
-		if pc.mem > e.ledger || lacks(pc.live, e.live) || c.needCPU > e.cpu+1e-9 {
+		// By asks too: the passer's ask beside the held job's (SPEC §6.3).
+		both := ask{cpu: c.ak.cpu + h.ask.CPUs, mem: c.ak.mem + h.ask.Mem, held: c.ak.held}
+		if pc.mem > e.ledger || lacks(pc.live, e.live) || c.needCPU > e.cpu+1e-9 || !pc.p.asksFit(both, e.backCPU, e.backMem) {
 			return false
 		}
 	}

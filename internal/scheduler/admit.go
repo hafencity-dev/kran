@@ -50,7 +50,13 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	est := job.Estimate
 	normalizeEstimate(&est)
 	res := proto.Resources{CPUs: math.Min(est.CPUs, v.capCPU(rv)), Mem: est.Mem}
-	held := st.AcceptRule.HeldFrom(proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner})
+	facts := proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner}
+	held := st.AcceptRule.HeldFrom(facts)
+	ak := ask{cpu: res.CPUs, mem: res.Mem, held: held}
+	// Booked at its learned need from admission where this node lends it
+	// memory (SPEC §6.3); its ask stays its alloc.
+	holdClass, noMemLend := inHoldClass(st, facts), noMemLendOn(st, kind, job.Spec.Req.NoDocker)
+	book := proto.Resources{CPUs: res.CPUs, Mem: admissionMem(st, kind, rv.vm, res.Mem, est.LearnedMem, job.Spec.Req.Firm, holdClass, noMemLend)}
 	reason := "admitted"
 	switch {
 	case res.Mem > v.capMem(rv):
@@ -63,11 +69,12 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 				self, fmtBytes(res.Mem), self)}
 		}
 		res.Mem = v.capMem(rv)
+		book = res
 		reason = "admitted alone (larger than this node)"
-	case !v.fits(rv, res.CPUs+held.CPUs, res.Mem+held.Mem, false):
+	case !v.fits(rv, book.CPUs+held.CPUs, book.Mem+held.Mem, ak, false):
 		// The pool that keeps it out, named: the origin shows this as why
 		// the start failed here.
-		sh := v.shortage(rv, res.CPUs+held.CPUs, res.Mem+held.Mem, false)
+		sh := v.shortage(rv, book.CPUs+held.CPUs, book.Mem+held.Mem, ak, false)
 		has := "has"
 		if sh.p == v.vm && v.vm != nil {
 			has = "its Linux VM has"
@@ -85,9 +92,12 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		// §6.7): busy, so the origin places the job elsewhere or waits.
 		return Placement{}, &AdmitError{Code: "busy", Reason: self + ": " + noSlotReason(self, capacity)}
 	}
-	pl := Placement{JobID: id, Node: self, Runtime: kind, Alloc: res, Reason: reason}
+	pl := Placement{JobID: id, Node: self, Runtime: kind, Alloc: res, Reason: reason, Borrows: v.borrows(rv, res.Mem),
+		LendsMem: lendsMem(st, est.LearnedMem, job.Spec.Req.Firm, holdClass, noMemLend)}
 	a := &allocation{
-		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, book: res, firm: job.Spec.Req.Firm, at: now,
+		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, book: book, firm: job.Spec.Req.Firm, at: now,
+		learnedMem: est.LearnedMem, holdClass: holdClass, noMemLend: noMemLend, borrows: pl.Borrows,
+		facts: facts, noDocker: job.Spec.Req.NoDocker,
 		end:     now.Add(time.Duration(est.Duration * float64(time.Second))),
 		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl,
 	}

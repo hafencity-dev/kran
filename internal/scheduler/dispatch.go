@@ -19,9 +19,15 @@ type cand struct {
 	// needCPU and needMem are what must fit: cpu and mem plus the room
 	// the node holds back from this job (held, SPEC §6.12). The job is
 	// booked with cpu and mem only.
-	needCPU    float64
-	needMem    int64
-	held       proto.Resources
+	needCPU float64
+	needMem int64
+	held    proto.Resources
+	// ak is the job's ask (its placement alloc and cap basis) with the
+	// held room, for the checks by asks; mem above is its booking, which
+	// is less where the node lends it memory from admission (SPEC §6.3).
+	ak         ask
+	holdClass  bool
+	noMemLend  bool
 	fits       bool
 	fitsNoHold bool
 	oversize   bool    // larger than the runtime could ever hold
@@ -245,11 +251,17 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	}
 	c.cpu = math.Min(cpus, v.capCPU(rt))
 	c.held = v.e.st.AcceptRule.HeldFrom(j.accept)
-	c.needCPU, c.needMem = c.cpu+c.held.CPUs, c.mem+c.held.Mem
+	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held}
 	c.oversize = c.mem > v.capMem(rt)
+	// Booked at its learned need from admission where the node lends it
+	// memory (SPEC §6.3); the ask stays its alloc and cap basis.
+	c.holdClass = inHoldClass(v.e.st, j.accept)
+	c.noMemLend = noMemLendOn(v.e.st, rt.rt.Kind, j.req.NoDocker)
+	c.mem = admissionMem(v.e.st, rt.rt.Kind, rt.vm, c.mem, j.est.LearnedMem, j.req.Firm, c.holdClass, c.noMemLend)
+	c.needCPU, c.needMem = c.cpu+c.held.CPUs, c.mem+c.held.Mem
 	if !c.oversize {
-		c.fits = v.fits(rt, c.needCPU, c.needMem, false)
-		c.fitsNoHold = c.fits || v.fits(rt, c.needCPU, c.needMem, true)
+		c.fits = v.fits(rt, c.needCPU, c.needMem, c.ak, false)
+		c.fitsNoHold = c.fits || v.fits(rt, c.needCPU, c.needMem, c.ak, true)
 	}
 	if !v.self {
 		if free, capacity := v.slotsFree(j.repo, rt); free <= 0 {
@@ -270,9 +282,9 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	case c.oversize:
 		c.wait = math.Inf(1)
 	case c.noSlot != "":
-		c.wait = math.Max(v.slotWait(j.repo, rt, now), v.waitFor(rt, c.needCPU, c.needMem, now))
+		c.wait = math.Max(v.slotWait(j.repo, rt, now), v.waitFor(rt, c.needCPU, c.needMem, c.ak, now))
 	default:
-		c.wait = v.waitFor(rt, c.needCPU, c.needMem, now)
+		c.wait = v.waitFor(rt, c.needCPU, c.needMem, c.ak, now)
 	}
 	return c
 }
@@ -386,9 +398,9 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 	// They need only memory to start: run locally without kran they would
 	// share the CPUs too, for a few seconds.
 	if selfCand != nil && j.est.Duration < shortJobSeconds && j.req.Node == "" && !selfCand.oversize {
-		ok := selfCand.fits || selfCand.v.fitsShort(selfCand.rt, selfCand.needCPU, selfCand.needMem, false)
+		ok := selfCand.fits || selfCand.v.fitsShort(selfCand.rt, selfCand.needCPU, selfCand.needMem, selfCand.ak, false)
 		if !ok {
-			ok = s.mayPass(j, selfCand, holds, now, selfCand.v.fitsShort(selfCand.rt, selfCand.needCPU, selfCand.needMem, true))
+			ok = s.mayPass(j, selfCand, holds, now, selfCand.v.fitsShort(selfCand.rt, selfCand.needCPU, selfCand.needMem, selfCand.ak, true))
 		}
 		if ok {
 			s.place(j, selfCand, now, fmt.Sprintf("here: est. %s, too short to send elsewhere", fmtDur(j.est.Duration)))
@@ -473,7 +485,7 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, starving bool,
 		}
 		capMem := big.v.capMem(big.rt)
 		if big.v.empty(big.rt) {
-			big.mem = capMem
+			big.mem, big.ak.mem = capMem, capMem
 			s.place(j, big, now, fmt.Sprintf("%s: needs %s, more than any node has; runs alone on the largest (%s)",
 				big.label(), fmtBytes(j.est.Mem), fmtBytes(capMem)))
 			return placedJob
@@ -541,7 +553,7 @@ func (s *sched) maybeHold(j *sjob, cands []*cand, starving bool, holds map[strin
 	}
 	res := proto.Resources{CPUs: target.cpu, Mem: target.mem}
 	target.v.hold(target.rt, res)
-	holds[target.v.name] = hold{job: j.id, res: res, vm: target.rt.vm}
+	holds[target.v.name] = hold{job: j.id, res: res, ask: proto.Resources{CPUs: target.cpu, Mem: target.ak.mem}, vm: target.rt.vm}
 	j.reason += "; next in line on " + target.v.name
 	return true
 }
@@ -556,7 +568,7 @@ func (s *sched) holdAll(j *sjob, c *cand, holds map[string]hold) bool {
 		p.holdMem += p.capMem
 		p.holdLive += p.capMem
 	}
-	holds[c.v.name] = hold{job: j.id, res: res, vm: c.rt.vm}
+	holds[c.v.name] = hold{job: j.id, res: res, ask: res, vm: c.rt.vm}
 	return true
 }
 
@@ -564,7 +576,9 @@ func (s *sched) holdAll(j *sjob, c *cand, holds map[string]hold) bool {
 const loggedWait = 30 * time.Second
 
 func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
-	res := proto.Resources{CPUs: c.cpu, Mem: c.mem}
+	// The ask is the job's alloc (its cap's basis); it is booked at c.mem.
+	res := proto.Resources{CPUs: c.cpu, Mem: c.ak.mem}
+	book := proto.Resources{CPUs: c.cpu, Mem: c.mem}
 	// A fallback is the origin taking the job while the nodes that failed
 	// it still sit out; once they are back, placing it anywhere is normal.
 	failed := j.activeExclusions(now)
@@ -580,16 +594,20 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		Alloc:    res,
 		Reason:   reason,
 		Fallback: fallback,
+		Borrows:  c.v.borrows(c.rt, res.Mem),
+		LendsMem: lendsMem(c.v.e.st, j.est.LearnedMem, j.req.Firm, c.holdClass, c.noMemLend),
 	}
 	a := &allocation{
-		job: j.id, node: c.v.name, rt: c.rt.rt.Kind, vm: c.rt.vm, vmKnown: true, res: res, book: res, firm: j.req.Firm, at: now,
+		job: j.id, node: c.v.name, rt: c.rt.rt.Kind, vm: c.rt.vm, vmKnown: true, res: res, book: book, firm: j.req.Firm, at: now,
+		learnedMem: j.est.LearnedMem, holdClass: c.holdClass, noMemLend: c.noMemLend, borrows: pl.Borrows,
+		facts: j.accept, noDocker: j.req.NoDocker,
 		end:  now.Add(time.Duration((c.overhead + c.run) * float64(time.Second))),
 		repo: j.repo, pl: pl, passed: c.passes, passedFirst: c.passFirst,
 	}
 	c.v.e.allocs[j.id] = a
 	c.v.allocs = append(c.v.allocs, a)
 	sort.Slice(c.v.allocs, func(x, y int) bool { return c.v.allocs[x].end.Before(c.v.allocs[y].end) })
-	c.v.take(c.rt, res)
+	c.v.take(c.rt, book, res)
 	c.v.running++
 	j.alloc = a
 	j.requeued = false
@@ -750,7 +768,7 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 			shorts = append(shorts, sh)
 			continue
 		}
-		if x := c.v.shortage(c.rt, c.needCPU, c.needMem, true); x.p != nil {
+		if x := c.v.shortage(c.rt, c.needCPU, c.needMem, c.ak, true); x.p != nil {
 			// The runtime that has no room is named, not its host.
 			if x.p == c.v.vm {
 				sh.label = c.v.name + "'s Linux VM"

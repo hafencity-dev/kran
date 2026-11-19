@@ -74,16 +74,26 @@ type Placement struct {
 	// Fallback is true when this placement is the origin after remote
 	// placements failed.
 	Fallback bool
+	// Borrows: the job was placed on memory other jobs there lent (the
+	// memory the jobs there asked for, its own included, exceeds what kran
+	// may book there): it goes first in the kernel's kill order (SPEC §6.3).
+	Borrows bool
+	// LendsMem: the job may lend memory there (SPEC §6.3): it ranks after
+	// every borrower in the kernel's kill order, as if its owner had run it.
+	LendsMem bool
+	// Booked is what the job is booked at now (SPEC §6.3): its Alloc, less
+	// what it lends. Set in Snapshot only.
+	Booked proto.Resources
 }
 
 type Snapshot struct {
 	Queue   []string          // job IDs in dispatch order
 	Reasons map[string]string // job ID → why waiting
-	// Allocated is node → Σ the bookings of the jobs this scheduler counts
-	// there; Lent node → what they asked for and do not count now (SPEC
-	// §6.3); InUse node → what they use, as last measured.
+	// Allocated is node → Σ what the jobs this scheduler counts there were
+	// admitted with (their asks); Booked node → Σ their bookings now (less
+	// where lent, SPEC §6.3); InUse node → what they use, as last measured.
 	Allocated map[string]proto.Resources
-	Lent      map[string]proto.Resources
+	Booked    map[string]proto.Resources
 	InUse     map[string]proto.Resources
 	Free      map[string]proto.Resources // node → admissible now (the host pool)
 	// FreeByRuntime is what a job of a runtime with memory of its own

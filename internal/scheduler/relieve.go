@@ -43,7 +43,7 @@ func (s *sched) relieveOrigin(j *sjob, self *cand, fits []*cand) (*cand, string)
 	}
 	limit := self.total() * (1 + relieveMaxSlowdown*busy)
 	for _, c := range fits { // best first
-		if c.v.self || c.total() > limit || !c.v.keepsSpare(c.rt, c.needCPU, c.needMem, relieveSpare) {
+		if c.v.self || c.total() > limit || !c.v.keepsSpare(c.rt, c.needCPU, c.needMem, c.ak, relieveSpare) {
 			continue
 		}
 		return c, fmt.Sprintf("; %s is busy (%s): relieving it is worth up to %.0f%% longer", s.opts.Origin, why, relieveMaxSlowdown*busy*100)
@@ -75,9 +75,12 @@ func originBusy(self *cand) (float64, string) {
 
 // keepsSpare reports whether the runtime keeps at least share of its CPUs
 // and memory free after taking cpu and mem.
-func (v *nodeView) keepsSpare(rt rtView, cpu float64, mem int64, share float64) bool {
+func (v *nodeView) keepsSpare(rt rtView, cpu float64, mem int64, ak ask, share float64) bool {
 	for _, c := range v.charges(rt, mem, false) {
 		p := c.p
+		if !p.asksFit(ak, 0, 0) {
+			return false
+		}
 		if p.freeCPU()-cpu < share*p.capCPU || float64(p.ledgerFree()-c.mem) < share*float64(p.capMem) {
 			return false
 		}

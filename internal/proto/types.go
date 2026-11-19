@@ -395,14 +395,19 @@ type NodeState struct {
 	// flag (SPEC §6.6). false (older): a flagged job is placed and booked
 	// there at its flag, as before, so its cap there never drops.
 	MeasuredBooking bool `json:"measured_booking,omitempty"`
-	// Bookings says how the node books its running jobs (SPEC §6.3):
-	// BookingsUse when it lends what a job booked and does not use to other
-	// jobs, BookingsAsk when every job keeps its ask. "" (a node older than
-	// that) never lends: no scheduler shrinks a booking there.
-	Bookings string `json:"bookings,omitempty"`
-	// Lent is what the jobs admitted here asked for and do not count now
-	// (their asks less Allocated). nil from a node that does not say.
-	Lent *Resources `json:"lent,omitempty"`
+	// Lends says what the node lends to other jobs of what its running jobs
+	// booked and do not use (SPEC §6.3): LendCPUs, LendMem. Empty: nothing
+	// (also every node older than lending), and then no scheduler counts a
+	// booking there below its ask.
+	Lends []string `json:"lends,omitempty"`
+	// Booked is Σ the bookings of the jobs admitted here now: Allocated
+	// (what they were admitted with) less what is lent. nil from a node that
+	// does not say (older): then it is Allocated.
+	Booked *Resources `json:"booked,omitempty"`
+	// AskLimit is the most the jobs here may have asked for together
+	// (accept.cpu_asks and mem_asks × Capacity, SPEC §6.3). nil: no such
+	// bound (older; it lends nothing).
+	AskLimit *Resources `json:"ask_limit,omitempty"`
 	// InUse is what the kran jobs admitted here use now, as measured
 	// (beside Allocated, what they were admitted with). nil from a node
 	// that does not say (older).
@@ -414,11 +419,21 @@ type NodeState struct {
 	ReserveAt time.Time `json:"reserve_at,omitempty"`
 }
 
-// How a node books its running jobs (NodeState.Bookings, accept.bookings).
+// What a node lends (NodeState.Lends, accept.lend).
 const (
-	BookingsUse = "use"
-	BookingsAsk = "ask"
+	LendCPUs = "cpus"
+	LendMem  = "mem"
 )
+
+// LendsWhat reports whether lends holds what.
+func LendsWhat(lends []string, what string) bool {
+	for _, l := range lends {
+		if l == what {
+			return true
+		}
+	}
+	return false
+}
 
 // ReserveRequest is the body of POST /api/v1/nodes/{name}/reserve (SPEC
 // §6.13): what the named machine keeps free from kran's jobs. A nil field
@@ -724,6 +739,9 @@ type Job struct {
 	Alloc       Resources  `json:"alloc"`
 	Usage       Usage      `json:"usage"`
 	Live        *Resources `json:"live,omitempty"` // current cpu/mem while running
+	// Booked is what a running job is booked at now, below Alloc where it
+	// lends (SPEC §6.3); absent: Alloc (or an older node).
+	Booked      *Resources `json:"booked,omitempty"`
 	ExitCode    *int       `json:"exit_code,omitempty"`
 	Signal      string     `json:"signal,omitempty"`
 	Fingerprint string     `json:"fingerprint"`

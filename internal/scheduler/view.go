@@ -23,8 +23,15 @@ import (
 type pool struct {
 	capCPU   float64 // schedulable (after reserve)
 	capMem   int64
-	allocCPU float64 // Σ admitted kran jobs
+	allocCPU float64 // Σ the bookings of admitted kran jobs (lend.go)
 	allocMem int64
+	// askCPU and askMem are Σ what those jobs were admitted with (their
+	// asks); askCapCPU and askCapMem the most they may ask for together
+	// (the node's ask_limit; unlimited without one). SPEC §6.3.
+	askCPU    float64
+	askMem    int64
+	askCapCPU float64
+	askCapMem int64
 	// liveMem is what the live metrics say is free after the reserve and
 	// after memory that admitted jobs have not touched yet: liveAvail less
 	// liveReserve less livePending, kept apart so a wait reason can say
@@ -66,6 +73,33 @@ func (p *pool) take(cpus float64, mem, live int64) {
 		p.liveMem -= live
 	}
 }
+
+// ask is what a job asks for (its ask: placement alloc, cap basis), and
+// the room the node holds back from it (SPEC §6.12), for the checks of a
+// pool by asks (SPEC §6.3): the asks stay within the node's ask limit, and
+// a job outside a hold class needs its ask and the held room free beside
+// the others' asks, so lent room never counts into the held room.
+type ask struct {
+	cpu  float64
+	mem  int64
+	held proto.Resources
+}
+
+// asksFit reports whether a job of ak fits the pool by asks, with extra
+// asks (cpu, mem) given back (jobs that ended, in a look-ahead).
+func (p *pool) asksFit(ak ask, backCPU float64, backMem int64) bool {
+	cpu, mem := p.askCPU-backCPU, p.askMem-backMem
+	if cpu+ak.cpu > p.askCapCPU+1e-9 || mem+ak.mem > p.askCapMem {
+		return false
+	}
+	if ak.held != (proto.Resources{}) && (mem+ak.mem+ak.held.Mem > p.capMem || cpu+ak.cpu+ak.held.CPUs > p.capCPU*cpuOvercommit+1e-9) {
+		return false
+	}
+	return true
+}
+
+// unboundedAsks is the ask limit of a node that does not say one.
+const unboundedAsks = float64(unlimited)
 
 type rtView struct {
 	rt proto.Runtime
@@ -252,10 +286,13 @@ func (v *nodeView) returnsLive(p *pool, a *allocation) bool {
 	return p != &v.host || !a.vm || v.vm == nil || v.vmGuard != guardNone
 }
 
-// take books a placed job in the runtime's pools.
-func (v *nodeView) take(rt rtView, r proto.Resources) {
+// take books a placed job in the runtime's pools: its booking r, its ask
+// in the ask sums.
+func (v *nodeView) take(rt rtView, r, ak proto.Resources) {
 	for _, c := range v.charges(rt, r.Mem, false) {
 		c.p.take(r.CPUs, c.mem, c.live)
+		c.p.askCPU += ak.CPUs
+		c.p.askMem += ak.Mem
 		if c.p == &v.host && v.inVM(rt) && v.vmGuard == guardNone {
 			v.vmGrow -= c.live
 		}
@@ -289,7 +326,7 @@ type shortage struct {
 
 // shortage finds the first pool, the runtime's own first, that cannot
 // take a job of cpu and mem in rt.
-func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool) shortage {
+func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ak ask, ignoreHolds bool) shortage {
 	for _, c := range v.charges(rt, mem, ignoreHolds) {
 		ledger, live, freeCPU := c.p.ledgerFree(), c.p.liveFree(), c.p.freeCPU()
 		if ignoreHolds {
@@ -300,6 +337,10 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ignoreHolds bool)
 		sh := shortage{p: c.p, mem: c.mem > ledger || lacks(c.live, live), cpu: cpu > freeCPU*cpuOvercommit+1e-9,
 			freeMem: min(ledger, live), freeCPU: freeCPU}
 		if !sh.mem && !sh.cpu {
+			if !c.p.asksFit(ak, 0, 0) {
+				// Bookings leave room, the asks do not (SPEC §6.3).
+				return shortage{p: c.p, mem: true, freeMem: min(ledger, live), freeCPU: freeCPU, note: askNote(c.p, ak)}
+			}
 			continue
 		}
 		if sh.mem {
@@ -360,6 +401,27 @@ func boundNote(p *pool, ledger, live int64, ignoreHolds bool) string {
 	return out + ")"
 }
 
+// borrows reports whether a job asking for mem in rt would run on lent
+// memory: what the jobs of the pool its memory is booked in asked for, its
+// own included, exceeds what kran may book there.
+func (v *nodeView) borrows(rt rtView, mem int64) bool {
+	p := &v.host
+	if v.inVM(rt) {
+		p = v.vm
+	}
+	return p.askMem+mem > p.capMem
+}
+
+// askNote says why a pool whose bookings leave room keeps a job out by
+// asks (SPEC §6.3): the ask limit, or a hold measured against asks.
+func askNote(p *pool, ak ask) string {
+	if p.askCPU+ak.cpu > p.askCapCPU+1e-9 || p.askMem+ak.mem > p.askCapMem {
+		return fmt.Sprintf(" by its bookings, but the jobs there asked for %s CPUs and %s of the %s CPUs and %s they may ask for together (its accept.cpu_asks, mem_asks)",
+			fmtNum(p.askCPU), fmtBytes(p.askMem), fmtNum(p.askCapCPU), fmtBytes(p.askCapMem))
+	}
+	return fmt.Sprintf(" by its bookings, but the jobs there asked for %s, so the room it holds back would be lent", fmtBytes(p.askMem))
+}
+
 // room is the largest job the runtime would admit now: CPUs of its
 // tightest pool, and the most memory that passes every bound.
 func (v *nodeView) room(rt rtView) proto.Resources {
@@ -413,33 +475,39 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 
 	// Allocations: this scheduler's own (and, on the self node, foreign
 	// admits). A peer's report also counts jobs other origins placed there.
-	// Each counts its booking (lend.go): its ask, or less while it lends
-	// what it does not use.
+	// Each counts its booking (lend.go) in the ledger and the live bound,
+	// and its ask in the ask bounds.
 	for _, a := range e.allocs {
 		a.book = a.booking(st, now)
 	}
-	var ownCPU, vmCPU float64
-	var ownMem, vmMem int64
+	var ownCPU, vmCPU, ownAskCPU, vmAskCPU float64
+	var ownMem, vmMem, ownAskMem, vmAskMem int64
 	ownCount := 0
 	inReport := map[string]bool{}
 	for _, id := range st.AllocatedJobs {
 		inReport[id] = true
 	}
-	var notReportedCPU float64
-	var notReportedMem int64
+	var notReportedCPU, notReportedAskCPU float64
+	var notReportedMem, notReportedAskMem int64
 	notReported := 0
 	for _, a := range e.allocs {
 		v.allocs = append(v.allocs, a)
 		ownCPU += a.book.CPUs
 		ownMem += a.book.Mem
+		ownAskCPU += a.res.CPUs
+		ownAskMem += a.res.Mem
 		ownCount++
 		if a.vm {
 			vmCPU += a.book.CPUs
 			vmMem += a.book.Mem
+			vmAskCPU += a.res.CPUs
+			vmAskMem += a.res.Mem
 		}
 		if !inReport[a.job] {
 			notReportedCPU += a.book.CPUs
 			notReportedMem += a.book.Mem
+			notReportedAskCPU += a.res.CPUs
+			notReportedAskMem += a.res.Mem
 			notReported++
 		}
 	}
@@ -449,19 +517,34 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		}
 		return v.allocs[i].job < v.allocs[k].job
 	})
+	// A peer reports what its jobs asked for (Allocated) and, when it lends,
+	// their bookings (Booked); an older one only Allocated.
+	reportedBooked := st.Allocated
+	if st.Booked != nil {
+		reportedBooked = *st.Booked
+	}
 	switch {
 	case v.self:
 		v.host.allocCPU, v.host.allocMem, v.running = ownCPU, ownMem, ownCount
+		v.host.askCPU, v.host.askMem = ownAskCPU, ownAskMem
 	case st.AllocatedJobs != nil:
-		v.host.allocCPU = st.Allocated.CPUs + notReportedCPU
-		v.host.allocMem = st.Allocated.Mem + notReportedMem
+		v.host.allocCPU = reportedBooked.CPUs + notReportedCPU
+		v.host.allocMem = reportedBooked.Mem + notReportedMem
+		v.host.askCPU = st.Allocated.CPUs + notReportedAskCPU
+		v.host.askMem = st.Allocated.Mem + notReportedAskMem
 		v.running = st.Running + notReported
 	default:
 		// Without job IDs the report and our placements may overlap; the
 		// target's own admission check catches what this misses.
-		v.host.allocCPU = math.Max(st.Allocated.CPUs, ownCPU)
-		v.host.allocMem = max(st.Allocated.Mem, ownMem)
+		v.host.allocCPU = math.Max(reportedBooked.CPUs, ownCPU)
+		v.host.allocMem = max(reportedBooked.Mem, ownMem)
+		v.host.askCPU = math.Max(st.Allocated.CPUs, ownAskCPU)
+		v.host.askMem = max(st.Allocated.Mem, ownAskMem)
 		v.running = max(st.Running, ownCount)
+	}
+	v.host.askCapCPU, v.host.askCapMem = unboundedAsks, unlimited
+	if l := st.AskLimit; l != nil {
+		v.host.askCapCPU, v.host.askCapMem = l.CPUs, l.Mem
 	}
 	foreignCPU := v.host.allocCPU - ownCPU // kran jobs of other origins on a peer
 
@@ -491,7 +574,13 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		// The VM keeps some memory for its own kernel and Docker.
 		overhead := max(512*mib, rv.rt.Mem/20)
 		vp := &pool{capCPU: float64(rv.rt.CPUs), capMem: max(0, rv.rt.Mem-overhead), liveMem: unlimited,
-			allocCPU: vmCPU, allocMem: vmMem, press: vmPressure(v.host.press, 0)}
+			allocCPU: vmCPU, allocMem: vmMem, askCPU: vmAskCPU, askMem: vmAskMem,
+			askCapCPU: unboundedAsks, askCapMem: unlimited, press: vmPressure(v.host.press, 0)}
+		if l := st.AskLimit; l != nil && v.host.capCPU > 0 && v.host.capMem > 0 {
+			// The node's ask bounds, as the same multiples of the VM's room.
+			vp.askCapCPU = vp.capCPU * l.CPUs / v.host.capCPU
+			vp.askCapMem = int64(float64(vp.capMem) * float64(l.Mem) / float64(v.host.capMem))
+		}
 		if rm, ok := m.Runtimes[rt.Kind]; ok && !m.Time.IsZero() {
 			pending := int64(0)
 			visible := 0.0
@@ -611,8 +700,11 @@ func visibleCPUOf(a *allocation, mt time.Time) float64 {
 
 // fits reports whether need fits the runtime's pools now. cpu is the
 // clamped CPU need.
-func (v *nodeView) fits(rt rtView, cpu float64, mem int64, ignoreHolds bool) bool {
+func (v *nodeView) fits(rt rtView, cpu float64, mem int64, ak ask, ignoreHolds bool) bool {
 	for _, c := range v.charges(rt, mem, ignoreHolds) {
+		if !c.p.asksFit(ak, 0, 0) {
+			return false
+		}
 		ledger, live, freeCPU := c.p.ledgerFree(), c.p.liveFree(), c.p.freeCPU()
 		if ignoreHolds {
 			ledger += c.p.holdMem
@@ -671,18 +763,21 @@ func (v *nodeView) empty(rt rtView) bool {
 // running jobs end as estimated and nothing else arrives. +Inf when it
 // would not fit even with every known job gone (non-kran load, foreign
 // jobs with unknown ends).
-func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, now time.Time) float64 {
-	if v.fits(rt, cpu, mem, false) {
+func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, ak ask, now time.Time) float64 {
+	if v.fits(rt, cpu, mem, ak, false) {
 		return 0
 	}
 	type state struct {
 		freeCPU      float64
 		ledger, live int64
+		// asks given back by the jobs that ended so far
+		backCPU float64
+		backMem int64
 	}
 	cs := v.charges(rt, mem, false)
 	cur := make([]state, len(cs))
 	for i, c := range cs {
-		cur[i] = state{c.p.freeCPU(), c.p.ledgerFree(), c.p.liveFree()}
+		cur[i] = state{freeCPU: c.p.freeCPU(), ledger: c.p.ledgerFree(), live: c.p.liveFree()}
 	}
 	running := v.running
 	for _, a := range v.allocs {
@@ -692,6 +787,8 @@ func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, now time.Time) flo
 			}
 			cur[i].freeCPU += a.book.CPUs
 			cur[i].ledger += a.book.Mem
+			cur[i].backCPU += a.res.CPUs
+			cur[i].backMem += a.res.Mem
 			if v.returnsLive(c.p, a) {
 				cur[i].live += a.book.Mem
 			}
@@ -699,7 +796,8 @@ func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, now time.Time) flo
 		running--
 		ok := true
 		for i, c := range cs {
-			if c.mem > cur[i].ledger || lacks(c.live, cur[i].live) || cpu > cur[i].freeCPU*cpuOvercommit+1e-9 {
+			if c.mem > cur[i].ledger || lacks(c.live, cur[i].live) || cpu > cur[i].freeCPU*cpuOvercommit+1e-9 ||
+				!c.p.asksFit(ak, cur[i].backCPU, cur[i].backMem) {
 				ok = false
 			}
 		}
@@ -742,8 +840,11 @@ const shortCPUOvercommit = 2.0
 // fitsShort is the admission check for short local jobs: memory must fit,
 // CPU only within shortCPUOvercommit × capacity. ignoreHolds leaves room
 // held for a starving job out (backfill.go decides whether that is fine).
-func (v *nodeView) fitsShort(rt rtView, cpu float64, mem int64, ignoreHolds bool) bool {
+func (v *nodeView) fitsShort(rt rtView, cpu float64, mem int64, ak ask, ignoreHolds bool) bool {
 	for _, c := range v.charges(rt, mem, ignoreHolds) {
+		if !c.p.asksFit(ak, 0, 0) {
+			return false
+		}
 		p := c.p
 		ledger, live, holdCPU := p.ledgerFree(), p.liveFree(), p.holdCPU
 		if ignoreHolds {
