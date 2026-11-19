@@ -64,6 +64,10 @@ type StartRequest struct {
 	// reason says so. LendsMem: it may lend memory: a container job of it
 	// ranks after every borrower (0, as if its owner ran it).
 	Borrower, LendsMem bool
+	// NodeLendsMem: this machine lends memory (accept.lend has "mem"): a
+	// native job that neither borrows nor lends ranks above a lender
+	// (oomscore.For).
+	NodeLendsMem bool
 	// OnPhase is called on setup/running transitions.
 	OnPhase func(proto.Phase)
 }

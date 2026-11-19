@@ -36,20 +36,26 @@ func TestRaise(t *testing.T) {
 	}
 }
 
-// The order kran sets on native jobs: a borrower, then a lender, then
-// everything else at the score it inherits (SPEC §6.3).
+// The order kran sets on native jobs (SPEC §6.3): a borrower, then kran's
+// other jobs where memory is lent, then a lender (the last of kran's jobs,
+// it gave room away), then the owner's own; where memory is not lent a
+// job that neither borrows nor lends keeps the score it inherits.
 func TestFor(t *testing.T) {
 	for _, tc := range []struct {
-		borrower, lender bool
-		score            int
-		set              bool
-	}{{true, false, 1000, true}, {true, true, 1000, true}, {false, true, 100, true}, {false, false, 0, false}} {
-		if s, ok := For(tc.borrower, tc.lender); s != tc.score || ok != tc.set {
-			t.Errorf("borrower %v lender %v: %d %v, want %d %v", tc.borrower, tc.lender, s, ok, tc.score, tc.set)
+		borrower, lender, lending bool
+		score                     int
+		set                       bool
+	}{
+		{true, false, true, 1000, true}, {true, true, true, 1000, true},
+		{false, true, true, 100, true}, {false, false, true, 500, true},
+		{false, false, false, 0, false},
+	} {
+		if s, ok := For(tc.borrower, tc.lender, tc.lending); s != tc.score || ok != tc.set {
+			t.Errorf("borrower %v lender %v lending %v: %d %v, want %d %v", tc.borrower, tc.lender, tc.lending, s, ok, tc.score, tc.set)
 		}
 	}
-	if !(Borrower > Lender && Lender > 0) {
-		t.Errorf("borrower %d, lender %d, the owner's own 0: out of order", Borrower, Lender)
+	if !(Borrower > Kran && Kran > Lender && Lender > 0) {
+		t.Errorf("borrower %d, kran %d, lender %d, the owner's own 0: out of order", Borrower, Kran, Lender)
 	}
 }
 

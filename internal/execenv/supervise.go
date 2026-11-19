@@ -384,7 +384,7 @@ func (s *supervisor) runStep(setup bool) stepResult {
 		cgBefore = s.cg.usage()
 	}
 	err = s.startCmd(cmd)
-	if score, ok := oomscore.For(s.spec.Borrower, s.spec.LendsMem); err == nil && ok && s.spec.Docker == nil {
+	if score, ok := oomscore.For(s.spec.Borrower, s.spec.LendsMem, s.spec.NodeLendsMem); err == nil && ok && s.spec.Docker == nil {
 		// A native job on lent memory goes first in the kernel's kill
 		// order, one that may lend memory after every other kran job
 		// (SPEC §6.3); what it starts inherits the score. Should it fail,

@@ -29,10 +29,12 @@ type superSpec struct {
 	MemDefault bool `json:"mem_default,omitempty"`
 	// Borrower and LendsMem: its place in the kill order (SPEC §6.3, §6.8;
 	// StartRequest).
-	Borrower bool    `json:"borrower,omitempty"`
-	LendsMem bool    `json:"lends_mem,omitempty"`
-	CPUs     float64 `json:"cpus"`
-	Nice     int     `json:"nice"`
+	Borrower bool `json:"borrower,omitempty"`
+	LendsMem bool `json:"lends_mem,omitempty"`
+	// NodeLendsMem: StartRequest.NodeLendsMem.
+	NodeLendsMem bool    `json:"node_lends_mem,omitempty"`
+	CPUs         float64 `json:"cpus"`
+	Nice         int     `json:"nice"`
 
 	LeaseTTL    time.Duration `json:"lease_ttl"`
 	KillGrace   time.Duration `json:"kill_grace"`

@@ -17,6 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // TestCtrLimitArgsKillOrder: a job container's resource arguments, exactly,
@@ -429,5 +432,51 @@ func TestProxyOOMScoreRealSibling(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(out)); got != "1000" {
 		t.Errorf("sibling's oom_score_adj %q, want the job's 1000", got)
+	}
+}
+
+// TestNativeKillOrder (SPEC §6.3): a native job started by the supervisor
+// gets the same order as a local one: a borrower 1000, an ordinary job on
+// a machine that lends memory 500, a lender 100 (the last of kran's jobs);
+// on a machine that does not lend memory an ordinary job keeps the score
+// it inherits. Only ever raised: where the test inherits more, the job
+// keeps that.
+func TestNativeKillOrder(t *testing.T) {
+	inherited := 0
+	if b, err := os.ReadFile("/proc/self/oom_score_adj"); err == nil {
+		inherited, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	te := newTestEnv(t)
+	ref := te.slot(testRepo, map[string]string{"f": "x"}, proto.RuntimeNative)
+	for _, tc := range []struct {
+		name                        string
+		borrower, lender, lendingMe bool
+		want                        int // -1: the inherited score
+	}{
+		{"borrower", true, false, true, 1000},
+		{"ordinary job where memory is lent", false, false, true, 500},
+		{"lender", false, true, true, 100},
+		{"ordinary job, no memory lent", false, false, false, -1},
+	} {
+		p := te.start(ref, []string{"cat", "/proc/self/oom_score_adj"}, func(r *StartRequest) {
+			r.Borrower, r.LendsMem, r.NodeLendsMem = tc.borrower, tc.lender, tc.lendingMe
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		p.Wait(ctx)
+		cancel()
+		r := p.Output(0)
+		out, _, _ := collect(t, r)
+		r.Close()
+		want := strconv.Itoa(inherited)
+		if tc.want >= 0 {
+			want = strconv.Itoa(max(inherited, tc.want))
+		}
+		if got := strings.TrimSpace(out); got != want {
+			t.Errorf("%s: oom_score_adj %q, want %s", tc.name, got, want)
+		}
+	}
+	if !(ctrOOMScoreDefault > ctrOOMScoreLender && ctrOOMScoreExplicit > ctrOOMScoreLender && ctrOOMScoreLender > 0) {
+		t.Errorf("containers: kran's ordinary jobs (%d, %d) must rank above a lender (%d), the lender above the owner's own (0)",
+			ctrOOMScoreDefault, ctrOOMScoreExplicit, ctrOOMScoreLender)
 	}
 }

@@ -476,9 +476,10 @@ type fakeExec struct {
 	runtimes     []proto.Runtime // nil: one native runtime
 	// startMemAvail: StartRequest.MemAvailable of the last Start.
 	startMemAvail int64
-	// startBorrower: StartRequest.Borrower of the last Start.
-	startBorrower bool
-	diffed        []*proto.Manifest // manifests Diff was called with
+	// startBorrower, startNodeLendsMem: StartRequest.Borrower and
+	// NodeLendsMem of the last Start.
+	startBorrower, startNodeLendsMem bool
+	diffed                           []*proto.Manifest // manifests Diff was called with
 }
 
 func newFakeExec(node, dir string, lease time.Duration) *fakeExec {
@@ -619,6 +620,7 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 	x.starting++
 	x.startMemAvail = req.MemAvailable
 	x.startBorrower = req.Borrower
+	x.startNodeLendsMem = req.NodeLendsMem
 	gate := x.startGate
 	x.mu.Unlock()
 	if gate != nil {

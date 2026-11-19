@@ -450,6 +450,9 @@ func (d *Daemon) localEnvelope(e *jobEntry, p scheduler.Placement) *proto.LocalE
 		},
 		Borrower: p.Borrows,
 		LendsMem: p.LendsMem,
+		// Where memory is lent every native kran job gets a score, so a
+		// lender comes after the others (SPEC §6.3).
+		NodeLendsMem: proto.LendsWhat(d.cfg.Accept.lends(), proto.LendMem),
 	}
 	// SPEC §6.8: --mem caps a job; without it only a job that kran.slice
 	// does not bound (no systemd user session here) keeps the node's

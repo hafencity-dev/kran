@@ -626,8 +626,9 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		Origin:       ps.name(),
 		OnPhase:      j.setPhase,
 		// Its place in the kernel's kill order (SPEC §6.3, §6.8).
-		Borrower: j.Borrows,
-		LendsMem: j.LendsMem,
+		Borrower:     j.Borrows,
+		LendsMem:     j.LendsMem,
+		NodeLendsMem: proto.LendsWhat(t.d.cfg.Accept.lends(), proto.LendMem),
 	})
 	cancel()
 	if err != nil {

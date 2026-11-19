@@ -217,25 +217,23 @@ func TestLocalBorrowerGoesFirst(t *testing.T) {
 	}
 }
 
-// TestLocalLenderRanksAfterKransOtherJobs (SPEC §6.3): a local job that may
-// lend memory runs with oom_score_adj 100: after every other kran job,
-// before the owner's own processes. A score is only ever raised: where the
-// test itself inherits more (it runs inside a kran job), the lender keeps
-// that.
-func TestLocalLenderRanksAfterKransOtherJobs(t *testing.T) {
+// localScore runs a local job with env and returns the oom_score_adj its
+// process had, and what the test process itself inherited.
+func localScore(t *testing.T, env *proto.LocalEnvelope) (string, int) {
+	t.Helper()
+	fakeSystemd(t, "success")
 	inherited := 0
 	if b, err := os.ReadFile("/proc/self/oom_score_adj"); err == nil {
 		inherited, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
-	want := strconv.Itoa(max(inherited, 100)) // only ever raised
-	fakeSystemd(t, "success")
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := tmpFile(t, "o")
-	p, lerr := startLocal(localJob{JobID: "tlend", Node: "box", Argv: []string{"sh", "-c", "read x; cat /proc/self/oom_score_adj"},
-		Dir: t.TempDir(), Env: os.Environ(), Envelope: &proto.LocalEnvelope{Slice: "kran.slice", LendsMem: true},
+	env.Slice = "kran.slice"
+	p, lerr := startLocal(localJob{JobID: "tscore", Node: "box", Argv: []string{"sh", "-c", "read x; cat /proc/self/oom_score_adj"},
+		Dir: t.TempDir(), Env: os.Environ(), Envelope: env,
 		ScopeProbe: func(int64) bool { return true }, Stdio: localStdio{In: inR, Out: out, Err: tmpFile(t, "e")}})
 	inR.Close()
 	if lerr != nil {
@@ -245,7 +243,36 @@ func TestLocalLenderRanksAfterKransOtherJobs(t *testing.T) {
 	inW.Close()
 	<-p.Done()
 	b, _ := os.ReadFile(out.Name())
-	if strings.TrimSpace(string(b)) != want {
-		t.Fatalf("the lender ran with oom_score_adj %q, want %s (100, or the higher score it inherited)", b, want)
+	return strings.TrimSpace(string(b)), inherited
+}
+
+// TestLocalKillOrder (SPEC §6.3): a local job on a machine that lends
+// memory runs with oom_score_adj 500, one that may lend with 100 (the
+// last of kran's jobs), a borrower with 1000; on a machine that does not
+// lend memory a job that neither lends nor borrows keeps the score it
+// inherits. A score is only ever raised: where the test itself inherits
+// more (it runs inside a kran job), the job keeps that.
+func TestLocalKillOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  proto.LocalEnvelope
+		want int // -1: the inherited score
+	}{
+		{"borrower", proto.LocalEnvelope{Borrower: true, NodeLendsMem: true}, 1000},
+		{"ordinary job where memory is lent", proto.LocalEnvelope{NodeLendsMem: true}, 500},
+		{"lender", proto.LocalEnvelope{LendsMem: true, NodeLendsMem: true}, 100},
+		{"ordinary job, no memory lent", proto.LocalEnvelope{}, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := tc.env
+			got, inherited := localScore(t, &env)
+			want := strconv.Itoa(inherited)
+			if tc.want >= 0 {
+				want = strconv.Itoa(max(inherited, tc.want))
+			}
+			if got != want {
+				t.Fatalf("oom_score_adj %q, want %s", got, want)
+			}
+		})
 	}
 }

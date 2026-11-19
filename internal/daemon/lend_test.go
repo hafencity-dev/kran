@@ -260,3 +260,35 @@ func TestJobsShowTheirBookingNow(t *testing.T) {
 		t.Fatal("the CLI saw no decision")
 	}
 }
+
+// Where a machine lends memory, its native jobs that neither borrow nor
+// lend get a kill-order score above a lender's (SPEC §6.3): the machine's
+// lend setting reaches the local envelope and a target's start.
+func TestNodeLendsMemReachesTheStart(t *testing.T) {
+	both := []string{proto.LendCPUs, proto.LendMem}
+	for _, lend := range []*[]string{nil, &both} {
+		want := lend != nil
+		_, a, b := twoNodes(t)
+		b.stop()
+		b.cfg.Accept.Lend = lend
+		b.start()
+		ws := workspaceDir(t, map[string]string{"f": "x"})
+		ctx, cancel := testContext(30 * time.Second)
+		res, err := runCLI(ctx, a.sock(), shSpec(ws, "echo x"), cliOpts{})
+		cancel()
+		if err != nil || res.exit == nil || res.exit.Node != "b" {
+			t.Fatalf("%v %+v", err, res)
+		}
+		b.exec.mu.Lock()
+		got := b.exec.startNodeLendsMem
+		b.exec.mu.Unlock()
+		if got != want {
+			t.Fatalf("lend %v: the target's start says node_lends_mem %v", lend, got)
+		}
+		d := b.daemon()
+		env := d.localEnvelope(&jobEntry{d: d, id: "j"}, scheduler.Placement{JobID: "j", Node: "b", Local: true, Alloc: proto.Resources{CPUs: 1, Mem: 1 << 30}})
+		if env.NodeLendsMem != want {
+			t.Fatalf("lend %v: the local envelope says node_lends_mem %v", lend, env.NodeLendsMem)
+		}
+	}
+}

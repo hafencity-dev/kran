@@ -130,6 +130,9 @@ type LocalEnvelope struct {
 	// LendsMem: the job may lend memory there: it ranks after every other
 	// kran job in the kill order, still before the owner's own processes.
 	LendsMem bool `json:"lends_mem,omitempty"`
+	// NodeLendsMem: this machine lends memory: a job that neither borrows
+	// nor lends ranks above a lender in the kill order.
+	NodeLendsMem bool `json:"node_lends_mem,omitempty"`
 }
 
 type Started struct {
