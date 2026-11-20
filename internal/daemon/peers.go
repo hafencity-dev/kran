@@ -795,6 +795,7 @@ func (p *peer) nodeState() proto.NodeState {
 	ns.InUse, ns.MeasuredBooking = st.InUse, st.MeasuredBooking
 	ns.Lends, ns.Booked, ns.AskLimit, ns.MemByUse = st.Lends, st.Booked, st.AskLimit, st.MemByUse
 	ns.EvictedToday = st.EvictedToday
+	ns.HoldLoans, ns.KnowsHoldLoans = st.HoldLoans, st.KnowsHoldLoans
 	ns.ReserveBy, ns.ReserveAt = st.ReserveBy, st.ReserveAt
 	for _, g := range st.Guests {
 		if g.Origin != d.self {

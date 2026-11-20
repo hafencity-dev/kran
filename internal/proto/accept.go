@@ -24,7 +24,25 @@ type AcceptHold struct {
 	CPUs float64  `json:"cpus"`
 	Mem  int64    `json:"mem"`
 	For  []string `json:"for"`
+	// Lend: the held room is lent to jobs outside the class that may be
+	// started again, while no job of the class needs it (lend_to_restartable,
+	// SPEC §6.12); nil: never.
+	Lend *HoldLend `json:"lend,omitempty"`
 }
+
+// HoldLend is how a hold lends its room: only to jobs estimated to run at
+// most MaxRun seconds, and only once no job of the class has run there for
+// Quiet seconds.
+type HoldLend struct {
+	MaxRun float64 `json:"max_run_s"`
+	Quiet  float64 `json:"quiet_s"`
+}
+
+// Defaults of [accept.hold] lend_max_run and lend_after_quiet (SPEC §6.12).
+const (
+	DefaultHoldLendMaxRun = 10 * 60
+	DefaultHoldLendQuiet  = 3 * 60
+)
 
 // AcceptJob is what a rule judges a job by.
 type AcceptJob struct {

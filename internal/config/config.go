@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -76,6 +77,31 @@ type HoldConfig struct {
 	CPUs int      `toml:"cpus"`
 	Mem  string   `toml:"mem"`
 	For  []string `toml:"for"`
+	// LendToRestartable lends the held room to jobs of other machines
+	// outside the class that may be started again, while no job of the
+	// class needs it; a job of the class that arrives ends as many of them
+	// as it needs at once (SPEC §6.12). Off by default. LendMaxRun (default
+	// 10m) bounds the estimated run of a job that borrows the room;
+	// LendAfterQuiet (default 3m) is how long no job of the class must have
+	// run there before the room is lent again.
+	LendToRestartable bool   `toml:"lend_to_restartable"`
+	LendMaxRun        string `toml:"lend_max_run"`
+	LendAfterQuiet    string `toml:"lend_after_quiet"`
+}
+
+// Lend is the hold's lending rule (nil: it lends nothing).
+func (h HoldConfig) Lend() *proto.HoldLend {
+	if !h.LendToRestartable {
+		return nil
+	}
+	l := &proto.HoldLend{MaxRun: proto.DefaultHoldLendMaxRun, Quiet: proto.DefaultHoldLendQuiet}
+	if d, err := time.ParseDuration(h.LendMaxRun); err == nil && h.LendMaxRun != "" {
+		l.MaxRun = d.Seconds()
+	}
+	if d, err := time.ParseDuration(h.LendAfterQuiet); err == nil && h.LendAfterQuiet != "" {
+		l.Quiet = d.Seconds()
+	}
+	return l
 }
 
 // Set reports whether a hold is configured.
@@ -222,6 +248,14 @@ func (c *Config) Validate() error {
 		for _, t := range h.For {
 			if !proto.ValidAcceptTerm(t) {
 				errs = append(errs, fmt.Errorf("accept.hold.for: %q is not a term; use \"key\", \"key=value\" (a job label) or \"owner:<kind or id>\"", t))
+			}
+		}
+		for _, d := range []struct{ key, v string }{{"accept.hold.lend_max_run", h.LendMaxRun}, {"accept.hold.lend_after_quiet", h.LendAfterQuiet}} {
+			if d.v == "" {
+				continue
+			}
+			if x, err := time.ParseDuration(d.v); err != nil || x < 0 {
+				errs = append(errs, fmt.Errorf("%s = %q: use a duration such as \"10m\" or \"90s\"", d.key, d.v))
 			}
 		}
 	}

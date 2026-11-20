@@ -415,6 +415,15 @@ type NodeState struct {
 	// machine since its local midnight (Exit.Evicted; counted by the
 	// machine, from its daemon's start).
 	EvictedToday int `json:"evicted_today,omitempty"`
+	// HoldLoans: the jobs that run on the room this node holds for a
+	// class, lent to them until a job of the class needs it, and whether it
+	// lends now (SPEC §6.12, [accept.hold] lend_to_restartable). nil where
+	// the node lends nothing of its hold (or is older).
+	HoldLoans *HoldLoans `json:"hold_loans,omitempty"`
+	// KnowsHoldLoans: this kran gives a hold's loans back for a job of the
+	// class (SPEC §6.12). A node lends its hold only while every connected
+	// linked machine says so.
+	KnowsHoldLoans bool `json:"knows_hold_loans,omitempty"`
 	// Booked is Σ the bookings of the jobs admitted here now: Allocated
 	// (what they were admitted with) less what is lent. nil from a node that
 	// does not say (older): then it is Allocated.
@@ -622,6 +631,59 @@ type Requirements struct {
 	// lending ends it ([submit] rerun_evicted, kran run --rerun-evicted;
 	// SPEC §6.1 step 8, §6.3). Only such a job is placed on lent memory.
 	RerunEvicted bool `json:"rerun_evicted,omitempty"`
+	// HoldLoan: the origin placed the job in room the node holds for a
+	// class it is not of, lent to it until a job of the class needs it
+	// (SPEC §6.12). Only then does a node admit it there.
+	HoldLoan bool `json:"hold_loan,omitempty"`
+	// HoldEvicted: how often a node ended the job to give the room it holds
+	// for a class to a job of that class. At MaxHoldEvictions the job is
+	// never placed in held room again.
+	HoldEvicted int `json:"hold_evicted,omitempty"`
+}
+
+// Restartable reports whether kran may end the job and start it again
+// (its caller allows it, and it forwards no input a restart could not
+// replay): what a loan of a hold's room needs (SPEC §6.12).
+func (s JobSpec) Restartable() bool { return s.Req.RerunEvicted && !s.Stdin }
+
+// MaxHoldEvictions: a job a node ended this often for the class it holds
+// room for is not placed in held room again (SPEC §6.12).
+const MaxHoldEvictions = 2
+
+// HoldLoans is NodeState.HoldLoans.
+type HoldLoans struct {
+	// Open: the node lends its held room now; Why says why not.
+	Open bool   `json:"open"`
+	Why  string `json:"why,omitempty"`
+	// Jobs are the loans running (or starting) there.
+	Jobs []HoldLoan `json:"jobs,omitempty"`
+	// EvictedToday is how many loans the node ended for its class since
+	// its local midnight (from its daemon's start).
+	EvictedToday int `json:"evicted_today,omitempty"`
+}
+
+// HoldLoan is one job on a node's held room: its ID there, its booking and
+// ask, whether it runs in the node's VM, and since when it is being ended
+// for the class (zero: it is not).
+type HoldLoan struct {
+	Job    string    `json:"job"`
+	Booked Resources `json:"booked"`
+	Asked  Resources `json:"asked"`
+	VM     bool      `json:"vm,omitempty"`
+	Ending time.Time `json:"ending,omitzero"`
+}
+
+// LentTotal is what the loans booked together.
+func (h *HoldLoans) LentTotal() Resources {
+	var r Resources
+	if h == nil {
+		return r
+	}
+	for _, l := range h.Jobs {
+		r.CPUs += l.Booked.CPUs
+		r.Mem += l.Booked.Mem
+	}
+	return r
 }
 
 // RerunMarkStderr: a job started again marks the restart on stderr only

@@ -189,6 +189,9 @@ func (s *fakeSched) Snapshot() scheduler.Snapshot {
 	return snap
 }
 
+// EndHoldLoans: the fake scheduler lends no held room.
+func (s *fakeSched) EndHoldLoans() []scheduler.HoldEviction { return nil }
+
 // Restore records the allocation without checks.
 func (s *fakeSched) Restore(job *proto.Job, pl scheduler.Placement) {
 	s.mu.Lock()

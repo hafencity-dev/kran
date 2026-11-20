@@ -148,6 +148,12 @@ type admitBody struct {
 	// (proto.JobSpec.MayBorrow, SPEC §6.3): only then may it be placed on
 	// lent memory here. An older origin sends none: its jobs never are.
 	Rerun bool `json:"rerun,omitempty"`
+	// HoldLoan: the origin placed the job on room this node holds for a
+	// class, lent to it (SPEC §6.12); HoldEvicted: how often a node ended
+	// it for its class. An older origin sends neither: its jobs never get
+	// held room.
+	HoldLoan    bool `json:"hold_loan,omitempty"`
+	HoldEvicted int  `json:"hold_evicted,omitempty"`
 }
 
 type slotAcquireBody struct {
@@ -245,6 +251,9 @@ type peerStatus struct {
 	MemByUse bool `json:"mem_by_use,omitempty"`
 	// EvictedToday: proto.NodeState.EvictedToday.
 	EvictedToday int `json:"evicted_today,omitempty"`
+	// HoldLoans, KnowsHoldLoans: proto.NodeState's (SPEC §6.12).
+	HoldLoans      *proto.HoldLoans `json:"hold_loans,omitempty"`
+	KnowsHoldLoans bool             `json:"knows_hold_loans,omitempty"`
 	// Allocs are the remote jobs running here (for live usage).
 	Allocs []allocInfo `json:"allocs,omitempty"`
 }

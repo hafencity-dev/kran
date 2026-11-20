@@ -32,6 +32,11 @@ type targetSide struct {
 	// manifests: recent slot.diff manifests by origin and hash, the bases
 	// of later deltas (peer protocol 1.1).
 	manifests *manifestCache
+	// holdEnded: loans of the held room ended before they started, job →
+	// why (SPEC §6.12): their origin's next step is told busy, with why.
+	holdEnded map[string]heldEnd
+	// holdEvictions counts the loans ended for the class today.
+	holdEvictions evictCount
 }
 
 type tjob struct {
@@ -84,6 +89,15 @@ type tjob struct {
 	// Rerun: its origin may start it again if kran's lending ends it
 	// (admitBody.Rerun): only then may it borrow here.
 	Rerun bool
+	// HoldLoan: its origin placed it on the room this node holds for a
+	// class, lent until a job of the class needs it; HoldEvicted: how
+	// often a node ended it for its class before (SPEC §6.12). holdEnd is
+	// why this node ends it for its class now ("" while it does not), and
+	// holdEndAt since when.
+	HoldLoan    bool
+	HoldEvicted int
+	holdEnd     string
+	holdEndAt   time.Time
 }
 
 type tjobRecord struct {
@@ -101,12 +115,13 @@ type tjobRecord struct {
 	Firm       bool              `json:"firm,omitempty"`
 	LearnedMem int64             `json:"learned_mem,omitempty"`
 	NoDocker   bool              `json:"no_docker,omitempty"`
+	HoldLoan   bool              `json:"hold_loan,omitempty"`
 }
 
 const targetJobsKey = "target.jobs"
 
 func newTargetSide(d *Daemon) *targetSide {
-	return &targetSide{d: d, jobs: map[string]*tjob{}, manifests: newManifestCache(manifestCacheEntries)}
+	return &targetSide{d: d, jobs: map[string]*tjob{}, manifests: newManifestCache(manifestCacheEntries), holdEnded: map[string]heldEnd{}}
 }
 
 func (t *targetSide) get(id string) *tjob {
@@ -122,7 +137,7 @@ func (t *targetSide) persistLocked() {
 	for id, j := range t.jobs {
 		if j.started && !j.ended {
 			recs[id] = tjobRecord{Origin: j.Origin, Alloc: j.Alloc, Runtime: j.Runtime, Slot: j.Slot, Owner: j.Owner, Argv: j.Argv,
-				Labels: j.Labels, Node: j.Node, Firm: j.Firm, LearnedMem: j.LearnedMem, NoDocker: j.NoDocker}
+				Labels: j.Labels, Node: j.Node, Firm: j.Firm, LearnedMem: j.LearnedMem, NoDocker: j.NoDocker, HoldLoan: j.HoldLoan}
 		}
 	}
 	b, _ := json.Marshal(recs)
@@ -168,11 +183,11 @@ func (t *targetSide) restore() {
 	for _, id := range active {
 		r := recs[id]
 		j := &tjob{ID: id, Origin: r.Origin, Alloc: r.Alloc, Runtime: r.Runtime, Slot: r.Slot, Owner: r.Owner, Argv: r.Argv,
-			Labels: r.Labels, Node: r.Node, Firm: r.Firm, LearnedMem: r.LearnedMem, NoDocker: r.NoDocker,
+			Labels: r.Labels, Node: r.Node, Firm: r.Firm, LearnedMem: r.LearnedMem, NoDocker: r.NoDocker, HoldLoan: r.HoldLoan,
 			started: true, phaseCh: make(chan struct{}), reservedAt: t.d.now()}
 		t.jobs[id] = j
 		// Account for it again; it runs whether or not it still fits.
-		t.d.deps.Sched.Restore(j.asJob(), scheduler.Placement{JobID: id, Node: t.d.self, Runtime: j.Runtime, Alloc: j.Alloc})
+		t.d.deps.Sched.Restore(j.asJob(), scheduler.Placement{JobID: id, Node: t.d.self, Runtime: j.Runtime, Alloc: j.Alloc, HoldLoan: j.HoldLoan})
 		t.d.logf("target: job %s from %s still running; waiting for its origin to reattach", id, r.Origin)
 		t.startWatchLocked(j)
 	}
@@ -229,7 +244,8 @@ func (e *admitError) Error() string { return e.msg }
 func (j *tjob) asJob() *proto.Job {
 	return &proto.Job{
 		Spec: proto.JobSpec{ID: j.ID, Argv: j.Argv, Owner: j.Owner, Labels: j.Labels,
-			Req: proto.Requirements{Node: j.Node, Firm: j.Firm, NoDocker: j.NoDocker, RerunEvicted: j.Rerun}},
+			Req: proto.Requirements{Node: j.Node, Firm: j.Firm, NoDocker: j.NoDocker, RerunEvicted: j.Rerun,
+				HoldLoan: j.HoldLoan, HoldEvicted: j.HoldEvicted}},
 		Estimate: proto.Estimate{CPUs: j.Alloc.CPUs, Mem: j.Alloc.Mem, Source: "origin", LearnedMem: j.LearnedMem},
 		Origin:   j.Origin,
 	}
@@ -266,10 +282,12 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 		d.logf("accept: refused job %s of %s at admission: %s", id, origin, why)
 		return &admitError{codeRefused, why}
 	}
+	delete(t.holdEnded, id) // placed here again: a new reservation
 	// What a hold judges (SPEC §6.12) and what decides lending (§6.3); an
 	// older origin sends none of them.
 	j := &tjob{ID: id, Origin: origin, Alloc: b.Alloc, Runtime: b.Runtime, Owner: b.Owner, Argv: b.Argv,
 		Labels: b.Labels, Node: b.Node, Firm: b.Firm, LearnedMem: b.LearnedMem, NoDocker: b.NoDocker, Rerun: b.Rerun,
+		HoldLoan: b.HoldLoan, HoldEvicted: b.HoldEvicted,
 		sess: sess, reservedAt: d.now(), phaseCh: make(chan struct{})}
 	job := j.asJob()
 	job.Estimate.Duration = b.Duration
@@ -282,9 +300,75 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 		}
 		return &admitError{codeInternal, err.Error()}
 	}
-	j.Alloc, j.Borrows, j.LendsMem, j.Kept = pl.Alloc, pl.Borrows, pl.LendsMem, pl.Kept
+	j.Alloc, j.Borrows, j.LendsMem, j.Kept, j.HoldLoan = pl.Alloc, pl.Borrows, pl.LendsMem, pl.Kept, pl.HoldLoan
 	t.jobs[id] = j
+	// A job of the class may have taken the room of loans: they end now
+	// (SPEC §6.12).
+	t.endHoldLoansLocked()
 	return nil
+}
+
+// endHoldLoansLocked ends the loans of the held room the scheduler gives
+// up (SPEC §6.12): a job of the class needs their room, or a connected
+// linked machine does not know loans. A started one gets KILL at once (no
+// grace: the class needs the room now; it is first in the kernel's kill
+// order meanwhile), and its exit says that kran ended it for the class; its
+// origin starts it again. One that has not started loses its reservation,
+// and its origin's next step is told busy, with why. Callers hold t.mu.
+func (t *targetSide) endHoldLoansLocked() {
+	for _, ev := range t.d.deps.Sched.EndHoldLoans() {
+		j := t.jobs[ev.Job]
+		if j == nil || j.ended || j.holdEnd != "" {
+			continue
+		}
+		j.holdEnd, j.holdEndAt = ev.Why, t.d.now()
+		t.d.logf("target: ending job %s from %s on the held room: %s", j.ID, j.Origin, ev.Why)
+		if !j.started {
+			t.holdEnded[j.ID] = heldEnd{why: ev.Why, at: t.d.now()}
+			if j.slotOps > 0 {
+				j.canceled = true
+			} else {
+				t.releaseLocked(j, "its held room was given to the class")
+			}
+			continue
+		}
+		t.d.goLoop(func(ctx context.Context) {
+			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			proc, err := t.ensureProc(pctx, j)
+			cancel()
+			if err == nil {
+				err = proc.Signal("KILL")
+			}
+			if err != nil {
+				t.d.logf("target: ending job %s for the held class: %v", j.ID, err)
+			}
+		})
+	}
+}
+
+// holdLoans is this node's loans of its held room as it reports them
+// (SPEC §6.12), with today's count of loans it ended for its class.
+func (t *targetSide) holdLoans(snap scheduler.Snapshot) *proto.HoldLoans {
+	h := snap.HoldLoans
+	if h == nil {
+		return nil
+	}
+	out := *h
+	out.EvictedToday = t.holdEvictions.today(t.d.now())
+	return &out
+}
+
+type heldEnd struct {
+	why string
+	at  time.Time
+}
+
+// holdExit is the exit of a loan this node ended for its class (SPEC
+// §6.12): kran's doing, not the command's, and its origin starts it again.
+func (j *tjob) holdExit(ex proto.Exit) proto.Exit {
+	ex.State, ex.Code, ex.Signal = proto.JobInfraErr, proto.ExitInfra, "KILL"
+	ex.Evicted, ex.HoldEvicted, ex.Reason = true, true, j.holdEnd
+	return ex
 }
 
 // runtimeMemAvailable is the memory available in a runtime that has
@@ -388,6 +472,14 @@ func (t *targetSide) sweep() {
 			delete(t.jobs, id)
 		}
 	}
+	for id, h := range t.holdEnded {
+		if now.Sub(h.at) > 10*time.Minute {
+			delete(t.holdEnded, id)
+		}
+	}
+	// Loans of the held room to end now (SPEC §6.12): a connected linked
+	// machine does not know them, or the hold no longer lends.
+	t.endHoldLoansLocked()
 }
 
 // offeredInfo is this node's info as other machines see it: without its
@@ -441,6 +533,8 @@ func (t *targetSide) status() peerStatus {
 		Lends:           d.cfg.Accept.lends(),
 		MemByUse:        true,
 		EvictedToday:    d.evictions.today(d.now()),
+		HoldLoans:       t.holdLoans(snap),
+		KnowsHoldLoans:  true,
 		Booked:          resourcesPtr(snap.Booked[d.self]),
 	}
 	if on, by, at := d.peers.selfDrain(); on {
@@ -596,7 +690,13 @@ func (t *targetSide) watch(ctx context.Context, j *tjob) {
 	}
 	u := ex.Usage
 	t.d.deps.Sched.Release(j.ID, &u)
-	if ex.Evicted {
+	t.mu.Lock()
+	held := j.holdEnd != ""
+	t.mu.Unlock()
+	switch {
+	case held:
+		t.holdEvictions.record(t.d.now())
+	case ex.Evicted:
 		t.d.evictions.record(t.d.now())
 	}
 	t.d.publishSelf()

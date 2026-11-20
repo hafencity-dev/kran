@@ -52,6 +52,10 @@ type cand struct {
 	// booking but where the runtime's free memory does not hold its
 	// default cap floor: why it waits (capFloorShort).
 	capRoom string
+	// loan: it fits only in room the node holds for a class it is not
+	// of, which the node lends to it until a job of the class needs it
+	// (SPEC §6.12, holdloan.go).
+	loan bool
 }
 
 func (c *cand) total() float64 { return c.run + c.overhead }
@@ -278,6 +282,16 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	if !c.oversize {
 		c.fits = v.fits(rt, c.needCPU, c.needMem, c.ak, false)
 		c.fitsNoHold = c.fits || v.fits(rt, c.needCPU, c.needMem, c.ak, true)
+		if c.outside && !c.fits && s.mayLoan(j, v) {
+			// On loan: the held room may take it while no job of the class
+			// needs it (SPEC §6.12).
+			ak := c.ak
+			ak.held = proto.Resources{}
+			if v.fits(rt, c.cpu, c.mem, ak, false) {
+				c.fits, c.fitsNoHold, c.loan = true, true, true
+				c.held, c.hold, c.ak, c.needCPU, c.needMem = proto.Resources{}, proto.Resources{}, ak, c.cpu, c.mem
+			}
+		}
 	}
 	if !v.self {
 		if free, capacity := v.slotsFree(j.repo, rt); free <= 0 {
@@ -438,6 +452,11 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 	var whys []*ineligible
 	for _, name := range names {
 		v := views[name]
+		if inHoldClass(v.e.st, j.accept) {
+			// A job of the node's hold class sees the room lent to other
+			// jobs as free: they end when it needs it (SPEC §6.12).
+			v = v.forClass()
+		}
 		rts, why := s.eligible(j, v, now)
 		if why != nil {
 			whys = append(whys, why)
@@ -500,6 +519,11 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 
 	if len(fits) == 0 {
 		return s.noFit(j, cands, whys, starving, now, holds)
+	}
+	// Held room on loan is the last choice: a job that fits anywhere
+	// without it goes there (SPEC §6.12).
+	if own := slicesFilter(fits, func(c *cand) bool { return !c.loan }); len(own) > 0 {
+		fits = own
 	}
 
 	sort.SliceStable(fits, func(a, b int) bool { return better(fits[a], fits[b]) })
@@ -694,18 +718,38 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		LendsMem: lendsMem(c.v.e.st, j.req.Firm, c.holdClass, c.noMemLend),
 	}
 	pl.Kept = keptOn(c.v.e.st, j.req.Firm, c.holdClass) && !pl.Borrows
+	if c.loan {
+		// On the held room until a job of the class needs it: first in
+		// the kill order, like a job on lent memory (SPEC §6.12).
+		pl.HoldLoan, pl.Borrows, pl.Kept = true, true, false
+		pl.Reason += fmt.Sprintf("; on room %s holds for jobs with %s, lent until one of them needs it",
+			c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "))
+	}
 	a := &allocation{
 		job: j.id, node: c.v.name, rt: c.rt.rt.Kind, vm: c.rt.vm, vmKnown: true, res: res, book: book, firm: j.req.Firm, at: now,
 		learnedMem: j.est.LearnedMem, holdClass: c.holdClass, noMemLend: c.noMemLend, borrows: pl.Borrows,
-		facts: j.accept, noDocker: j.req.NoDocker, rid: ridOf(j),
+		facts: j.accept, noDocker: j.req.NoDocker, rid: ridOf(j), holdLoan: c.loan,
 		end:  now.Add(time.Duration((c.overhead + c.run) * float64(time.Second))),
 		repo: j.repo, root: j.root, pl: pl, passed: c.passes, passedFirst: c.passFirst,
 	}
 	c.v.e.allocs[j.id] = a
-	c.v.allocs = append(c.v.allocs, a)
-	sort.Slice(c.v.allocs, func(x, y int) bool { return c.v.allocs[x].end.Before(c.v.allocs[y].end) })
-	c.v.take(c.rt, book, res)
-	c.v.running++
+	// The node's view and the view its hold class is judged against
+	// (holdloan.go) both take the job, except a loan, which the class
+	// does not see.
+	for _, w := range []*nodeView{c.v, c.v.base, c.v.class} {
+		if w == nil || (c.loan && w.base != nil) {
+			continue
+		}
+		w.allocs = append(w.allocs, a)
+		sort.Slice(w.allocs, func(x, y int) bool { return w.allocs[x].end.Before(w.allocs[y].end) })
+		w.take(c.rt, book, res)
+		w.running++
+	}
+	if c.loan {
+		c.v.loans = append(c.v.loans, loanRec{id: a.reportID(), booked: book, asked: res, vm: c.rt.vm && c.v.vm != nil, at: now, a: a})
+		c.v.loanUse.CPUs += book.CPUs
+		c.v.loanUse.Mem += book.Mem
+	}
 	j.alloc = a
 	j.requeued = false
 	waited := ""
@@ -878,7 +922,7 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 			sh.mem, sh.cpu, sh.freeMem, sh.freeCPU, sh.note = x.mem, x.cpu, x.freeMem, x.freeCPU, x.note
 			if c.outside {
 				// The room it may not use is named (SPEC §6.12).
-				sh.holdText = c.v.e.st.AcceptRule.Hold.Back()
+				sh.holdText = c.v.e.st.AcceptRule.Hold.Back() + loanWords(j, c.v.e.st)
 			}
 		}
 		anyMem = anyMem || sh.mem

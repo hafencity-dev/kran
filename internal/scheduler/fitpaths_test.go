@@ -86,6 +86,29 @@ var fitScenarios = []fitScenario{
 			n.Slots = &proto.SlotState{PerRepo: 4, Repos: []proto.RepoSlots{{Repo: "repo-y", Loc: proto.SlotLocHost, Slots: 4, Busy: 4, Max: 4}}}
 		}},
 	{dim: "firm", name: "a firm job lends nothing", aOpts: []jobOpt{firmJob()}, bOpts: []jobOpt{rerunnable()}},
+	// Held room lent (SPEC §6.12): 6 of the 14 CPUs held, lent while the
+	// class is away. b (8 CPUs, 4 GiB) does not fit beside the hold ((12 −
+	// 6) × 1.25 = 7.5) but fits the whole room on loan; its memory needs
+	// no lent memory (48 + 4 ≤ 60 by asks, 4 ≤ 8 live with a at its ask).
+	{dim: "hold", name: "a job that may be started again borrows the held room while the class is away",
+		// The hold is set once a runs (a, outside the class, would not fit
+		// beside it).
+		mut: func(n *proto.NodeState) {
+			if !n.Metrics.Time.After(t0) {
+				return
+			}
+			*n = holdOn(*n, 6, 0)
+			n.AcceptRule.Hold.Lend = &proto.HoldLend{MaxRun: 3600}
+			n.HoldLoans, n.KnowsHoldLoans = &proto.HoldLoans{Open: true}, true
+		},
+		bOpts: []jobOpt{rerunnable(), func(j *proto.Job) { j.Estimate.Mem = 4 * gib; j.Spec.Req.HoldLoan = true }}, want: true},
+	{dim: "hold", name: "a hold that does not lend keeps its room",
+		mut: func(n *proto.NodeState) {
+			if n.Metrics.Time.After(t0) {
+				*n = holdOn(*n, 6, 0)
+			}
+		},
+		bOpts: []jobOpt{rerunnable(), func(j *proto.Job) { j.Estimate.Mem = 4 * gib; j.Spec.Req.HoldLoan = true }}},
 }
 
 // fitEnv is a scheduler with a placed on there and warmed up.
@@ -191,7 +214,7 @@ var fitPaths = []fitPath{
 		_, ok := isPlaced(e.s.Submit(e.job(sc)))
 		return ok
 	}},
-	{name: "the node's own admission", callers: []string{"Admit"}, setup: selfEnv,
+	{name: "the node's own admission", callers: []string{"Admit", "classVictims"}, setup: selfEnv,
 		probe: func(e *fitEnv, sc fitScenario) bool {
 			_, err := e.s.Admit(e.job(sc), proto.RuntimeNative)
 			return err == nil
@@ -229,7 +252,8 @@ var fitPaths = []fitPath{
 			defer e.s.mu.Unlock()
 			_, c := e.cand(sc)
 			return c.fits || c.v.fitsShort(c.rt, c.needCPU, c.needMem, c.ak, false)
-		}, na: map[string]string{"slots": "a short job stays on the origin, whose workspace is the caller's own"}},
+		}, na: map[string]string{"slots": "a short job stays on the origin, whose workspace is the caller's own",
+			"hold": "a loan of held room is for other machines' jobs; a short job stays on the origin as its own (the hold rows are held by the other paths and hold_test.go)"}},
 	{name: "relieving a busy origin", callers: []string{"relieveOrigin"}, setup: peerEnv,
 		// Among the candidates that fit (relieveOrigin's fits), the one
 		// that keeps a share spare. The share is 0 here so that the probe

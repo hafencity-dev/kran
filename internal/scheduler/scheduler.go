@@ -54,6 +54,18 @@ type Scheduler interface {
 	// restart, here or on a peer: it holds pl.Alloc on pl.Node, fitting or
 	// not, until Release.
 	Restore(job *proto.Job, pl Placement)
+	// EndHoldLoans returns, once each, the loans of this node's held room
+	// it must end now and why (SPEC §6.12): those Admit picked to give a
+	// job of the class its room, and all of them while a connected linked
+	// machine does not know loans or the hold no longer lends.
+	EndHoldLoans() []HoldEviction
+}
+
+// HoldEviction is a loan of a node's held room that the node ends now:
+// the job's ID there and why (SPEC §6.12).
+type HoldEviction struct {
+	Job string
+	Why string
 }
 
 type Ticket interface {
@@ -85,6 +97,10 @@ type Placement struct {
 	// lends memory: the last of kran's jobs in the kill order, after the
 	// lenders (SPEC §6.3).
 	Kept bool
+	// HoldLoan: the job runs in room the node holds for a class it is not
+	// of, lent to it until a job of the class needs it (SPEC §6.12). It is
+	// first in the kill order too (Borrows).
+	HoldLoan bool
 	// Booked is what the job is booked at now (SPEC §6.3): its Alloc, less
 	// what it lends. Set in Snapshot only.
 	Booked proto.Resources
@@ -115,6 +131,9 @@ type Snapshot struct {
 	// HoldInUse is node → what the jobs of its hold class booked there
 	// (SPEC §6.12), for nodes that hold room back.
 	HoldInUse map[string]proto.Resources
+	// HoldLoans is this node's loans of its held room and whether it lends
+	// now (SPEC §6.12): nil unless its hold lends or loans still run here.
+	HoldLoans *proto.HoldLoans
 	//
 	// Jobs lists the job IDs counted in Allocated per node (fill
 	// proto.NodeState.AllocatedJobs of the self node from Jobs[self]).

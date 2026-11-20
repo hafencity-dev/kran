@@ -108,6 +108,9 @@ type ask struct {
 	// holds: noBorrow because the node holds room for a class (§6.12),
 	// not because of the job: the reason says so.
 	holds bool
+	// loanWhy says, at admission, why the held room was not lent to a job
+	// its origin placed there on loan (SPEC §6.12).
+	loanWhy string
 }
 
 // borrowWords is why a job that may not borrow waits for lent room.
@@ -245,6 +248,15 @@ type nodeView struct {
 	// classUse is what the jobs of the node's hold class booked there
 	// (SPEC §6.12): the hold is held only beyond it (heldFrom).
 	classUse proto.Resources
+	// loans are the jobs on the node's held room, lent until a job of the
+	// class needs it, and loanUse what they booked: they count inside the
+	// held room (heldFrom). class is the view a job of the class is judged
+	// against (the node without its loans), base the view it was made from
+	// (holdloan.go).
+	loans   []loanRec
+	loanUse proto.Resources
+	class   *nodeView
+	base    *nodeView
 }
 
 // heldFrom is the room the node holds back from a job of these facts now
@@ -255,7 +267,9 @@ func (v *nodeView) heldFrom(j proto.AcceptJob) proto.Resources {
 	if h == (proto.Resources{}) {
 		return h
 	}
-	return proto.Resources{CPUs: math.Max(0, h.CPUs-v.classUse.CPUs), Mem: max(0, h.Mem-v.classUse.Mem)}
+	// Loans of the held room sit inside it: what they booked is not held
+	// from other jobs a second time.
+	return proto.Resources{CPUs: math.Max(0, h.CPUs-v.classUse.CPUs-v.loanUse.CPUs), Mem: max(0, h.Mem-v.classUse.Mem-v.loanUse.Mem)}
 }
 
 // inHoldClass reports whether a job of these facts is of the node's hold
@@ -803,6 +817,11 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		busy := m.CPUBusy * float64(info.CPUs)
 		nonKran := math.Max(0, busy-visibleCPU)
 		v.host.cpuPenalty = math.Max(0, nonKran-st.Reserve.CPUs)
+	}
+	v.collectLoans()
+	if len(v.loans) > 0 {
+		v.class = v.without(func(loanRec) bool { return true })
+		v.class.base = v
 	}
 	return v
 }

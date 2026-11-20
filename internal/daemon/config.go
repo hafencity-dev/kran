@@ -134,7 +134,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 		NativeOff:        c.Runtime.Native.Enabled == "false",
 	}
 	if h := c.Accept.Hold; h.Set() {
-		nc.Accept.Rule.Hold = &proto.AcceptHold{CPUs: float64(h.CPUs), Mem: h.MemBytes(), For: h.For}
+		nc.Accept.Rule.Hold = &proto.AcceptHold{CPUs: float64(h.CPUs), Mem: h.MemBytes(), For: h.For, Lend: h.Lend()}
 	}
 	if b := c.Runtime.Container.CacheBudget; b != "" {
 		nc.CacheBudget, _ = config.ParseSize(b)

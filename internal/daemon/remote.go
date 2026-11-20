@@ -81,7 +81,8 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	err = peerOneShot(actx, sess, proto.PeerAdmit, rid, admitBody{Origin: d.self, Alloc: p.Alloc, Runtime: p.Runtime,
 		Duration: job.Estimate.Duration, RepoID: spec.Workspace.RepoID, Owner: spec.Owner, Argv: spec.Argv,
 		Facts: true, Labels: admitLabels(d, spec.Labels), Node: spec.Req.Node,
-		Firm: spec.Req.Firm, LearnedMem: job.Estimate.LearnedMem, NoDocker: spec.Req.NoDocker, Rerun: spec.MayBorrow()}, nil)
+		Firm: spec.Req.Firm, LearnedMem: job.Estimate.LearnedMem, NoDocker: spec.Req.NoDocker, Rerun: spec.MayBorrow(),
+		HoldLoan: p.HoldLoan, HoldEvicted: spec.Req.HoldEvicted}, nil)
 	cancel()
 	if peerCode(err) == codeJobStarted {
 		// Restarted before we persisted the start: it runs; follow it.

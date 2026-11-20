@@ -142,6 +142,14 @@ type allocation struct {
 	noMemLend  bool
 	restored   bool
 	borrows    bool
+	// holdLoan: placed in room the node holds for a class it is not of,
+	// lent until a job of the class needs it (SPEC §6.12); ending: since
+	// when the node ends it for the class (zero: it does not).
+	holdLoan bool
+	ending   time.Time
+	// endWhy is why it is ended; endTold: EndHoldLoans returned it.
+	endWhy  string
+	endTold bool
 	// rid is the job's ID on its node where it differs (a restarted
 	// attempt, proto.AttemptJobID): what the node's report lists.
 	rid string
@@ -211,8 +219,12 @@ type sched struct {
 	jobs    map[string]*sjob // own jobs, queued or placed
 	foreign map[string]*allocation
 	owners  map[string]*ownerState
-	seq     uint64
-	vnow    float64 // system virtual time
+	// classQuiet: when the last job of this node's hold class here ended
+	// (the scheduler's start counts as an end): the held room is lent again
+	// only a quiet time after it (SPEC §6.12).
+	classQuiet time.Time
+	seq        uint64
+	vnow       float64 // system virtual time
 	// syncCost learns seconds of sync+setup per repo\x00node.
 	syncCost map[string]*costEWMA
 	// treeBrk is the breaker of one working tree on one node (root\x00node):
@@ -259,6 +271,8 @@ func newScheduler(opts Options) Scheduler {
 		syncCost: map[string]*costEWMA{},
 		treeBrk:  map[string]*breaker{},
 		holds:    map[string]hold{},
+
+		classQuiet: opts.Now(),
 	}
 }
 
@@ -496,6 +510,11 @@ func (s *sched) Release(jobID string, usage *proto.Usage) {
 }
 
 func (s *sched) freeAlloc(a *allocation) {
+	if a.holdClass && a.node == s.opts.Origin {
+		// The held room is lent again only a quiet time after the class's
+		// last job here (SPEC §6.12).
+		s.classQuiet = s.opts.Now()
+	}
 	if n := s.nodes[a.node]; n != nil {
 		delete(n.allocs, a.job)
 	}
@@ -752,9 +771,12 @@ func (s *sched) Snapshot() Snapshot {
 		// What the jobs there asked for (as before), and their bookings.
 		snap.Allocated[name] = proto.Resources{CPUs: v.host.askCPU, Mem: v.host.askMem}
 		snap.Booked[name] = proto.Resources{CPUs: v.host.allocCPU, Mem: v.host.allocMem}
-		snap.Free[name] = proto.Resources{CPUs: nonNeg(v.host.freeCPU()), Mem: max(0, v.host.freeMem())}
+		// Free is what a job of the node's hold class gets (SPEC §6.12):
+		// room lent from its hold counts as free.
+		fv := v.forClass()
+		snap.Free[name] = proto.Resources{CPUs: nonNeg(fv.host.freeCPU()), Mem: max(0, fv.host.freeMem())}
 		if v.vm != nil {
-			snap.FreeByRuntime[name] = map[proto.RuntimeKind]proto.Resources{v.vmRT.rt.Kind: v.room(v.vmRT)}
+			snap.FreeByRuntime[name] = map[proto.RuntimeKind]proto.Resources{v.vmRT.rt.Kind: fv.room(fv.vmRT)}
 			w := guardWords(v.vmGuard)
 			if w == "" && v.vmWhy != "" && v.hostBoundsVM() {
 				// The rule before binds: the node does not say what the VM
@@ -771,6 +793,10 @@ func (s *sched) Snapshot() Snapshot {
 				snap.HoldInUse = map[string]proto.Resources{}
 			}
 			snap.HoldInUse[name] = v.classUse
+		}
+		if name == s.opts.Origin && (holdLend(v.e.st) != nil || len(v.loans) > 0) {
+			open, why := s.holdLendState(now)
+			snap.HoldLoans = &proto.HoldLoans{Open: open, Why: why, Jobs: v.loansReport()}
 		}
 		var use proto.Resources
 		for _, a := range v.e.allocs {

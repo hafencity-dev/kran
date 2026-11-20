@@ -263,6 +263,11 @@ func (t *targetSide) begin(id, origin string, usesSlot bool) (*tjob, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	j := t.jobs[id]
+	if h, ok := t.holdEnded[id]; ok && (j == nil || j.canceled) {
+		// A loan of the held room given back before it started (SPEC
+		// §6.12): busy, so its origin places it again.
+		return nil, &peerError{Code: codeBusy, Msg: fmt.Sprintf("%s: %s", t.d.self, h.why)}
+	}
 	if j == nil || j.ended || j.Origin != origin {
 		return nil, &peerError{Code: codeUnknownJob, Msg: fmt.Sprintf("%s holds no reservation for job %s (it expired or was released)", t.d.self, id)}
 	}
@@ -933,6 +938,12 @@ func (t *targetSide) streamJob(pc *peerConn, j *tjob, proc execenv.Process, offs
 		if ex.Node == "" {
 			ex.Node = d.self
 		}
+		t.mu.Lock()
+		if j.holdEnd != "" {
+			// Ended for the class this node holds room for (SPEC §6.12).
+			ex = j.holdExit(ex)
+		}
+		t.mu.Unlock()
 		if err := pc.writeJSONFrame(proto.FrameExit, ex); err != nil {
 			return
 		}

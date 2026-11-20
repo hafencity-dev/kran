@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,11 +21,16 @@ import (
 // the returned ticket places it. Otherwise the exit is recorded as kran's
 // (exit 125), never as a failure of the command, and ok is false.
 func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool) {
+	if x.HoldEvicted {
+		return d.rerunHoldEvicted(e, x)
+	}
 	job := e.snapshot()
 	attempt := max(1, job.Attempt)
 	where := d.memoryWhere(x.Node, job.Runtime)
 	allowed := job.Spec.Req.RerunEvicted && !job.Spec.Stdin
-	if !allowed || attempt > proto.MaxEvictionRestarts {
+	// Ends for a node's held class do not use up the restarts for memory
+	// (they are bounded on their own, proto.MaxHoldEvictions).
+	if !allowed || attempt-job.Spec.Req.HoldEvicted > proto.MaxEvictionRestarts {
 		x.State, x.Code, x.Evicted = proto.JobInfraErr, proto.ExitInfra, true
 		x.Reason = fmt.Sprintf("kran ended the job, not the command: %s ran short of memory other jobs had lent it, and they grew back into it", where)
 		if allowed {
@@ -70,6 +76,61 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	})
 	msg := fmt.Sprintf("%s ran short of memory other jobs had lent this job, and the kernel ended it there (kran's lending, not the command); attempt %d starts, booked at its full ask",
 		where, next)
+	d.logf("job %s: %s", e.id, msg)
+	e.notice(noticeRerun, msg)
+	j := e.snapshot()
+	t := d.deps.Sched.Submit(&j)
+	d.publishQueue()
+	return t, true
+}
+
+// rerunHoldEvicted starts again a job that ran on room its node holds for
+// a class and that the node ended to give that room to a job of the class
+// (Exit.HoldEvicted, SPEC §6.12): queued again in front, its kran run
+// attached, one notice saying so, as for memory (rerunEvicted). Only a job
+// that may be started again is ever lent held room; it is not made firm,
+// and after proto.MaxHoldEvictions such ends it is never lent held room
+// again.
+func (d *Daemon) rerunHoldEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool) {
+	job := e.snapshot()
+	attempt := max(1, job.Attempt)
+	if !job.Spec.Req.RerunEvicted || job.Spec.Stdin {
+		// Never lent held room by a kran of this version; an exit that
+		// says so anyway is recorded as kran's, not as the command's.
+		x.State, x.Code = proto.JobInfraErr, proto.ExitInfra
+		x.Reason = firstNonEmpty(x.Reason, "kran ended the job for the class its node holds room for") + "; run it again"
+		e.finish(x)
+		return nil, false
+	}
+	d.deps.Sched.Release(e.id, nil)
+	e.unplace()
+	next := attempt + 1
+	why := firstNonEmpty(x.Reason, x.Node+" ended it to give the room it holds for a class to a job of that class")
+	if job.Spec.RerunMark != proto.RerunMarkStderr {
+		mark := fmt.Sprintf("\nkran: attempt %d ended here: %s; attempt %d starts below\n", attempt, why, next)
+		if err := e.spool.appendData(proto.FrameStdout, []byte(mark)); err != nil {
+			d.logf("job %s: %v", e.id, err)
+		}
+	}
+	out := e.spool.outputBytes()
+	e.mu.Lock()
+	e.started, e.streaming, e.exitReported = false, false, false
+	e.pid, e.pgid, e.scope, e.cgroup = 0, 0, "", ""
+	e.mu.Unlock()
+	e.outbox.dropInput()
+	e.update(func(j *proto.Job) {
+		j.Attempt, j.AttemptOutput = next, out
+		j.Evicted = append(j.Evicted, why)
+		j.Spec.Req.HoldEvicted++
+		j.State = proto.JobQueued
+		j.Reason = "queued again in front: " + why
+		j.Live, j.Booked, j.Phase = nil, nil, nil
+		j.Node, j.Runtime, j.Local = "", "", false
+	})
+	msg := fmt.Sprintf("%s (kran's doing, not the command's); attempt %d starts", strings.TrimSuffix(why, "; kran's doing, not the command's"), next)
+	if job.Spec.Req.HoldEvicted+1 >= proto.MaxHoldEvictions {
+		msg += fmt.Sprintf(", and after %d such ends it waits for room outside any held room", proto.MaxHoldEvictions)
+	}
 	d.logf("job %s: %s", e.id, msg)
 	e.notice(noticeRerun, msg)
 	j := e.snapshot()

@@ -126,6 +126,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 				detail += fmt.Sprintf(" (%.0f cpus, %s free for other jobs)", f.CPUs, humanBytes(f.Mem))
 			}
 		}
+		if w := holdLoanWords(n); w != "" {
+			detail += " · " + w
+		}
 		for _, rt := range n.Info.Runtimes {
 			if rt.Problem != nil && rt.Reason != "" {
 				detail += " · no container jobs"
@@ -210,6 +213,39 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 	if len(st.Nodes) == 1 {
 		fmt.Fprintln(a.Out, "only this machine so far; add another with `kran link <host>`")
 	}
+}
+
+// holdLoanWords says how much of a machine's held room is lent and to how
+// many jobs, or why it lends none now, and how many loans it ended for its
+// class today (SPEC §6.12); "" where its hold lends nothing.
+func holdLoanWords(n proto.NodeState) string {
+	h := n.HoldLoans
+	if h == nil {
+		return ""
+	}
+	var parts []string
+	switch lent := h.LentTotal(); {
+	case len(h.Jobs) > 0:
+		parts = append(parts, fmt.Sprintf("%.0f cpus, %s of the held room lent to %d %s that may be started again (ended when the class needs it)",
+			lent.CPUs, humanBytes(lent.Mem), len(h.Jobs), plural(len(h.Jobs), "job", "jobs")))
+		ending := 0
+		for _, l := range h.Jobs {
+			if !l.Ending.IsZero() {
+				ending++
+			}
+		}
+		if ending > 0 {
+			parts = append(parts, fmt.Sprintf("%d of them being ended for the class", ending))
+		}
+	case !h.Open && h.Why != "":
+		parts = append(parts, "held room not lent: "+h.Why)
+	case h.Open:
+		parts = append(parts, "held room lent to jobs that may be started again while the class is away")
+	}
+	if h.EvictedToday > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s for the held class today", h.EvictedToday, plural(h.EvictedToday, "job ended", "jobs ended")))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // staleWords marks a job of another origin that has not answered since:

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -64,6 +65,35 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		holds: nodeHolds(st) && job.Spec.MayBorrow() && !holdClass}
 	book := proto.Resources{CPUs: res.CPUs, Mem: admissionMem(st, kind, rv.vm, res.Mem, est.LearnedMem, job.Spec.Req.Firm, holdClass, noMemLend)}
 	reason := "admitted"
+	// Held room lent to other jobs (SPEC §6.12): a job of the class is
+	// judged without the loans, and those it needs end at once, newest
+	// first; a job its origin placed on loan may take the held room while
+	// this node lends it and the job is one it lends to.
+	var victims []loanRec
+	loan := false
+	if holdClass && len(v.loans) > 0 && res.Mem <= v.capMem(rv) {
+		if vs, rest, ok := v.classVictims(rv, book.CPUs, book.Mem, ak); ok {
+			victims, v = vs, rest
+		} else {
+			v = rest
+		}
+	}
+	if outside && job.Spec.Req.HoldLoan && holdLend(st) != nil && res.Mem <= v.capMem(rv) && !v.fits(rv, book.CPUs+held.CPUs, book.Mem+held.Mem, ak, false) {
+		open, why := s.holdLendState(now)
+		free := ak
+		free.held = proto.Resources{}
+		switch {
+		case !open:
+			if why != "" {
+				ak.loanWhy = "; it lends that room to no job now: " + why
+			}
+		case !loanable(job.Spec.MayBorrow(), job.Spec.Req.HoldEvicted, est.Duration, holdLend(st)):
+			ak.loanWhy = "; this job is not one it lends that room to (it must be one that may be started again, estimated to end within the rule's bound, and ended there for the class fewer than 2 times)"
+		case v.fits(rv, book.CPUs, book.Mem, free, false):
+			loan, held, ak = true, proto.Resources{}, free
+			reason = "admitted on held room, lent until a job of the class needs it"
+		}
+	}
 	switch {
 	case res.Mem > v.capMem(rv):
 		if outside {
@@ -88,7 +118,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		if outside {
 			// Room held back for a class of jobs (SPEC §6.12) is not this
 			// job's: refused as busy, so any origin places it elsewhere.
-			sh.note += ", but it " + st.AcceptRule.Hold.Back()
+			sh.note += ", but it " + st.AcceptRule.Hold.Back() + ak.loanWhy
 		}
 		return Placement{}, &AdmitError{Code: "busy", Reason: fmt.Sprintf("%s: needs %s and %s, %s %s and %s free%s",
 			self, fmtCPUs(res.CPUs), fmtBytes(res.Mem), has, fmtCPUs(nonNeg(sh.freeCPU)), fmtBytes(sh.freeMem), sh.note)}
@@ -101,9 +131,22 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	pl := Placement{JobID: id, Node: self, Runtime: kind, Alloc: res, Reason: reason, Borrows: v.borrows(rv, res.Mem, book.Mem),
 		LendsMem: lendsMem(st, job.Spec.Req.Firm, holdClass, noMemLend)}
 	pl.Kept = keptOn(st, job.Spec.Req.Firm, holdClass) && !pl.Borrows
+	if loan {
+		pl.HoldLoan, pl.Borrows, pl.Kept = true, true, false
+	}
+	for _, l := range victims {
+		if l.a != nil {
+			l.a.ending = now
+			l.a.endWhy = fmt.Sprintf("%s ended it to give the room it holds for jobs with %s to one of them (job %s); kran's doing, not the command's",
+				self, strings.Join(st.AcceptRule.Hold.For, " or "), id)
+		}
+	}
+	if len(victims) > 0 {
+		reason += fmt.Sprintf("; %d %s on its held room %s ended for it", len(victims), plural(len(victims), "job", "jobs"), plural(len(victims), "was", "were"))
+	}
 	a := &allocation{
 		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, book: book, firm: job.Spec.Req.Firm, at: now,
-		learnedMem: est.LearnedMem, holdClass: holdClass, noMemLend: noMemLend, borrows: pl.Borrows,
+		learnedMem: est.LearnedMem, holdClass: holdClass, noMemLend: noMemLend, borrows: pl.Borrows, holdLoan: loan,
 		facts: facts, noDocker: job.Spec.Req.NoDocker,
 		end:     now.Add(time.Duration(est.Duration * float64(time.Second))),
 		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl,

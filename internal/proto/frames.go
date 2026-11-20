@@ -176,6 +176,10 @@ type Exit struct {
 	// kernel ended it when they grew back (SPEC §6.3): kran's doing, not
 	// the command's. The origin starts it again where its caller allows.
 	Evicted bool `json:"evicted,omitempty"`
+	// HoldEvicted: with Evicted, the node ended the job to give the room it
+	// holds for a class (the job ran there on loan) to a job of that class
+	// (SPEC §6.12), not for memory.
+	HoldEvicted bool `json:"hold_evicted,omitempty"`
 }
 
 type Reattach struct {
