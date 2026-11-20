@@ -1080,7 +1080,7 @@ counts as 2 runs, 5 for memory):
   raising only). A family is a coarse bucket of different commands; its
   high mark is one outlier (a docs build among wrapped scripts) and booked
   every new command after it. On the record of first runs the median ×
-  1.5 booked 1.2 to 1.5 times their mean peak (the high mark: 2.6 to 3.8
+  1.5 booked 1.1 to 1.3 times their mean peak (the high mark: 2.6 to 3.8
   times); a first run that needs more still has its cap, twice its booking
   and at least 8 GiB, at most what the runtime has free (§6.8);
 * memory, as the prior a command's own runs are blended with (raising

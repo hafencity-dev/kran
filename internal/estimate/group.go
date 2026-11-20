@@ -43,7 +43,7 @@ const (
 	// scripts) and sized every new command after it. A first run that needs
 	// more still has its cap, twice its booking and at least 8 GiB (SPEC
 	// §6.8, proto.DefaultMemCap); backtested on first runs, the median ×
-	// 1.5 booked 1.2 to 1.5 times their mean peak where the high-mark rule
+	// 1.5 booked 1.1 to 1.3 times their mean peak where the high-mark rule
 	// booked 2.6 to 3.8 times, and kept the share of first runs above that
 	// cap within 0.04 to 0.41 % (it was 0 to 0.25 %).
 	typicalHeadroom = 1.5
