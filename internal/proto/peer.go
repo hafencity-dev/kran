@@ -54,6 +54,11 @@ const (
 	// An older peer answers code bad_request (unknown method) to both.
 	PeerMeshNodes = "mesh.nodes"
 	PeerMeshDrain = "mesh.drain"
+	// PeerMeshJobs asks the peer for its own running and waiting jobs, as
+	// its kran status shows them (MeshJobsAnswer; never the jobs of other
+	// origins it runs or sees). The asker only shows them. An older peer
+	// answers code bad_request (unknown method).
+	PeerMeshJobs = "mesh.jobs"
 	// PeerNodeReserve asks the peer to set ITS OWN reserve (body {"cpus",
 	// "mem", "clear"}, SPEC §6.13); it answers with its ReserveResult.
 	// PeerMeshReserve (body {"node", "cpus", "mem", "clear"}) asks it to
@@ -66,3 +71,14 @@ const (
 	// clock offset over the live session.
 	PeerClock = "clock"
 )
+
+// MeshJobsMax bounds the jobs one mesh.jobs answer carries: the placed
+// ones first, then the waiting ones in their queue order.
+const MeshJobsMax = 1000
+
+// MeshJobsAnswer answers mesh.jobs. More counts the active jobs left out
+// over MeshJobsMax.
+type MeshJobsAnswer struct {
+	Jobs []Job `json:"jobs"`
+	More int   `json:"more,omitempty"`
+}

@@ -407,7 +407,7 @@ func (m *Model) runningRow(j proto.Job, sel bool, W int) string {
 		phaseStyle = s.muted
 	}
 	line := marker(sel) + phaseStyle.Render(fit(phaseLabel(j.State), 8)) + " " +
-		fit(command(j.Spec), cmdW) + " " + m.ownerCell(j.Spec.Owner, ownerW) + " " + fit(node, nodeW) + " " + fitR(elapsed, timeW)
+		fit(m.jobLabel(j), cmdW) + " " + m.ownerCell(j.Spec.Owner, ownerW) + " " + fit(node, nodeW) + " " + fitR(elapsed, timeW)
 	if live {
 		use := ""
 		if j.Live != nil && j.State == proto.JobRunning {
@@ -429,7 +429,10 @@ func (m *Model) waitingRow(j proto.Job, pos int, sel bool, W int) string {
 	if reason == "" {
 		reason = "waiting for the scheduler"
 	}
-	line := marker(sel) + s.muted.Render(fitR(fmt.Sprint(pos), 3)) + " " + fit(command(j.Spec), cmdW) + " " +
+	if m.d.other(j) != "" {
+		pos = j.QueuePos // its place in its origin's queue
+	}
+	line := marker(sel) + s.muted.Render(fitR(fmt.Sprint(pos), 3)) + " " + fit(m.jobLabel(j), cmdW) + " " +
 		m.ownerCell(j.Spec.Owner, ownerW) + " " + s.reason.Render(fit(reason, reasonW))
 	return m.row(sel, clip(line, W))
 }
@@ -468,6 +471,14 @@ func (m *Model) detail(W int) []string {
 			return nil
 		}
 		text = j.Reason
+		if o := m.d.other(j); o != "" {
+			// Another origin's job, as that origin shows it (SPEC §6.10).
+			lead := "of " + o + ", shown as " + o + " shows it"
+			if mj, ok := m.d.meshJob(j); ok && mj.Stale {
+				lead = "of " + o + ", as " + o + " showed it at " + mj.SeenAt.UTC().Format("15:04:05Z") + " (no answer since)"
+			}
+			text = lead + "; cancel, priority and output are on " + o + ". " + text
+		}
 	}
 	if text == "" {
 		return nil
@@ -539,4 +550,13 @@ func (m *Model) viewLog() string {
 	}
 	out = append(out, clip(foot, W))
 	return strings.Join(out, "\n")
+}
+
+// jobLabel is a job's command, marked "of <origin>" when another machine
+// is its origin (SPEC §6.10).
+func (m *Model) jobLabel(j proto.Job) string {
+	if o := m.d.other(j); o != "" {
+		return "of " + o + ": " + command(j.Spec)
+	}
+	return command(j.Spec)
 }

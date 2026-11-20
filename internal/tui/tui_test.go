@@ -257,3 +257,31 @@ func TestColorStylesEmitColor(t *testing.T) {
 		t.Fatalf("NO_COLOR style rendered %q", s)
 	}
 }
+
+// Jobs of other origins are listed, marked "of <origin>", and nothing
+// acts on them from here (SPEC §6.10).
+func TestOtherOriginsJobsShownOnly(t *testing.T) {
+	m, _ := newTest(t, 160, 50)
+	j := proto.MeshJob{Job: proto.Job{Spec: proto.JobSpec{ID: "far1", Argv: []string{"make", "far-away"}}, State: proto.JobRunning,
+		Origin: "elsewhere", Node: "elsewhere", StartedAt: t0}, SeenAt: t0}
+	if _, err := m.d.apply(proto.Event{Type: proto.EventMeshJobs, Data: proto.MeshJobsEvent{Jobs: []proto.MeshJob{j}}}); err != nil {
+		t.Fatal(err)
+	}
+	run := m.d.running()
+	if len(run) == 0 || run[len(run)-1].Spec.ID != "far1" {
+		t.Fatalf("running list %v: the other origin's job last", run)
+	}
+	if v := m.render(); !strings.Contains(v, "of elsewhere: make far-away") {
+		t.Fatalf("view lacks the marked job:\n%s", v)
+	}
+	m.pane = paneRunning
+	m.sel[paneRunning] = len(run) - 1
+	m.Update(key("c"))
+	if m.ask != nil || !strings.Contains(m.flash, "only shown here") {
+		t.Fatalf("cancel of another origin's job: ask %+v flash %q", m.ask, m.flash)
+	}
+	m.Update(key("l"))
+	if m.log != nil {
+		t.Fatal("opened the output of another origin's job")
+	}
+}

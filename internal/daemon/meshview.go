@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -19,6 +21,13 @@ import (
 // never learns of them, so nothing is placed there. A drain or resume of
 // such a machine goes through the peer (mesh.drain), which asks it as
 // in §6.9; never further.
+//
+// In the same round it asks each peer for its own running and waiting
+// jobs (mesh.jobs) and shows them beside this machine's, each with its
+// origin, as that origin shows it. They too are shown only: the scheduler
+// never learns of them, and nothing here cancels or changes them. An
+// origin that stops answering has its jobs shown stale, with the time of
+// its last answer, for proto.MeshJobsKeep; then they are left out.
 
 // meshOldRetry: how long a peer that does not know mesh.nodes is left
 // alone on the same session before it is asked again.
@@ -27,8 +36,13 @@ const meshOldRetry = time.Minute
 type meshView struct {
 	mu   sync.Mutex
 	seen map[string]*viaEntry // linked peer → its last answer
-	// sigs: what was last published per machine seen through a peer.
-	sigs map[string]string
+	// sigs: what was last published per machine seen through a peer;
+	// jobsSig: the other origins' jobs last published.
+	sigs    map[string]string
+	jobsSig string
+	// skew moves the clock the jobs' age is read on (tests: an injected
+	// clock, without waiting a minute).
+	skew atomic.Int64
 }
 
 type viaEntry struct {
@@ -38,6 +52,19 @@ type viaEntry struct {
 	// oldSess: the session that answered so; a new session (the peer
 	// restarted, maybe upgraded) is asked at once.
 	oldSess transport.Session
+
+	// The same for mesh.jobs: the peer's own active jobs, how many its
+	// answer left out, and when it last answered.
+	jobs        []proto.Job
+	jobsMore    int
+	jobsAt      time.Time
+	jobsOld     time.Time
+	jobsOldSess transport.Session
+}
+
+// meshNow is the clock the other origins' jobs are aged on.
+func (d *Daemon) meshNow() time.Time {
+	return d.now().Add(time.Duration(d.mesh.skew.Load()))
 }
 
 func (d *Daemon) meshLoop(ctx context.Context) {
@@ -68,26 +95,46 @@ func (d *Daemon) refreshMesh(ctx context.Context) {
 		}()
 	}
 	wg.Wait()
+	now := d.meshNow()
 	d.mesh.mu.Lock()
-	for name := range d.mesh.seen {
+	for name, e := range d.mesh.seen {
 		if !linked[name] {
 			delete(d.mesh.seen, name) // unlinked since
+			continue
+		}
+		if !e.jobsAt.IsZero() && now.Sub(e.jobsAt) > proto.MeshJobsKeep {
+			e.jobs, e.jobsMore = nil, 0 // shown stale long enough
 		}
 	}
 	d.mesh.mu.Unlock()
 	d.publishVia()
+	d.publishMeshJobs()
 }
 
-// askMesh asks one peer for the machines it links.
+// askMesh asks one peer for the machines it links and for its own jobs,
+// both at once, each bounded by MeshAsk.
 func (d *Daemon) askMesh(ctx context.Context, p *peer) {
 	name := p.cfg.Name
-	now := d.now()
 	d.mesh.mu.Lock()
 	e := d.mesh.seen[name]
 	if e == nil {
 		e = &viaEntry{}
 		d.mesh.seen[name] = e
 	}
+	d.mesh.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.askMeshJobs(ctx, p, e)
+	}()
+	d.askMeshNodes(ctx, p, e)
+	<-done
+}
+
+// askMeshNodes asks one peer for the machines it links.
+func (d *Daemon) askMeshNodes(ctx context.Context, p *peer, e *viaEntry) {
+	now := d.now()
+	d.mesh.mu.Lock()
 	s := p.active()
 	skip := !e.old.IsZero() && e.oldSess == s && now.Sub(e.old) < meshOldRetry
 	d.mesh.mu.Unlock()
@@ -108,6 +155,152 @@ func (d *Daemon) askMesh(ctx context.Context, p *peer) {
 		e.nodes, e.old, e.oldSess = nil, d.now(), s
 	}
 	// Any other failure keeps the last answer; it goes stale by itself.
+}
+
+// askMeshJobs asks one peer for its own running and waiting jobs.
+func (d *Daemon) askMeshJobs(ctx context.Context, p *peer, e *viaEntry) {
+	now := d.meshNow()
+	d.mesh.mu.Lock()
+	s := p.active()
+	skip := !e.jobsOld.IsZero() && e.jobsOldSess == s && now.Sub(e.jobsOld) < meshOldRetry
+	d.mesh.mu.Unlock()
+	if s == nil || skip {
+		return
+	}
+	actx, cancel := context.WithTimeout(ctx, d.t.MeshAsk)
+	defer cancel()
+	var ans proto.MeshJobsAnswer
+	err := peerOneShot(actx, s, proto.PeerMeshJobs, "", nil, &ans)
+	d.mesh.mu.Lock()
+	defer d.mesh.mu.Unlock()
+	switch {
+	case err == nil:
+		e.jobs, e.jobsMore, e.jobsAt, e.jobsOld, e.jobsOldSess = ans.Jobs, ans.More, d.meshNow(), time.Time{}, nil
+	case isUnknownMethod(err):
+		// An older kran: it contributes no jobs.
+		e.jobs, e.jobsMore, e.jobsAt, e.jobsOld, e.jobsOldSess = nil, 0, time.Time{}, d.meshNow(), s
+	}
+	// Any other failure keeps the last answer; it goes stale by itself.
+}
+
+// handleMeshJobs answers mesh.jobs: this machine's own running and
+// waiting jobs as its kran status shows them, placed ones first (oldest
+// first), then the waiting ones in queue order; never the jobs of other
+// origins it runs as a target. Only what a job's view needs goes: no
+// environment, no description of the origin's user and tools.
+func (d *Daemon) handleMeshJobs(pc *peerConn) {
+	snap := d.deps.Sched.Snapshot()
+	pos := queuePositions(snap)
+	now := d.now()
+	var out []proto.Job
+	for _, j := range d.jobs.snapshot() {
+		if j.State.Terminal() || (j.Origin != "" && j.Origin != d.self) {
+			continue
+		}
+		j = viewJob(j, snap, pos, now)
+		if j.Origin == "" {
+			j.Origin = d.self
+		}
+		j.Spec.OriginEnv, j.Spec.Setup, j.Spec.SyncInclude, j.Spec.SyncExclude, j.Spec.TTY, j.Spec.ClientPID = nil, nil, nil, nil, nil, 0
+		out = append(out, j)
+	}
+	sort.SliceStable(out, func(a, b int) bool {
+		qa, qb := out[a].State == proto.JobQueued, out[b].State == proto.JobQueued
+		if qa != qb {
+			return !qa
+		}
+		if qa && out[a].QueuePos != out[b].QueuePos {
+			return out[a].QueuePos != 0 && (out[b].QueuePos == 0 || out[a].QueuePos < out[b].QueuePos)
+		}
+		return out[a].QueuedAt.Before(out[b].QueuedAt)
+	})
+	ans := proto.MeshJobsAnswer{Jobs: out}
+	if len(out) > proto.MeshJobsMax {
+		ans.Jobs, ans.More = out[:proto.MeshJobsMax], len(out)-proto.MeshJobsMax
+	}
+	if ans.Jobs == nil {
+		ans.Jobs = []proto.Job{}
+	}
+	pc.respond(ans)
+}
+
+// meshJobs are the running and waiting jobs of the directly linked
+// machines, by origin, as each showed them last: stale (with the time of
+// that answer) once it has not answered for 3 MeshEvery or is not
+// connected, and left out after proto.MeshJobsKeep. Never this machine's
+// own jobs (they are in State.Jobs).
+func (d *Daemon) meshJobs() ([]proto.MeshJob, map[string]int) {
+	if d.mesh == nil {
+		return nil, nil
+	}
+	live := map[string]bool{}
+	for _, p := range d.peers.list() {
+		live[p.cfg.Name] = p.active() != nil
+	}
+	now := d.meshNow()
+	d.mesh.mu.Lock()
+	defer d.mesh.mu.Unlock()
+	names := make([]string, 0, len(d.mesh.seen))
+	for name := range d.mesh.seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []proto.MeshJob
+	var more map[string]int
+	for _, name := range names {
+		e := d.mesh.seen[name]
+		if e.jobsAt.IsZero() || now.Sub(e.jobsAt) > proto.MeshJobsKeep {
+			continue
+		}
+		stale := !live[name] || now.Sub(e.jobsAt) > 3*d.t.MeshEvery
+		for _, j := range e.jobs {
+			if j.Origin == "" {
+				j.Origin = name
+			}
+			if j.Origin == d.self {
+				continue
+			}
+			out = append(out, proto.MeshJob{Job: j, Stale: stale, SeenAt: e.jobsAt})
+		}
+		if e.jobsMore > 0 {
+			if more == nil {
+				more = map[string]int{}
+			}
+			more[name] = e.jobsMore
+		}
+	}
+	return out, more
+}
+
+// publishMeshJobs sends the UI the other origins' jobs when they changed
+// (how long a job has waited alone is no change: the UI counts it on).
+func (d *Daemon) publishMeshJobs() {
+	jobs, more := d.meshJobs()
+	sig := make([]proto.MeshJob, len(jobs))
+	for i, j := range jobs {
+		j.WaitedSeconds, j.SeenAt = 0, time.Time{}
+		if j.Live != nil {
+			l := *j.Live
+			l.Mem = l.Mem >> 26 // 64 MiB steps
+			l.CPUs = float64(int(l.CPUs*10)) / 10
+			j.Live = &l
+		}
+		sig[i] = j
+	}
+	b, _ := json.Marshal(struct {
+		J []proto.MeshJob
+		M map[string]int
+	}{sig, more})
+	d.mesh.mu.Lock()
+	changed := d.mesh.jobsSig != string(b)
+	d.mesh.jobsSig = string(b)
+	d.mesh.mu.Unlock()
+	if changed {
+		if jobs == nil {
+			jobs = []proto.MeshJob{}
+		}
+		d.bus.publish(proto.EventMeshJobs, proto.MeshJobsEvent{Jobs: jobs, More: more})
+	}
 }
 
 func isUnknownMethod(err error) bool {

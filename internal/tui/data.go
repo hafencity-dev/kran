@@ -21,6 +21,9 @@ type data struct {
 	queue   []string
 	stats   proto.Stats
 	lastSeq uint64
+	// mesh: the running and waiting jobs of the directly linked machines,
+	// as each origin shows them (SPEC §6.10); shown only.
+	mesh []proto.MeshJob
 }
 
 func newData() data {
@@ -41,6 +44,7 @@ func (d *data) applyState(st *proto.State) {
 	}
 	d.queue = append([]string(nil), st.Queue...)
 	d.stats = st.Stats
+	d.mesh = append([]proto.MeshJob(nil), st.MeshJobs...)
 }
 
 // apply folds one event into the state. It reports gap=true when events
@@ -97,6 +101,12 @@ func (d *data) apply(ev proto.Event) (gap bool, err error) {
 			return false, err
 		}
 		d.stats = s
+	case proto.EventMeshJobs:
+		m, err := decode[proto.MeshJobsEvent](ev.Data)
+		if err != nil {
+			return false, err
+		}
+		d.mesh = m.Jobs
 	}
 	return false, nil
 }
@@ -166,7 +176,8 @@ func placed(s proto.JobState) bool {
 	return s == proto.JobSyncing || s == proto.JobSetup || s == proto.JobRunning
 }
 
-// running returns placed jobs, oldest first.
+// running returns placed jobs, oldest first, then those of other
+// origins (by origin, oldest first).
 func (d *data) running() []proto.Job {
 	var out []proto.Job
 	for _, j := range d.jobs {
@@ -175,7 +186,46 @@ func (d *data) running() []proto.Job {
 		}
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].Spec.ID < out[b].Spec.ID })
+	return append(out, d.meshList(placed)...)
+}
+
+// meshList: the other origins' jobs in a state, by origin, then as each
+// origin orders them (queue position, then ID).
+func (d *data) meshList(in func(proto.JobState) bool) []proto.Job {
+	var out []proto.Job
+	for _, j := range d.mesh {
+		if in(j.State) {
+			out = append(out, j.Job)
+		}
+	}
+	sort.SliceStable(out, func(a, b int) bool {
+		if out[a].Origin != out[b].Origin {
+			return out[a].Origin < out[b].Origin
+		}
+		if out[a].QueuePos != out[b].QueuePos {
+			return out[a].QueuePos < out[b].QueuePos
+		}
+		return out[a].Spec.ID < out[b].Spec.ID
+	})
 	return out
+}
+
+// other is the origin of a job of another machine ("" for this one's).
+func (d *data) other(j proto.Job) string {
+	if j.Origin != "" && j.Origin != d.self {
+		return j.Origin
+	}
+	return ""
+}
+
+// meshJob is the shown job of another origin with its staleness.
+func (d *data) meshJob(j proto.Job) (proto.MeshJob, bool) {
+	for _, m := range d.mesh {
+		if m.Origin == j.Origin && m.Spec.ID == j.Spec.ID {
+			return m, true
+		}
+	}
+	return proto.MeshJob{}, false
 }
 
 // waiting returns queued jobs in dispatch order.
@@ -201,7 +251,7 @@ func (d *data) waiting() []proto.Job {
 		}
 		return out[a].Spec.ID < out[b].Spec.ID
 	})
-	return out
+	return append(out, d.meshList(func(s proto.JobState) bool { return s == proto.JobQueued })...)
 }
 
 func (d *data) jobsOn(node string) []proto.Job {

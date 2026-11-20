@@ -1,5 +1,5 @@
 import { render } from 'preact'
-import { useCallback, useEffect, useState } from 'preact/hooks'
+import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
 import { initToken } from './api'
 import { ConfirmHost, NowProvider, Toasts } from './components/bits'
 import { Banner, Header, Today } from './components/Header'
@@ -15,9 +15,30 @@ function readJobHash(): string | null {
   return new URLSearchParams(location.hash.replace(/^#/, '')).get('job')
 }
 
+const MINE_KEY = 'kran.jobs.mine'
+
+function readMine(): boolean {
+  try {
+    return localStorage.getItem(MINE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
 function App() {
   const snap = useSnapshot()
   const [open, setOpen] = useState<string | null>(readJobHash)
+  // Every machine's jobs by default; "this machine's only" is remembered.
+  const [mine, setMineState] = useState(readMine)
+  const setMine = useCallback((v: boolean) => {
+    setMineState(v)
+    try {
+      localStorage.setItem(MINE_KEY, v ? '1' : '0')
+    } catch {
+      /* the filter just is not remembered */
+    }
+  }, [])
+  const scope = useMemo(() => ({ self: snap.self, mine, setMine }), [snap.self, mine, setMine])
 
   useEffect(() => {
     const onHash = () => setOpen(readJobHash())
@@ -49,8 +70,8 @@ function App() {
           <>
             <Today snap={snap} />
             <Machines snap={snap} onOpenJob={openJob} />
-            <Running jobs={snap.placed} onOpen={openJob} />
-            <Waiting jobs={snap.queued} onOpen={openJob} />
+            <Running own={snap.placed} others={snap.meshPlaced} scope={scope} onOpen={openJob} />
+            <Waiting own={snap.queued} others={snap.meshQueued} more={snap.meshMore} scope={scope} onOpen={openJob} />
             <History jobs={snap.finished} nodes={snap.nodes} onOpen={openJob} />
           </>
         )}

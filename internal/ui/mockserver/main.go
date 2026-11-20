@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/tui"
 	"github.com/hafencity-dev/kran/internal/ui"
 	"github.com/hafencity-dev/kran/internal/ui/mock"
@@ -31,12 +32,17 @@ func main() {
 	jobs := flag.Int("jobs", 0, "active jobs to sustain (0 = realistic)")
 	seed := flag.Uint64("seed", 7, "simulation seed")
 	top := flag.Bool("top", false, "run kran top against the simulation instead of serving HTTP")
+	mesh := flag.Bool("mesh", false, "also show jobs of two linked machines (one of them stale)")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	sim := mock.New(mock.Options{Seed: *seed, ExtraNodes: max(0, *nodes-3), TargetActive: *jobs})
+	opt := mock.Options{Seed: *seed, ExtraNodes: max(0, *nodes-3), TargetActive: *jobs}
+	if *mesh {
+		opt.MeshJobs = exampleMeshJobs(time.Now())
+	}
+	sim := mock.New(opt)
 	go sim.Run(ctx.Done())
 
 	if *top {
@@ -74,4 +80,27 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+// exampleMeshJobs: two running jobs and a waiting one of a linked
+// "laptop", and a running one of a "mini" that stopped answering.
+func exampleMeshJobs(now time.Time) []proto.MeshJob {
+	job := func(id, origin, node string, s proto.JobState) proto.Job {
+		return proto.Job{
+			Spec: proto.JobSpec{ID: id, Argv: []string{"go", "test", "./internal/" + id + "/..."}, Cwd: "/work/app",
+				Workspace: proto.Workspace{Name: "app", Branch: "main"},
+				Req:       proto.Requirements{CPUs: 4, Mem: 8 << 30},
+				Owner:     proto.Owner{Kind: proto.OwnerAgent, ID: "a1", Name: "claude · app-a1"}, Priority: proto.PriorityNormal},
+			State: s, Node: node, Origin: origin, QueuedAt: now.Add(-3 * time.Minute),
+			Estimate: proto.Estimate{CPUs: 2, Mem: 4 << 30, Duration: 240, Source: "learned"},
+			Alloc:    proto.Resources{CPUs: 4, Mem: 8 << 30},
+		}
+	}
+	r1 := job("store", "laptop", "devmac", proto.JobRunning)
+	r1.StartedAt, r1.Live = now.Add(-2*time.Minute), &proto.Resources{CPUs: 2.2, Mem: 3 << 30}
+	w1 := job("api", "laptop", "", proto.JobQueued)
+	w1.QueuePos, w1.Reason = 1, "waiting: every machine is busy; devmac frees 4 CPUs in ~2m"
+	r2 := job("cache", "mini", "mini", proto.JobRunning)
+	r2.StartedAt = now.Add(-5 * time.Minute)
+	return []proto.MeshJob{{Job: r1}, {Job: w1}, {Job: r2, Stale: true, SeenAt: now.Add(-20 * time.Second)}}
 }

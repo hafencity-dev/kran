@@ -205,6 +205,9 @@ export interface Job {
   ended_at?: string
   origin: string
   queue_pos?: number
+  /** Another origin's job (State.mesh_jobs): its origin has not answered since seen_at. */
+  stale?: boolean
+  seen_at?: string
 }
 
 export interface Stats {
@@ -238,9 +241,13 @@ export interface State {
   queue: string[] | null
   owners: OwnerStat[] | null
   stats: Stats
+  /** Running and waiting jobs of directly linked machines, as each origin shows them; shown only. */
+  mesh_jobs?: Job[] | null
+  /** Per origin, its active jobs its answer left out. */
+  mesh_jobs_more?: Record<string, number> | null
 }
 
-export type EventType = 'state' | 'node' | 'node.metrics' | 'job' | 'queue' | 'stats' | 'log'
+export type EventType = 'state' | 'node' | 'node.metrics' | 'job' | 'queue' | 'stats' | 'log' | 'mesh.jobs'
 
 export interface KranEvent {
   type: EventType

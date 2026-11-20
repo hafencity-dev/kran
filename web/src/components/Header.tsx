@@ -5,8 +5,8 @@ import { CopyCommand, useNow } from './bits'
 export function Header({ snap }: { snap: Snapshot }) {
   const nav: [string, string, number | null][] = [
     ['machines', 'Machines', snap.nodes.length],
-    ['running', 'Running', snap.placed.length],
-    ['waiting', 'Waiting', snap.queued.length],
+    ['running', 'Running', snap.placed.length + snap.meshPlaced.length],
+    ['waiting', 'Waiting', snap.queued.length + snap.meshQueued.length],
     ['history', 'History', null],
   ]
   return (

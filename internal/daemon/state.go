@@ -23,23 +23,13 @@ func (d *Daemon) State() proto.State {
 	nodes = append(nodes, d.peerStates(snap)...)
 	nodes = append(nodes, d.viaNodes()...)
 	jobs := d.jobs.snapshot()
-	pos := make(map[string]int, len(snap.Queue))
-	for i, id := range snap.Queue {
-		pos[id] = i + 1
-	}
+	pos := queuePositions(snap)
+	now := d.now()
 	owners := map[string]*proto.OwnerStat{}
 	var order []string
 	for i := range jobs {
-		jobs[i] = publicJob(jobs[i])
+		jobs[i] = viewJob(jobs[i], snap, pos, now)
 		j := &jobs[i]
-		if j.State == proto.JobQueued {
-			j.QueuePos = pos[j.Spec.ID]
-			if r := snap.Reasons[j.Spec.ID]; r != "" {
-				j.Reason = r
-			}
-			j.WaitFor = snap.WaitFor[j.Spec.ID]
-		}
-		j.WaitedSeconds = waitedSeconds(*j, d.now())
 		if j.State.Terminal() {
 			continue
 		}
@@ -74,7 +64,33 @@ func (d *Daemon) State() proto.State {
 	for _, k := range order {
 		st.Owners = append(st.Owners, *owners[k])
 	}
+	st.MeshJobs, st.MeshJobsMore = d.meshJobs()
 	return st
+}
+
+// queuePositions: each queued job's place in the dispatch order, from 1.
+func queuePositions(snap scheduler.Snapshot) map[string]int {
+	pos := make(map[string]int, len(snap.Queue))
+	for i, id := range snap.Queue {
+		pos[id] = i + 1
+	}
+	return pos
+}
+
+// viewJob is a job as this origin shows it (kran status, the UI, and
+// mesh.jobs): without its environment, a queued one with its place, why
+// it waits and for what, and how long it has waited.
+func viewJob(j proto.Job, snap scheduler.Snapshot, pos map[string]int, now time.Time) proto.Job {
+	j = publicJob(j)
+	if j.State == proto.JobQueued {
+		j.QueuePos = pos[j.Spec.ID]
+		if r := snap.Reasons[j.Spec.ID]; r != "" {
+			j.Reason = r
+		}
+		j.WaitFor = snap.WaitFor[j.Spec.ID]
+	}
+	j.WaitedSeconds = waitedSeconds(j, now)
+	return j
 }
 
 // peerStates are the directly linked peers as this daemon sees them (what

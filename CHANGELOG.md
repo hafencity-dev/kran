@@ -4,6 +4,10 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Every machine's jobs in one view
+- `kran status`, `kran top`, the dashboard and `/api/v1/state` (`mesh_jobs`) show the running and waiting jobs of the machines linked directly, each with its origin, as that origin shows it, marked `of <origin>`. Shown only: nothing here schedules, cancels or changes them. An origin that stops answering has its jobs shown stale with the time of its last answer for a minute, then left out. The dashboard's job lists gain an Origin column and the filter "This machine's only". Both machines need this version (peer method `mesh.jobs`).
+- The origin's scan of a working tree may take a minute (it was 10 s and failed under load); a scan running longer than 3 s is named in the job's waiting line.
+
 ### Room held for a class (`[accept.hold]`), fixed in live use
 - The held room is exact: the 25 % CPU overcommit applies to a job's own CPUs, never to the held part (before, jobs outside the class could book 14 CPUs beside a 12-CPU hold on 22). The machine's own admission uses the same rule.
 - While the class's own jobs run, what is held is the hold less what they booked: the hold and the class together keep the larger of the two from other jobs, not the sum. Status gains `hold_in_use`; "free for other jobs" follows it.

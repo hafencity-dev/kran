@@ -1748,7 +1748,15 @@ main.is-stale .today {
     grid-template-areas:
       'cmd cmd act'
       'phase owner where'
+      'origin origin origin'
       'time time live';
+  }
+  .running .cell-origin {
+    grid-area: origin;
+  }
+  .running .cell-origin .sub {
+    display: inline;
+    margin-left: 6px;
   }
   .running .cell-cmd {
     grid-area: cmd;
@@ -1919,4 +1927,29 @@ main.is-stale .today {
     forced-color-adjust: none;
     border: 1px solid CanvasText;
   }
+}
+
+/* ------------------------------------------------------------------------
+   Jobs of other machines (shown only) */
+
+.mine-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.origin-other {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cell-origin .other-note {
+  display: block;
+}
+.other-note {
+  color: var(--ink-3);
+}
+.is-stale-row {
+  opacity: 0.6;
 }

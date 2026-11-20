@@ -1,11 +1,61 @@
 import { memo } from 'preact/compat'
 import { useState } from 'preact/hooks'
 import { cancelJob, setPriority } from '../actions'
-import { bytes, command, cores, duration, gib, roughDuration, validTime } from '../format'
+import { bytes, clock, command, cores, duration, gib, roughDuration, validTime } from '../format'
 import type { Job, Priority } from '../types'
 import { CopyCommand, OwnerChip, StateBadge, useNow } from './bits'
 
 type Open = (id: string) => void
+
+/** What both job lists share: whose machine this is, and the filter. */
+export interface Scope {
+  self: string
+  mine: boolean
+  setMine: (v: boolean) => void
+}
+
+/** The origin of another machine's job; '' for this machine's own. */
+export function otherOrigin(j: Job, self: string): string {
+  return j.origin && j.origin !== self ? j.origin : ''
+}
+
+function MineToggle({ scope, others }: { scope: Scope; others: number }) {
+  if (others === 0 && !scope.mine) return null
+  return (
+    <label class="mine-toggle">
+      <input type="checkbox" checked={scope.mine} onChange={e => scope.setMine((e.currentTarget as HTMLInputElement).checked)} />
+      <span>This machine's only</span>
+      {scope.mine && others > 0 && <span class="muted"> ({others} of other machines hidden)</span>}
+    </label>
+  )
+}
+
+/** Another origin's job is only shown here: its origin acts on it. */
+function OtherNote({ job: j, origin }: { job: Job; origin: string }) {
+  return (
+    <span
+      class="sub other-note"
+      title={
+        j.stale
+          ? `As ${origin} showed it at ${clock(j.seen_at)}; ${origin} has not answered since. Cancel, priority and output are on ${origin}.`
+          : `Shown only. Cancel, priority and output are on ${origin}.`
+      }
+    >
+      {j.stale ? `no answer since ${clock(j.seen_at)}` : 'shown only'}
+    </span>
+  )
+}
+
+function OriginCell({ job: j, self }: { job: Job; self: string }) {
+  const o = otherOrigin(j, self)
+  if (!o) return <span class="muted">{self || 'here'}</span>
+  return (
+    <>
+      <span class="origin-other">of {o}</span>
+      <OtherNote job={j} origin={o} />
+    </>
+  )
+}
 
 export function where(j: Job): string {
   if (!j.node) return '–'
@@ -21,13 +71,15 @@ export function startedAt(j: Job): number {
 
 // ---------------------------------------------------------------------------
 
-export function Running({ jobs, onOpen }: { jobs: Job[]; onOpen: Open }) {
+export function Running({ own, others, scope, onOpen }: { own: Job[]; others: Job[]; scope: Scope; onOpen: Open }) {
+  const jobs = scope.mine ? own : [...own, ...others]
   return (
     <section class="section" id="running" aria-labelledby="running-h">
       <div class="section-head">
         <h2 id="running-h">
           Running <span class="count num">{jobs.length}</span>
         </h2>
+        <MineToggle scope={scope} others={others.length} />
       </div>
       {jobs.length === 0 ? (
         <div class="teach">
@@ -45,6 +97,7 @@ export function Running({ jobs, onOpen }: { jobs: Job[]; onOpen: Open }) {
                 <th scope="col">Phase</th>
                 <th scope="col">Command</th>
                 <th scope="col">Owner</th>
+                <th scope="col">Origin</th>
                 <th scope="col">Where</th>
                 <th scope="col">Time</th>
                 <th scope="col">Using now</th>
@@ -55,7 +108,7 @@ export function Running({ jobs, onOpen }: { jobs: Job[]; onOpen: Open }) {
             </thead>
             <tbody>
               {jobs.map(j => (
-                <RunningRow key={j.spec.id} job={j} onOpen={onOpen} />
+                <RunningRow key={`${j.origin}/${j.spec.id}`} job={j} self={scope.self} onOpen={onOpen} />
               ))}
             </tbody>
           </table>
@@ -65,17 +118,25 @@ export function Running({ jobs, onOpen }: { jobs: Job[]; onOpen: Open }) {
   )
 }
 
-const RunningRow = memo(function RunningRow({ job: j, onOpen }: { job: Job; onOpen: Open }) {
+const RunningRow = memo(function RunningRow({ job: j, self, onOpen }: { job: Job; self: string; onOpen: Open }) {
   const cmd = command(j.spec.argv, j.spec.shell)
+  const other = otherOrigin(j, self)
   return (
-    <tr onClick={e => !(e.target as HTMLElement).closest('button,select,a') && onOpen(j.spec.id)}>
+    <tr
+      class={other ? `is-other${j.stale ? ' is-stale-row' : ''}` : undefined}
+      onClick={e => !other && !(e.target as HTMLElement).closest('button,select,a') && onOpen(j.spec.id)}
+    >
       <td class="cell-phase" data-label="Phase">
         <StateBadge job={j} />
       </td>
       <td class="cell-cmd" data-label="Command">
-        <button type="button" class="cmd-link" onClick={() => onOpen(j.spec.id)} title={cmd}>
-          <code>{cmd}</code>
-        </button>
+        {other ? (
+          <code title={cmd}>{cmd}</code>
+        ) : (
+          <button type="button" class="cmd-link" onClick={() => onOpen(j.spec.id)} title={cmd}>
+            <code>{cmd}</code>
+          </button>
+        )}
         <span class="sub">
           {j.spec.workspace.name}
           {j.spec.workspace.branch ? ` on ${j.spec.workspace.branch}` : ''}
@@ -84,6 +145,9 @@ const RunningRow = memo(function RunningRow({ job: j, onOpen }: { job: Job; onOp
       </td>
       <td class="cell-owner" data-label="Owner">
         <OwnerChip owner={j.spec.owner} />
+      </td>
+      <td class="cell-origin" data-label="Origin">
+        <OriginCell job={j} self={self} />
       </td>
       <td class="cell-where" data-label="Where">
         <span class="where">{where(j)}</span>
@@ -96,9 +160,11 @@ const RunningRow = memo(function RunningRow({ job: j, onOpen }: { job: Job; onOp
         <LiveUse job={j} />
       </td>
       <td class="cell-actions">
-        <button type="button" class="btn btn-small btn-quiet" onClick={() => cancelJob(j)} aria-label={`Cancel ${cmd}`}>
-          Cancel
-        </button>
+        {!other && (
+          <button type="button" class="btn btn-small btn-quiet" onClick={() => cancelJob(j)} aria-label={`Cancel ${cmd}`}>
+            Cancel
+          </button>
+        )}
       </td>
     </tr>
   )
@@ -146,16 +212,35 @@ function LiveUse({ job: j }: { job: Job }) {
 
 const SHOW = 40
 
-export function Waiting({ jobs, onOpen }: { jobs: Job[]; onOpen: Open }) {
+export function Waiting({
+  own,
+  others,
+  more,
+  scope,
+  onOpen,
+}: {
+  own: Job[]
+  others: Job[]
+  more: Record<string, number>
+  scope: Scope
+  onOpen: Open
+}) {
   const [all, setAll] = useState(false)
+  const jobs = scope.mine ? own : [...own, ...others]
   const shown = all ? jobs : jobs.slice(0, SHOW)
+  const hidden = scope.mine ? [] : Object.entries(more).filter(([, n]) => n > 0)
   return (
     <section class="section" id="waiting" aria-labelledby="waiting-h">
       <div class="section-head">
         <h2 id="waiting-h">
           Waiting <span class="count num">{jobs.length}</span>
         </h2>
-        {jobs.length > 0 && <p class="section-note">In the order they will start. Each says why it waits.</p>}
+        {jobs.length > 0 && (
+          <p class="section-note">
+            In the order they will start{others.length > 0 && !scope.mine ? ', each machine in its own queue' : ''}. Each says why it waits.
+          </p>
+        )}
+        <MineToggle scope={scope} others={others.length} />
       </div>
       {jobs.length === 0 ? (
         <p class="quiet-empty">Nothing is waiting. When no machine has room, jobs line up here with the reason they wait.</p>
@@ -163,9 +248,14 @@ export function Waiting({ jobs, onOpen }: { jobs: Job[]; onOpen: Open }) {
         <>
           <ol class="queue">
             {shown.map((j, i) => (
-              <QueueItem key={j.spec.id} job={j} pos={i + 1} onOpen={onOpen} />
+              <QueueItem key={`${j.origin}/${j.spec.id}`} job={j} pos={otherOrigin(j, scope.self) ? j.queue_pos || i + 1 : i + 1} self={scope.self} onOpen={onOpen} />
             ))}
           </ol>
+          {hidden.map(([o, n]) => (
+            <p key={o} class="section-note">
+              and {n} more {n === 1 ? 'job' : 'jobs'} of {o} not shown
+            </p>
+          ))}
           {jobs.length > SHOW && (
             <button type="button" class="btn btn-quiet more" onClick={() => setAll(!all)}>
               {all ? `Show the first ${SHOW}` : `Show all ${jobs.length}`}
@@ -177,22 +267,28 @@ export function Waiting({ jobs, onOpen }: { jobs: Job[]; onOpen: Open }) {
   )
 }
 
-const QueueItem = memo(function QueueItem({ job: j, pos, onOpen }: { job: Job; pos: number; onOpen: Open }) {
+const QueueItem = memo(function QueueItem({ job: j, pos, self, onOpen }: { job: Job; pos: number; self: string; onOpen: Open }) {
   const cmd = command(j.spec.argv, j.spec.shell)
   const need = `${cores(j.spec.req.cpus || j.estimate.cpus)} cores, ${bytes(j.spec.req.mem || j.estimate.mem)}${j.spec.req.gpu ? ', a GPU' : ''}`
+  const other = otherOrigin(j, self)
   return (
-    <li class="qitem">
-      <span class="qpos num" aria-label={`Position ${pos}`}>
+    <li class={`qitem${other ? ' is-other' : ''}${other && j.stale ? ' is-stale-row' : ''}`}>
+      <span class="qpos num" aria-label={other ? `Position ${pos} in ${other}'s queue` : `Position ${pos}`}>
         {pos}
       </span>
       <div class="qmain">
         <div class="qline">
-          <button type="button" class="cmd-link" onClick={() => onOpen(j.spec.id)} title={cmd}>
-            <code>{cmd}</code>
-          </button>
+          {other ? (
+            <code title={cmd}>{cmd}</code>
+          ) : (
+            <button type="button" class="cmd-link" onClick={() => onOpen(j.spec.id)} title={cmd}>
+              <code>{cmd}</code>
+            </button>
+          )}
           <Waited job={j} />
         </div>
         <div class="qmeta">
+          <span class={other ? 'origin-other' : 'sub q-origin'}>{other ? `of ${other}` : `from ${self || 'here'}`}</span>
           <OwnerChip owner={j.spec.owner} />
           <span class="sub q-ws">
             {j.spec.workspace.name}
@@ -203,10 +299,16 @@ const QueueItem = memo(function QueueItem({ job: j, pos, onOpen }: { job: Job; p
         <p class="qreason">{j.reason || 'waiting for the scheduler'}</p>
       </div>
       <div class="qactions">
-        <PrioritySelect job={j} />
-        <button type="button" class="btn btn-small btn-quiet" onClick={() => cancelJob(j)} aria-label={`Cancel ${cmd}`}>
-          Cancel
-        </button>
+        {other ? (
+          <OtherNote job={j} origin={other} />
+        ) : (
+          <>
+            <PrioritySelect job={j} />
+            <button type="button" class="btn btn-small btn-quiet" onClick={() => cancelJob(j)} aria-label={`Cancel ${cmd}`}>
+              Cancel
+            </button>
+          </>
+        )}
       </div>
     </li>
   )

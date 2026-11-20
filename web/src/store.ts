@@ -34,6 +34,12 @@ export interface Snapshot {
   queued: Job[]
   /** terminal, newest first */
   finished: Job[]
+  /** other origins' placed jobs (by origin, oldest first), shown only */
+  meshPlaced: Job[]
+  /** other origins' queued jobs (by origin, in each origin's order), shown only */
+  meshQueued: Job[]
+  /** per origin, active jobs its answer left out */
+  meshMore: Record<string, number>
   stats?: Stats
   owners: OwnerStat[]
   samples: ReadonlyMap<string, readonly Sample[]>
@@ -57,6 +63,8 @@ class Store {
   private queue: string[] = []
   private stats?: Stats
   private owners: OwnerStat[] = []
+  private mesh: Job[] = []
+  private meshMore: Record<string, number> = {}
   private self = ''
   private version?: VersionInfo
   private samples = new Map<string, Sample[]>()
@@ -149,7 +157,7 @@ class Store {
       this.onEvent(ev)
     }
     es.onmessage = m => onData(m.data)
-    for (const t of ['state', 'node', 'node.metrics', 'job', 'queue', 'stats', 'log'])
+    for (const t of ['state', 'node', 'node.metrics', 'job', 'queue', 'stats', 'log', 'mesh.jobs'])
       es.addEventListener(t, m => onData((m as MessageEvent).data, t))
     es.onopen = () => {
       if (this.es === es) this.lastEventAt = Date.now()
@@ -226,6 +234,12 @@ class Store {
       case 'stats':
         this.stats = d
         break
+      case 'mesh.jobs': {
+        const m = d as { jobs: Job[] | null; more?: Record<string, number> | null }
+        this.mesh = m.jobs ?? []
+        this.meshMore = m.more ?? {}
+        break
+      }
       case 'log': {
         const l = d as { level?: string; msg?: string; time?: string }
         this.activity = [{ time: validTime(l.time) || Date.now(), level: l.level ?? 'info', msg: l.msg ?? '' }, ...this.activity].slice(0, 30)
@@ -252,6 +266,8 @@ class Store {
     this.queue = st.queue ?? []
     this.stats = st.stats
     this.owners = st.owners ?? []
+    this.mesh = st.mesh_jobs ?? []
+    this.meshMore = st.mesh_jobs_more ?? {}
     this.loaded = true
     this.lastEventAt = Date.now()
     this.publish(true)
@@ -335,6 +351,10 @@ class Store {
     const order = new Map(this.queue.map((id, i) => [id, i]))
     queuedSet.sort((a, b) => (order.get(a.spec.id) ?? 1e9) - (order.get(b.spec.id) ?? 1e9) || (a.spec.id < b.spec.id ? -1 : 1))
     const nodes = [...this.nodes.values()].sort((a, b) => Number(b.self) - Number(a.self) || a.info.name.localeCompare(b.info.name))
+    const byOrigin = (a: Job, b: Job) =>
+      a.origin.localeCompare(b.origin) || (a.queue_pos ?? 0) - (b.queue_pos ?? 0) || (a.spec.id < b.spec.id ? -1 : 1)
+    const meshPlaced = this.mesh.filter(j => isPlaced(j.state)).sort(byOrigin)
+    const meshQueued = this.mesh.filter(j => j.state === 'queued').sort(byOrigin)
     return {
       conn: this.conn,
       connDetail: this.connDetail,
@@ -348,6 +368,9 @@ class Store {
       placed,
       queued: queuedSet,
       finished,
+      meshPlaced,
+      meshQueued,
+      meshMore: this.meshMore,
       stats: this.stats,
       owners: this.owners,
       samples: this.samples,

@@ -864,6 +864,33 @@ type State struct {
 	Queue   []string    `json:"queue"` // job IDs in dispatch order
 	Owners  []OwnerStat `json:"owners"`
 	Stats   Stats       `json:"stats"`
+	// MeshJobs are the running and waiting jobs of the directly linked
+	// machines, each as its origin shows it (SPEC §6.10): shown only, never
+	// scheduled, canceled or changed from here. Absent from an older kran.
+	MeshJobs []MeshJob `json:"mesh_jobs,omitempty"`
+	// MeshJobsMore: per origin, its active jobs its answer left out (over
+	// MeshJobsMax).
+	MeshJobsMore map[string]int `json:"mesh_jobs_more,omitempty"`
+}
+
+// MeshJob is a job of another origin as that origin showed it at SeenAt
+// (Job.Origin names it). Stale: that origin has not answered since; it is
+// shown so, with SeenAt, for MeshJobsKeep, then left out.
+type MeshJob struct {
+	Job
+	Stale  bool      `json:"stale,omitempty"`
+	SeenAt time.Time `json:"seen_at"`
+}
+
+// MeshJobsKeep is how long the jobs of an origin that stopped answering
+// are still shown, as stale.
+const MeshJobsKeep = time.Minute
+
+// MeshJobsEvent (EventMeshJobs) is the whole list of other origins' jobs
+// whenever it changes.
+type MeshJobsEvent struct {
+	Jobs []MeshJob      `json:"jobs"`
+	More map[string]int `json:"more,omitempty"`
 }
 
 type OwnerStat struct {
@@ -882,6 +909,7 @@ const (
 	EventQueue       EventType = "queue"        // {queue:[ids]}
 	EventStats       EventType = "stats"        // Stats
 	EventLog         EventType = "log"          // daemon notable log line {level,msg,time}
+	EventMeshJobs    EventType = "mesh.jobs"    // MeshJobsEvent: other origins' jobs (SPEC §6.10)
 )
 
 type Event struct {

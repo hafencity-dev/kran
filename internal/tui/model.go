@@ -310,6 +310,9 @@ func (m *Model) askCancel() tea.Cmd {
 		m.setFlash("Select a running or waiting job first (tab switches panes).", false)
 		return nil
 	}
+	if m.refuseOther(j, "cancel") {
+		return nil
+	}
 	ctx, c, id, cmd := m.ctx, m.c, j.Spec.ID, command(j.Spec)
 	verb := "Stop"
 	if j.State == proto.JobQueued {
@@ -366,6 +369,9 @@ func (m *Model) cyclePriority() tea.Cmd {
 		m.setFlash("Priority applies to waiting jobs.", false)
 		return nil
 	}
+	if m.refuseOther(j, "change the priority of") {
+		return nil
+	}
 	next := map[proto.Priority]proto.Priority{proto.PriorityHigh: proto.PriorityLow, proto.PriorityNormal: proto.PriorityHigh, proto.PriorityLow: proto.PriorityNormal}[j.Spec.Priority]
 	if next == "" {
 		next = proto.PriorityNormal
@@ -399,6 +405,9 @@ func (m *Model) openLog() tea.Cmd {
 	j, ok := m.selectedJob()
 	if !ok {
 		m.setFlash("Select a running or waiting job to follow its output.", false)
+		return nil
+	}
+	if m.refuseOther(j, "follow the output of") {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
@@ -511,4 +520,15 @@ func (m *Model) onLogKey(key string) (tea.Model, tea.Cmd) {
 	}
 	l.scroll = max(0, min(l.scroll, len(l.lines)-1))
 	return m, nil
+}
+
+// refuseOther says so when the selected job is another origin's: this
+// machine only shows it (SPEC §6.10).
+func (m *Model) refuseOther(j proto.Job, verb string) bool {
+	o := m.d.other(j)
+	if o == "" {
+		return false
+	}
+	m.setFlash("That job is of "+o+": it is only shown here. Use kran on "+o+" to "+verb+" it.", false)
+	return true
 }

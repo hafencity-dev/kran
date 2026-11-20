@@ -26,6 +26,9 @@ type Options struct {
 	Now func() time.Time
 	// History is how many finished jobs to pre-populate (default 60).
 	History int
+	// MeshJobs are shown as the jobs of directly linked machines
+	// (State.MeshJobs), unchanged; SeenAt follows the clock unless stale.
+	MeshJobs []proto.MeshJob
 }
 
 // ErrNotFound is returned for unknown jobs or nodes.
@@ -137,6 +140,12 @@ func (s *Sim) stateLocked() *proto.State {
 		st.Jobs = append(st.Jobs, s.jobs[s.finished[i]].job)
 	}
 	st.Owners = s.ownerStats()
+	for _, j := range s.opt.MeshJobs {
+		if !j.Stale {
+			j.SeenAt = s.now()
+		}
+		st.MeshJobs = append(st.MeshJobs, j)
+	}
 	return st
 }
 

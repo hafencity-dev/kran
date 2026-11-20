@@ -142,12 +142,15 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 		fmt.Fprintln(a.Out, l)
 	}
 
-	var active []proto.Job
+	var active []proto.MeshJob
 	for _, j := range st.Jobs {
 		if !j.State.Terminal() {
-			active = append(active, j)
+			active = append(active, proto.MeshJob{Job: j})
 		}
 	}
+	// Then the jobs of the directly linked machines, each marked with its
+	// origin, as that origin shows it (SPEC §6.10).
+	active = append(active, st.MeshJobs...)
 	if len(active) > 0 {
 		fmt.Fprintln(a.Out)
 		w = tabwriter.NewWriter(a.Out, 0, 4, 2, ' ', 0)
@@ -170,9 +173,19 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 					reason = "waiting: " + reason
 				}
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", j.Spec.ID, j.State, where, age, truncate(jobCommand(j.Spec), 48), reason)
+			id := j.Spec.ID
+			if j.Origin != "" && j.Origin != st.Self {
+				id += " of " + j.Origin
+				if j.Stale {
+					reason = staleWords(j) + reason
+				}
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", id, j.State, where, age, truncate(jobCommand(j.Spec), 48), reason)
 		}
 		w.Flush()
+	}
+	for _, o := range sortedKeys(st.MeshJobsMore) {
+		fmt.Fprintf(a.Out, "and %d more %s of %s not shown\n", st.MeshJobsMore[o], plural(st.MeshJobsMore[o], "job", "jobs"), o)
 	}
 	fmt.Fprintln(a.Out)
 	sts := st.Stats
@@ -197,6 +210,21 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 	if len(st.Nodes) == 1 {
 		fmt.Fprintln(a.Out, "only this machine so far; add another with `kran link <host>`")
 	}
+}
+
+// staleWords marks a job of another origin that has not answered since:
+// "as gx10 showed it at 09:12:03Z (no answer since) · ".
+func staleWords(j proto.MeshJob) string {
+	return fmt.Sprintf("as %s showed it at %s (no answer since) · ", j.Origin, j.SeenAt.UTC().Format("15:04:05Z"))
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func plural(n int, one, many string) string {
@@ -300,6 +328,15 @@ func (a *App) resolveJob(cmd *cobra.Command, cl client.Client, prefix string) (s
 	}
 	switch len(match) {
 	case 0:
+		// A job of another origin is only shown here (SPEC §6.10): its
+		// origin cancels it and has its output.
+		if st, err := cl.State(cmd.Context()); err == nil && st != nil {
+			for _, j := range st.MeshJobs {
+				if strings.HasPrefix(j.Spec.ID, prefix) {
+					return "", &ExitError{Code: 1, Msg: fmt.Sprintf("job %s is of %s: this machine only shows it; use kran on %s for it", j.Spec.ID, j.Origin, j.Origin)}
+				}
+			}
+		}
 		return "", &ExitError{Code: 1, Msg: fmt.Sprintf("no job matches %q; list jobs with `kran jobs -a`", prefix)}
 	case 1:
 		return match[0], nil

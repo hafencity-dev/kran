@@ -1911,6 +1911,36 @@ with what it sees through others, so the view reaches exactly one hop.
   after a minute); one that does not know `mesh.drain` makes a drain
   through it fail with `… cannot pass a drain on yet; nothing changed`.
 
+**The jobs of the machines linked directly.** In the same round, with the
+same bounds, the daemon asks each connected peer `mesh.jobs`: the peer
+answers with its OWN running and waiting jobs (origin = the peer), exactly
+as its `kran status` shows them: state, where it runs, asked / booked /
+uses, why it waits, its place in the peer's queue, how long it has waited,
+and the command as its origin shows it. Never the jobs of other origins it
+runs as a target, nor anything seen through others: one hop. Left out: the
+environment and the description of the origin's user and tools; at most
+`proto.MeshJobsMax` jobs (placed first, then the queue), with a count of
+the rest. The command line goes to every linked machine: machines of one
+mesh already run each other's commands (a link is that trust; §9, "What a link allows").
+
+* `/api/v1/state` carries them as `mesh_jobs` (each a job with `origin`,
+  `seen_at`, `stale`), apart from `jobs`; the dashboard gets
+  `mesh.jobs` events when they change. `kran status` lists them after this
+  machine's own, the ID marked `of <origin>`; `kran top` marks the command
+  `of <origin>:`; the dashboard's running and waiting lists show every
+  machine's jobs with an Origin column, filter "This machine's only"
+  (remembered per browser).
+* Shown only: the scheduler never learns of them, and nothing here cancels
+  them, changes their priority or follows their output (`kran cancel`,
+  `kran top` and the dashboard say to use kran on the origin). No link rule
+  lets another origin act on a job.
+* An origin that is not connected or has not answered for 3 `MeshEvery` has
+  its jobs shown `stale`, with `seen_at` (`kran status`: `as c showed it at
+  09:12:03Z (no answer since)`), for `proto.MeshJobsKeep` (1 min); then they
+  are left out. A peer that does not know `mesh.jobs` (older kran) adds no
+  job (asked again after a minute or on a new session). Both machines must
+  run a kran that knows it: the answering origin and the asking one.
+
 ### 6.11 What a machine takes (`accept.pinned_only`, `refuse`, `take`)
 
 A machine may say which jobs of OTHER machines it takes; its own jobs
@@ -2070,7 +2100,7 @@ lowercase base32 (job IDs: 10 chars, sortable by time).
 
 | Method | Path | Purpose |
 |---|---|
-| GET | `/api/v1/state` | `proto.State` snapshot (`nodes[].free` is the host pool; for a container job on a node whose runtime has memory of its own read `nodes[].free_by_runtime.container`, §6.3) |
+| GET | `/api/v1/state` | `proto.State` snapshot (`nodes[].free` is the host pool; for a container job on a node whose runtime has memory of its own read `nodes[].free_by_runtime.container`, §6.3; `mesh_jobs`: the directly linked machines' own jobs, shown only, §6.10) |
 | GET | `/api/v1/events` | SSE: `proto.Event` stream (`state` first, then deltas) |
 | GET | `/api/v1/jobs?limit=&owner=&node=` | job history |
 | GET | `/api/v1/jobs/{id}` | one job |
@@ -2117,7 +2147,7 @@ target side delegates to `execenv.Manager` (§10). Methods: `hello`,
 `metrics.subscribe`, `slot.acquire`, `slot.diff`, `blob.put`, `slot.commit`,
 `job.start`, `job.attach`, `job.heartbeat`, `job.signal`, `job.resize`,
 `job.cancel`, `slot.release`, `mesh.peers`, `node.drain` (§6.9),
-`mesh.nodes`, `mesh.drain` (§6.10). Version negotiation in `hello`
+`mesh.nodes`, `mesh.drain`, `mesh.jobs` (§6.10). Version negotiation in `hello`
 (major must match; minor may differ).
 
 Workspace sync (protocol 1.1, `internal/daemon/syncproto.go`): a 1.1
@@ -2146,7 +2176,8 @@ is a no-op.
   `restrict` disables forwarding/pty/agent.
 * What a link allows, and nothing more: a linked machine may place jobs on
   this one (within `accept.*`), read its state and metrics and those of the
-  machines it links (§6.10), follow and stop the jobs it placed there, and
+  machines it links, and its own running and waiting jobs (§6.10), follow
+  and stop the jobs it placed there, and
   drain or resume this machine or set its reserve, and, through it, those
   of a machine it links (§6.9, §6.10, §6.13): one hop, so linking two machines with a common one lets each pause
   the other. A machine linked with neither cannot. A link
