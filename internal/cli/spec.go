@@ -19,9 +19,11 @@ import (
 // RunFlags are the parsed flags of `kran run`.
 type RunFlags struct {
 	Local, Remote, AnyOS, Stdin, Quiet, JSONEvents, NoFallback, GPU, NoDocker, Firm bool
-	Node, Mem, Priority, Sh                                                         string
-	CPUs                                                                            float64
-	Labels, ExtraEnv                                                                []string
+	// RerunEvicted and NoRerunEvicted override [submit] rerun_evicted.
+	RerunEvicted, NoRerunEvicted bool
+	Node, Mem, Priority, Sh      string
+	CPUs                         float64
+	Labels, ExtraEnv             []string
 }
 
 // SpecInput is everything BuildSpec needs, injectable for tests.
@@ -105,6 +107,19 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	req := proto.Requirements{OS: proto.OSSame, Prefer: proto.PreferAuto}
 	if in.Config != nil && in.Config.Submit.Prefer != "" {
 		req.Prefer = in.Config.PreferMode()
+	}
+	// May kran start it again when its own memory lending ends it (SPEC
+	// §6.1 step 8)? This machine's [submit] rerun_evicted, a flag over it.
+	if in.Config != nil {
+		req.RerunEvicted = in.Config.Submit.RerunEvicted
+	}
+	switch {
+	case f.RerunEvicted && f.NoRerunEvicted:
+		return spec, usagef("give --rerun-evicted or --no-rerun-evicted, not both")
+	case f.RerunEvicted:
+		req.RerunEvicted = true
+	case f.NoRerunEvicted:
+		req.RerunEvicted = false
 	}
 	if pc.OS == proto.OSAny {
 		req.OS = proto.OSAny

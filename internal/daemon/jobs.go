@@ -97,6 +97,39 @@ func (t *jobTable) newEntry(job proto.Job, sp *spool) *jobEntry {
 	return e
 }
 
+// rid is the job's ID on its target for the current attempt
+// (proto.AttemptJobID): its own for the first, another for a restart after
+// kran's lending ended it, so the restart never meets the files of an
+// earlier attempt there.
+func (e *jobEntry) rid() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return proto.AttemptJobID(e.id, e.job.Attempt)
+}
+
+// targetOffset is how much of the current attempt's output on its target
+// the spool holds: its output less what the earlier attempts wrote.
+func (e *jobEntry) targetOffset() int64 {
+	e.mu.Lock()
+	base := e.job.AttemptOutput
+	e.mu.Unlock()
+	return max(0, e.spool.outputBytes()-base)
+}
+
+// byRemoteID finds the active job whose current attempt has this ID on
+// its target (its own ID, or proto.AttemptJobID of a restart).
+func (t *jobTable) byRemoteID(id string) *jobEntry {
+	if e := t.get(id); e != nil && e.rid() == id {
+		return e
+	}
+	for _, e := range t.list() {
+		if e.rid() == id {
+			return e
+		}
+	}
+	return nil
+}
+
 func (t *jobTable) add(e *jobEntry) {
 	t.mu.Lock()
 	t.active[e.id] = e

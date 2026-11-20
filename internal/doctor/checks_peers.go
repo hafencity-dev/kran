@@ -187,3 +187,45 @@ func (c *checker) checkMaxJobs() {
 			Fix: "raise or remove accept.max_jobs in " + n.Info.Name + "'s config.toml, unless the limit is meant"})
 	}
 }
+
+// checkMemoryLending says, for each machine that lends memory (accept.lend
+// names "mem", SPEC §6.3), whether this machine's jobs can use it: only a
+// job that may be started again runs on lent memory, and a machine that
+// lends memory by an older rule gets none lent by this kran.
+func (c *checker) checkMemoryLending() {
+	if c.state == nil {
+		return
+	}
+	var lending, older []string
+	for _, n := range c.state.Nodes {
+		if (c.o.Node != "" && n.Info.Name != c.o.Node) || !proto.LendsWhat(n.Lends, proto.LendMem) {
+			continue
+		}
+		if !n.MemByUse {
+			older = append(older, n.Info.Name)
+			continue
+		}
+		lending = append(lending, n.Info.Name)
+	}
+	for _, name := range older {
+		c.add(Result{ID: "lend_mem_older", Title: "memory lending on " + name, Level: Warn, Node: name,
+			Detail: name + " lends memory by the rule of an older kran: this kran counts every job's memory there at its ask, so nothing of it is lent to jobs from here",
+			Fix:    "upgrade kran on " + name})
+	}
+	if len(lending) == 0 {
+		return
+	}
+	rerun := false
+	if cfg, err := c.o.Config(); err == nil && cfg != nil {
+		rerun = cfg.Submit.RerunEvicted
+	}
+	who := strings.Join(lending, ", ")
+	if rerun {
+		c.add(Result{ID: "lend_mem", Title: "memory lending", Level: OK,
+			Detail: who + " lend memory; jobs from here may run on it and are started again (at most twice) if kran's lending ends one ([submit] rerun_evicted)"})
+		return
+	}
+	c.add(Result{ID: "lend_mem", Title: "memory lending", Level: Info,
+		Detail: who + " lend memory, but jobs from here may not be started again ([submit] rerun_evicted is off), so none of them runs on lent memory there: they wait for room by their asks",
+		Fix:    "set rerun_evicted = true under [submit] in this machine's config.toml if its jobs may run twice, or pass kran run --rerun-evicted for those that may"})
+}

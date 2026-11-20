@@ -841,7 +841,7 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 		}
 		exit.Signal = "KILL"
 		if r != killOOM && s.spec.Borrower && !(res.peakSeen && res.peak >= s.spec.MemMax*9/10) {
-			exit.Reason = s.borrowedReason()
+			exit.Reason, exit.Evicted = s.borrowedReason(), true
 			break
 		}
 		if r != killOOM && res.peakSeen && res.peak < s.spec.MemMax/2 {
@@ -862,7 +862,7 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 		exit.Reason = fmt.Sprintf("the kernel's out-of-memory killer ended a process of the job on %s: %s ran out of memory (the job has no memory cap of its own)",
 			s.spec.Node, s.memWhere())
 		if s.spec.Borrower {
-			exit.Reason = s.borrowedReason()
+			exit.Reason, exit.Evicted = s.borrowedReason(), true
 		}
 	case r == killCanceled:
 		exit.State = proto.JobCanceled
@@ -917,6 +917,8 @@ func (s *supervisor) passedOn(sig string) bool {
 
 // borrowedReason is the end reason of a job on lent memory that the
 // kernel ended (SPEC §6.3): it went first in the kill order, as it should.
+// Such an exit says Evicted: its origin starts it again where its caller
+// allows (SPEC §6.1 step 8).
 func (s *supervisor) borrowedReason() string {
 	return fmt.Sprintf("job ended because %s ran short of memory it had borrowed (jobs there grew back into what they had lent); rerun it, or run the jobs that must not be squeezed with --firm",
 		s.memWhere())

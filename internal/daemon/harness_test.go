@@ -436,6 +436,9 @@ type cliResult struct {
 	decisions []proto.Decision
 	phases    []proto.Phase
 	offset    int64
+	// evictLocal: the next this many local runs report their exit as a
+	// borrower the kernel ended (Exit.Evicted), as kran run does.
+	evictLocal int
 }
 
 func (r *cliResult) out() string {
@@ -661,7 +664,15 @@ func runLocalChild(rs client.RunSession, spec proto.JobSpec, dc proto.Decision, 
 	if errors.As(err, &ee) {
 		code = ee.ExitCode()
 	}
-	return rs.SendJSON(proto.FrameExit, proto.Exit{JobID: dc.JobID, Code: code, Usage: proto.Usage{WallSeconds: 0.1}})
+	x := proto.Exit{JobID: dc.JobID, Code: code, Usage: proto.Usage{WallSeconds: 0.1}}
+	res.mu.Lock()
+	if res.evictLocal > 0 && dc.Envelope != nil && dc.Envelope.Borrower {
+		res.evictLocal--
+		x.Code, x.Signal, x.State, x.Evicted = 137, "KILL", proto.JobFailed, true
+		x.Reason = "job ended because the machine here ran short of memory"
+	}
+	res.mu.Unlock()
+	return rs.SendJSON(proto.FrameExit, x)
 }
 
 // reachedLine reports whether the output so far plus frame p contains the

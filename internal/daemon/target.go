@@ -80,6 +80,9 @@ type tjob struct {
 	NoDocker   bool
 	Borrows    bool
 	LendsMem   bool
+	// Rerun: its origin may start it again if kran's lending ends it
+	// (admitBody.Rerun): only then may it borrow here.
+	Rerun bool
 }
 
 type tjobRecord struct {
@@ -225,7 +228,7 @@ func (e *admitError) Error() string { return e.msg }
 func (j *tjob) asJob() *proto.Job {
 	return &proto.Job{
 		Spec: proto.JobSpec{ID: j.ID, Argv: j.Argv, Owner: j.Owner, Labels: j.Labels,
-			Req: proto.Requirements{Node: j.Node, Firm: j.Firm, NoDocker: j.NoDocker}},
+			Req: proto.Requirements{Node: j.Node, Firm: j.Firm, NoDocker: j.NoDocker, RerunEvicted: j.Rerun}},
 		Estimate: proto.Estimate{CPUs: j.Alloc.CPUs, Mem: j.Alloc.Mem, Source: "origin", LearnedMem: j.LearnedMem},
 		Origin:   j.Origin,
 	}
@@ -260,7 +263,7 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 	// What a hold judges (SPEC §6.12) and what decides lending (§6.3); an
 	// older origin sends none of them.
 	j := &tjob{ID: id, Origin: origin, Alloc: b.Alloc, Runtime: b.Runtime, Owner: b.Owner, Argv: b.Argv,
-		Labels: b.Labels, Node: b.Node, Firm: b.Firm, LearnedMem: b.LearnedMem, NoDocker: b.NoDocker,
+		Labels: b.Labels, Node: b.Node, Firm: b.Firm, LearnedMem: b.LearnedMem, NoDocker: b.NoDocker, Rerun: b.Rerun,
 		sess: sess, reservedAt: d.now(), phaseCh: make(chan struct{})}
 	job := j.asJob()
 	job.Estimate.Duration = b.Duration
@@ -405,6 +408,7 @@ func (t *targetSide) status() peerStatus {
 		HoldInUse:       holdInUse(snap, d.self),
 		MeasuredBooking: d.cfg.Accept.measuredBooking(),
 		Lends:           d.cfg.Accept.lends(),
+		MemByUse:        true,
 		Booked:          resourcesPtr(snap.Booked[d.self]),
 	}
 	if on, by, at := d.peers.selfDrain(); on {

@@ -311,6 +311,7 @@ func (p *localProc) wait() {
 		result = scopeResult(p.scope)
 	}
 	ex.Reason = p.endReason(ex, result)
+	ex.Evicted = p.evicted(ex, result)
 	if p.fgTTY != nil {
 		reclaimTerminal(p.fgTTY)
 	}
@@ -363,6 +364,17 @@ func (p *localProc) endReason(ex proto.Exit, result string) string {
 		return "" // its user pressed Ctrl-C or closed the terminal
 	}
 	return fmt.Sprintf("job ended by signal %s %s%s", ex.Signal, where, journal)
+}
+
+// evicted reports a job on lent memory that the kernel's OOM killer ended
+// when the jobs that had lent it grew back (SPEC §6.3), not at its own cap
+// (a peak of nine tenths of the cap or more is the cap): kran's doing, which
+// the daemon may start again (SPEC §6.1 step 8).
+func (p *localProc) evicted(ex proto.Exit, result string) bool {
+	if result != "oom-kill" || !p.borrower {
+		return false
+	}
+	return p.memMax <= 0 || ex.Usage.PeakMem < p.memMax*9/10
 }
 
 // passedOn reports whether kran run itself passed sig on to the job.

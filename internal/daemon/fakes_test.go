@@ -44,8 +44,12 @@ type fakeSched struct {
 	rej      map[string]map[string]bool
 	foreign  map[string]scheduler.Placement
 	usage    map[string]proto.Resources
-	// admitBorrows: Admit places guests on lent memory (SPEC §6.3).
-	admitBorrows bool
+	// admitBorrows: Admit places guests that may be started again on lent
+	// memory (SPEC §6.3); admitBorrowsAll places every guest there (an
+	// older node's admission, which does not ask). admitted keeps every
+	// admitted job's requirements, in order.
+	admitBorrows, admitBorrowsAll bool
+	admitted                      []proto.Requirements
 }
 
 type fticket struct {
@@ -228,7 +232,9 @@ func (s *fakeSched) Admit(job *proto.Job, rt proto.RuntimeKind) (scheduler.Place
 		return scheduler.Placement{}, &scheduler.AdmitError{Code: "busy",
 			Reason: fmt.Sprintf("%s: needs %s, has %s free", s.origin, humanBytes(res.Mem), humanBytes(capMem-used))}
 	}
-	p := scheduler.Placement{JobID: id, Node: s.origin, Runtime: rt, Alloc: res, Reason: "admitted", Borrows: s.admitBorrows}
+	p := scheduler.Placement{JobID: id, Node: s.origin, Runtime: rt, Alloc: res, Reason: "admitted",
+		Borrows: s.admitBorrowsAll || s.admitBorrows && job.Spec.MayBorrow()}
+	s.admitted = append(s.admitted, job.Spec.Req)
 	s.foreign[id] = p
 	return p, nil
 }
@@ -479,7 +485,12 @@ type fakeExec struct {
 	// startBorrower, startNodeLendsMem: StartRequest.Borrower and
 	// NodeLendsMem of the last Start.
 	startBorrower, startNodeLendsMem bool
-	diffed                           []*proto.Manifest // manifests Diff was called with
+	// evictBorrowers: the next this many starts of a borrower print a line
+	// and end as the supervisor reports a borrower the kernel ended
+	// (Exit.Evicted, SPEC §6.3); started lists every started job's ID.
+	evictBorrowers int
+	started        []string
+	diffed         []*proto.Manifest // manifests Diff was called with
 }
 
 func newFakeExec(node, dir string, lease time.Duration) *fakeExec {
@@ -621,8 +632,24 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 	x.startMemAvail = req.MemAvailable
 	x.startBorrower = req.Borrower
 	x.startNodeLendsMem = req.NodeLendsMem
+	x.started = append(x.started, req.Spec.ID)
 	gate := x.startGate
+	evict := req.Borrower && x.evictBorrowers > 0
+	if evict {
+		x.evictBorrowers--
+	}
 	x.mu.Unlock()
+	if evict {
+		p := &fakeProc{id: req.Spec.ID, notify: make(chan struct{}), doneCh: make(chan struct{}), done: true,
+			frames: []frameRec{{proto.FrameStdout, []byte("partial " + req.Spec.ID + "\n")}},
+			exit: proto.Exit{JobID: req.Spec.ID, Node: x.node, Code: 137, Signal: "KILL", State: proto.JobFailed, Evicted: true,
+				Reason: "job ended because " + x.node + " ran short of memory it had borrowed (jobs there grew back into what they had lent); rerun it, or run the jobs that must not be squeezed with --firm"}}
+		close(p.doneCh)
+		x.mu.Lock()
+		x.procs[req.Spec.ID] = p
+		x.mu.Unlock()
+		return p, nil
+	}
 	if gate != nil {
 		// Like a container image build on first use: Start outlives the
 		// origin's interest; it does not watch ctx for the origin.

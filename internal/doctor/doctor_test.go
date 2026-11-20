@@ -376,3 +376,35 @@ func TestMaxJobsBelowWhatTheMachineWouldTake(t *testing.T) {
 		}
 	}
 }
+
+// A machine that lends memory: kran doctor says whether jobs from here can
+// use it. With [submit] rerun_evicted off nothing borrows (only a job that
+// may be started again runs on lent memory), and it says so with the fix; a
+// machine that lends memory by an older rule gets nothing lent by this kran.
+func TestDoctorSaysWhenLentMemoryCannotBeUsed(t *testing.T) {
+	state := &proto.State{Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "box"}, Status: proto.NodeOnline, Lends: []string{proto.LendCPUs, proto.LendMem}, MemByUse: true},
+		{Info: proto.NodeInfo{Name: "old"}, Status: proto.NodeOnline, Lends: []string{proto.LendCPUs, proto.LendMem}},
+		{Info: proto.NodeInfo{Name: "cpus"}, Status: proto.NodeOnline, Lends: []string{proto.LendCPUs}, MemByUse: true},
+	}}
+	for _, rerun := range []bool{false, true} {
+		o := baseOpts(t)
+		o.Config = func() (*config.Config, error) {
+			c := config.Defaults()
+			c.Submit.RerunEvicted = rerun
+			return &c, nil
+		}
+		c := &checker{o: o, state: state}
+		c.checkMemoryLending()
+		r := find(c.results, "lend_mem")
+		if r == nil || !strings.Contains(r.Detail, "box lend memory") || strings.Contains(r.Detail, "cpus") {
+			t.Fatalf("rerun %v: %+v", rerun, c.results)
+		}
+		if rerun != (r.Level == OK) || (!rerun && (!strings.Contains(r.Detail, "none of them runs on lent memory") || !strings.Contains(r.Fix, "rerun_evicted = true"))) {
+			t.Fatalf("rerun %v: %+v", rerun, r)
+		}
+		if o := find(c.results, "lend_mem_older"); o == nil || o.Node != "old" || o.Level != Warn {
+			t.Fatalf("the older machine: %+v", c.results)
+		}
+	}
+}

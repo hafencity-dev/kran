@@ -38,8 +38,8 @@ func TestLendsTravelInStatus(t *testing.T) {
 			})
 			check := func(who string, n proto.NodeState) {
 				t.Helper()
-				if !sameLends(n.Lends, tc.want) || n.Booked == nil || n.InUse == nil || n.AskLimit == nil {
-					t.Fatalf("%s: lends %q booked %v in_use %v ask_limit %v, want %q and the figures", who, n.Lends, n.Booked, n.InUse, n.AskLimit, tc.want)
+				if !sameLends(n.Lends, tc.want) || n.Booked == nil || n.InUse == nil || n.AskLimit == nil || !n.MemByUse {
+					t.Fatalf("%s: lends %q booked %v in_use %v ask_limit %v mem_by_use %v, want %q, the figures and mem_by_use (R4)", who, n.Lends, n.Booked, n.InUse, n.AskLimit, n.MemByUse, tc.want)
 				}
 				capacity := n.Capacity
 				if n.AskLimit.CPUs != 2*capacity.CPUs || n.AskLimit.Mem != int64(1.25*float64(capacity.Mem)) {
@@ -184,7 +184,7 @@ func TestBorrowerReachesTheStart(t *testing.T) {
 		t.Run(fmt.Sprint("borrows=", borrows), func(t *testing.T) {
 			_, a, b := twoNodes(t)
 			b.sched.mu.Lock()
-			b.sched.admitBorrows = borrows
+			b.sched.admitBorrowsAll = borrows
 			b.sched.mu.Unlock()
 			ws := workspaceDir(t, map[string]string{"f": "x"})
 			ctx, cancel := testContext(30 * time.Second)

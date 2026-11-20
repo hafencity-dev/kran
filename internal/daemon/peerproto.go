@@ -144,6 +144,10 @@ type admitBody struct {
 	Firm       bool  `json:"firm,omitempty"`
 	LearnedMem int64 `json:"learned_mem,omitempty"`
 	NoDocker   bool  `json:"no_docker,omitempty"`
+	// Rerun: the job may be started again when kran's lending ends it
+	// (proto.JobSpec.MayBorrow, SPEC §6.3): only then may it be placed on
+	// lent memory here. An older origin sends none: its jobs never are.
+	Rerun bool `json:"rerun,omitempty"`
 }
 
 type slotAcquireBody struct {
@@ -236,6 +240,9 @@ type peerStatus struct {
 	Lends    []string         `json:"lends,omitempty"`
 	Booked   *proto.Resources `json:"booked,omitempty"`
 	AskLimit *proto.Resources `json:"ask_limit,omitempty"`
+	// MemByUse: proto.NodeState.MemByUse (SPEC §6.3); absent from an
+	// older node, whose memory lending no scheduler of this version uses.
+	MemByUse bool `json:"mem_by_use,omitempty"`
 	// Allocs are the remote jobs running here (for live usage).
 	Allocs []allocInfo `json:"allocs,omitempty"`
 }

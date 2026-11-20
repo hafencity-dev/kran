@@ -103,7 +103,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			if !d.waitForCLI(ctx, e) {
 				if ctx.Err() == nil {
 					e.requestCancel("its kran run did not reconnect after the daemon restarted", "TERM")
-					d.cancelOnTarget(job.Node, e.id)
+					d.cancelOnTarget(job.Node, e.rid())
 					d.finishCanceledBeforeStart(e)
 				}
 				return
@@ -119,6 +119,13 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 				// The target says nothing of the command ran: the
 				// reattached kran run may run it itself.
 				d.unplaceable(e, pe.Error())
+				return
+			}
+			var ev *evictedError
+			if errors.As(err, &ev) {
+				if ticket, ok := d.rerunEvicted(e, ev.exit); ok {
+					d.place(ctx, e, ticket)
+				}
 				return
 			}
 			e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: err.Error()})
@@ -142,7 +149,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			}
 			e.requestCancel("its kran run did not reconnect after the daemon restarted", "TERM")
 			if unsettled {
-				d.cancelOnTarget(prev.Node, e.id)
+				d.cancelOnTarget(prev.Node, e.rid())
 			}
 			d.finishCanceledBeforeStart(e)
 			return
@@ -152,6 +159,13 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			err := d.followRemote(ctx, e, p, nil)
 			var pe *prestartError
 			if err == nil || !errors.As(err, &pe) {
+				var ev *evictedError
+				if errors.As(err, &ev) {
+					if ticket, ok := d.rerunEvicted(e, ev.exit); ok {
+						d.place(ctx, e, ticket)
+					}
+					return
+				}
 				if err != nil && ctx.Err() == nil {
 					e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: err.Error()})
 				}
@@ -175,6 +189,13 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 	j := e.snapshot()
 	ticket := d.deps.Sched.Submit(&j)
 	d.publishQueue()
+	d.place(ctx, e, ticket)
+}
+
+// place follows a queued job from its ticket to its end: it runs it where
+// it is placed, places it again after a failed start, and starts it again
+// where kran's lending ended it (SPEC §6.1 step 8).
+func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket) {
 	var lastFail *prestartError
 	for {
 		p, err := d.awaitPlacement(ctx, e, ticket)
@@ -213,12 +234,28 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 				e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: reason + "; not running it locally because of --remote/--no-fallback"})
 				return
 			}
-			d.runLocal(ctx, e, p)
+			if x := d.runLocal(ctx, e, p); x != nil {
+				t, ok := d.rerunEvicted(e, *x)
+				if !ok {
+					return
+				}
+				ticket, lastFail = t, nil
+				continue
+			}
 			return
 		}
 		err = d.runRemote(ctx, e, p)
 		if err == nil {
 			return
+		}
+		var ev *evictedError
+		if errors.As(err, &ev) {
+			t, ok := d.rerunEvicted(e, ev.exit)
+			if !ok {
+				return
+			}
+			ticket, lastFail = t, nil
+			continue
 		}
 		var pe *prestartError
 		if !errors.As(err, &pe) {
@@ -474,7 +511,9 @@ func (d *Daemon) localEnvelope(e *jobEntry, p scheduler.Placement) *proto.LocalE
 	return env
 }
 
-func (d *Daemon) runLocal(ctx context.Context, e *jobEntry, p scheduler.Placement) {
+// runLocal has the CLI run the job here and follows it (waitLocal): nil
+// once it is recorded, its exit when kran's lending ended it.
+func (d *Daemon) runLocal(ctx context.Context, e *jobEntry, p scheduler.Placement) *proto.Exit {
 	job := e.snapshot()
 	env := d.localEnvelope(e, p)
 	e.sendFrame(proto.FrameDecision, proto.Decision{
@@ -482,12 +521,14 @@ func (d *Daemon) runLocal(ctx context.Context, e *jobEntry, p scheduler.Placemen
 		Reason: p.Reason, Envelope: env, Estimate: job.Estimate,
 	})
 	d.publishSelf()
-	d.waitLocal(ctx, e)
+	return d.waitLocal(ctx, e)
 }
 
 // waitLocal follows a job the CLI runs itself: started → exit. A CLI that
-// disappears without an exit gets its process tree killed.
-func (d *Daemon) waitLocal(ctx context.Context, e *jobEntry) {
+// disappears without an exit gets its process tree killed. It returns the
+// exit of a job kran's lending ended (Exit.Evicted, which only a CLI that
+// can run it again reports) without recording it; nil otherwise.
+func (d *Daemon) waitLocal(ctx context.Context, e *jobEntry) *proto.Exit {
 	killed := false
 	var killDeadline <-chan time.Time
 	kill := func() {
@@ -523,12 +564,16 @@ func (d *Daemon) waitLocal(ctx context.Context, e *jobEntry) {
 			if ev.exit != nil {
 				x := *ev.exit
 				x.Node = d.self
-				if c, reason, _ := e.canceled(); c {
+				c, reason, _ := e.canceled()
+				if c {
 					x.State = proto.JobCanceled
 					x.Reason = reason
 				}
+				if x.Evicted && !c {
+					return &x
+				}
 				e.finish(x)
-				return
+				return nil
 			}
 		case <-cancelCh:
 			cancelCh = nil
@@ -536,13 +581,13 @@ func (d *Daemon) waitLocal(ctx context.Context, e *jobEntry) {
 			if n, _ := e.attachedCount(); n == 0 {
 				// Nobody will report an exit.
 				d.finishCanceledLocal(e)
-				return
+				return nil
 			}
 		case <-killDeadline:
 			d.finishCanceledLocal(e)
-			return
+			return nil
 		case <-ctx.Done():
-			return
+			return nil
 		}
 	}
 }
@@ -570,5 +615,9 @@ func (d *Daemon) restoreLocal(ctx context.Context, e *jobEntry) {
 			Reason: "the daemon restarted while the job ran locally and its kran run did not reconnect; the result is unknown"})
 		return
 	}
-	d.waitLocal(ctx, e)
+	if x := d.waitLocal(ctx, e); x != nil {
+		if ticket, ok := d.rerunEvicted(e, *x); ok {
+			d.place(ctx, e, ticket)
+		}
+	}
 }

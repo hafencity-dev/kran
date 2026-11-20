@@ -24,6 +24,13 @@ type prestartError struct {
 func (e *prestartError) Error() string { return fmt.Sprintf("%s: %v", e.node, e.err) }
 func (e *prestartError) Unwrap() error { return e.err }
 
+// evictedError: the job ran on lent memory and kran's lending ended it
+// there (proto.Exit.Evicted, SPEC §6.3). The driver starts it again where
+// its caller allows (rerunEvicted), else records the exit.
+type evictedError struct{ exit proto.Exit }
+
+func (e *evictedError) Error() string { return "evicted on " + e.exit.Node + ": " + e.exit.Reason }
+
 // runRemote runs phases a–d of SPEC §6.1 on the placed node and then
 // follows the job. It returns nil once the job is terminal (or the daemon
 // stops), or a *prestartError.
@@ -31,6 +38,9 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	node := p.Node
 	job := e.snapshot()
 	spec := job.Spec
+	// The job's ID there: its own, or its attempt's after kran's lending
+	// ended an earlier one (SPEC §6.1 step 8).
+	rid := proto.AttemptJobID(e.id, job.Attempt)
 	fail := func(err error) error { return &prestartError{node: node, err: err} }
 
 	pctx, pcancel := context.WithCancel(ctx)
@@ -56,10 +66,10 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	})
 
 	actx, cancel := rpc(30 * time.Second)
-	err = peerOneShot(actx, sess, proto.PeerAdmit, e.id, admitBody{Origin: d.self, Alloc: p.Alloc, Runtime: p.Runtime,
+	err = peerOneShot(actx, sess, proto.PeerAdmit, rid, admitBody{Origin: d.self, Alloc: p.Alloc, Runtime: p.Runtime,
 		Duration: job.Estimate.Duration, RepoID: spec.Workspace.RepoID, Owner: spec.Owner, Argv: spec.Argv,
 		Facts: true, Labels: admitLabels(d, spec.Labels), Node: spec.Req.Node,
-		Firm: spec.Req.Firm, LearnedMem: job.Estimate.LearnedMem, NoDocker: spec.Req.NoDocker}, nil)
+		Firm: spec.Req.Firm, LearnedMem: job.Estimate.LearnedMem, NoDocker: spec.Req.NoDocker, Rerun: spec.MayBorrow()}, nil)
 	cancel()
 	if peerCode(err) == codeJobStarted {
 		// Restarted before we persisted the start: it runs; follow it.
@@ -76,7 +86,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		// the target's TTL.
 		cctx, c := context.WithTimeout(d.lifetime(), 5*time.Second)
 		defer c()
-		peerOneShot(cctx, sess, proto.PeerJobCancel, e.id, nil, nil)
+		peerOneShot(cctx, sess, proto.PeerJobCancel, rid, nil, nil)
 	}
 	// leave abandons the placement before job.start was sent. A canceled
 	// job ends now and frees the target in the background: over a stalled
@@ -113,7 +123,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	d.noteFirstUse(e, node, p.Runtime)
 	var acq slotAcquireReply
 	sctx, cancel := rpc(d.t.SlotWait + 10*time.Second)
-	err = peerOneShot(sctx, sess, proto.PeerSlotAcquire, e.id,
+	err = peerOneShot(sctx, sess, proto.PeerSlotAcquire, rid,
 		slotAcquireBody{RepoID: repoID, Hint: spec.Workspace.Root, Runtime: p.Runtime}, &acq)
 	slot := acq.SlotRef
 	cancel()
@@ -127,7 +137,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	var plan proto.SyncPlan
 	var sent int64
 	for attempt := 1; ; attempt++ {
-		plan, err = d.remoteDiff(pctx, sess, e.id, node, acq.Sync, m)
+		plan, err = d.remoteDiff(pctx, sess, rid, node, acq.Sync, m)
 		if err == nil {
 			var n int64
 			n, err = d.uploadBlobs(pctx, sess, e, node, m, plan)
@@ -149,7 +159,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	if !plan.Committed { // a 1.1 target that had every blob already committed
 		e.phase(proto.Phase{State: proto.JobSyncing, Message: "updating the workspace on " + node, Progress: 1})
 		cctx, cancel := rpc(d.t.PrestartTimeout)
-		err = peerOneShot(cctx, sess, proto.PeerSlotCommit, e.id, nil, nil)
+		err = peerOneShot(cctx, sess, proto.PeerSlotCommit, rid, nil, nil)
 		cancel()
 		if err != nil {
 			leave()
@@ -162,7 +172,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		j.Usage.SyncSeconds = syncSecs
 	})
 
-	spec.ID = e.id
+	spec.ID = rid
 	// kran run must still be there when the job starts: one that lost its
 	// session before it saw the decision runs the command itself, and one
 	// that reconnects reattaches (SPEC §6.1). The session's end cancels
@@ -174,7 +184,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	d.noteFirstUse(e, node, p.Runtime)
 	stctx, cancel := rpc(d.t.PrestartTimeout)
 	var info jobStreamInfo
-	pc, err := peerCall(stctx, sess, proto.PeerJobStart, e.id, jobStartBody{
+	pc, err := peerCall(stctx, sess, proto.PeerJobStart, rid, jobStartBody{
 		Spec: spec, Slot: slot, Runtime: p.Runtime, Alloc: p.Alloc, Origin: d.self,
 	}, &info)
 	if pc != nil {
@@ -260,7 +270,7 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 					// Only the target can tell whether the command started
 					// (its running phase may be lost on the way): fall back
 					// only when it confirms the job never will (SPEC §6.1).
-					switch d.settleOnTarget(node, e.id) {
+					switch d.settleOnTarget(node, e.rid()) {
 					case settleReleased:
 						return &prestartError{node: node, err: err}
 					case settleStarted:
@@ -315,6 +325,13 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 					return &prestartError{node: node, err: errors.New(firstNonEmpty(x.Reason, "setup failed"))}
 				}
 				x.Code = proto.ExitInfra
+			}
+			if x.Evicted && !canceled {
+				// kran's lending ended it, not the command (SPEC §6.1 step 8).
+				if x.Node == "" {
+					x.Node = node
+				}
+				return &evictedError{exit: x}
 			}
 			e.finish(x)
 			return nil
@@ -399,12 +416,12 @@ func (d *Daemon) reattachRemote(ctx context.Context, e *jobEntry, node string, d
 		}
 		cctx, c2 := context.WithTimeout(actx, 10*time.Second)
 		var info jobStreamInfo
-		pc, err := peerCall(cctx, sess, proto.PeerJobAttach, e.id, jobAttachBody{Offset: e.spool.outputBytes()}, &info)
+		pc, err := peerCall(cctx, sess, proto.PeerJobAttach, e.rid(), jobAttachBody{Offset: e.targetOffset()}, &info)
 		c2()
 		cancel()
 		if err == nil {
 			pc.stdinWindow = info.StdinWindow
-			d.logf("job %s: reattached to %s at offset %d", e.id, node, e.spool.outputBytes())
+			d.logf("job %s: reattached to %s at offset %d", e.id, node, e.targetOffset())
 			return pc, nil
 		}
 		if peerCode(err) == codeUnknownJob {

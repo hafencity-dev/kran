@@ -560,6 +560,19 @@ func (r *runner) onNotice(n proto.Notice) {
 		r.pendNote(n.Message)
 	case "placed":
 		// The decision frame announces remote placement.
+	case "rerun":
+		// kran's own memory lending ended the job and the daemon starts it
+		// again (SPEC §6.1 step 8): this kran run stays attached for the
+		// next attempt, which comes as a new decision. A local job's exit
+		// that went to the daemon is not the result any more.
+		r.clearNote()
+		r.lastSaid = n.Message
+		if !r.flags.JSONEvents {
+			r.sayAlways("%s", n.Message)
+		}
+		r.sentExit, r.exitConfirm = nil, nil
+		r.local, r.localCh, r.pendingExit = nil, nil, nil
+		r.started, r.remote, r.decision, r.queued = false, false, nil, true
 	default:
 		r.clearNote()
 		r.lastSaid = n.Message

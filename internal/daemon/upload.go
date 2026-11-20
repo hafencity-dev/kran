@@ -93,7 +93,7 @@ func (d *Daemon) uploadBlobs(ctx context.Context, sess transport.Session, e *job
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := d.uploadWorker(ctx, sess, e.id, work, sizes, &sent); err != nil {
+			if err := d.uploadWorker(ctx, sess, e.rid(), work, sizes, &sent); err != nil {
 				setErr(err)
 			}
 		}()

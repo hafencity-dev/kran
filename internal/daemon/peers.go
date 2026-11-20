@@ -788,7 +788,7 @@ func (p *peer) nodeState() proto.NodeState {
 	ns.HoldInUse = st.HoldInUse
 	ns.Slots = st.Slots
 	ns.InUse, ns.MeasuredBooking = st.InUse, st.MeasuredBooking
-	ns.Lends, ns.Booked, ns.AskLimit = st.Lends, st.Booked, st.AskLimit
+	ns.Lends, ns.Booked, ns.AskLimit, ns.MemByUse = st.Lends, st.Booked, st.AskLimit, st.MemByUse
 	ns.ReserveBy, ns.ReserveAt = st.ReserveBy, st.ReserveAt
 	for _, g := range st.Guests {
 		if g.Origin != d.self {
@@ -855,7 +855,8 @@ func (d *Daemon) applyRemoteLive(node string, allocs []allocInfo) {
 		if a.Origin != d.self || a.Live == nil {
 			continue
 		}
-		e := d.jobs.get(a.JobID)
+		// A restarted attempt has its own ID there (proto.AttemptJobID).
+		e := d.jobs.byRemoteID(a.JobID)
 		if e == nil {
 			continue
 		}
@@ -868,7 +869,7 @@ func (d *Daemon) applyRemoteLive(node string, allocs []allocInfo) {
 		if !onNode { // only the job's own node reports its usage
 			continue
 		}
-		d.deps.Sched.UpdateJobUsage(a.JobID, live)
+		d.deps.Sched.UpdateJobUsage(e.id, live)
 		if running && !same {
 			e.update(func(j *proto.Job) { j.Live = &live })
 		}

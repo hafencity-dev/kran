@@ -89,6 +89,12 @@ func (h HoldConfig) MemBytes() int64 {
 
 type SubmitConfig struct {
 	Prefer string `toml:"prefer"` // auto | local | remote
+	// RerunEvicted: this machine's jobs may be started again when kran's
+	// own memory lending ends one (SPEC §6.1 step 8, §6.3); only such a job
+	// is placed on lent memory. Off by default: a command with side
+	// effects must not run twice unasked. kran run --rerun-evicted and
+	// --no-rerun-evicted override it per job.
+	RerunEvicted bool `toml:"rerun_evicted"`
 }
 
 type UIConfig struct {

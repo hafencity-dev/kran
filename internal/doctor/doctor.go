@@ -60,6 +60,8 @@ type Options struct {
 	PipePages func() int64
 	// Paths (defaults from internal/paths and config).
 	Peers func() (*config.Peers, error)
+	// Config is this machine's config.toml (default config.Load).
+	Config func() (*config.Config, error)
 }
 
 func (o *Options) defaults() {
@@ -93,6 +95,9 @@ func (o *Options) defaults() {
 	if o.Peers == nil {
 		o.Peers = func() (*config.Peers, error) { return config.LoadPeers("") }
 	}
+	if o.Config == nil {
+		o.Config = func() (*config.Config, error) { return config.Load("") }
+	}
 }
 
 type checker struct {
@@ -118,6 +123,7 @@ func Run(ctx context.Context, o Options) []Result {
 	c.checkToolchains(ctx)
 	c.checkPeers(ctx)
 	c.checkMaxJobs()
+	c.checkMemoryLending()
 	if o.Fix {
 		for i := range c.results {
 			r := &c.results[i]
