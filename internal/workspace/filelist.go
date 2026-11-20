@@ -25,7 +25,7 @@ func gitList(ctx context.Context, root, prefix string) ([]string, error) {
 	if prefix != "" {
 		dir = filepath.Join(root, filepath.FromSlash(prefix))
 	}
-	out, err := git(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	out, err := gitWithin(ctx, listTimeout, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	if err != nil {
 		return nil, fmt.Errorf("list files in %s: %w", dir, err)
 	}

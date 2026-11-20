@@ -280,7 +280,10 @@ for this job, step 8).
    frees the slot.
 6. **Remote placement:** daemon replies `decision{mode:"remote", node,
    runtime}`; the origin daemon then:
-   a. scans the workspace (`workspace.Scan`, hash cache) → manifest;
+   a. scans the workspace (`workspace.Scan`, hash cache) → manifest; the git
+      calls that list the tree's files may take up to 60 s (an overloaded
+      origin is slow, not broken; other git calls keep 10 s), and from 3 s
+      on the job's waiting line says "scanning the working tree (Ns so far)";
    b. asks the target to acquire a slot and diff the manifest → missing blob
       hashes; uploads missing blobs (zstd); target commits the slot
       (writes/deletes files, restores modes + mtimes) — phase `syncing`; a

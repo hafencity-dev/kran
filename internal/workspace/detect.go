@@ -21,6 +21,14 @@ import (
 // git (network filesystem, lock contention) must not hang `kran run`.
 const gitTimeout = 10 * time.Second
 
+// listTimeout bounds the git calls that list a work tree's files (the
+// scan): on a loaded machine they took more than gitTimeout (2026-11-20:
+// load 44, I/O pressure about 50 %, a listing that takes 57 ms when quiet),
+// and a scan that fails sends its job to run here or fails it, which adds
+// to that very load. A minute holds on such a machine; a listing that is
+// really hung still ends.
+const listTimeout = 60 * time.Second
+
 func detect(ctx context.Context, cwd string) (proto.Workspace, error) {
 	abs, err := filepath.Abs(cwd)
 	if err != nil {
@@ -197,7 +205,12 @@ func relWithin(root, p string) string {
 // git runs a git command in dir with optional locks disabled, so scanning
 // never contends with the user's own git operations for index.lock.
 func git(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	return gitWithin(ctx, gitTimeout, dir, args...)
+}
+
+// gitWithin is git with its own time limit.
+func gitWithin(ctx context.Context, limit time.Duration, dir string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
@@ -208,7 +221,7 @@ func git(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// Killed at the limit: its stderr is empty, so say what
 			// happened (a loaded machine's disk, seen on 2026-11-20).
-			return out, fmt.Errorf("git %s: timed out after %s (the machine may be overloaded)", strings.Join(args, " "), gitTimeout)
+			return out, fmt.Errorf("git %s: timed out after %s (the machine may be overloaded)", strings.Join(args, " "), limit)
 		}
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

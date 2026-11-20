@@ -41,7 +41,7 @@ func Synced(ctx context.Context, root, rel string, include []string) bool {
 			return true
 		}
 	}
-	out, err := git(ctx, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", rel)
+	out, err := gitWithin(ctx, listTimeout, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", rel)
 	if err != nil {
 		return true
 	}

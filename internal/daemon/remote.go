@@ -120,7 +120,14 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		return fail(errors.New("this node cannot scan workspaces"))
 	}
 	syncStart := d.now()
+	// A scan that takes long (a loaded origin, a large tree) says so in
+	// the job's waiting line instead of nothing.
+	scanCtx, scanDone := context.WithCancel(pctx)
+	scanTick := time.NewTicker(time.Second)
+	go watchScan(scanCtx, e, syncStart, scanTick.C, d.now)
 	m, err := d.deps.Scanner.Scan(pctx, spec.Workspace, spec.SyncInclude, spec.SyncExclude)
+	scanDone()
+	scanTick.Stop()
 	if err != nil {
 		leave()
 		return fail(&treeFailure{fmt.Errorf("scan workspace: %w", err)})
@@ -243,6 +250,34 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	}
 	e.setState(proto.JobSetup, "")
 	return d.followRemote(ctx, e, p, pc)
+}
+
+// scanNoticeAfter: a scan of the working tree that has run this long is
+// named in the job's waiting line (watchScan).
+const scanNoticeAfter = 3 * time.Second
+
+// watchScan names a long scan of the job's working tree in its phase and
+// reason, "scanning the working tree (12s so far)", at every tick from
+// scanNoticeAfter on, until ctx ends (the scan is done). now is the
+// daemon's clock.
+func watchScan(ctx context.Context, e *jobEntry, start time.Time, ticks <-chan time.Time, now func() time.Time) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		el := now().Sub(start)
+		if el < scanNoticeAfter {
+			continue
+		}
+		msg := fmt.Sprintf("scanning the working tree (%s so far)", el.Round(time.Second))
+		e.phase(proto.Phase{State: proto.JobSyncing, Message: msg})
+		e.update(func(j *proto.Job) { j.Reason = msg })
+	}
 }
 
 // noteFirstUse reports the setup phase while a node builds its container
