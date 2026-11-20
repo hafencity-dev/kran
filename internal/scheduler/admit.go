@@ -99,6 +99,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	}
 	pl := Placement{JobID: id, Node: self, Runtime: kind, Alloc: res, Reason: reason, Borrows: v.borrows(rv, res.Mem, book.Mem),
 		LendsMem: lendsMem(st, job.Spec.Req.Firm, holdClass, noMemLend)}
+	pl.Kept = keptOn(st, job.Spec.Req.Firm, holdClass) && !pl.Borrows
 	a := &allocation{
 		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, book: book, firm: job.Spec.Req.Firm, at: now,
 		learnedMem: est.LearnedMem, holdClass: holdClass, noMemLend: noMemLend, borrows: pl.Borrows,

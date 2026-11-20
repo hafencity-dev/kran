@@ -261,6 +261,7 @@ func TestLocalKillOrder(t *testing.T) {
 		{"borrower", proto.LocalEnvelope{Borrower: true, NodeLendsMem: true}, 1000},
 		{"ordinary job where memory is lent", proto.LocalEnvelope{NodeLendsMem: true}, 500},
 		{"lender", proto.LocalEnvelope{LendsMem: true, NodeLendsMem: true}, 100},
+		{"firm or hold-class job where memory is lent", proto.LocalEnvelope{Kept: true, NodeLendsMem: true}, 50},
 		{"ordinary job, no memory lent", proto.LocalEnvelope{}, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

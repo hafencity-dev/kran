@@ -579,7 +579,7 @@ func (m *manager) Start(ctx context.Context, req StartRequest) (Process, error) 
 		TTY: req.Spec.TTY, Stdin: req.Spec.Stdin, Nice: req.Nice,
 		LeaseTTL: m.tun.leaseTTL, KillGrace: m.tun.killGrace, SampleEvery: m.tun.sampleEvery,
 		CPUs: startLimits(req).CPUs, CtlPath: ctlPath(dir, id), Slot: req.Slot,
-		Borrower: req.Borrower, LendsMem: req.LendsMem, NodeLendsMem: req.NodeLendsMem,
+		Borrower: req.Borrower, LendsMem: req.LendsMem, Kept: req.Kept, NodeLendsMem: req.NodeLendsMem,
 	}
 	// A native job goes into its own scope under kran.slice when systemd
 	// user scopes work here (below); a container job never does.

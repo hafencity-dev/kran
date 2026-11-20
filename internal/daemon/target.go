@@ -80,6 +80,7 @@ type tjob struct {
 	NoDocker   bool
 	Borrows    bool
 	LendsMem   bool
+	Kept       bool
 	// Rerun: its origin may start it again if kran's lending ends it
 	// (admitBody.Rerun): only then may it borrow here.
 	Rerun bool
@@ -276,7 +277,7 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 		}
 		return &admitError{codeInternal, err.Error()}
 	}
-	j.Alloc, j.Borrows, j.LendsMem = pl.Alloc, pl.Borrows, pl.LendsMem
+	j.Alloc, j.Borrows, j.LendsMem, j.Kept = pl.Alloc, pl.Borrows, pl.LendsMem, pl.Kept
 	t.jobs[id] = j
 	return nil
 }

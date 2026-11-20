@@ -64,6 +64,9 @@ type StartRequest struct {
 	// reason says so. LendsMem: it may lend memory: a container job of it
 	// ranks after every borrower (0, as if its owner ran it).
 	Borrower, LendsMem bool
+	// Kept: a --firm job or one of the machine's hold class where memory is
+	// lent: the last of kran's jobs in the kill order (oomscore.Kept).
+	Kept bool
 	// NodeLendsMem: this machine lends memory (accept.lend has "mem"): a
 	// native job that neither borrows nor lends ranks above a lender
 	// (oomscore.For).

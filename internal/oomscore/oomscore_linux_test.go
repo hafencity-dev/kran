@@ -42,20 +42,22 @@ func TestRaise(t *testing.T) {
 // job that neither borrows nor lends keeps the score it inherits.
 func TestFor(t *testing.T) {
 	for _, tc := range []struct {
-		borrower, lender, lending bool
-		score                     int
-		set                       bool
+		borrower, lender, kept, lending bool
+		score                           int
+		set                             bool
 	}{
-		{true, false, true, 1000, true}, {true, true, true, 1000, true},
-		{false, true, true, 100, true}, {false, false, true, 500, true},
-		{false, false, false, 0, false},
+		{true, false, false, true, 1000, true}, {true, true, false, true, 1000, true},
+		{false, true, false, true, 100, true}, {false, false, false, true, 500, true},
+		{false, false, true, true, 50, true}, // firm or hold class where memory is lent (review A, N2)
+		{false, false, true, false, 0, false},
+		{false, false, false, false, 0, false},
 	} {
-		if s, ok := For(tc.borrower, tc.lender, tc.lending); s != tc.score || ok != tc.set {
-			t.Errorf("borrower %v lender %v lending %v: %d %v, want %d %v", tc.borrower, tc.lender, tc.lending, s, ok, tc.score, tc.set)
+		if s, ok := For(tc.borrower, tc.lender, tc.kept, tc.lending); s != tc.score || ok != tc.set {
+			t.Errorf("borrower %v lender %v kept %v lending %v: %d %v, want %d %v", tc.borrower, tc.lender, tc.kept, tc.lending, s, ok, tc.score, tc.set)
 		}
 	}
-	if !(Borrower > Kran && Kran > Lender && Lender > 0) {
-		t.Errorf("borrower %d, kran %d, lender %d, the owner's own 0: out of order", Borrower, Kran, Lender)
+	if !(Borrower > Kran && Kran > Lender && Lender > Kept && Kept > 0) {
+		t.Errorf("borrower %d, kran %d, lender %d, kept %d, the owner's own 0: out of order", Borrower, Kran, Lender, Kept)
 	}
 }
 

@@ -861,6 +861,7 @@ const (
 	ctrOOMScoreDefault  = 900               // a job without --mem: the node's default cap
 	ctrOOMScoreExplicit = 500               // a job whose memory was asked for (--mem)
 	ctrOOMScoreLender   = oomscore.Lender   // a job that may lend memory: after kran's other jobs, before the owner's
+	ctrOOMScoreKept     = oomscore.Kept     // a firm or hold-class job where memory is lent: after the lenders
 )
 
 // ctrLimitArgs are a job container's resource arguments: open files, the
@@ -898,6 +899,8 @@ func ctrOOMScore(spec *superSpec, rootless bool) (int, bool) {
 		return ctrOOMScoreBorrower, true
 	case spec.LendsMem:
 		return ctrOOMScoreLender, true
+	case spec.Kept && spec.NodeLendsMem:
+		return ctrOOMScoreKept, true
 	}
 	if spec.MemMax > 0 && !spec.MemDefault {
 		return ctrOOMScoreExplicit, true

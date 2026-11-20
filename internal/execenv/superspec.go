@@ -31,6 +31,8 @@ type superSpec struct {
 	// StartRequest).
 	Borrower bool `json:"borrower,omitempty"`
 	LendsMem bool `json:"lends_mem,omitempty"`
+	// Kept: StartRequest.Kept.
+	Kept bool `json:"kept,omitempty"`
 	// NodeLendsMem: StartRequest.NodeLendsMem.
 	NodeLendsMem bool    `json:"node_lends_mem,omitempty"`
 	CPUs         float64 `json:"cpus"`

@@ -103,6 +103,14 @@ func lendsMem(st proto.NodeState, firm, holdClass, noMemLend bool) bool {
 	return lendsMemory(st) && !firm && !holdClass && !noMemLend
 }
 
+// keptOn reports a job that must not be squeezed where the node lends
+// memory: a --firm job or one of the node's hold class (SPEC §6.3). It lends
+// nothing and borrows nothing, so it is the last of kran's jobs the kernel
+// ends, after the lenders (oomscore.Kept).
+func keptOn(st proto.NodeState, firm, holdClass bool) bool {
+	return lendsMemory(st) && (firm || holdClass)
+}
+
 // noMemLendOn reports a job that never lends memory in rt on the node: a
 // native job on macOS (no kill order kran can rank it in).
 func noMemLendOn(st proto.NodeState, rt proto.RuntimeKind) bool {

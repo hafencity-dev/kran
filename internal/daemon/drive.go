@@ -487,6 +487,7 @@ func (d *Daemon) localEnvelope(e *jobEntry, p scheduler.Placement) *proto.LocalE
 		},
 		Borrower: p.Borrows,
 		LendsMem: p.LendsMem,
+		Kept:     p.Kept,
 		// Where memory is lent every native kran job gets a score, so a
 		// lender comes after the others (SPEC §6.3).
 		NodeLendsMem: proto.LendsWhat(d.cfg.Accept.lends(), proto.LendMem),

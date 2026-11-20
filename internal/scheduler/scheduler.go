@@ -81,6 +81,10 @@ type Placement struct {
 	// LendsMem: the job may lend memory there (SPEC §6.3): it ranks after
 	// every borrower in the kernel's kill order, as if its owner had run it.
 	LendsMem bool
+	// Kept: a --firm job or one of the node's hold class where the node
+	// lends memory: the last of kran's jobs in the kill order, after the
+	// lenders (SPEC §6.3).
+	Kept bool
 	// Booked is what the job is booked at now (SPEC §6.3): its Alloc, less
 	// what it lends. Set in Snapshot only.
 	Booked proto.Resources

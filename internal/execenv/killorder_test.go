@@ -49,6 +49,12 @@ func TestCtrLimitArgsKillOrder(t *testing.T) {
 		{"lender without --mem", superSpec{MemMax: 8 * gib, MemDefault: true, CPUs: 2, LendsMem: true}, false,
 			[]string{"--ulimit", "nofile=65536:524288", "--memory", "8589934592", "--memory-swap", "8589934592",
 				"--cpus", "2.00", "--oom-score-adj", "100"}},
+		{"firm job where memory is lent", superSpec{MemMax: 16 * gib, CPUs: 4, Kept: true, NodeLendsMem: true}, false,
+			[]string{"--ulimit", "nofile=65536:524288", "--memory", "17179869184", "--memory-swap", "17179869184",
+				"--cpus", "4.00", "--oom-score-adj", "50"}},
+		{"firm job where memory is not lent", superSpec{MemMax: 16 * gib, CPUs: 4, Kept: true}, false,
+			[]string{"--ulimit", "nofile=65536:524288", "--memory", "17179869184", "--memory-swap", "17179869184",
+				"--cpus", "4.00", "--oom-score-adj", "500"}},
 		{"rootless Docker", superSpec{MemMax: 8 * gib, MemDefault: true}, true,
 			[]string{"--memory", "8589934592", "--memory-swap", "8589934592"}},
 	} {
@@ -63,9 +69,9 @@ func TestCtrLimitArgsKillOrder(t *testing.T) {
 		}
 	}
 	if ctrOOMScoreBorrower != 1000 || ctrOOMScoreDefault >= ctrOOMScoreBorrower || ctrOOMScoreDefault <= ctrOOMScoreExplicit ||
-		ctrOOMScoreExplicit <= ctrOOMScoreLender || ctrOOMScoreLender <= 0 {
-		t.Errorf("kill order 1000 = %d (borrower) > %d (no --mem) > %d (--mem) > %d (lender) > 0 (the owner's own) broken",
-			ctrOOMScoreBorrower, ctrOOMScoreDefault, ctrOOMScoreExplicit, ctrOOMScoreLender)
+		ctrOOMScoreExplicit <= ctrOOMScoreLender || ctrOOMScoreLender <= ctrOOMScoreKept || ctrOOMScoreKept <= 0 {
+		t.Errorf("kill order 1000 = %d (borrower) > %d (no --mem) > %d (--mem) > %d (lender) > %d (firm, hold class) > 0 (the owner's own) broken",
+			ctrOOMScoreBorrower, ctrOOMScoreDefault, ctrOOMScoreExplicit, ctrOOMScoreLender, ctrOOMScoreKept)
 	}
 }
 
@@ -449,17 +455,18 @@ func TestNativeKillOrder(t *testing.T) {
 	te := newTestEnv(t)
 	ref := te.slot(testRepo, map[string]string{"f": "x"}, proto.RuntimeNative)
 	for _, tc := range []struct {
-		name                        string
-		borrower, lender, lendingMe bool
-		want                        int // -1: the inherited score
+		name                              string
+		borrower, lender, kept, lendingMe bool
+		want                              int // -1: the inherited score
 	}{
-		{"borrower", true, false, true, 1000},
-		{"ordinary job where memory is lent", false, false, true, 500},
-		{"lender", false, true, true, 100},
-		{"ordinary job, no memory lent", false, false, false, -1},
+		{"borrower", true, false, false, true, 1000},
+		{"ordinary job where memory is lent", false, false, false, true, 500},
+		{"lender", false, true, false, true, 100},
+		{"firm or hold-class job where memory is lent", false, false, true, true, 50},
+		{"ordinary job, no memory lent", false, false, false, false, -1},
 	} {
 		p := te.start(ref, []string{"cat", "/proc/self/oom_score_adj"}, func(r *StartRequest) {
-			r.Borrower, r.LendsMem, r.NodeLendsMem = tc.borrower, tc.lender, tc.lendingMe
+			r.Borrower, r.LendsMem, r.Kept, r.NodeLendsMem = tc.borrower, tc.lender, tc.kept, tc.lendingMe
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		p.Wait(ctx)

@@ -689,6 +689,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		Borrows:  c.v.borrows(c.rt, res.Mem, book.Mem),
 		LendsMem: lendsMem(c.v.e.st, j.req.Firm, c.holdClass, c.noMemLend),
 	}
+	pl.Kept = keptOn(c.v.e.st, j.req.Firm, c.holdClass) && !pl.Borrows
 	a := &allocation{
 		job: j.id, node: c.v.name, rt: c.rt.rt.Kind, vm: c.rt.vm, vmKnown: true, res: res, book: book, firm: j.req.Firm, at: now,
 		learnedMem: j.est.LearnedMem, holdClass: c.holdClass, noMemLend: c.noMemLend, borrows: pl.Borrows,
