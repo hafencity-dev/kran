@@ -89,6 +89,9 @@ type Placement struct {
 type Snapshot struct {
 	Queue   []string          // job IDs in dispatch order
 	Reasons map[string]string // job ID → why waiting
+	// WaitFor is job ID → what it waits for, as a closed word
+	// (proto.WaitMemory, WaitCPUs, …; Job.WaitFor).
+	WaitFor map[string]string
 	// Allocated is node → Σ what the jobs this scheduler counts there were
 	// admitted with (their asks); Booked node → Σ their bookings now (less
 	// where lent, SPEC §6.3); InUse node → what they use, as last measured.

@@ -78,7 +78,7 @@ func (s *sched) dispatch(now time.Time) {
 	// nowhere keeps fitting nowhere until a placement or hold changes the
 	// numbers its reason quotes. Deep queues of similar jobs (agent
 	// bursts) then cost one evaluation per shape, not per job.
-	memo := map[string]string{}
+	memo := map[string][2]string{}
 	for _, j := range queue {
 		if why := s.refusedEverywhere(j); why != "" {
 			s.removeQueued(j)
@@ -94,7 +94,7 @@ func (s *sched) dispatch(now time.Time) {
 			}
 			key = j.shape
 			if r, ok := memo[key]; ok {
-				j.reason = r
+				j.reason, j.waitFor = r[0], r[1]
 				order = append(order, j.id)
 				j.t.push(j.reason)
 				continue
@@ -106,7 +106,7 @@ func (s *sched) dispatch(now time.Time) {
 			clear(memo)
 		case noFitAnywhere:
 			if key != "" {
-				memo[key] = j.reason
+				memo[key] = [2]string{j.reason, j.waitFor}
 			}
 		}
 		if res == placedJob {
@@ -444,7 +444,7 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 		}
 	}
 	if len(cands) == 0 {
-		j.reason = s.ineligibleReason(j, whys)
+		j.reason, j.waitFor = s.ineligibleReason(j, whys), proto.WaitNode
 		return noFitAnywhere
 	}
 
@@ -523,6 +523,7 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 		if bw != nil && bw.wait+bw.total() < deferGain*best.total()-2 {
 			j.reason = fmt.Sprintf("waiting: %s should free up in ~%s; est. %s there vs %s on %s",
 				bw.label(), fmtDur(bw.wait), fmtDur(bw.total()), fmtDur(best.total()), best.label())
+			j.waitFor = proto.WaitTurn
 			return deferred
 		}
 	}
@@ -561,6 +562,7 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, starving bool,
 		if big == nil {
 			j.reason = fmt.Sprintf("waiting: needs %s, more than any node has, and %s %s, so it cannot run alone there",
 				fmtBytes(j.est.Mem), cands[0].v.name, cands[0].v.e.st.AcceptRule.Hold.Back())
+			j.waitFor = proto.WaitHold
 			return noFitAnywhere
 		}
 		capMem := big.v.capMem(big.rt)
@@ -572,6 +574,7 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, starving bool,
 		}
 		j.reason = fmt.Sprintf("waiting: needs %s, more than any node has; will run alone on %s (%s) once its %d running jobs finish",
 			fmtBytes(j.est.Mem), big.label(), fmtBytes(capMem), big.v.running)
+		j.waitFor = proto.WaitMemory
 		if starving && s.holdAll(j, big, holds) {
 			j.reason += "; holding it"
 			return heldNode
@@ -710,7 +713,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		// ahead of a held job and why that cannot delay it.
 		waited += fmt.Sprintf(" (ahead of %s, which waits for room on %s: %s)", c.passes, c.v.name, c.passNote)
 	}
-	j.reason = ""
+	j.reason, j.waitFor = "", ""
 	s.dequeueOwner(j)
 	if o := s.owners[j.owner]; o != nil {
 		o.vt += 1 / prioWeight[j.prio]
@@ -877,7 +880,26 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		anyCPU = anyCPU || sh.cpu
 		shorts = append(shorts, sh)
 	}
+	j.waitFor = waitWord(func(yield func(string)) {
+		for _, sh := range shorts {
+			switch {
+			case sh.holdText != "":
+				yield(proto.WaitHold)
+			case sh.noSlot != "":
+				yield(proto.WaitSlots)
+			case sh.maxJobs:
+				yield(proto.WaitOther)
+			case sh.held:
+				yield(proto.WaitTurn)
+			case sh.mem:
+				yield(proto.WaitMemory)
+			case sh.cpu:
+				yield(proto.WaitCPUs)
+			}
+		}
+	})
 	if len(shorts) == 0 {
+		j.waitFor = proto.WaitOther
 		return "waiting: no node can take it yet"
 	}
 	var need string
@@ -938,6 +960,21 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		}
 	}
 	return r
+}
+
+// waitWord is the bound most of the machines a job waits for name (ties:
+// memory, CPUs, the hold, slots, its turn, other).
+func waitWord(each func(yield func(string))) string {
+	order := []string{proto.WaitMemory, proto.WaitCPUs, proto.WaitHold, proto.WaitSlots, proto.WaitTurn, proto.WaitOther}
+	n := map[string]int{}
+	each(func(w string) { n[w]++ })
+	best := ""
+	for _, w := range order {
+		if n[w] > n[best] {
+			best = w
+		}
+	}
+	return best
 }
 
 // ineligibleReason explains why no node may run the job at all.

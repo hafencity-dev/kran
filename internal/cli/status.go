@@ -134,6 +134,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 	for _, p := range problems {
 		fmt.Fprintln(a.Out, s.Yellow("! "+p))
 	}
+	if l := memoryWaitLine(*st); l != "" {
+		fmt.Fprintln(a.Out, l)
+	}
 
 	var active []proto.Job
 	for _, j := range st.Jobs {
@@ -533,3 +536,49 @@ func reserveSentence(name string, clear bool, res proto.ReserveResult) string {
 
 // fmtCPUs is a CPU count without a needless ".0".
 func fmtCPUs(c float64) string { return strings.TrimSuffix(fmt.Sprintf("%.1f", c), ".0") }
+
+// memoryWaitLine says, while jobs wait for memory (Job.WaitFor), how much
+// memory the machines' running jobs have booked and do not use: "3 jobs
+// wait for memory while 41.2 GiB are booked and not used (mac 18.0 GiB,
+// box 12.0 GiB)", the machines with the most first; "" when no job waits
+// for memory.
+func memoryWaitLine(st proto.State) string {
+	waiting := 0
+	for _, j := range st.Jobs {
+		if j.State == proto.JobQueued && j.WaitFor == proto.WaitMemory {
+			waiting++
+		}
+	}
+	if waiting == 0 {
+		return ""
+	}
+	type idle struct {
+		name string
+		mem  int64
+	}
+	var per []idle
+	var total int64
+	for _, n := range st.Nodes {
+		if n.InUse == nil {
+			continue
+		}
+		booked := n.Allocated.Mem
+		if n.Booked != nil {
+			booked = n.Booked.Mem
+		}
+		if u := booked - n.InUse.Mem; u >= 1<<30/10 {
+			per = append(per, idle{n.Info.Name, u})
+			total += u
+		}
+	}
+	sort.SliceStable(per, func(i, k int) bool { return per[i].mem > per[k].mem })
+	parts := make([]string, len(per))
+	for i, p := range per {
+		parts[i] = p.name + " " + humanBytes(p.mem)
+	}
+	l := fmt.Sprintf("%d %s for memory while %s are booked and not used", waiting, plural(waiting, "job waits", "jobs wait"), humanBytes(total))
+	if len(parts) > 0 {
+		l += " (" + strings.Join(parts, ", ") + ")"
+	}
+	return l
+}

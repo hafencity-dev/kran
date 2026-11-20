@@ -125,3 +125,29 @@ func TestLocalEvictedIsABorrowerOOMBelowItsCap(t *testing.T) {
 		}
 	}
 }
+
+// kran status says, while jobs wait for memory, how much the machines'
+// running jobs booked and do not use, the machines with the most first.
+func TestStatusSaysMemoryBookedAndNotUsed(t *testing.T) {
+	gib := int64(1 << 30)
+	st := proto.State{
+		Nodes: []proto.NodeState{
+			{Info: proto.NodeInfo{Name: "box"}, Allocated: proto.Resources{Mem: 16 * gib}, InUse: &proto.Resources{Mem: 4 * gib}},
+			{Info: proto.NodeInfo{Name: "mac"}, Allocated: proto.Resources{Mem: 30 * gib}, Booked: &proto.Resources{Mem: 22 * gib}, InUse: &proto.Resources{Mem: 2 * gib}},
+			{Info: proto.NodeInfo{Name: "old"}, Allocated: proto.Resources{Mem: 8 * gib}},
+		},
+		Jobs: []proto.Job{
+			{State: proto.JobQueued, WaitFor: proto.WaitMemory},
+			{State: proto.JobQueued, WaitFor: proto.WaitCPUs},
+			{State: proto.JobQueued, WaitFor: proto.WaitMemory},
+			{State: proto.JobRunning},
+		},
+	}
+	if got, want := memoryWaitLine(st), "2 jobs wait for memory while 32.0 GiB are booked and not used (mac 20.0 GiB, box 12.0 GiB)"; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	st.Jobs = st.Jobs[1:2]
+	if got := memoryWaitLine(st); got != "" {
+		t.Fatalf("no job waits for memory: %q", got)
+	}
+}

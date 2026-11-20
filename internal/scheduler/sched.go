@@ -88,7 +88,9 @@ type sjob struct {
 	mayBorrow bool
 	attempt   int
 	reason    string
-	shape     string // cached shapeKey; reset when priority changes
+	// waitFor is what it waits for, as a closed word (proto.WaitMemory, …).
+	waitFor string
+	shape   string // cached shapeKey; reset when priority changes
 }
 
 // exclusion is one node's failed starts for one job. The node is out for
@@ -690,6 +692,7 @@ func (s *sched) Snapshot() Snapshot {
 	snap := Snapshot{
 		Queue:         append([]string(nil), s.order...),
 		Reasons:       make(map[string]string, len(s.order)),
+		WaitFor:       make(map[string]string, len(s.order)),
 		Allocated:     make(map[string]proto.Resources, len(s.nodes)),
 		Booked:        make(map[string]proto.Resources, len(s.nodes)),
 		InUse:         make(map[string]proto.Resources, len(s.nodes)),
@@ -704,6 +707,7 @@ func (s *sched) Snapshot() Snapshot {
 	for _, id := range s.order {
 		if j := s.jobs[id]; j != nil {
 			snap.Reasons[id] = j.reason
+			snap.WaitFor[id] = j.waitFor
 		}
 	}
 	for _, name := range s.nodeNames() {

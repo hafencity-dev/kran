@@ -37,7 +37,9 @@ func (d *Daemon) State() proto.State {
 			if r := snap.Reasons[j.Spec.ID]; r != "" {
 				j.Reason = r
 			}
+			j.WaitFor = snap.WaitFor[j.Spec.ID]
 		}
+		j.WaitedSeconds = waitedSeconds(*j, d.now())
 		if j.State.Terminal() {
 			continue
 		}
@@ -157,6 +159,21 @@ func (d *Daemon) publishSelf() {
 
 func (d *Daemon) publishState() {
 	d.bus.publish(proto.EventState, d.State())
+}
+
+// waitedSeconds is how long a job waited in the queue (proto.Job): so far
+// while it is queued, until it was placed once it was. A restarted attempt
+// counts from its job's submission.
+func waitedSeconds(j proto.Job, now time.Time) float64 {
+	switch {
+	case j.QueuedAt.IsZero():
+		return 0
+	case j.State == proto.JobQueued:
+		return max(0, now.Sub(j.QueuedAt).Seconds())
+	case !j.PlacedAt.IsZero():
+		return max(0, j.PlacedAt.Sub(j.QueuedAt).Seconds())
+	}
+	return 0
 }
 
 func (d *Daemon) publishQueue() {

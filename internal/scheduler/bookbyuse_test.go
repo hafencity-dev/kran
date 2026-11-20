@@ -243,3 +243,27 @@ func TestRestartedAttemptGoesFirstAndIsCountedOnce(t *testing.T) {
 		t.Fatalf("there counts %s booked and %d running for %+v, want 20 GiB and 1", fmtBytes(v.host.allocMem), v.running, pl)
 	}
 }
+
+// What a queued job waits for, as a closed word (proto.Job.WaitFor): CPUs
+// while a job beside it still books its CPUs, memory when its pool's
+// bookings, live memory or asks keep it out, the hold where a machine keeps
+// the room for a class.
+func TestWaitForIsAClosedWord(t *testing.T) {
+	e := lendSetup(t, nil)
+	tb := e.s.Submit(bJob(rerunnable()))
+	pending(t, tb)
+	if w := e.s.Snapshot().WaitFor["b"]; w != proto.WaitCPUs {
+		t.Fatalf("b during a's warm-up waits for %q, want cpus", w)
+	}
+	e.step(lendWarmup, useA)
+	placed(t, tb)
+	pending(t, e.s.Submit(newJob("m", "y", 1, 30*gib, 600, onNode("there"))))
+	if w := e.s.Snapshot().WaitFor["m"]; w != proto.WaitMemory {
+		t.Fatalf("m waits for %q, want memory", w)
+	}
+	h := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 1, 10*gib) })
+	pending(t, h.s.Submit(newJob("o", "y", 1, 8*gib, 600, onNode("there"))))
+	if w := h.s.Snapshot().WaitFor["o"]; w != proto.WaitHold {
+		t.Fatalf("o waits for %q, want hold (%s)", w, reason(h.s, "o"))
+	}
+}
