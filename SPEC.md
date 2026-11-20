@@ -204,7 +204,7 @@ mem = ""                      # memory every other job must leave free, e.g. "10
 for = []                      # the class: the same terms as refuse/take
 [submit]
 prefer = "auto"               # auto | local | remote
-rerun_evicted = false         # true: start a job again when kran's memory lending ended it; only such a job runs on lent memory (§6.1 step 8, §6.3)
+rerun_evicted = false         # outer bound: with the repository's opt-in (.kran.toml rerun_evicted), start a job again when kran's memory lending ended it; only such a job runs on lent memory (§6.1 step 8, §6.3)
 [ui]
 listen = "127.0.0.1:7270"     # set "" to disable; "tailscale" binds tailscale IP
 [runtime.container]
@@ -243,6 +243,7 @@ match = "go test*"
 cpus = 8
 mem = "6GiB"
 # firm = true                 # book cpus/mem for the whole run: never lent (§6.3)
+# rerun_evicted = true        # matching commands may be started again when kran's lending ends one (also top-level, for every command)
 ```
 
 ## 6. Job lifecycle
@@ -351,18 +352,25 @@ for this job, step 8).
      grew back did not fail; kran did that. Its exit says `evicted` (the
      supervisor's, or a local job's `kran run`'s: the kernel's OOM killer
      ended a borrower, not at its own cap). Where its caller allows it
-     (`[submit] rerun_evicted = true` on the origin, or `kran run
-     --rerun-evicted`; `--no-rerun-evicted` forbids it; off by default,
-     because a command with side effects must not run twice unasked), the
+     (the origin's `[submit] rerun_evicted = true` as the outer bound AND
+     the repository's `.kran.toml` opting in, `rerun_evicted = true` or a
+     `[[rule]]`'s `rerun_evicted` for the commands it matches; or `kran run
+     --rerun-evicted` for one job; `--no-rerun-evicted` forbids it; off by
+     default, because a command with side effects must not run twice
+     unasked, and a machine-wide switch alone never covers one), the
      origin queues it again in front of every other job, booked firmly at
      its ask (`firm`: it lends nothing and never borrows again, so it cannot
      be ended twice for this reason). Its `kran run` stays attached and
      prints one line, also with `--quiet` (`kran: mac's Linux VM ran short
      of memory other jobs had lent this job, and the kernel ended it there
      (kran's lending, not the command); attempt 2 starts, booked at its full
-     ask`; a `rerun` notice); the next attempt's decision follows, its output
-     after the first attempt's on the same stream, and kran run's exit is
-     the last attempt's. On its target an attempt has its own ID
+     ask`; a `rerun` notice); the restart is marked on stdout too, between
+     the attempts (`kran: attempt 1 ended here: …; attempt 2 starts below`;
+     `kran run --rerun-mark stderr` keeps a stdout a program reads clean);
+     the next attempt's decision follows, its output after the first
+     attempt's on the same stream, its command reads `KRAN_ATTEMPT`, and
+     kran run's exit is the last attempt's. Files the first attempt wrote
+     in its workspace may still be there for the next. On its target an attempt has its own ID
      (`<id>-r2`, `proto.AttemptJobID`), so it never meets the files, scope
      or container of an earlier one there; `Job.attempt`, `evicted` (why
      each earlier attempt ended) and `attempt_output` (the output before
@@ -696,12 +704,22 @@ that does not say (older) never has a booking lent, by any scheduler.
   lent by a scheduler of this version: every job's memory counts at its
   ask there.
 * *Only a job that may be started again borrows.* A job is placed on lent
-  memory (the asks of a pool it is booked in, its own included, would
-  exceed what kran may book there) only if its caller allows a restart
-  (`spec.req.rerun_evicted`, §6.1 step 8), it forwards no input (`-i`: its
-  input could not be replayed), it is not firm and not of the node's hold
-  class. Every other job needs its ask to fit beside the others' asks, as
-  without memory lending: it waits, and its reason says so (`… by its
+  memory when the asks of a pool it is booked in, its own included, would
+  exceed what kran may book there, or when its booking fits the pool's
+  live memory only by the other jobs' bookings: every pool also keeps its
+  live figure with every placed job at its ask, and room that exists
+  only because jobs lend is lent room there too. It is placed so only if
+  its caller allows a restart (`spec.req.rerun_evicted`, §6.1 step 8), it
+  forwards no input (`-i`: its input could not be replayed), it is not
+  firm, not of the node's hold class, and not a native job on macOS (no
+  kill order there); and never on a machine that holds room for a class
+  (§6.12): a borrower outside the class would keep the class out of its
+  held room once the class's own jobs, which count against the hold while
+  they run, have ended. (A finer rule, later: count only non-borrowers'
+  asks in that check, since a borrower yields first.) Every other job
+  needs its ask to fit beside the others' asks and the live memory with
+  every job at its ask, as without memory lending: it waits, and its
+  reason says so (`… by its
   bookings, but that room is lent (…), and only a job that may be started
   again runs on lent memory (kran run --rerun-evicted, [submit]
   rerun_evicted)`). Every scheduler checks it, and the node's own
@@ -729,9 +747,14 @@ that does not say (older) never has a booking lent, by any scheduler.
   the node lends memory, the job is not firm and not of the hold class)
   100, a native one too (raised
   just after its start, as a borrower's is; only ever raised: a process
-  that inherited a higher score keeps it). The order is borrower, then
-  kran's other jobs, then a lender, then the owner's own processes (0): a
-  lender gave room away, so it is the last of kran's jobs to pay for it.
+  that inherited a higher score keeps it). A `--firm` job and a job of the
+  node's hold class there get 50 (`kept`: they lend and borrow nothing and
+  must not be squeezed). The order is borrower, then kran's other jobs,
+  then a lender, then a kept job, then the owner's own processes (0): a
+  lender gave room away, so it pays before the jobs that asked not to be
+  squeezed. Each machine counts the jobs kran's lending ended there today
+  (`NodeState.evicted_today`; `kran status`: `· 2 jobs ended for memory
+  today`).
   Container jobs that neither borrow nor lend have 900 or 500 (§6.8); on a
   machine that lends memory a native one gets 500 just after its start,
   which it otherwise does not need (without memory lending there are no
