@@ -36,6 +36,17 @@ const (
 	memHeadroom = 1.25
 	memOfMax    = 0.6
 	minGroupMem = 256 << 20
+	// A command without runs of its own is booked at what its family's
+	// runs in the repository typically needed: the median peak of the
+	// window × typicalHeadroom. A family is a coarse bucket of different
+	// commands: its high mark is one outlier (a docs build among wrapped
+	// scripts) and sized every new command after it. A first run that needs
+	// more still has its cap, twice its booking and at least 8 GiB (SPEC
+	// §6.8, proto.DefaultMemCap); backtested on first runs, the median ×
+	// 1.5 booked 1.2 to 1.5 times their mean peak where the high-mark rule
+	// booked 2.6 to 3.8 times, and kept the share of first runs above that
+	// cap within 0.04 to 0.41 % (it was 0 to 0.25 %).
+	typicalHeadroom = 1.5
 	// A failed run longer than failedHangFactor × the group's usual
 	// duration hung or hit a timeout: it teaches memory only.
 	failedHangFactor = 4.0
@@ -168,6 +179,11 @@ type groupEst struct {
 	// memRuns are the runs with a peak; maxMem the largest of them.
 	memRuns int
 	maxMem  int64
+	// memTypical is what a command of the group without runs of its own
+	// is booked at (typicalHeadroom): the median peak × 1.5, the family
+	// default blended in raising only. mem stays the prior a command's own
+	// runs are blended with.
+	memTypical int64
 }
 
 // estimate blends the group's measurements with the static default d.
@@ -224,6 +240,8 @@ func (g *group) estimate(d familyDefault) groupEst {
 		// Blending only ever raises it: memory must not be undersized.
 		m := math.Max(learned, blendLog(learned, float64(d.Mem), n, memPriorWeight))
 		ge.mem = max(minGroupMem, int64(m))
+		t := quantile(f, 0.5) * typicalHeadroom
+		ge.memTypical = max(minGroupMem, int64(math.Max(t, blendLog(t, float64(d.Mem), n, memPriorWeight))))
 	}
 	return ge
 }

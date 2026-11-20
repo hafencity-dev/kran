@@ -1075,9 +1075,17 @@ counts as 2 runs, 5 for memory):
 * cpu: that mean of cpu-seconds/wall × 1.5, at most 1.2 × the most any run
   used, at least 0.5; a container run that used ≥ 85% of its `--cpus` cap
   counts as 1.5 × its use, so a low allocation can grow;
-* memory: the largest peak (p90 from 10 runs) × 1.25, and at least 0.6 ×
-  the largest peak, so every peak seen stays within what the job books
-  (§6.3; an estimate never caps a job, §6.8).
+* memory, for a command without runs of its own: what the family's runs
+  typically needed, the median peak × 1.5 (the family default blended in,
+  raising only). A family is a coarse bucket of different commands; its
+  high mark is one outlier (a docs build among wrapped scripts) and booked
+  every new command after it. On the record of first runs the median ×
+  1.5 booked 1.2 to 1.5 times their mean peak (the high mark: 2.6 to 3.8
+  times); a first run that needs more still has its cap, twice its booking
+  and at least 8 GiB, at most what the runtime has free (§6.8);
+* memory, as the prior a command's own runs are blended with (raising
+  only): the largest peak (p90 from 10 runs) × 1.25, and at least 0.6 ×
+  the largest peak (§6.3; an estimate never caps a job, §6.8).
 
 Which runs teach what: successful runs everything; failed runs memory, and
 duration/cpu only when they ran at least half the expected duration (the

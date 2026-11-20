@@ -205,8 +205,15 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 			est.CPUs = capCPUs(ge.cpus)
 		}
 		if ge.mem > 0 {
-			est.Mem = ge.mem
+			est.Mem = ge.memTypical
 		}
+	}
+	// A command's own runs are blended with its family's figure as before
+	// (ge.mem): only a command without runs of its own is booked at what
+	// its family typically needed.
+	ownPrior := est.Mem
+	if ge.mem > 0 {
+		ownPrior = ge.mem
 	}
 	if learned.samples > 0 {
 		est.Samples = learned.samples
@@ -217,7 +224,7 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 			est.CPUs = capCPUs(learned.cpus)
 			measuredCPU = true
 		}
-		if m := learnedMem(learned.peaks, est.Mem); m > 0 {
+		if m := learnedMem(learned.peaks, ownPrior); m > 0 {
 			est.Mem = m
 			measuredMem = true
 		}

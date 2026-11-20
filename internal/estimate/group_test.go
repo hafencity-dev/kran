@@ -184,11 +184,17 @@ func TestRepoFamilyTierIsRobust(t *testing.T) {
 		t.Errorf("mem %d MiB", after.Mem>>20)
 	}
 
-	// One huge run raises memory at once: the cap (twice the estimate)
-	// must cover it, or the next such job is OOM-killed.
+	// One huge run does not size every new command of the family: a
+	// command without runs of its own is booked at the family's typical
+	// need, and its cap (twice that, at least 8 GiB: proto.DefaultMemCap)
+	// still covers a run like the huge one.
 	obs(proto.JobFailed, "src/big.test.ts", 3, 1, 5*gib)
-	if est := e.Estimate(&spec, "", 20); 2*est.Mem < 6*gib {
-		t.Errorf("after a 5 GiB peak: mem %d MiB", est.Mem>>20)
+	est := e.Estimate(&spec, "", 20)
+	if est.Mem > 2*gib {
+		t.Errorf("after one 5 GiB peak a new command books %d MiB, want the family's typical need", est.Mem>>20)
+	}
+	if c := proto.DefaultMemCap(est.Mem, 0); c < 6*gib {
+		t.Errorf("after a 5 GiB peak: cap %d MiB for a booking of %d MiB", c>>20, est.Mem>>20)
 	}
 }
 
@@ -364,5 +370,84 @@ func TestOtherLearnsPerWrapperAndRepo(t *testing.T) {
 	next.Req = proto.Requirements{Mem: 12 * gib, Firm: true}
 	if est := e.Estimate(&next, e.Fingerprint(&next), 20); est.Mem != 12*gib || est.Source != "flag, firm" {
 		t.Fatalf("the wrapper with --mem 12G --firm: %+v", est)
+	}
+}
+
+// A command without runs of its own is booked at what its family's runs
+// in the repository typically needed (median peak x 1.5), not at the
+// family's high mark: 23 wrapped scripts peaked at 1 GiB and one at 13 GiB
+// (a docs build); a new script books 1.5 GiB, where the high-mark rule
+// booked 7.8 GiB (0.6 x 13). Its CPUs keep the family's trimmed mean.
+func TestFamilyFigureForANewCommandIsTypical(t *testing.T) {
+	e := NewWithOptions(nil, Options{Self: "here"})
+	mk := func(sh string) proto.JobSpec {
+		return proto.JobSpec{Shell: sh, Argv: []string{"sh", "-c", sh}, Workspace: proto.Workspace{RepoID: "r"}}
+	}
+	for i := 0; i < 24; i++ {
+		peak := int64(gib)
+		if i == 11 {
+			peak = 13 * gib
+		}
+		s := mk(fmt.Sprintf("bash scripts/w%d.sh", i))
+		e.Observe(finished(s, e.Fingerprint(&s), "here", proto.JobSucceeded, 120, 240, peak, t0.Add(time.Duration(i)*time.Minute)))
+	}
+	job := mk("sh ./new.sh --pkg x")
+	est := e.Estimate(&job, e.Fingerprint(&job), 20)
+	if est.Source != "repo:other" || est.Mem != 3*gib/2 {
+		t.Fatalf("a new wrapper beside one 13 GiB outlier: %+v (want 1.5 GiB from repo:other)", est)
+	}
+	if c := proto.DefaultMemCap(est.Mem, 0); c != 8*gib {
+		t.Fatalf("its cap %d MiB, want the 8 GiB floor", c>>20)
+	}
+}
+
+// A command with runs of its own is estimated as before: its peaks,
+// blended with the family's figure as a prior (raising only), not with the
+// family's typical need.
+func TestOwnRunsAreUnaffectedByTheTypicalFamilyFigure(t *testing.T) {
+	e := NewWithOptions(nil, Options{Self: "here"}).(*estimator)
+	mk := func(sh string) proto.JobSpec {
+		return proto.JobSpec{Shell: sh, Argv: []string{"sh", "-c", sh}, Workspace: proto.Workspace{RepoID: "r"}}
+	}
+	for i := 0; i < 24; i++ {
+		peak := int64(gib)
+		if i%8 == 0 {
+			peak = 13 * gib
+		}
+		s := mk(fmt.Sprintf("bash scripts/w%d.sh", i))
+		e.Observe(finished(s, e.Fingerprint(&s), "here", proto.JobSucceeded, 120, 240, peak, t0.Add(time.Duration(i)*time.Minute)))
+	}
+	own := mk("bash scripts/mine.sh")
+	fp := e.Fingerprint(&own)
+	var peaks []int64
+	for i := 0; i < 3; i++ {
+		e.Observe(finished(own, fp, "here", proto.JobSucceeded, 120, 240, 2*gib, t0.Add(time.Duration(40+i)*time.Minute)))
+		peaks = append(peaks, 2*gib)
+	}
+	e.mu.Lock()
+	ge := e.groups[e.groupIDOf(&own, "other", "other:bash mine.sh")].estimate(familyDefault{CPUs: 1, Mem: gib, Duration: 600})
+	whole := e.groups[e.groupIDOf(&own, "other", "other")].estimate(familyDefault{CPUs: 1, Mem: gib, Duration: 600})
+	e.mu.Unlock()
+	prior := ge.mem
+	if prior == 0 {
+		prior = whole.mem
+	}
+	est := e.Estimate(&own, fp, 20)
+	if want := learnedMem(peaks, prior); est.Source != "learned" || est.Mem != want {
+		t.Fatalf("a command with three runs of its own: %+v, want %d MiB (its peaks, the family's figure as prior)", est, want>>20)
+	}
+}
+
+// A family with fewer than three runs says nothing yet: a new command
+// gets the family default, as before.
+func TestFewFamilyRunsFallBackToTheDefault(t *testing.T) {
+	e := NewWithOptions(nil, Options{Self: "here"})
+	for i := 0; i < 2; i++ {
+		s := proto.JobSpec{Argv: []string{"go", "build", fmt.Sprintf("./c%d", i)}, Workspace: proto.Workspace{RepoID: "r"}}
+		e.Observe(finished(s, e.Fingerprint(&s), "here", proto.JobSucceeded, 60, 60, 9*gib, t0.Add(time.Duration(i)*time.Minute)))
+	}
+	s := proto.JobSpec{Argv: []string{"go", "build", "./new"}, Workspace: proto.Workspace{RepoID: "r"}}
+	if est := e.Estimate(&s, e.Fingerprint(&s), 20); est.Source != "family:go-build" || est.Mem != 2*gib {
+		t.Fatalf("two family runs: %+v, want the go-build default", est)
 	}
 }
