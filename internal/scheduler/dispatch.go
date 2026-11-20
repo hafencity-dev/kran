@@ -48,6 +48,10 @@ type cand struct {
 	// noSlot: the node has no free workspace slot for the job's
 	// repository (slots.go); the reason's words.
 	noSlot string
+	// capRoom: a typical-booked job (Estimate.Typical) that fits by its
+	// booking but where the runtime's free memory does not hold its
+	// default cap floor: why it waits (capFloorShort).
+	capRoom string
 }
 
 func (c *cand) total() float64 { return c.run + c.overhead }
@@ -276,6 +280,11 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 			c.fits, c.fitsNoHold, c.noSlot = false, false, noSlotReason(v.name, capacity)
 		}
 	}
+	if c.fits || c.fitsNoHold {
+		if why := v.capFloorShort(rt, j.est, j.req, c.mem); why != "" {
+			c.fits, c.fitsNoHold, c.capRoom = false, false, why
+		}
+	}
 	// A job squeezed onto fewer cores than it would use runs longer, and
 	// so does one on a node thrashing on memory or I/O.
 	c.press = noPressure()
@@ -290,10 +299,57 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 		c.wait = math.Inf(1)
 	case c.noSlot != "":
 		c.wait = math.Max(v.slotWait(j.repo, rt, now), v.waitFor(rt, c.cpu, c.mem, c.hold, c.ak, now))
+	case c.capRoom != "":
+		// Until its cap floor fits as a booking would (an estimate).
+		c.wait = v.waitFor(rt, c.cpu, max(c.mem, capFloor(rt, c.mem, v)), c.hold, c.ak, now)
 	default:
 		c.wait = v.waitFor(rt, c.cpu, c.mem, c.hold, c.ak, now)
 	}
 	return c
+}
+
+// capFloor is the default memory cap a job booked at mem gets at least
+// where the runtime has that much free at its start: twice its booking, at
+// least 8 GiB (proto.DefaultMemCap), at most the runtime's size.
+func capFloor(rt rtView, mem int64, v *nodeView) int64 {
+	return min(max(2*mem, 8*gib), v.capMem(rt))
+}
+
+// capFloorShort says why a job booked at its family's typical need
+// (Estimate.Typical: a first run, no --mem) may not start in rt now, "" when
+// it may: the runtime's measured free memory (its available memory less the
+// owner's reserve, not less what other jobs booked) must hold its default
+// cap floor. The node bounds that cap by the memory free at the job's start
+// (proto.DefaultMemCap); without this a first run booked low would start
+// on a packed machine with a cap near its booking and be ended where the
+// family's high mark had made it wait and run (review of the family
+// figure, B1). A job whose memory a cap does not bound is exempt: a native
+// job on Linux runs in kran.slice there, without a cap of its own.
+func (v *nodeView) capFloorShort(rt rtView, est proto.Estimate, req proto.Requirements, mem int64) string {
+	if !est.Typical || req.Mem > 0 {
+		return ""
+	}
+	if rt.rt.Kind != proto.RuntimeContainer && v.e.st.Info.OS == "linux" {
+		return ""
+	}
+	p := &v.host
+	if v.inVM(rt) {
+		p = v.vm
+	}
+	if p.liveMem >= unlimited {
+		return "" // no reading: the live bound does not apply either
+	}
+	room := p.liveMem + p.livePending - p.holdLive
+	floor := capFloor(rt, mem, v)
+	if room >= floor {
+		return ""
+	}
+	where := v.name
+	if p == v.vm {
+		where += "'s Linux VM"
+	}
+	return fmt.Sprintf("%s has %s free (less its reserve), and a first run booked at its family's typical %s starts only where its memory cap of %s is free",
+		where, fmtBytes(max(0, room)), fmtBytes(mem), fmtBytes(floor))
 }
 
 // better orders candidates: expected completion, then origin, then lower
@@ -338,6 +394,8 @@ func (j *sjob) shapeKey() string {
 	// The flags: a node that does not book by measurement books them
 	// instead of the estimate (SPEC §6.6).
 	fmt.Fprintf(&b, "|f:%g:%d", j.req.CPUs, j.req.Mem)
+	// A typical-booked first run also needs its cap floor free.
+	fmt.Fprintf(&b, "|t:%t", j.est.Typical)
 	if len(j.accept.Labels) > 0 {
 		keys := make([]string, 0, len(j.accept.Labels))
 		for k := range j.accept.Labels {
@@ -409,7 +467,8 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 	// rule: it must fit beside the held room.
 	if selfCand != nil && isShort(j.est) && j.req.Node == "" && !selfCand.oversize {
 		short := func(ignoreHolds bool) bool {
-			return !selfCand.outside && selfCand.v.fitsShort(selfCand.rt, selfCand.needCPU, selfCand.needMem, selfCand.ak, ignoreHolds)
+			return !selfCand.outside && selfCand.capRoom == "" && selfCand.v.capFloorShort(selfCand.rt, j.est, j.req, selfCand.mem) == "" &&
+				selfCand.v.fitsShort(selfCand.rt, selfCand.needCPU, selfCand.needMem, selfCand.ak, ignoreHolds)
 		}
 		ok := selfCand.fits || short(false)
 		if !ok {
@@ -766,6 +825,11 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		}
 		seen[c.v.name] = true
 		sh := short{label: c.v.name}
+		if c.capRoom != "" {
+			sh.noSlot = c.capRoom
+			shorts = append(shorts, sh)
+			continue
+		}
 		if c.noSlot != "" {
 			sh.noSlot = c.noSlot
 			shorts = append(shorts, sh)

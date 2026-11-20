@@ -205,7 +205,7 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 			est.CPUs = capCPUs(ge.cpus)
 		}
 		if ge.mem > 0 {
-			est.Mem = ge.memTypical
+			est.Mem, est.Typical = ge.memTypical, true
 		}
 	}
 	// A command's own runs are blended with its family's figure as before
@@ -225,7 +225,7 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 			measuredCPU = true
 		}
 		if m := learnedMem(learned.peaks, ownPrior); m > 0 {
-			est.Mem = m
+			est.Mem, est.Typical = m, false
 			measuredMem = true
 		}
 	}
@@ -260,6 +260,8 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 		}
 	}
 	if spec.Req.Mem > 0 {
+		// A caller's --mem is the cap's basis: the cap is never below it.
+		est.Typical = false
 		explicit = true
 		if measuredMem {
 			est.Mem, capped = min(est.Mem, spec.Req.Mem), true

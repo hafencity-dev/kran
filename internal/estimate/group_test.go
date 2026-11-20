@@ -393,8 +393,15 @@ func TestFamilyFigureForANewCommandIsTypical(t *testing.T) {
 	}
 	job := mk("sh ./new.sh --pkg x")
 	est := e.Estimate(&job, e.Fingerprint(&job), 20)
-	if est.Source != "repo:other" || est.Mem != 3*gib/2 {
-		t.Fatalf("a new wrapper beside one 13 GiB outlier: %+v (want 1.5 GiB from repo:other)", est)
+	if est.Source != "repo:other" || est.Mem != 3*gib/2 || !est.Typical {
+		t.Fatalf("a new wrapper beside one 13 GiB outlier: %+v (want 1.5 GiB from repo:other, marked typical)", est)
+	}
+	// With --mem the flag is its cap's basis: not marked typical (the
+	// origin's cap-floor bound does not apply to it).
+	flagged := job
+	flagged.Req = proto.Requirements{Mem: 4 * gib}
+	if est := e.Estimate(&flagged, e.Fingerprint(&flagged), 20); est.Typical {
+		t.Fatalf("with --mem 4G: %+v", est)
 	}
 	if c := proto.DefaultMemCap(est.Mem, 0); c != 8*gib {
 		t.Fatalf("its cap %d MiB, want the 8 GiB floor", c>>20)
@@ -433,7 +440,7 @@ func TestOwnRunsAreUnaffectedByTheTypicalFamilyFigure(t *testing.T) {
 		prior = whole.mem
 	}
 	est := e.Estimate(&own, fp, 20)
-	if want := learnedMem(peaks, prior); est.Source != "learned" || est.Mem != want {
+	if want := learnedMem(peaks, prior); est.Source != "learned" || est.Mem != want || est.Typical {
 		t.Fatalf("a command with three runs of its own: %+v, want %d MiB (its peaks, the family's figure as prior)", est, want>>20)
 	}
 }

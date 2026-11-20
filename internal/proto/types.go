@@ -706,6 +706,10 @@ type Estimate struct {
 	// whose result is its output and exit code; it writes no file the
 	// caller would need afterwards, so where it runs costs nothing but time.
 	ResultOnly bool `json:"result_only,omitempty"`
+	// Typical: the memory is its family's typical need (a command without
+	// runs of its own, no --mem, SPEC §6.6): the origin places it only
+	// where the runtime's free memory also holds its default cap floor.
+	Typical bool `json:"typical,omitempty"`
 }
 
 type Usage struct {

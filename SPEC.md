@@ -1081,8 +1081,17 @@ counts as 2 runs, 5 for memory):
   high mark is one outlier (a docs build among wrapped scripts) and booked
   every new command after it. On the record of first runs the median ×
   1.5 booked 1.1 to 1.3 times their mean peak (the high mark: 2.6 to 3.8
-  times); a first run that needs more still has its cap, twice its booking
-  and at least 8 GiB, at most what the runtime has free (§6.8);
+  times). Its cap is twice its booking and at least 8 GiB, but never more
+  than what the runtime has free at its start (§6.8), so such a job
+  (`Estimate.typical`: no runs of its own, no `--mem`) is placed only where
+  the runtime's free memory, its measured available memory less the owner's
+  reserve (not less what other jobs booked), also holds that floor
+  (`min(max(2 × booking, 8 GiB), the runtime's size)`); elsewhere it waits
+  with `<node> has 5.0 GiB free (less its reserve), and a first run booked
+  at its family's typical 2.0 GiB starts only where its memory cap of 8.0
+  GiB is free`. A native job on Linux (no cap of its own in kran.slice) and
+  a job with `--mem` (whose cap is at least its flag) are not bound so. The
+  origin decides it; a node of any version books the alloc it is sent;
 * memory, as the prior a command's own runs are blended with (raising
   only): the largest peak (p90 from 10 runs) × 1.25, and at least 0.6 ×
   the largest peak (§6.3; an estimate never caps a job, §6.8).
