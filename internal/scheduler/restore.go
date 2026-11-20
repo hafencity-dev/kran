@@ -39,6 +39,10 @@ func (s *sched) Restore(job *proto.Job, pl Placement) {
 		restored: true, learnedMem: est.LearnedMem, borrows: pl.Borrows,
 		facts:    proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner},
 		noDocker: job.Spec.Req.NoDocker}
+	if job.Attempt > 1 {
+		// A restarted attempt: its node lists it by its attempt's ID.
+		a.rid = proto.AttemptJobID(id, job.Attempt)
+	}
 	if e.st.Info.Name != "" {
 		a.vm, a.vmKnown = runsInVM(e.st.Info, pl.Runtime)
 	}

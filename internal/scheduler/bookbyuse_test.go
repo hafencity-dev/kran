@@ -267,3 +267,25 @@ func TestWaitForIsAClosedWord(t *testing.T) {
 		t.Fatalf("o waits for %q, want hold (%s)", w, reason(h.s, "o"))
 	}
 }
+
+// A restarted attempt restored after the origin's restart is matched to its
+// node's report by its attempt's ID, so it is counted once.
+func TestRestoredAttemptIsCountedOnce(t *testing.T) {
+	clk := &fakeClock{t0}
+	s := schedAt(t, clk, "here", smallOrigin(t0))
+	j := newJob("q", "x", 1, 20*gib, 600, onNode("there"), firmJob())
+	j.Attempt = 2
+	s.Restore(j, Placement{JobID: "q", Node: "there", Runtime: proto.RuntimeNative, Alloc: proto.Resources{CPUs: 1, Mem: 20 * gib}})
+	n := lender(clk.Now())
+	n.Allocated = proto.Resources{CPUs: 1, Mem: 20 * gib}
+	n.Booked = &proto.Resources{CPUs: 1, Mem: 20 * gib}
+	n.AllocatedJobs = []string{proto.AttemptJobID("q", 2)}
+	n.Running = 1
+	s.UpdateNode(n)
+	s.mu.Lock()
+	v := s.view("there", clk.Now())
+	s.mu.Unlock()
+	if v.host.allocMem != 20*gib || v.running != 1 {
+		t.Fatalf("there counts %s and %d running, want 20 GiB and 1", fmtBytes(v.host.allocMem), v.running)
+	}
+}
