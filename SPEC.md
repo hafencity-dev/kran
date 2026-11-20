@@ -2055,7 +2055,14 @@ held room to jobs outside the class while no job of the class needs it
   first in the kernel's kill order (`Placement.Borrows`).
 * When: no job of the class runs there, the last one ended at least
   `lend_after_quiet` ago (default 3 min; the daemon's start counts as an
-  end), and every connected linked machine says `knows_hold_loans`.
+  end), and every connected linked machine says `knows_hold_loans`. A job
+  that kept running over a restart or an upgrade of the daemon is judged by
+  its facts (labels, pin, owner: the node's record of it keeps them since
+  §6.11) against the rule now, whatever version admitted it; a record older
+  than that keeps none, and the job is judged outside the class, as an
+  older origin's job is at admission (its booking still counts). A loan
+  that kept running stays a loan (the record keeps `hold_loan`): a job of
+  the class arriving after the restart ends it as any other.
 * How it counts: loans sit inside the held room, so what is still held
   from other jobs is `max(0, hold − class bookings − loan bookings)`: the
   room beside the hold is what it was. A job of the class is judged

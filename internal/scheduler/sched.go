@@ -510,7 +510,7 @@ func (s *sched) Release(jobID string, usage *proto.Usage) {
 }
 
 func (s *sched) freeAlloc(a *allocation) {
-	if a.holdClass && a.node == s.opts.Origin {
+	if n := s.nodes[a.node]; n != nil && a.node == s.opts.Origin && ofClass(n.st, a) {
 		// The held room is lent again only a quiet time after the class's
 		// last job here (SPEC §6.12).
 		s.classQuiet = s.opts.Now()

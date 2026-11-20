@@ -180,7 +180,7 @@ func (s *sched) holdLendState(now time.Time) (bool, string) {
 		return false, who
 	}
 	for _, a := range e.allocs {
-		if a.holdClass {
+		if ofClass(e.st, a) {
 			return false, "a job of the class runs here"
 		}
 	}
@@ -190,6 +190,19 @@ func (s *sched) holdLendState(now time.Time) (bool, string) {
 			fmtDur(since.Seconds()), s.classQuiet.Add(quiet).UTC().Format("15:04:05Z"), fmtDur(quiet.Seconds()))
 	}
 	return true, ""
+}
+
+// ofClass reports whether an allocation is a job of its node's hold class:
+// as it was admitted or placed, or by its facts against the node's rule
+// now. A job restored after a restart or an upgrade (Restore: whatever
+// version admitted it) carries its facts, not that judgement; its labels,
+// pin and owner are kept in the node's record of it since accept rules
+// (SPEC §6.11). A record older than that keeps none: such a job is judged
+// outside the class, as the node's admission judges a job whose origin
+// does not say its labels; its booking still counts, so no loan takes its
+// room.
+func ofClass(st proto.NodeState, a *allocation) bool {
+	return a.holdClass || inHoldClass(st, a.facts)
 }
 
 // peerWithoutLoans names a connected linked machine whose kran does not

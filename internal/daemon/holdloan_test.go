@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,23 @@ import (
 // it again (attempt 2, ended once for the class, not made firm), and it
 // finishes.
 func TestHoldLoansRestartAfterTheClassTookTheRoom(t *testing.T) {
+	c, a, b := holdLendPair(t)
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(60 * time.Second)
+	defer cancel()
+	done := startLoan(t, ctx, a, ws)
+	waitFor(t, 20*time.Second, "b runs the loan", func() bool {
+		h := viewOf(b, "b").HoldLoans
+		return h != nil && len(h.Jobs) == 1 && b.exec.startedCount() == 1
+	})
+	_ = c
+	runClassAndCheckTheLoan(t, ctx, a, b, ws, done)
+}
+
+// holdLendPair: b holds its one schedulable CPU for class=ci and lends it
+// at once (no quiet time); a places a job of the class on b, the first
+// attempt of any other job on b on loan, and a restart here.
+func holdLendPair(t *testing.T) (*cluster, *testNode, *testNode) {
 	c := newCluster(t, "a", "b")
 	a, b := c.nodes["a"], c.nodes["b"]
 	b.real = true
@@ -39,11 +57,12 @@ func TestHoldLoansRestartAfterTheClassTookTheRoom(t *testing.T) {
 	b.start()
 	a.start()
 	c.waitOnline("a", "b")
-	ws := workspaceDir(t, map[string]string{"f": "x"})
-	ctx, cancel := testContext(60 * time.Second)
-	defer cancel()
+	return c, a, b
+}
 
-	// The first attempt (on b) waits; the second finishes at once.
+// startLoan runs a job of a that may be started again: its first attempt
+// (on b, on loan) waits; the next one finishes at once.
+func startLoan(t *testing.T, ctx context.Context, a *testNode, ws proto.Workspace) chan *cliResult {
 	marker := t.TempDir() + "/first"
 	loan := shSpec(ws, `if mkdir `+marker+` 2>/dev/null; then sleep 30; fi; echo "loan done"`)
 	loan.Req.RerunEvicted = true
@@ -55,11 +74,13 @@ func TestHoldLoansRestartAfterTheClassTookTheRoom(t *testing.T) {
 		}
 		done <- res
 	}()
-	waitFor(t, 20*time.Second, "b runs the loan", func() bool {
-		h := viewOf(b, "b").HoldLoans
-		return h != nil && len(h.Jobs) == 1 && b.exec.startedCount() == 1
-	})
+	return done
+}
 
+// runClassAndCheckTheLoan runs a job of the class from a: b admits it at
+// once and ends the loan, which a starts again and which finishes.
+func runClassAndCheckTheLoan(t *testing.T, ctx context.Context, a, b *testNode, ws proto.Workspace, done chan *cliResult) {
+	t.Helper()
 	class := shSpec(ws, "echo class-ran")
 	class.Labels = map[string]string{"class": "ci"}
 	res, err := runCLI(ctx, a.sock(), class, cliOpts{})
@@ -103,4 +124,66 @@ func TestHoldLoansRestartAfterTheClassTookTheRoom(t *testing.T) {
 	if n := viewOf(b, "b").EvictedToday; n != 0 {
 		t.Fatalf("b counts %d memory evictions, want 0", n)
 	}
+}
+
+// TestHoldLendingStaysClosedOverARestartWhileTheClassRuns (live,
+// 2026-11-20): a job of the class running on b when b's daemon restarts is
+// still a job of the class: b lends nothing while it runs (on 3748a41 the
+// restored job was not counted and b opened lending its quiet time after
+// the restart).
+func TestHoldLendingStaysClosedOverARestartWhileTheClassRuns(t *testing.T) {
+	_, a, b := holdLendPair(t)
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(60 * time.Second)
+	defer cancel()
+	class := shSpec(ws, "sleep 30")
+	class.Labels = map[string]string{"class": "ci"}
+	go runCLI(ctx, a.sock(), class, cliOpts{})
+	var id string
+	waitFor(t, 20*time.Second, "the class's job runs on b and b says so", func() bool {
+		h := viewOf(b, "b").HoldLoans
+		if b.exec.startedCount() != 1 || h == nil || h.Open {
+			return false
+		}
+		b.exec.mu.Lock()
+		id = b.exec.started[0]
+		b.exec.mu.Unlock()
+		return true
+	})
+	b.stop()
+	b.start()
+	waitFor(t, 20*time.Second, "b restored the class's job", func() bool { return b.daemon().target.get(id) != nil })
+	h := viewOf(b, "b").HoldLoans
+	if h == nil || h.Open || !strings.Contains(h.Why, "a job of the class runs here") {
+		t.Fatalf("b after its restart, the class's job running: %+v", h)
+	}
+}
+
+// TestHoldLoansSurviveARestartAndEndForTheClass: a loan running on b when
+// b's daemon restarts is still a loan (b's record keeps it): a job of the
+// class after the restart is admitted at once and the loan ends and starts
+// again on a.
+func TestHoldLoansSurviveARestartAndEndForTheClass(t *testing.T) {
+	c, a, b := holdLendPair(t)
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(60 * time.Second)
+	defer cancel()
+	done := startLoan(t, ctx, a, ws)
+	var id string
+	waitFor(t, 20*time.Second, "b runs the loan", func() bool {
+		h := viewOf(b, "b").HoldLoans
+		if h == nil || len(h.Jobs) != 1 || b.exec.startedCount() != 1 {
+			return false
+		}
+		id = h.Jobs[0].Job
+		return true
+	})
+	b.stop()
+	b.start()
+	c.waitOnline("a", "b")
+	waitFor(t, 20*time.Second, "b restored the loan as a loan", func() bool {
+		h := viewOf(b, "b").HoldLoans
+		return b.daemon().target.get(id) != nil && h != nil && len(h.Jobs) == 1 && h.Jobs[0].Job == id
+	})
+	runClassAndCheckTheLoan(t, ctx, a, b, ws, done)
 }

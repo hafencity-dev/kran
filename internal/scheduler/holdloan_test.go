@@ -329,3 +329,51 @@ func TestHoldLoanShapeMemoKeepsTheRunBound(t *testing.T) {
 		t.Fatalf("short: %+v", pl)
 	}
 }
+
+// TestHoldLoanNoLendingWhileARestoredClassJobRuns (live, 2026-11-20): a
+// job of the class that kept running over a restart of the node's daemon
+// (Restore: its allocation carries the job's facts, not the admission's
+// judgement) is a job of the class: nothing is lent while it runs, and
+// the quiet time starts when it ends.
+func TestHoldLoanNoLendingWhileARestoredClassJobRuns(t *testing.T) {
+	s, clk := lendingNode(t, lendingHold())
+	s.Restore(newJob("ci", "z", 4, 4*gib, 3600, classJob()), Placement{Node: "devmac", Runtime: proto.RuntimeContainer, Alloc: proto.Resources{CPUs: 4, Mem: 4 * gib}})
+	clk.Advance(10 * time.Minute)
+	if h := s.Snapshot().HoldLoans; h == nil || h.Open || !strings.Contains(h.Why, "a job of the class runs here") {
+		t.Fatalf("hold loans with a restored class job running: %+v", h)
+	}
+	if ae := admitErr(t, s, loanJob("l", 6, 300)); !strings.Contains(ae.Reason, "a job of the class runs here") {
+		t.Fatalf("%q", ae.Reason)
+	}
+	s.Release("ci", nil)
+	clk.Advance(2 * time.Minute)
+	if ae := admitErr(t, s, loanJob("l2", 6, 300)); !strings.Contains(ae.Reason, "lends again at") {
+		t.Fatalf("2 min after the restored class job ended: %q", ae.Reason)
+	}
+	clk.Advance(time.Minute)
+	if pl, err := s.Admit(loanJob("l3", 6, 300), proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+		t.Fatalf("3 min after: %+v %v", pl, err)
+	}
+}
+
+// TestHoldLoanRestoredLoansEndForTheClass: loans that kept running over a
+// restart are still loans (the node's record keeps hold_loan): a job of
+// the class is admitted at once and they end, newest first, as many as it
+// needs.
+func TestHoldLoanRestoredLoansEndForTheClass(t *testing.T) {
+	s, clk := lendingNode(t, lendingHold())
+	six := proto.Resources{CPUs: 6, Mem: gib}
+	s.Restore(loanJob("l1", 6, 300), Placement{Node: "devmac", Runtime: proto.RuntimeContainer, Alloc: six, HoldLoan: true, Borrows: true})
+	clk.Advance(time.Second)
+	s.Restore(loanJob("l2", 6, 300), Placement{Node: "devmac", Runtime: proto.RuntimeContainer, Alloc: six, HoldLoan: true, Borrows: true})
+	if h := s.Snapshot().HoldLoans; h == nil || len(h.Jobs) != 2 {
+		t.Fatalf("restored loans %+v", h)
+	}
+	pl, err := s.Admit(newJob("ci", "z", 8, 4*gib, 600, classJob()), proto.RuntimeContainer)
+	if err != nil || pl.HoldLoan {
+		t.Fatalf("the class's job: %+v %v", pl, err)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "l2" {
+		t.Fatalf("evictions %+v, want l2 (the newest)", ev)
+	}
+}
