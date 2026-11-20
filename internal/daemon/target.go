@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -98,6 +99,15 @@ type tjob struct {
 	HoldEvicted int
 	holdEnd     string
 	holdEndAt   time.Time
+	// holdKilling: a KILL for it is on its way; holdKillAt: when the last
+	// one was sent (the sweep sends it again while the job lives, review
+	// R4); holdLate: the log said it outlived holdLateAfter.
+	holdKilling bool
+	holdKillAt  time.Time
+	holdLate    bool
+	// victims are the loans this job of the class ended at its admission:
+	// its command starts once they are gone (or after holdVictimWait).
+	victims []string
 }
 
 type tjobRecord struct {
@@ -116,6 +126,9 @@ type tjobRecord struct {
 	LearnedMem int64             `json:"learned_mem,omitempty"`
 	NoDocker   bool              `json:"no_docker,omitempty"`
 	HoldLoan   bool              `json:"hold_loan,omitempty"`
+	// HoldEnd: why this node ends the loan for its class ("" while it does
+	// not): kept so that its exit says so after a restart too (review R7).
+	HoldEnd string `json:"hold_end,omitempty"`
 }
 
 const targetJobsKey = "target.jobs"
@@ -137,7 +150,8 @@ func (t *targetSide) persistLocked() {
 	for id, j := range t.jobs {
 		if j.started && !j.ended {
 			recs[id] = tjobRecord{Origin: j.Origin, Alloc: j.Alloc, Runtime: j.Runtime, Slot: j.Slot, Owner: j.Owner, Argv: j.Argv,
-				Labels: j.Labels, Node: j.Node, Firm: j.Firm, LearnedMem: j.LearnedMem, NoDocker: j.NoDocker, HoldLoan: j.HoldLoan}
+				Labels: j.Labels, Node: j.Node, Firm: j.Firm, LearnedMem: j.LearnedMem, NoDocker: j.NoDocker, HoldLoan: j.HoldLoan,
+				HoldEnd: j.holdEnd}
 		}
 	}
 	b, _ := json.Marshal(recs)
@@ -184,7 +198,10 @@ func (t *targetSide) restore() {
 		r := recs[id]
 		j := &tjob{ID: id, Origin: r.Origin, Alloc: r.Alloc, Runtime: r.Runtime, Slot: r.Slot, Owner: r.Owner, Argv: r.Argv,
 			Labels: r.Labels, Node: r.Node, Firm: r.Firm, LearnedMem: r.LearnedMem, NoDocker: r.NoDocker, HoldLoan: r.HoldLoan,
-			started: true, phaseCh: make(chan struct{}), reservedAt: t.d.now()}
+			holdEnd: r.HoldEnd, started: true, phaseCh: make(chan struct{}), reservedAt: t.d.now()}
+		if j.holdEnd != "" {
+			j.holdEndAt = t.d.now() // the sweep sends its KILL again
+		}
 		t.jobs[id] = j
 		// Account for it again; it runs whether or not it still fits.
 		t.d.deps.Sched.Restore(j.asJob(), scheduler.Placement{JobID: id, Node: t.d.self, Runtime: j.Runtime, Alloc: j.Alloc, HoldLoan: j.HoldLoan})
@@ -303,8 +320,18 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 	j.Alloc, j.Borrows, j.LendsMem, j.Kept, j.HoldLoan = pl.Alloc, pl.Borrows, pl.LendsMem, pl.Kept, pl.HoldLoan
 	t.jobs[id] = j
 	// A job of the class may have taken the room of loans: they end now
-	// (SPEC §6.12).
-	t.endHoldLoansLocked()
+	// (SPEC §6.12), and its command waits for them.
+	j.victims = t.endHoldLoansLocked()
+	if r := d.cfg.Accept.Rule; r.Hold != nil && r.HeldFrom(proto.AcceptJob{Node: b.Node, Labels: b.Labels, Owner: b.Owner}) == (proto.Resources{}) {
+		// A job of the class: also every loan an earlier one ended that is
+		// not gone yet; its admission counted their room as given back,
+		// its command waits until they are gone (review R4).
+		for _, o := range t.jobs {
+			if o.holdEnd != "" && o.started && !o.ended && !slices.Contains(j.victims, o.ID) {
+				j.victims = append(j.victims, o.ID)
+			}
+		}
+	}
 	return nil
 }
 
@@ -315,12 +342,14 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 // order meanwhile), and its exit says that kran ended it for the class; its
 // origin starts it again. One that has not started loses its reservation,
 // and its origin's next step is told busy, with why. Callers hold t.mu.
-func (t *targetSide) endHoldLoansLocked() {
+func (t *targetSide) endHoldLoansLocked() []string {
+	var ended []string
 	for _, ev := range t.d.deps.Sched.EndHoldLoans() {
 		j := t.jobs[ev.Job]
 		if j == nil || j.ended || j.holdEnd != "" {
 			continue
 		}
+		ended = append(ended, j.ID)
 		j.holdEnd, j.holdEndAt = ev.Why, t.d.now()
 		t.d.logf("target: ending job %s from %s on the held room: %s", j.ID, j.Origin, ev.Why)
 		if !j.started {
@@ -332,18 +361,108 @@ func (t *targetSide) endHoldLoansLocked() {
 			}
 			continue
 		}
-		t.d.goLoop(func(ctx context.Context) {
-			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			proc, err := t.ensureProc(pctx, j)
-			cancel()
-			if err == nil {
-				err = proc.Signal("KILL")
-			}
-			if err != nil {
-				t.d.logf("target: ending job %s for the held class: %v", j.ID, err)
-			}
-		})
+		t.killLoanLocked(j)
 	}
+	if len(ended) > 0 {
+		t.persistLocked() // its exit says why after a restart too (review R7)
+	}
+	return ended
+}
+
+// holdLateAfter: a loan still running this long after it was told to end
+// is named in the log; holdVictimWait bounds how long a job of the class
+// waits for the loans it ended before its command starts.
+const (
+	holdLateAfter  = 30 * time.Second
+	holdVictimWait = 15 * time.Second
+)
+
+// killLoanLocked sends a loan the node ends for its class KILL, one at a
+// time; the sweep sends it again while the job lives (a failed or hung
+// docker kill, review R4). Callers hold t.mu.
+func (t *targetSide) killLoanLocked(j *tjob) {
+	if j.holdKilling || j.ended || !j.started {
+		return
+	}
+	j.holdKilling = true
+	t.d.goLoop(func(ctx context.Context) {
+		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		proc, err := t.ensureProc(pctx, j)
+		cancel()
+		if err == nil {
+			err = proc.Signal("KILL")
+		}
+		t.mu.Lock()
+		j.holdKilling, j.holdKillAt = false, t.d.now()
+		t.mu.Unlock()
+		if err != nil {
+			t.d.logf("target: ending job %s for the held class: %v (sent again at the next sweep)", j.ID, err)
+		}
+	})
+}
+
+// retryHoldKillsLocked sends KILL again to every loan being ended for the
+// class that still lives, and names in the log one that outlived
+// holdLateAfter (review R4). Callers hold t.mu.
+func (t *targetSide) retryHoldKillsLocked(now time.Time) {
+	for _, j := range t.jobs {
+		if j.holdEnd == "" || !j.started || j.ended {
+			continue
+		}
+		if !j.holdLate && now.Sub(j.holdEndAt) > holdLateAfter {
+			j.holdLate = true
+			t.d.logf("target: job %s from %s still runs %s after it was told to end for the held class; KILL is sent again at every sweep", j.ID, j.Origin, holdLateAfter)
+		}
+		if now.Sub(j.holdKillAt) >= time.Second {
+			t.killLoanLocked(j)
+		}
+	}
+}
+
+// waitVictims holds a job of the class until the loans it ended are gone,
+// at most holdVictimWait: the class never runs its command on room a loan
+// still uses because a KILL is slow (review R4, R5). It returns the memory
+// the loans still alive at the end held (by their asks).
+func (t *targetSide) waitVictims(j *tjob) int64 {
+	t.mu.Lock()
+	victims := j.victims
+	t.mu.Unlock()
+	if len(victims) == 0 {
+		return 0
+	}
+	deadline := t.d.now().Add(holdVictimWait)
+	for {
+		var alive int64
+		t.mu.Lock()
+		for _, id := range victims {
+			if v := t.jobs[id]; v != nil && v.started && !v.ended {
+				alive += v.Alloc.Mem
+			}
+		}
+		t.mu.Unlock()
+		if alive == 0 || !t.d.now().Before(deadline) {
+			if alive > 0 {
+				t.d.logf("target: job %s of the held class starts while loans it ended still run (%s)", j.ID, holdVictimWait)
+				return alive
+			}
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// Its memory cap is read from a sample taken after they were gone
+	// (review R5), within the same bound.
+	var gone time.Time
+	t.mu.Lock()
+	for _, id := range victims {
+		if v := t.jobs[id]; v != nil && v.endedAt.After(gone) {
+			gone = v.endedAt
+		}
+	}
+	t.mu.Unlock()
+	for !gone.IsZero() && !t.d.deps.Prober.Sample().Time.After(gone) && t.d.now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	return 0
 }
 
 // holdLoans is this node's loans of its held room as it reports them
@@ -366,6 +485,10 @@ type heldEnd struct {
 // holdExit is the exit of a loan this node ended for its class (SPEC
 // §6.12): kran's doing, not the command's, and its origin starts it again.
 func (j *tjob) holdExit(ex proto.Exit) proto.Exit {
+	if ex.State == proto.JobSucceeded {
+		// It finished by itself before the KILL reached it: its own exit.
+		return ex
+	}
 	ex.State, ex.Code, ex.Signal = proto.JobInfraErr, proto.ExitInfra, "KILL"
 	ex.Evicted, ex.HoldEvicted, ex.Reason = true, true, j.holdEnd
 	return ex
@@ -478,8 +601,10 @@ func (t *targetSide) sweep() {
 		}
 	}
 	// Loans of the held room to end now (SPEC §6.12): a connected linked
-	// machine does not know them, or the hold no longer lends.
+	// machine does not know them, or the hold no longer lends; and KILL
+	// again to those that still live (review R4).
 	t.endHoldLoansLocked()
+	t.retryHoldKillsLocked(now)
 }
 
 // offeredInfo is this node's info as other machines see it: without its
@@ -691,7 +816,7 @@ func (t *targetSide) watch(ctx context.Context, j *tjob) {
 	u := ex.Usage
 	t.d.deps.Sched.Release(j.ID, &u)
 	t.mu.Lock()
-	held := j.holdEnd != ""
+	held := j.holdEnd != "" && ex.State != proto.JobSucceeded
 	t.mu.Unlock()
 	switch {
 	case held:

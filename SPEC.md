@@ -2049,7 +2049,10 @@ held room to jobs outside the class while no job of the class needs it
   that may be started again (`JobSpec.MayBorrow`: `rerun_evicted`, no stdin,
   not `--firm`), estimated to end within `lend_max_run` (default 10 min),
   ended for the class fewer than `proto.MaxHoldEvictions` (2) times, that
-  fits nowhere without a loan. Its origin places it there "on loan"
+  fits nowhere without a loan, and that fits inside what is left of the
+  held room in every dimension the hold holds: a loan never takes more than
+  the held room (the loans together stay within it). Its origin places it
+  there "on loan"
   (`Requirements.HoldLoan`) only when the machine says it lends now
   (`hold_loans.open`); the machine's admission judges it again. A loan is
   first in the kernel's kill order (`Placement.Borrows`).
@@ -2066,18 +2069,34 @@ held room to jobs outside the class while no job of the class needs it
 * How it counts: loans sit inside the held room, so what is still held
   from other jobs is `max(0, hold − class bookings − loan bookings)`: the
   room beside the hold is what it was. A job of the class is judged
-  against the machine without its loans, by every scheduler (their
-  bookings back to the ledger, the asks and the CPUs, their memory to the
-  live figure of the pool that holds it) and by the machine's admission;
-  `free` and `free_by_runtime`, what a job of the class gets, count the
-  loans as free.
+  against the machine without its loans, by every scheduler and by the
+  machine's admission, in every bound a loan holds: its booking (ledger,
+  CPUs), its ask (the ask bounds), its memory in the live figure of the
+  pool that holds it, the host's live figure, the VM's growth claim and the
+  host's reserve guard as far as its unused memory set them, the job count
+  (`accept.max_jobs`), and its workspace slot (its repository and slot
+  location travel in `hold_loans`). A reservation a waiting job of the
+  class makes there holds the machine for every other job too. `free` and
+  `free_by_runtime`, what a job of the class gets, count the loans as free.
 * When the class comes: the admission of a job of the class that does not
-  fit beside the loans picks loans newest first, one at a time, until it
-  fits, admits the job in the same call and ends them at once (KILL, no
-  grace; a container by `docker kill`, a native job by its cgroup or
-  process group; a loan not started yet loses its reservation and its
-  origin's next step is told busy). A loan that does not die keeps its
-  booking until its exit; the class's job is not held up by it. The exit
+  fit beside the loans (the loans that stay judged at their ask for CPUs:
+  one booked low may grow back) picks loans one at a time until it fits:
+  while its repository has no free slot, the newest loan holding such a
+  slot; else the newest loan (the least work lost). It admits the job in
+  the same call (a job of the class larger than the machine, which runs
+  alone, ends every loan) and ends them at once (KILL, no grace; a
+  container by `docker kill`, a native job by its cgroup or process group;
+  a loan not started yet loses its reservation and its origin's next step
+  is told busy). The KILL is sent again at every sweep while the loan
+  lives, and the machine names one that outlives 30 s. Loans already being
+  ended count as gone for later jobs of the class (their room went to the
+  job that ended them), but the class's command starts only once every
+  loan being ended is gone, at most 15 s (then it starts, and the memory
+  those still hold is taken off its memory cap's basis), with its cap read
+  from a sample taken after they were gone. Why a loan is being ended is
+  kept in the machine's record of it, so its exit says so after a restart
+  too; a loan that finished by itself before the KILL reached it keeps its
+  own exit. The exit
   says `Evicted` with `HoldEvicted` and why; the origin starts the job again
   in front of its queue (attempt + 1, `Requirements.HoldEvicted` + 1, not
   made firm; these ends do not use up `MaxEvictionRestarts`).

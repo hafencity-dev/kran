@@ -38,7 +38,10 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		return Placement{}, &AdmitError{Code: "disk_floor", Reason: fmt.Sprintf("%s: disk almost full (%s free)", self, fmtBytes(m.DiskFree))}
 	}
 	v := s.view(self, now)
-	if lim := st.MaxJobs; lim > 0 && v.running >= lim {
+	// A job of the hold class counts the loans as gone, the job count too
+	// (accept.max_jobs): judged once its victims are chosen, below.
+	classBesideLoans := inHoldClass(st, proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner}) && len(v.loans) > 0
+	if lim := st.MaxJobs; lim > 0 && v.running >= lim && !classBesideLoans {
 		return Placement{}, &AdmitError{Code: "max_jobs", Reason: fmt.Sprintf("%s: at its limit of %d jobs (its accept.max_jobs)", self, lim)}
 	}
 	rv, ok := s.selfRuntime(v, kind)
@@ -71,12 +74,25 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	// this node lends it and the job is one it lends to.
 	var victims []loanRec
 	loan := false
-	if holdClass && len(v.loans) > 0 && res.Mem <= v.capMem(rv) {
-		if vs, rest, ok := v.classVictims(rv, book.CPUs, book.Mem, ak); ok {
+	switch {
+	case holdClass && len(v.loans) > 0 && res.Mem <= v.capMem(rv):
+		if vs, rest, ok := v.classVictims(rv, book.CPUs, book.Mem, ak, job.Spec.Workspace.RepoID); ok {
 			victims, v = vs, rest
 		} else {
 			v = rest
 		}
+	case holdClass && len(v.loans) > 0:
+		// Larger than this node: it runs alone, so every loan ends (review
+		// R11); whether other jobs run is judged below.
+		for _, l := range v.loans {
+			if l.ending.IsZero() {
+				victims = append(victims, l)
+			}
+		}
+		v = v.without(func(loanRec) bool { return true })
+	}
+	if lim := st.MaxJobs; lim > 0 && v.running >= lim {
+		return Placement{}, &AdmitError{Code: "max_jobs", Reason: fmt.Sprintf("%s: at its limit of %d jobs (its accept.max_jobs)", self, lim)}
 	}
 	if outside && job.Spec.Req.HoldLoan && holdLend(st) != nil && res.Mem <= v.capMem(rv) && !v.fits(rv, book.CPUs+held.CPUs, book.Mem+held.Mem, ak, false) {
 		open, why := s.holdLendState(now)
@@ -89,6 +105,9 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 			}
 		case !loanable(job.Spec.MayBorrow(), job.Spec.Req.HoldEvicted, est.Duration, holdLend(st)):
 			ak.loanWhy = "; this job is not one it lends that room to (it must be one that may be started again, estimated to end within the rule's bound, and ended there for the class fewer than 2 times)"
+		case !withinHold(book, held, st.AcceptRule.HeldFrom(facts)):
+			ak.loanWhy = fmt.Sprintf("; what is left of that room (%s CPUs, %s) is less than this job needs, and a loan never takes more than the held room",
+				fmtNum(held.CPUs), fmtBytes(held.Mem))
 		case v.fits(rv, book.CPUs, book.Mem, free, false):
 			loan, held, ak = true, proto.Resources{}, free
 			reason = "admitted on held room, lent until a job of the class needs it"

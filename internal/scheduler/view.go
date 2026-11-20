@@ -257,6 +257,13 @@ type nodeView struct {
 	loanUse proto.Resources
 	class   *nodeView
 	base    *nodeView
+	// liveIn: what the host's live figure, the VM's guard and its growth
+	// claim were computed from (liveInputs).
+	liveIn liveInputs
+	// slotsGiven: workspace slots of loans this view does not count, by
+	// repository and location ("repo\x00loc"): they are free to a job of
+	// the class (slotsFree).
+	slotsGiven map[string]int
 }
 
 // heldFrom is the room the node holds back from a job of these facts now
@@ -790,30 +797,12 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			}
 			visibleCPU += visibleCPUOf(a, m.Time)
 		}
-		grow0 := v.vmGrow // before the bookings claim their part of it
-		if v.vmGuard == guardNone && m.MemAvailable-pending-withVMMOverhead(min(pendingVM, v.vmGrow), v.vmMeasured) < st.Reserve.Mem {
-			// What admitted jobs have not used yet will come off the host's
-			// available memory: jobs on the host with all of it, jobs in
-			// the VM with what they claimed of the host. With that the
-			// host is below the owner's reserve, the buffer for whatever
-			// kran does not measure. The host is not short now (that is
-			// guardHostShort): the reason says what is (SPEC §6.3, (c')).
-			v.vmGuard, v.vmGrow = guardPlaced, 0
-		}
-		if v.vmGuard == guardNone {
-			claimed := min(pendingVM, v.vmGrow)
-			v.vmGrow -= claimed
-			// The hypervisor's share for those pages, as in the pass that
-			// placed them.
-			pendingVM = withVMMOverhead(claimed, v.vmMeasured)
-		}
-		v.host.liveMem = m.MemAvailable - st.Reserve.Mem - pending - pendingVM
-		// The same with every placed job at its ask (pool.liveAsk).
-		if v.vmGuard == guardNone {
-			pendingVMAsk = withVMMOverhead(min(pendingVMAsk, grow0), v.vmMeasured)
-		}
-		v.host.liveAsk = m.MemAvailable - st.Reserve.Mem - pendingAsk - pendingVMAsk
-		v.host.liveAvail, v.host.liveReserve, v.host.livePending = m.MemAvailable, st.Reserve.Mem, pending+pendingVM
+		v.liveIn = liveInputs{ok: true, mt: m.Time, avail: m.MemAvailable, reserve: st.Reserve.Mem, pending: pending, pendingVM: pendingVM,
+			pendingAsk: pendingAsk, pendingVMAsk: pendingVMAsk, grow: v.vmGrow, guard: v.vmGuard, measured: v.vmMeasured}
+		lo := v.liveIn.compute()
+		v.vmGuard, v.vmGrow = lo.guard, lo.grow
+		v.host.liveMem, v.host.liveAsk = lo.live, lo.liveAsk
+		v.host.liveAvail, v.host.liveReserve, v.host.livePending = m.MemAvailable, st.Reserve.Mem, lo.pending
 		busy := m.CPUBusy * float64(info.CPUs)
 		nonKran := math.Max(0, busy-visibleCPU)
 		v.host.cpuPenalty = math.Max(0, nonKran-st.Reserve.CPUs)
@@ -1068,4 +1057,52 @@ func (v *nodeView) fitsShort(rt rtView, cpu float64, mem int64, ak ask, ignoreHo
 		return false
 	}
 	return true
+}
+
+// liveInputs are what the host's live figure and the VM's guard and growth
+// claim are computed from (view): kept so that a view without some loans
+// (holdloan.go) computes them again without those loans' pending memory
+// (review R9).
+type liveInputs struct {
+	ok                       bool
+	mt                       time.Time
+	avail, reserve           int64
+	pending, pendingVM       int64 // what admitted jobs on the host and in the VM have not used yet
+	pendingAsk, pendingVMAsk int64 // the same at their asks
+	grow                     int64 // the VM's growth before the bookings claim their part of it
+	guard                    string
+	measured                 bool
+}
+
+type liveOut struct {
+	guard                  string
+	grow                   int64
+	live, liveAsk, pending int64
+}
+
+func (in liveInputs) compute() liveOut {
+	o := liveOut{guard: in.guard, grow: in.grow}
+	pendingVM, pendingVMAsk := in.pendingVM, in.pendingVMAsk
+	if o.guard == guardNone && in.avail-in.pending-withVMMOverhead(min(pendingVM, o.grow), in.measured) < in.reserve {
+		// What admitted jobs have not used yet will come off the host's
+		// available memory: jobs on the host with all of it, jobs in the
+		// VM with what they claimed of the host. With that the host is
+		// below the owner's reserve, the buffer for whatever kran does not
+		// measure. The host is not short now (that is guardHostShort): the
+		// reason says what is (SPEC §6.3, (c')).
+		o.guard, o.grow = guardPlaced, 0
+	}
+	if o.guard == guardNone {
+		claimed := min(pendingVM, o.grow)
+		o.grow -= claimed
+		// The hypervisor's share for those pages, as in the pass that
+		// placed them.
+		pendingVM = withVMMOverhead(claimed, in.measured)
+		// The same with every placed job at its ask (pool.liveAsk).
+		pendingVMAsk = withVMMOverhead(min(pendingVMAsk, in.grow), in.measured)
+	}
+	o.live = in.avail - in.reserve - in.pending - pendingVM
+	o.liveAsk = in.avail - in.reserve - in.pendingAsk - pendingVMAsk
+	o.pending = in.pending + pendingVM
+	return o
 }

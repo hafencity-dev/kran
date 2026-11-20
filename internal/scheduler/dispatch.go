@@ -282,9 +282,9 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	if !c.oversize {
 		c.fits = v.fits(rt, c.needCPU, c.needMem, c.ak, false)
 		c.fitsNoHold = c.fits || v.fits(rt, c.needCPU, c.needMem, c.ak, true)
-		if c.outside && !c.fits && s.mayLoan(j, v) {
+		if c.outside && !c.fits && s.mayLoan(j, v) && withinHold(proto.Resources{CPUs: c.cpu, Mem: c.mem}, c.held, c.hold) {
 			// On loan: the held room may take it while no job of the class
-			// needs it (SPEC §6.12).
+			// needs it, never more than what is left of it (SPEC §6.12).
 			ak := c.ak
 			ak.held = proto.Resources{}
 			if v.fits(rt, c.cpu, c.mem, ak, false) {
@@ -666,7 +666,12 @@ func (s *sched) maybeHold(j *sjob, cands []*cand, starving bool, holds map[strin
 		return false
 	}
 	res := proto.Resources{CPUs: target.cpu, Mem: target.mem}
-	target.v.hold(target.rt, res)
+	// Held in the node's view and in the one its hold class is judged
+	// against (holdloan.go): every later job of the pass sees it (review
+	// R8).
+	for _, w := range target.v.twins() {
+		w.hold(target.rt, res)
+	}
 	holds[target.v.name] = hold{job: j.id, res: res, ask: proto.Resources{CPUs: target.cpu, Mem: target.ak.mem}, noBorrow: target.ak.noBorrow, vm: target.rt.vm}
 	j.reason += "; next in line on " + target.v.name
 	return true
@@ -677,10 +682,12 @@ func (s *sched) holdAll(j *sjob, c *cand, holds map[string]hold) bool {
 		return false
 	}
 	res := proto.Resources{CPUs: c.v.capCPU(c.rt), Mem: c.v.capMem(c.rt)}
-	for _, p := range c.v.pools(c.rt) {
-		p.holdCPU += p.capCPU
-		p.holdMem += p.capMem
-		p.holdLive += p.capMem
+	for _, w := range c.v.twins() { // both views (review R8)
+		for _, p := range w.pools(c.rt) {
+			p.holdCPU += p.capCPU
+			p.holdMem += p.capMem
+			p.holdLive += p.capMem
+		}
 	}
 	holds[c.v.name] = hold{job: j.id, res: res, ask: res, vm: c.rt.vm}
 	return true

@@ -36,6 +36,9 @@ type fitScenario struct {
 	aOpts     []jobOpt
 	bOpts     []jobOpt
 	want      bool
+	// after runs once a is placed and warmed up (self: there is the
+	// scheduler's own node).
+	after func(t *testing.T, e *fitEnv)
 }
 
 var fitScenarios = []fitScenario{
@@ -86,10 +89,11 @@ var fitScenarios = []fitScenario{
 			n.Slots = &proto.SlotState{PerRepo: 4, Repos: []proto.RepoSlots{{Repo: "repo-y", Loc: proto.SlotLocHost, Slots: 4, Busy: 4, Max: 4}}}
 		}},
 	{dim: "firm", name: "a firm job lends nothing", aOpts: []jobOpt{firmJob()}, bOpts: []jobOpt{rerunnable()}},
-	// Held room lent (SPEC §6.12): 6 of the 14 CPUs held, lent while the
-	// class is away. b (8 CPUs, 4 GiB) does not fit beside the hold ((12 −
-	// 6) × 1.25 = 7.5) but fits the whole room on loan; its memory needs
-	// no lent memory (48 + 4 ≤ 60 by asks, 4 ≤ 8 live with a at its ask).
+	// Held room lent (SPEC §6.12): 8 of the 14 CPUs held, lent while the
+	// class is away. b (6 CPUs, 4 GiB) does not fit beside the hold ((12 −
+	// 8) × 1.25 = 5) but fits inside the held room on loan (a loan never
+	// takes more than it: 6 ≤ 8); its memory needs no lent memory (48 + 4
+	// ≤ 60 by asks, 4 ≤ 8 live with a at its ask).
 	{dim: "hold", name: "a job that may be started again borrows the held room while the class is away",
 		// The hold is set once a runs (a, outside the class, would not fit
 		// beside it).
@@ -97,18 +101,54 @@ var fitScenarios = []fitScenario{
 			if !n.Metrics.Time.After(t0) {
 				return
 			}
-			*n = holdOn(*n, 6, 0)
+			*n = holdOn(*n, 8, 0)
 			n.AcceptRule.Hold.Lend = &proto.HoldLend{MaxRun: 3600}
 			n.HoldLoans, n.KnowsHoldLoans = &proto.HoldLoans{Open: true}, true
 		},
-		bOpts: []jobOpt{rerunnable(), func(j *proto.Job) { j.Estimate.Mem = 4 * gib; j.Spec.Req.HoldLoan = true }}, want: true},
+		bOpts: []jobOpt{rerunnable(), func(j *proto.Job) { j.Estimate.CPUs, j.Estimate.Mem = 6, 4*gib; j.Spec.Req.HoldLoan = true }}, want: true},
+	// Review R1 (live 2026-11-20 17:01Z): a loan x (6 of the 8 held CPUs)
+	// holds the only workspace slot of b's repository there; b, of the
+	// class, sees it as free, and the node's admission ends x for it.
+	{dim: "hold", name: "a job of the class gets the workspace slot a loan holds",
+		mut: func(n *proto.NodeState) {
+			if !n.Metrics.Time.After(t0) {
+				return
+			}
+			*n = holdOn(*n, 8, 0)
+			n.AcceptRule.Hold.Lend = &proto.HoldLend{MaxRun: 3600}
+			n.HoldLoans, n.KnowsHoldLoans = &proto.HoldLoans{Open: true}, true
+			for i := range n.Info.Runtimes {
+				n.Info.Runtimes[i].SlotLoc = proto.SlotLocHost
+			}
+			// The node's own scheduler counts x by its admission; a peer's
+			// report says the slot is busy.
+			busy := 1
+			if n.Self {
+				busy = 0
+			}
+			n.Slots = &proto.SlotState{PerRepo: 1, Repos: []proto.RepoSlots{{Repo: "repo-y", Loc: proto.SlotLocHost, Slots: 1, Busy: busy, Max: 1}}}
+			if !n.Self {
+				x := proto.Resources{CPUs: 6, Mem: gib}
+				n.HoldLoans.Jobs = []proto.HoldLoan{{Job: "x", Booked: x, Asked: x, Repo: "repo-y", Runtime: proto.RuntimeNative}}
+			}
+		},
+		after: func(t *testing.T, e *fitEnv) {
+			if !e.self {
+				return
+			}
+			x := newJob("x", "y", 6, gib, 600, rerunnable(), withReq(func(r *proto.Requirements) { r.HoldLoan = true }))
+			if pl, err := e.s.Admit(x, proto.RuntimeNative); err != nil || !pl.HoldLoan {
+				t.Fatalf("the loan x: %+v %v", pl, err)
+			}
+		},
+		bOpts: []jobOpt{classJob(), func(j *proto.Job) { j.Estimate.CPUs, j.Estimate.Mem = 1, gib }}, want: true},
 	{dim: "hold", name: "a hold that does not lend keeps its room",
 		mut: func(n *proto.NodeState) {
 			if n.Metrics.Time.After(t0) {
-				*n = holdOn(*n, 6, 0)
+				*n = holdOn(*n, 8, 0)
 			}
 		},
-		bOpts: []jobOpt{rerunnable(), func(j *proto.Job) { j.Estimate.Mem = 4 * gib; j.Spec.Req.HoldLoan = true }}},
+		bOpts: []jobOpt{rerunnable(), func(j *proto.Job) { j.Estimate.CPUs, j.Estimate.Mem = 6, 4*gib; j.Spec.Req.HoldLoan = true }}},
 }
 
 // fitEnv is a scheduler with a placed on there and warmed up.
@@ -164,7 +204,11 @@ func fitSetup(t *testing.T, sc fitScenario, self, restored, unreported bool) *fi
 			s.UpdateNode(smallOrigin(clk.Now()))
 		}
 	}
-	return &fitEnv{t: t, s: s, clk: clk, self: self}
+	e := &fitEnv{t: t, s: s, clk: clk, self: self}
+	if sc.after != nil {
+		sc.after(t, e)
+	}
+	return e
 }
 
 func (e *fitEnv) job(sc fitScenario) *proto.Job {
@@ -180,6 +224,9 @@ func (e *fitEnv) cand(sc fitScenario) (*sjob, *cand) {
 	sj := &sjob{id: j.Spec.ID, est: est, repo: j.Spec.Workspace.RepoID, req: j.Spec.Req, mayBorrow: j.Spec.MayBorrow(),
 		accept: proto.AcceptJob{Node: j.Spec.Req.Node, Labels: j.Spec.Labels, Owner: j.Spec.Owner}}
 	v := e.s.view("there", e.clk.Now())
+	if inHoldClass(v.e.st, sj.accept) {
+		v = v.forClass() // as tryPlace judges a job of the hold class
+	}
 	return sj, e.s.candidate(sj, v, v.rts[0], e.clk.Now())
 }
 

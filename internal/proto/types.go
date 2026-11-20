@@ -671,6 +671,10 @@ type HoldLoan struct {
 	Asked  Resources `json:"asked"`
 	VM     bool      `json:"vm,omitempty"`
 	Ending time.Time `json:"ending,omitzero"`
+	// Repo and Runtime say which workspace slots the loan holds there
+	// (SPEC §6.7): a job of the class sees them as free too.
+	Repo    string      `json:"repo,omitempty"`
+	Runtime RuntimeKind `json:"runtime,omitempty"`
 }
 
 // LentTotal is what the loans booked together.

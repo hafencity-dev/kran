@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +124,90 @@ func runClassAndCheckTheLoan(t *testing.T, ctx context.Context, a, b *testNode, 
 	})
 	if n := viewOf(b, "b").EvictedToday; n != 0 {
 		t.Fatalf("b counts %d memory evictions, want 0", n)
+	}
+	// The class's command started once the loan was gone (review R4, R5).
+	if alive := b.exec.aliveWhenStarted(res.jobID); slices.Contains(alive, lr.jobID) {
+		t.Fatalf("the class's job started on b while the loan still ran: %v", alive)
+	}
+}
+
+// TestHoldLoanKillIsRetriedUntilTheLoanIsGone (review R4): the first two
+// KILLs of the loan fail (a docker kill that errs); b sends it again at its
+// sweeps until it is gone, the class's job starts only then, and the loan
+// starts again on a.
+func TestHoldLoanKillIsRetriedUntilTheLoanIsGone(t *testing.T) {
+	_, a, b := holdLendPair(t)
+	b.exec.failKill.Store(2)
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(60 * time.Second)
+	defer cancel()
+	done := startLoan(t, ctx, a, ws)
+	var id string
+	waitFor(t, 20*time.Second, "b runs the loan", func() bool {
+		h := viewOf(b, "b").HoldLoans
+		if h == nil || len(h.Jobs) != 1 || b.exec.startedCount() != 1 {
+			return false
+		}
+		id = h.Jobs[0].Job
+		return true
+	})
+	runClassAndCheckTheLoan(t, ctx, a, b, ws, done)
+	kills := 0
+	for _, s := range b.exec.signalsTo(id) {
+		if s == "KILL" {
+			kills++
+		}
+	}
+	if kills < 3 {
+		t.Fatalf("KILLs sent to the loan: %d, want 3 (two failed)", kills)
+	}
+}
+
+// TestHoldEndSurvivesARestart (review R7): b's daemon restarts after it
+// told a loan to end for the class but before the loan was gone; the
+// restored daemon still knows why, sends KILL again, and the loan's exit
+// says it was ended for the class, so a starts it again instead of
+// reporting a killed command.
+func TestHoldEndSurvivesARestart(t *testing.T) {
+	c, a, b := holdLendPair(t)
+	b.exec.failKill.Store(1 << 20)
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(60 * time.Second)
+	defer cancel()
+	done := startLoan(t, ctx, a, ws)
+	waitFor(t, 20*time.Second, "b runs the loan", func() bool {
+		h := viewOf(b, "b").HoldLoans
+		return h != nil && len(h.Jobs) == 1 && b.exec.startedCount() == 1
+	})
+	class := shSpec(ws, "echo class-ran")
+	class.Labels = map[string]string{"class": "ci"}
+	cctx, ccancel := context.WithCancel(ctx)
+	go runCLI(cctx, a.sock(), class, cliOpts{})
+	waitFor(t, 20*time.Second, "b ends the loan", func() bool {
+		h := viewOf(b, "b").HoldLoans
+		return h != nil && len(h.Jobs) == 1 && !h.Jobs[0].Ending.IsZero()
+	})
+	// The class's job goes away: after the restart nothing but b's record
+	// says the loan is being ended.
+	ccancel()
+	b.stop()
+	b.exec.failKill.Store(0)
+	b.start()
+	c.waitOnline("a", "b")
+	var lr *cliResult
+	select {
+	case lr = <-done:
+	case <-ctx.Done():
+		t.Fatal("the loan did not finish")
+	}
+	if lr == nil || lr.exit == nil || lr.exit.Code != 0 || lr.exit.Node != "a" {
+		t.Fatalf("the loan's end: %+v", lr)
+	}
+	if ns := rerunNotices(lr); len(ns) != 1 || !strings.Contains(ns[0].Message, "b ended it to give the room it holds") {
+		t.Fatalf("notices %+v", ns)
+	}
+	if j := waitJobState(t, a, lr.jobID, proto.JobSucceeded); j.Attempt != 2 || j.Spec.Req.HoldEvicted != 1 {
+		t.Fatalf("the loan's record: attempt %d, hold evictions %d", j.Attempt, j.Spec.Req.HoldEvicted)
 	}
 }
 

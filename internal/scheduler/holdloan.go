@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
@@ -28,6 +29,10 @@ type loanRec struct {
 	vm            bool
 	at, ending    time.Time
 	a             *allocation
+	// repo and rt: the workspace slot it holds there (its repository, in
+	// its runtime's slot location; SPEC §6.7).
+	repo string
+	rt   proto.RuntimeKind
 }
 
 // loanable reports whether a job may borrow a hold's room by what the
@@ -76,7 +81,8 @@ func (v *nodeView) collectLoans() {
 			continue
 		}
 		own[a.reportID()] = true
-		l := loanRec{id: a.reportID(), booked: a.book, asked: a.res, vm: a.vm && v.vm != nil, at: a.at, ending: a.ending, a: a}
+		l := loanRec{id: a.reportID(), booked: a.book, asked: a.res, vm: a.vm && v.vm != nil, at: a.at, ending: a.ending, a: a,
+			repo: a.repo, rt: a.rt}
 		if isReported && !r.Ending.IsZero() {
 			l.ending = r.Ending
 		}
@@ -86,7 +92,8 @@ func (v *nodeView) collectLoans() {
 		if own[id] {
 			continue
 		}
-		v.loans = append(v.loans, loanRec{id: id, booked: r.Booked, asked: r.Asked, vm: r.VM && v.vm != nil, ending: r.Ending})
+		v.loans = append(v.loans, loanRec{id: id, booked: r.Booked, asked: r.Asked, vm: r.VM && v.vm != nil, ending: r.Ending,
+			repo: r.Repo, rt: r.Runtime})
 	}
 	sort.Slice(v.loans, func(i, k int) bool { return v.loans[i].id < v.loans[k].id })
 	v.loanUse = proto.Resources{}
@@ -108,6 +115,10 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 		w.vm = &vp
 	}
 	w.loans, w.loanUse, w.class, w.base = nil, proto.Resources{}, nil, nil
+	w.slotsGiven = maps.Clone(v.slotsGiven)
+	if w.slotsGiven == nil {
+		w.slotsGiven = map[string]int{}
+	}
 	gone := map[*allocation]bool{}
 	for _, l := range v.loans {
 		if !pick(l) {
@@ -119,13 +130,56 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 		if l.a != nil {
 			gone[l.a] = true
 		}
+		// Every bound a loan holds goes back (SPEC §6.12): the job count
+		// (accept.max_jobs), its workspace slot, and its room.
 		w.running--
+		if l.repo != "" {
+			if loc := v.slotLoc(l.rt); loc != "" {
+				w.slotsGiven[l.repo+"\x00"+loc]++
+			}
+		}
 		if l.vm && w.vm != nil {
 			giveBack(w.vm, l, true)
-			giveBack(&w.host, l, false)
+			if l.a != nil && w.liveIn.ok {
+				// What it has not used yet comes off the host's live
+				// figure and claims the VM's growth (and may set the guard):
+				// computed again below without it (review R9).
+				w.liveIn.pendingVM -= pendingMem(l.a, w.liveIn.mt, v.self)
+				w.liveIn.pendingVMAsk -= pendingAskMem(l.a, w.liveIn.mt, v.self)
+				giveBack(&w.host, l, false)
+			} else {
+				// Another origin's loan as the node reports it: charged to
+				// the host in full only while the guard is on.
+				giveBack(&w.host, l, v.vmGuard != guardNone)
+			}
 		} else {
-			giveBack(&w.host, l, true)
+			if l.a != nil && w.liveIn.ok {
+				w.liveIn.pending -= pendingMem(l.a, w.liveIn.mt, v.self)
+				w.liveIn.pendingAsk -= pendingAskMem(l.a, w.liveIn.mt, v.self)
+				// Its used part is in the available memory: it comes back
+				// when it ends.
+				giveBack(&w.host, loanRec{booked: l.booked, asked: l.asked}, false)
+				w.host.liveMem += l.booked.Mem - pendingMem(l.a, w.liveIn.mt, v.self)
+				w.host.liveAsk += l.asked.Mem - pendingAskMem(l.a, w.liveIn.mt, v.self)
+			} else {
+				giveBack(&w.host, l, true)
+			}
 		}
+	}
+	if w.liveIn.ok && w.liveIn != v.liveIn {
+		// The host's live figure, the VM's guard and its growth claim
+		// without those loans' pending memory, as a delta on what this
+		// pass already took (review R9).
+		before, after := v.liveIn.compute(), w.liveIn.compute()
+		w.vmGuard = after.guard
+		w.vmGrow += after.grow - before.grow
+		if w.host.liveMem < unlimited {
+			w.host.liveMem += after.live - before.live
+		}
+		if w.host.liveAsk < unlimited {
+			w.host.liveAsk += after.liveAsk - before.liveAsk
+		}
+		w.host.livePending += after.pending - before.pending
 	}
 	w.allocs = nil
 	for _, a := range v.allocs {
@@ -270,20 +324,35 @@ func (s *sched) EndHoldLoans() []HoldEviction {
 func (v *nodeView) loansReport() []proto.HoldLoan {
 	var out []proto.HoldLoan
 	for _, l := range v.loans {
-		out = append(out, proto.HoldLoan{Job: l.id, Booked: l.booked, Asked: l.asked, VM: l.vm, Ending: l.ending})
+		out = append(out, proto.HoldLoan{Job: l.id, Booked: l.booked, Asked: l.asked, VM: l.vm, Ending: l.ending, Repo: l.repo, Runtime: l.rt})
 	}
 	return out
 }
 
 // classVictims picks the loans to end so that a job of the class needing
-// cpu and mem in rt fits (SPEC §6.12): none when it fits beside them, else
-// the newest first (they have done the least work), one at a time, until
-// it fits. Loans already being ended count as gone. ok is false when it
-// would not fit even without every loan.
-func (v *nodeView) classVictims(rt rtView, cpu float64, mem int64, ak ask) (victims []loanRec, rest *nodeView, ok bool) {
+// cpu and mem in rt (of repository repo) fits (SPEC §6.12): none when it
+// fits beside them, else one at a time until it fits. While its
+// repository has no free workspace slot, the newest loan holding such a
+// slot goes first; else the newest loan (it has done the least work).
+// Every bound a loan holds is given back with it: room, asks, live
+// memory, the job count (accept.max_jobs) and its slot. Loans already
+// being ended count as gone: their room went to the class's job that ended
+// them, and the node starts that job's command only once they are gone
+// (the target side). Loans that stay are judged at their ask for CPUs:
+// one booked low while it waits on its sync may grow back to its ask under
+// the class (review R6). ok is false when the job would not fit even
+// without every loan.
+func (v *nodeView) classVictims(rt rtView, cpu float64, mem int64, ak ask, repo string) (victims []loanRec, rest *nodeView, ok bool) {
 	ending := func(l loanRec) bool { return !l.ending.IsZero() }
 	rest = v.without(ending)
-	if rest.fits(rt, cpu, mem, ak, false) {
+	slotOK := func(w *nodeView) bool {
+		free, _ := w.slotsFree(repo, rt)
+		return free > 0
+	}
+	fitsBeside := func(w *nodeView) bool {
+		return w.loansAtAsk().fits(rt, cpu, mem, ak, false) && slotOK(w)
+	}
+	if fitsBeside(rest) {
 		return nil, rest, true
 	}
 	cands := append([]loanRec(nil), rest.loans...)
@@ -294,15 +363,62 @@ func (v *nodeView) classVictims(rt rtView, cpu float64, mem int64, ak ask) (vict
 		return cands[i].id > cands[k].id
 	})
 	gone := map[string]bool{}
-	for _, l := range cands {
-		victims = append(victims, l)
-		gone[l.id] = true
-		w := rest.without(func(x loanRec) bool { return gone[x.id] })
-		if w.fits(rt, cpu, mem, ak, false) {
+	w := rest
+	for len(gone) < len(cands) {
+		var pick *loanRec
+		if !slotOK(w) {
+			loc := rest.slotLoc(rt.rt.Kind)
+			for i := range cands {
+				if l := &cands[i]; !gone[l.id] && l.repo == repo && rest.slotLoc(l.rt) == loc {
+					pick = l
+					break
+				}
+			}
+		}
+		if pick == nil {
+			for i := range cands {
+				if !gone[cands[i].id] {
+					pick = &cands[i]
+					break
+				}
+			}
+		}
+		victims = append(victims, *pick)
+		gone[pick.id] = true
+		w = rest.without(func(x loanRec) bool { return gone[x.id] })
+		if fitsBeside(w) {
 			return victims, w, true
 		}
 	}
 	return nil, rest, false
+}
+
+// loansAtAsk is the view with the loans it still counts booked at their
+// ask for CPUs (classVictims).
+func (v *nodeView) loansAtAsk() *nodeView {
+	w := *v
+	if v.vm != nil {
+		vp := *v.vm
+		w.vm = &vp
+	}
+	for _, l := range v.loans {
+		more := l.asked.CPUs - l.booked.CPUs
+		if more <= 0 {
+			continue
+		}
+		w.host.allocCPU += more
+		if l.vm && w.vm != nil {
+			w.vm.allocCPU += more
+		}
+	}
+	return &w
+}
+
+// withinHold reports whether a job of own fits inside what is left of the
+// held room (SPEC §6.12): a loan never takes more than the held room, in
+// every dimension the hold holds (defect 3, 2026-11-20).
+func withinHold(own, left, hold proto.Resources) bool {
+	return (hold.CPUs <= 0 || own.CPUs <= left.CPUs+1e-9) && (hold.Mem <= 0 || own.Mem <= left.Mem)
 }
 
 // loanWords says, after "<node> … holds … back for jobs with …", whether
@@ -343,4 +459,18 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// twins are the node's view and the view its hold class is judged against
+// (whichever of them v is): what holds room for a job in a pass holds it
+// in both.
+func (v *nodeView) twins() []*nodeView {
+	out := []*nodeView{v}
+	if v.base != nil {
+		out = append(out, v.base)
+	}
+	if v.class != nil {
+		out = append(out, v.class)
+	}
+	return out
 }

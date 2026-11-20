@@ -377,3 +377,279 @@ func TestHoldLoanRestoredLoansEndForTheClass(t *testing.T) {
 		t.Fatalf("evictions %+v, want l2 (the newest)", ev)
 	}
 }
+
+// Every bound a loan holds is the class's (review R1, R3, R6, R8, R9,
+// R11; defect 3 of 2026-11-20).
+
+func inRepo(r string) jobOpt { return func(j *proto.Job) { j.Spec.Workspace.RepoID = r } }
+
+// withSlots: devmac keeps the slots of its container jobs in a volume, 2
+// per repository; busy of repo-r are in use as it reports.
+func withSlots(busy int) func(*proto.NodeState) {
+	return func(n *proto.NodeState) {
+		n.Info.Runtimes[1].SlotLoc = proto.SlotLocVolume
+		n.Slots = &proto.SlotState{PerRepo: 2, Repos: []proto.RepoSlots{{Repo: "repo-r", Loc: proto.SlotLocVolume, Slots: 2, Busy: busy, Max: 2}}}
+	}
+}
+
+func lendingNodeWith(t *testing.T, h *proto.AcceptHold, mut func(*proto.NodeState)) (*sched, *fakeClock, func(func(*proto.NodeState))) {
+	t.Helper()
+	s, clk := lendingNode(t, h)
+	update := func(m func(*proto.NodeState)) {
+		dm := self(devmac(clk.Now()))
+		dm.AcceptRule = &proto.AcceptRule{Hold: h}
+		dm.KnowsHoldLoans = true
+		if mut != nil {
+			mut(&dm)
+		}
+		if m != nil {
+			m(&dm)
+		}
+		s.UpdateNode(dm)
+	}
+	update(nil)
+	return s, clk, update
+}
+
+// TestHoldLoanClassGetsSlotsHeldByLoans (review R1, live 17:01Z): loans of
+// the class's repository hold both of its workspace slots; a job of the
+// class is admitted in the same call, and the newest loan holding such a
+// slot ends, not the newest loan (which holds a slot of another
+// repository).
+func TestHoldLoanClassGetsSlotsHeldByLoans(t *testing.T) {
+	s, clk, update := lendingNodeWith(t, lendingHold(), withSlots(0))
+	clk.Advance(4 * time.Minute)
+	// An ordinary job of another repository takes the room beside the
+	// hold (4 CPUs): every later one fits only on loan.
+	if pl, err := s.Admit(newJob("o0", "o", 4, gib, 600, inRepo("repo-o")), proto.RuntimeContainer); err != nil || pl.HoldLoan {
+		t.Fatalf("o0: %+v %v", pl, err)
+	}
+	for _, l := range []struct{ id, repo string }{{"l1", "repo-r"}, {"l2", "repo-r"}, {"l3", "repo-x"}} {
+		if pl, err := s.Admit(loanJob(l.id, 4, 300, inRepo(l.repo)), proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+			t.Fatalf("%s: %+v %v", l.id, pl, err)
+		}
+		clk.Advance(time.Second)
+	}
+	update(withSlots(2)) // the loans synced: both slots of repo-r in use
+	if h := s.Snapshot().HoldLoans; h == nil || len(h.Jobs) != 3 || h.Jobs[0].Repo == "" || h.Jobs[0].Runtime != proto.RuntimeContainer {
+		t.Fatalf("loans %+v, want each with its repository and runtime", h)
+	}
+	// 4 CPUs for the class: one loan's CPUs and a slot of repo-r.
+	if pl, err := s.Admit(newJob("ci", "z", 4, gib, 600, classJob(), inRepo("repo-r")), proto.RuntimeContainer); err != nil || pl.HoldLoan {
+		t.Fatalf("the class's job with every slot of its repository on loan: %+v %v", pl, err)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "l2" {
+		t.Fatalf("evictions %+v, want l2 (the newest loan holding a slot of repo-r)", ev)
+	}
+	// An ordinary job of the repository finds no room: the class has it.
+	if ae := admitErr(t, s, newJob("o", "y", 1, gib, 600, inRepo("repo-r"))); ae.Code != "busy" {
+		t.Fatalf("an ordinary job: %+v", ae)
+	}
+}
+
+// TestHoldLoanClassSeesLoanSlotsFreeOnTheOrigin (review R1): devmac reports
+// both slots of repo-r in use by loans; an origin places a job of the
+// class there at once, while an ordinary job of the repository waits for
+// a slot.
+func TestHoldLoanClassSeesLoanSlotsFreeOnTheOrigin(t *testing.T) {
+	s, _ := lendingOrigin(t, true, func(n *proto.NodeState) {
+		withSlots(2)(n)
+		n.Allocated = proto.Resources{CPUs: 4, Mem: 2 * gib}
+		n.AllocatedJobs = []string{"x1", "x2"}
+		n.Running = 2
+		loan := func(id string) proto.HoldLoan {
+			return proto.HoldLoan{Job: id, Booked: proto.Resources{CPUs: 2, Mem: gib}, Asked: proto.Resources{CPUs: 2, Mem: gib},
+				VM: true, Repo: "repo-r", Runtime: proto.RuntimeContainer}
+		}
+		n.HoldLoans.Jobs = []proto.HoldLoan{loan("x1"), loan("x2")}
+	})
+	if pl := placed(t, s.Submit(newJob("ci", "z", 4, gib, 600, remoteOnly(), classJob(), inRepo("repo-r")))); pl.Node != "devmac" {
+		t.Fatalf("the class's job: %+v", pl)
+	}
+	pending(t, s.Submit(newJob("o", "y", 1, gib, 600, remoteOnly(), inRepo("repo-r"))))
+	if r := reason(s, "o"); !strings.Contains(r, "workspace slots of this repository on devmac are in use") {
+		t.Fatalf("an ordinary job: %q", r)
+	}
+}
+
+// TestHoldLoanClassGetsMaxJobsHeldByLoans (review R3): loans fill devmac's
+// accept.max_jobs; a job of the class is admitted in the same call and one
+// loan ends; an origin places it there as well.
+func TestHoldLoanClassGetsMaxJobsHeldByLoans(t *testing.T) {
+	s, clk, _ := lendingNodeWith(t, lendingHold(), func(n *proto.NodeState) { n.MaxJobs = 2 })
+	clk.Advance(4 * time.Minute)
+	for _, id := range []string{"l1", "l2"} {
+		if pl, err := s.Admit(loanJob(id, 6, 300), proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+			t.Fatalf("%s: %+v %v", id, pl, err)
+		}
+		clk.Advance(time.Second)
+	}
+	if _, err := s.Admit(newJob("ci", "z", 2, gib, 600, classJob()), proto.RuntimeContainer); err != nil {
+		t.Fatalf("the class's job at max_jobs: %v", err)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "l2" {
+		t.Fatalf("evictions %+v, want l2", ev)
+	}
+	if ae := admitErr(t, s, newJob("o", "y", 1, gib, 600)); ae.Code != "max_jobs" {
+		t.Fatalf("an ordinary job: %+v", ae)
+	}
+
+	o, _ := lendingOrigin(t, true, func(n *proto.NodeState) {
+		n.MaxJobs = 2
+		n.Allocated = proto.Resources{CPUs: 4, Mem: 2 * gib}
+		n.AllocatedJobs = []string{"x1", "x2"}
+		n.Running = 2
+		n.HoldLoans.Jobs = []proto.HoldLoan{{Job: "x1", Booked: proto.Resources{CPUs: 2, Mem: gib}, Asked: proto.Resources{CPUs: 2, Mem: gib}, VM: true},
+			{Job: "x2", Booked: proto.Resources{CPUs: 2, Mem: gib}, Asked: proto.Resources{CPUs: 2, Mem: gib}, VM: true}}
+	})
+	if pl := placed(t, o.Submit(newJob("ci", "z", 4, gib, 600, remoteOnly(), classJob()))); pl.Node != "devmac" {
+		t.Fatalf("the origin: %+v", pl)
+	}
+}
+
+// TestHoldLoanStarvingClassKeepsTheNode (review R8, his probe): a job of
+// the class that has waited long holds devmac for itself; with a loan
+// there, an ordinary job placed after it in the same pass must not take
+// that room either.
+func TestHoldLoanStarvingClassKeepsTheNode(t *testing.T) {
+	for _, withLoan := range []bool{false, true} {
+		s, _ := lendingOrigin(t, true, func(n *proto.NodeState) {
+			n.Allocated = proto.Resources{CPUs: 6, Mem: 2 * gib}
+			n.AllocatedJobs = []string{"f"}
+			n.Running = 1
+			if withLoan {
+				n.AllocatedJobs = []string{"f", "x"}
+				n.Running = 2
+				n.HoldLoans.Jobs = []proto.HoldLoan{{Job: "x", Booked: proto.Resources{CPUs: 2, Mem: gib}, Asked: proto.Resources{CPUs: 2, Mem: gib}, VM: true}}
+			}
+			n.Metrics.Runtimes = map[proto.RuntimeKind]proto.RuntimeMetrics{proto.RuntimeContainer: {MemAvailable: 27 * gib}}
+		})
+		ci := s.Submit(newJob("ci", "z", 4, 30*gib, 600, remoteOnly(), classJob(), withQueuedAt(t0.Add(-2*time.Hour))))
+		pending(t, ci)
+		if r := reason(s, "ci"); !strings.Contains(r, "next in line on devmac") {
+			t.Fatalf("loan %v: the class's job %q", withLoan, r)
+		}
+		pending(t, s.Submit(newJob("o", "y", 2, gib, 600, remoteOnly())))
+		if r := reason(s, "o"); !strings.Contains(r, "devmac is held for a job that has waited longer") {
+			t.Fatalf("loan %v: the ordinary job %q", withLoan, r)
+		}
+	}
+}
+
+// TestHoldLoansNeverExceedTheHold (defect 3, live: 31.8 GiB lent of 24 GiB
+// held): a loan takes only what is left of the held room, in every
+// dimension the hold holds; the node and an origin agree.
+func TestHoldLoansNeverExceedTheHold(t *testing.T) {
+	s, clk := lendingNode(t, lendingHold()) // 12 CPUs, 10 GiB
+	clk.Advance(4 * time.Minute)
+	onLoan := withReq(func(r *proto.Requirements) { r.RerunEvicted, r.HoldLoan = true, true })
+	if pl, err := s.Admit(newJob("l1", "x1", 6, 4*gib, 300, onLoan), proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+		t.Fatalf("l1: %+v %v", pl, err)
+	}
+	// 6 CPUs and 6 GiB of the hold are left. l2 needs the held CPUs ((10
+	// − 6) × 1.25 = 5 beside them) and 8 GiB: more memory than is left of
+	// the hold, although the VM has room for it.
+	if ae := admitErr(t, s, newJob("l2", "x2", 6, 8*gib, 300, onLoan)); !strings.Contains(ae.Reason, "a loan never takes more than the held room") {
+		t.Fatalf("l2: %q", ae.Reason)
+	}
+	if pl, err := s.Admit(newJob("l3", "x3", 6, 6*gib, 300, onLoan), proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+		t.Fatalf("l3, exactly what is left: %+v %v", pl, err)
+	}
+	if lent := s.Snapshot().HoldLoans.LentTotal(); lent.CPUs > 12 || lent.Mem > 10*gib {
+		t.Fatalf("lent %+v of 12 CPUs, 10 GiB held", lent)
+	}
+
+	// The origin: its own loan of 6 CPUs and 8 GiB leaves 6 CPUs and 2
+	// GiB of the hold; a job of 6 CPUs and 4 GiB waits.
+	o, _ := lendingOrigin(t, true)
+	if pl := placed(t, o.Submit(newJob("l1", "x", 6, 8*gib, 300, remoteOnly(), rerun()))); !pl.HoldLoan {
+		t.Fatalf("the origin's first loan: %+v", pl)
+	}
+	pending(t, o.Submit(newJob("w", "y", 6, 4*gib, 300, remoteOnly(), rerun())))
+}
+
+// TestHoldLoanClassVictimsJudgeLoansAtTheirAsk (review R6): loans whose
+// CPU booking fell to what they use while waiting may grow back to their
+// ask under the class: the class's job ends one of them although it would
+// fit beside their bookings.
+func TestHoldLoanClassVictimsJudgeLoansAtTheirAsk(t *testing.T) {
+	s, clk, update := lendingNodeWith(t, lendingHold(), func(n *proto.NodeState) {
+		n.Lends = []string{proto.LendCPUs}
+		inside(n, 32*gib, 28*gib, 4*gib) // a good reading from inside the VM: it lends
+	})
+	clk.Advance(4 * time.Minute)
+	for _, id := range []string{"l1", "l2"} {
+		if pl, err := s.Admit(loanJob(id, 6, 300), proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+			t.Fatalf("%s: %+v %v", id, pl, err)
+		}
+	}
+	for d := time.Duration(0); d <= lendWarmup+10*time.Second; d += 2 * time.Second {
+		clk.Advance(2 * time.Second)
+		s.UpdateJobUsage("l1", proto.Resources{CPUs: 0.2, Mem: gib / 2})
+		s.UpdateJobUsage("l2", proto.Resources{CPUs: 0.2, Mem: gib / 2})
+		update(nil)
+	}
+	if b := s.Snapshot().Booked["devmac"]; b.CPUs > 4 {
+		t.Fatalf("booked %+v: the loans did not lend their CPUs", b)
+	}
+	// Booked at about 1.2 CPUs each: 8 CPUs would fit beside them; at
+	// their asks (6 each) only 4 × 1.25 are free.
+	if _, err := s.Admit(newJob("ci", "z", 8, gib, 600, classJob()), proto.RuntimeContainer); err != nil {
+		t.Fatalf("the class's job: %v", err)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "l2" {
+		t.Fatalf("evictions %+v, want l2", ev)
+	}
+}
+
+// TestHoldLoanVMGuardGivenBackForTheClass (review R9): a loan in the VM
+// that has not used its memory yet sets the host's reserve guard (the
+// host would fall below its reserve once it does); a job of the class is
+// judged without it: the guard and the host's live figure come back with
+// the loan, so the loan ends and the class's job is admitted.
+func TestHoldLoanVMGuardGivenBackForTheClass(t *testing.T) {
+	clk := &fakeClock{t0}
+	n := vmHost(t0)
+	n.Self = true
+	n.KnowsHoldLoans = true
+	n.AcceptRule = &proto.AcceptRule{Hold: &proto.AcceptHold{CPUs: 4, Mem: 24 * gib, For: []string{"class=ci"}, Lend: &proto.HoldLend{MaxRun: 600}}}
+	n.Metrics.MemAvailable = 30 * gib
+	inside(&n, 40*gib, 38*gib, 6*gib)
+	s := schedAt(t, clk, "there", n)
+	loan := newJob("c1", "x", 2, 16*gib, 300, withReq(func(r *proto.Requirements) { r.RerunEvicted, r.HoldLoan = true, true }))
+	if pl, err := s.Admit(loan, proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+		t.Fatalf("the loan: %+v %v", pl, err)
+	}
+	clk.Advance(5 * time.Second)
+	n.Metrics.Time = clk.Now()
+	n.Metrics.MemAvailable = 12 * gib
+	inside(&n, 40*gib, 38*gib, 6*gib)
+	s.UpdateNode(n)
+	if g := s.Snapshot().Guard["there"][proto.RuntimeContainer]; g != "placed jobs would take the host below its reserve" {
+		t.Fatalf("guard %q: the fixture does not set the guard", g)
+	}
+	// 2 GiB for the class: the host has 4 GiB beside its reserve once the
+	// loan's unused 16 GiB are not counted.
+	if _, err := s.Admit(newJob("ci", "z", 2, 2*gib, 60, classJob()), proto.RuntimeContainer); err != nil {
+		t.Fatalf("the class's job: %v", err)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "c1" {
+		t.Fatalf("evictions %+v", ev)
+	}
+}
+
+// TestHoldLoanOversizeClassJobEndsEveryLoan (review R11): a job of the
+// class larger than the node runs alone there: every loan ends for it.
+func TestHoldLoanOversizeClassJobEndsEveryLoan(t *testing.T) {
+	s, clk := lendingNode(t, lendingHold())
+	clk.Advance(4 * time.Minute)
+	if pl, err := s.Admit(loanJob("l1", 6, 300), proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+		t.Fatalf("%+v %v", pl, err)
+	}
+	if _, err := s.Admit(newJob("ci", "z", 4, 200*gib, 600, classJob()), proto.RuntimeContainer); err != nil {
+		t.Fatalf("an oversize job of the class: %v", err)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "l1" {
+		t.Fatalf("evictions %+v", ev)
+	}
+}

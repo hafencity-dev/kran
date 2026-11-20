@@ -620,6 +620,14 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 	})
 	defer startDone()
 	b.Spec.ID = j.ID
+	// A job of the class starts once the loans it ended are gone; what
+	// those still alive hold is not available to its memory cap (review
+	// R4, R5).
+	stillHeld := t.waitVictims(j)
+	memAvail := runtimeMemAvailable(t.d.nodeInfo(), j.Runtime, t.d.deps.Prober.Sample())
+	if stillHeld > 0 && memAvail > 0 {
+		memAvail = max(0, memAvail-stillHeld)
+	}
 	ctx, cancel := context.WithTimeout(t.d.lifetime(), t.d.t.PrestartTimeout)
 	proc, err := t.d.deps.Exec.Start(ctx, execenv.StartRequest{
 		Spec:    b.Spec,
@@ -628,7 +636,7 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		Alloc:   j.Alloc,
 		// The cap of a job in a runtime with memory of its own is bounded
 		// by that runtime's memory, not the host's.
-		MemAvailable: runtimeMemAvailable(t.d.nodeInfo(), j.Runtime, t.d.deps.Prober.Sample()),
+		MemAvailable: memAvail,
 		Nice:         t.d.cfg.Accept.Nice,
 		Origin:       ps.name(),
 		OnPhase:      j.setPhase,

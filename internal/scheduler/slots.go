@@ -37,7 +37,9 @@ func (v *nodeView) slotsFree(repo string, rt rtView) (free, capacity int) {
 		return math.MaxInt, 0
 	}
 	capacity = st.CapFor(repo, loc)
-	busy := capacity - st.FreeFor(repo, loc)
+	// Slots of loans this view leaves out (a job of the class's view,
+	// SPEC §6.12) are free.
+	busy := capacity - st.FreeFor(repo, loc) - v.slotsGiven[repo+"\x00"+loc]
 	n := 0
 	for _, a := range v.allocs {
 		// On this node only jobs of other origins hold slots; this

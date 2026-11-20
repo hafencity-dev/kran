@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -499,7 +500,12 @@ type fakeExec struct {
 	// (Exit.Evicted, SPEC §6.3); started lists every started job's ID.
 	evictBorrowers int
 	started        []string
-	diffed         []*proto.Manifest // manifests Diff was called with
+	// failKill: the next this many KILLs fail (a docker kill that errs)
+	// and leave the job running; aliveAtStart: per started job, the jobs
+	// still running here when it started.
+	failKill     atomic.Int64 // not under mu: killAll signals with mu held
+	aliveAtStart map[string][]string
+	diffed       []*proto.Manifest // manifests Diff was called with
 }
 
 func newFakeExec(node, dir string, lease time.Duration) *fakeExec {
@@ -642,6 +648,14 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 	x.startBorrower = req.Borrower
 	x.startNodeLendsMem = req.NodeLendsMem
 	x.started = append(x.started, req.Spec.ID)
+	if x.aliveAtStart == nil {
+		x.aliveAtStart = map[string][]string{}
+	}
+	for id, p := range x.procs {
+		if !p.isDone() {
+			x.aliveAtStart[req.Spec.ID] = append(x.aliveAtStart[req.Spec.ID], id)
+		}
+	}
 	gate := x.startGate
 	evict := req.Borrower && x.evictBorrowers > 0
 	if evict {
@@ -684,6 +698,7 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 	if err != nil {
 		return nil, err
 	}
+	p.exec = x
 	x.mu.Lock()
 	x.procs[req.Spec.ID] = p
 	x.mu.Unlock()
@@ -730,7 +745,8 @@ type frameRec struct {
 }
 
 type fakeProc struct {
-	sigs     []string // every signal sent, in order
+	exec     *fakeExec // the executor that started it (failKill)
+	sigs     []string  // every signal sent, in order
 	id       string
 	leaseTTL time.Duration
 	cmd      *exec.Cmd
@@ -977,6 +993,9 @@ func (p *fakeProc) Signal(name string) error {
 	cmd := p.cmd
 	p.sigs = append(p.sigs, name)
 	p.mu.Unlock()
+	if x := p.exec; x != nil && sig == syscall.SIGKILL && x.failKill.Add(-1) >= 0 {
+		return fmt.Errorf("docker kill: the VM did not answer")
+	}
 	if cmd == nil {
 		if p.setupCancel != nil && (sig == syscall.SIGTERM || sig == syscall.SIGKILL || sig == syscall.SIGINT) {
 			p.cancelOnce.Do(func() { close(p.setupCancel) })
@@ -1048,4 +1067,10 @@ func (e *fakeExec) startedCount() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return len(e.started)
+}
+
+func (e *fakeExec) aliveWhenStarted(id string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.aliveAtStart[id]...)
 }
