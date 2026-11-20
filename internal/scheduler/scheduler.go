@@ -168,4 +168,17 @@ type AdmitError struct {
 
 func (e *AdmitError) Error() string { return e.Reason }
 
+// TreeError is a failed start that one working tree caused, not the node
+// it was placed on: the origin could not scan the tree, or the job's setup
+// or command failed there before the command ran. Reject counts it against
+// that tree on that node (its jobs back off there, SPEC §6.1 step 6), never
+// against the node for every other job.
+type TreeError struct {
+	Root string // the working tree (JobSpec.Workspace.Root)
+	Err  error
+}
+
+func (e *TreeError) Error() string { return e.Err.Error() }
+func (e *TreeError) Unwrap() error { return e.Err }
+
 func New(opts Options) Scheduler { return newScheduler(opts) }

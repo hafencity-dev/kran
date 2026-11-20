@@ -465,7 +465,7 @@ func TestBreakerOpensAfterRepeatedFailures(t *testing.T) {
 		s.Cancel(id)
 	}
 	snap := s.Snapshot()
-	if u := snap.Unavailable["devmac"]; u != "devmac: 3 failed starts in a row (last: blob.put: broken pipe), retrying in 30s" {
+	if u := snap.Unavailable["devmac"]; u != "devmac: 3 failed starts in a row, the machine's own (last: blob.put: broken pipe); tried again at 12:00:30Z (in 30s)" {
 		t.Errorf("unavailable %q", u)
 	}
 	tk := s.Submit(newJob("k", "a", 1, 4*gib, 60))
@@ -480,7 +480,7 @@ func TestBreakerOpensAfterRepeatedFailures(t *testing.T) {
 	}
 	// Half-open probe fails again: cool-down doubles.
 	s.Reject("k", "devmac", errors.New("again"))
-	if u := s.Snapshot().Unavailable["devmac"]; !strings.HasSuffix(u, "retrying in 1m") {
+	if u := s.Snapshot().Unavailable["devmac"]; !strings.HasSuffix(u, "(in 1m)") {
 		t.Errorf("unavailable %q", u)
 	}
 	// A job that ran resets the breaker.

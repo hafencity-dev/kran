@@ -297,7 +297,19 @@ for this job, step 8).
    failure on that node, capped at 5 min); the waiting job is placed again
    on every scheduler tick by the rules of a new job and takes any node with
    room, including that one once its backoff ended. Its wait reason names the
-   backoff and when the node is tried again. A job that may run nowhere else
+   backoff and when the node is tried again. Failed starts are counted
+   against their cause: one the job's own working tree caused (this origin
+   could not scan or send the tree; its setup or command failed there before
+   the command ran) backs that tree off that node (3 in a row: 30 s, doubling
+   at a failure right after, at most 5 min), and the node stays for every
+   other tree and origin; only a failure of the node's own (its runtime or
+   executor, its slots, the link) counts toward degrading the node for every
+   job (the same bounds). A job of the class the node holds room for (§6.12)
+   is not held back by its tree's back-off. The first start that works ends
+   either back-off. A command that started and exited non-zero is never a
+   failed start. `kran status` and the wait reasons name the cause, the tree,
+   and the time it is tried again in UTC with how long until then (`trying
+   again at 07:54:48Z (in 34s)`). A job that may run nowhere else
    (`--remote`, `--no-fallback`) still fails at once. After `running` starts, an
    infrastructure failure ends the job with exit 125 and a clear message;
    no automatic re-run (the one exception is kran's own memory lending, step 8).

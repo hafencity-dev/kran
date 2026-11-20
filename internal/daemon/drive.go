@@ -313,11 +313,19 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			continue
 		}
 		d.notable("warn", p.Node, e.id, "job %s: %s failed before the job started: %v", e.id, p.Node, pe.err)
-		d.peers.recordFailure(p.Node, pe.err)
+		var rejectErr error = pe.err
+		var tf *treeFailure
+		if errors.As(pe.err, &tf) {
+			// Its working tree's failure, not the node's: that tree backs
+			// off there; the node stays for every other job.
+			rejectErr = &scheduler.TreeError{Root: spec.Workspace.Root, Err: pe.err}
+		} else {
+			d.peers.recordFailure(p.Node, pe.err)
+		}
 		e.unplace()
 		e.setState(proto.JobQueued, fmt.Sprintf("%s failed before start: %v", p.Node, pe.err))
 		lastFail = pe
-		ticket = d.deps.Sched.Reject(e.id, p.Node, pe.err)
+		ticket = d.deps.Sched.Reject(e.id, p.Node, rejectErr)
 	}
 }
 

@@ -25,6 +25,17 @@ type prestartError struct {
 func (e *prestartError) Error() string { return fmt.Sprintf("%s: %v", e.node, e.err) }
 func (e *prestartError) Unwrap() error { return e.err }
 
+// treeFailure marks a failed start that the job's own working tree caused,
+// not the node it was placed on: this origin could not scan or send the
+// tree, or the job's setup or command failed there before the command ran
+// (Exit.BeforeStart of a job that failed, not of kran's infrastructure).
+// It backs off that tree on that node (scheduler.TreeError), never the
+// node for every other job and every other origin's tree.
+type treeFailure struct{ err error }
+
+func (e *treeFailure) Error() string { return e.err.Error() }
+func (e *treeFailure) Unwrap() error { return e.err }
+
 // evictedError: the job ran on lent memory and kran's lending ended it
 // there (proto.Exit.Evicted, SPEC §6.3). The driver starts it again where
 // its caller allows (rerunEvicted), else records the exit.
@@ -112,7 +123,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	m, err := d.deps.Scanner.Scan(pctx, spec.Workspace, spec.SyncInclude, spec.SyncExclude)
 	if err != nil {
 		leave()
-		return fail(fmt.Errorf("scan workspace: %w", err))
+		return fail(&treeFailure{fmt.Errorf("scan workspace: %w", err)})
 	}
 	repoID := m.RepoID
 	if repoID == "" {
@@ -150,7 +161,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		e.phase(proto.Phase{State: proto.JobSyncing, Message: "files changed while sending; scanning again"})
 		if m, err = d.deps.Scanner.Scan(pctx, spec.Workspace, spec.SyncInclude, spec.SyncExclude); err != nil {
 			leave()
-			return fail(fmt.Errorf("scan workspace: %w", err))
+			return fail(&treeFailure{fmt.Errorf("scan workspace: %w", err)})
 		}
 	}
 	if err != nil {
@@ -320,8 +331,14 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 			if !canceled && x.BeforeStart && x.State != proto.JobCanceled {
 				// The target says nothing of the command ran (setup failed,
 				// command not found there, runtime not ready): a local run
-				// may still work (SPEC §6.1).
-				return &prestartError{node: node, err: errors.New(firstNonEmpty(x.Reason, "the job did not start"))}
+				// may still work (SPEC §6.1). A job that failed there (its
+				// setup, its command) is its tree's; one kran's
+				// infrastructure failed (runtime not ready) the node's.
+				err := errors.New(firstNonEmpty(x.Reason, "the job did not start"))
+				if x.State == proto.JobFailed {
+					err = &treeFailure{err}
+				}
+				return &prestartError{node: node, err: err}
 			}
 			if x.State == proto.JobInfraErr || x.State == proto.JobLost {
 				e.mu.Lock()

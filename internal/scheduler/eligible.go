@@ -90,8 +90,8 @@ func (s *sched) breakerReason(e *nodeEntry, now time.Time) string {
 	if b.fails < breakerThreshold || !now.Before(b.openUntil) {
 		return ""
 	}
-	return fmt.Sprintf("%s: %d failed starts in a row (last: %s), retrying in %s",
-		e.st.Info.Name, b.fails, b.lastErr, fmtDur(b.openUntil.Sub(now).Seconds()))
+	return fmt.Sprintf("%s: %d failed starts in a row, the machine's own (last: %s); tried again at %s (in %s)",
+		e.st.Info.Name, b.fails, b.lastErr, b.openUntil.UTC().Format("15:04:05Z"), fmtDur(b.openUntil.Sub(now).Seconds()))
 }
 
 // eligible returns the runtimes of v that may run j, or why none may.
@@ -151,6 +151,15 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 	if !v.self {
 		if r := s.breakerReason(v.e, now); r != "" {
 			return nil, &ineligible{node: name, kind: whyBreaker, reason: r}
+		}
+		// The job's own working tree failed to start there: it waits or
+		// goes elsewhere; the node stays for every other tree. A job of the
+		// node's hold class is not held back by its tree (the held room is
+		// for it), only by the node's own failures above.
+		if b := s.treeBrk[j.root+"\x00"+name]; b != nil && b.fails >= breakerThreshold && now.Before(b.openUntil) && !inHoldClass(st, j.accept) {
+			return nil, &ineligible{node: name, kind: whyBreaker, reason: fmt.Sprintf(
+				"%s: %d starts of this working tree (%s) failed there in a row (last: %s); its jobs try %s again at %s (in %s)",
+				name, b.fails, j.root, b.lastErr, name, b.openUntil.UTC().Format("15:04:05Z"), fmtDur(b.openUntil.Sub(now).Seconds()))}
 		}
 	}
 	if j.req.GPU && !s.gpuMatch(v.e) {

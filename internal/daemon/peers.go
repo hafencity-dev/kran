@@ -52,6 +52,7 @@ type peer struct {
 	bandwidth     float64
 	failures      int
 	degradedUntil time.Time
+	lastFailure   string        // the last failed start counted against the node (recordFailure)
 	changed       chan struct{} // closed when sessions change
 	lastSig       string        // last published status signature
 	clock         clockSample   // last offset measurement (zero: none)
@@ -338,6 +339,7 @@ func (m *peerManager) recordFailure(name string, err error) {
 	}
 	p.mu.Lock()
 	p.failures++
+	p.lastFailure = err.Error()
 	tripped := false
 	if p.failures >= m.d.t.BreakerThreshold {
 		p.failures = 0
@@ -355,7 +357,8 @@ func (m *peerManager) recordFailure(name string, err error) {
 func (m *peerManager) recordSuccess(name string) {
 	if p := m.get(name); p != nil {
 		p.mu.Lock()
-		p.failures = 0
+		// A start that worked ends a degradation at once: it was the probe.
+		p.failures, p.degradedUntil = 0, time.Time{}
 		p.mu.Unlock()
 	}
 }
@@ -769,8 +772,10 @@ func (p *peer) nodeState() proto.NodeState {
 		ns.Status, ns.Reason = proto.NodeDraining, "drained from "+d.self+" only: "+d.self+" sends it no new jobs (undo: kran resume "+p.cfg.Name+")"
 	case now.Before(p.degradedUntil):
 		ns.Status = proto.NodeDegraded
-		ns.Reason = fmt.Sprintf("%d jobs in a row failed before they started; trying again at %s",
-			d.t.BreakerThreshold, p.degradedUntil.Local().Format("15:04:05"))
+		// The cause, and the time in UTC with how long: a local clock
+		// time without its zone was read as an hour by another machine.
+		ns.Reason = fmt.Sprintf("%d jobs in a row failed before they started, for a cause of the machine's own (last: %s); trying again at %s (in %s)",
+			d.t.BreakerThreshold, p.lastFailure, p.degradedUntil.UTC().Format("15:04:05Z"), p.degradedUntil.Sub(now).Round(time.Second))
 	case st.Degraded != "":
 		ns.Status, ns.Reason = proto.NodeDegraded, st.Degraded
 	default:

@@ -68,6 +68,7 @@ type sjob struct {
 	est         proto.Estimate
 	fp          string
 	repo        string
+	root        string // the working tree (Workspace.Root): its own breaker per node
 	req         proto.Requirements
 	accept      proto.AcceptJob // what an accept rule judges (SPEC §6.11)
 	noFallback  bool
@@ -162,6 +163,7 @@ type allocation struct {
 	foreign   bool // admitted for another origin (Admit), or restored (Restore)
 	vmKnown   bool // vm was derived from the node's runtimes (false: restored before they were known)
 	repo      string
+	root      string // the job's working tree (sjob.root)
 	pl        Placement
 	// passed is the held job this one went ahead of (backfill.go), "" when
 	// it was placed in turn; passedFirst: because it ends before that one
@@ -213,6 +215,10 @@ type sched struct {
 	vnow    float64 // system virtual time
 	// syncCost learns seconds of sync+setup per repo\x00node.
 	syncCost map[string]*costEWMA
+	// treeBrk is the breaker of one working tree on one node (root\x00node):
+	// failed starts that tree caused (TreeError) back its jobs off there
+	// and leave the node to every other job.
+	treeBrk map[string]*breaker
 
 	// ignorePressure scores without memory/I/O contention (simulator
 	// baseline only).
@@ -251,6 +257,7 @@ func newScheduler(opts Options) Scheduler {
 		foreign:  map[string]*allocation{},
 		owners:   map[string]*ownerState{},
 		syncCost: map[string]*costEWMA{},
+		treeBrk:  map[string]*breaker{},
 		holds:    map[string]hold{},
 	}
 }
@@ -284,6 +291,7 @@ func (s *sched) Submit(job *proto.Job) Ticket {
 		est:         job.Estimate,
 		fp:          job.Fingerprint,
 		repo:        job.Spec.Workspace.RepoID,
+		root:        job.Spec.Workspace.Root,
 		req:         job.Spec.Req,
 		accept:      proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner},
 		noFallback:  job.Spec.NoFallback,
@@ -473,10 +481,12 @@ func (s *sched) Release(jobID string, usage *proto.Usage) {
 	s.freeAlloc(a)
 	if usage != nil && a.node != s.opts.Origin {
 		if usage.WallSeconds > 0 {
-			// The job started there: the node works.
+			// The job started there: the node works, and so does its tree
+			// there (the first start ends either back-off).
 			if n := s.nodes[a.node]; n != nil {
 				n.brk = breaker{}
 			}
+			delete(s.treeBrk, a.root+"\x00"+a.node)
 		}
 		if c := usage.SyncSeconds + usage.SetupSeconds; usage.WallSeconds > 0 && c >= 0 && a.repo != "" {
 			s.learnSyncCost(a.repo, a.node, c)
@@ -533,10 +543,28 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 	// A node whose accept rule refuses the job (SPEC §6.11) is not broken
 	// either; the job just never goes there.
 	busy := errors.As(err, &ae) && (ae.Code == "busy" || ae.Code == "max_jobs" || ae.Code == "refused")
+	var te *TreeError
+	tree := errors.As(err, &te)
 	if node != s.opts.Origin && !busy {
 		j.rejects++
-		if n := s.nodes[node]; n != nil {
-			s.tripBreaker(n, msg, now)
+		switch {
+		case tree:
+			// The tree's own failure: it backs off there, the node stays
+			// for every other job.
+			key := te.Root + "\x00" + node
+			b := s.treeBrk[key]
+			if b == nil {
+				b = &breaker{}
+				s.treeBrk[key] = b
+			}
+			if b.trip(msg, now) {
+				s.opts.Logf("scheduler: %d starts in a row of %s failed on %s (%s): that tree's jobs wait %s there; %s stays for others",
+					b.fails, te.Root, node, msg, b.cooldown, node)
+			}
+		default:
+			if n := s.nodes[node]; n != nil {
+				s.tripBreaker(n, msg, now)
+			}
 		}
 	}
 	j.requeued = true
@@ -577,11 +605,20 @@ func (s *sched) canStillRun(j *sjob, now time.Time) bool {
 }
 
 func (s *sched) tripBreaker(n *nodeEntry, msg string, now time.Time) {
-	b := &n.brk
+	if n.brk.trip(msg, now) {
+		s.opts.Logf("scheduler: %s failed %d starts in a row (%s); not placing jobs there for %s", n.st.Info.Name, n.brk.fails, msg, n.brk.cooldown)
+	}
+}
+
+// trip counts a failed start. From breakerThreshold in a row it opens for
+// a cool-down: breakerBaseCooldown, doubling at every failure right after
+// one (the half-open probe failed), at most breakerMaxCooldown; the first
+// start that succeeds closes it (Release). It reports whether it opened.
+func (b *breaker) trip(msg string, now time.Time) bool {
 	b.fails++
 	b.lastErr = msg
 	if b.fails < breakerThreshold {
-		return
+		return false
 	}
 	if b.cooldown == 0 {
 		b.cooldown = breakerBaseCooldown
@@ -593,7 +630,7 @@ func (s *sched) tripBreaker(n *nodeEntry, msg string, now time.Time) {
 		}
 	}
 	b.openUntil = now.Add(b.cooldown)
-	s.opts.Logf("scheduler: %s failed %d starts in a row (%s); not placing jobs there for %s", n.st.Info.Name, b.fails, msg, b.cooldown)
+	return true
 }
 
 func (s *sched) UpdateNode(n proto.NodeState) {

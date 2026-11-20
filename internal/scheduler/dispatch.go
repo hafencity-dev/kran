@@ -396,6 +396,9 @@ func (j *sjob) shapeKey() string {
 	// The repository: its workspace slots on a node may be full while
 	// another repository's are not (SPEC §6.7).
 	b.WriteString("|r:" + j.repo)
+	// The working tree: its own failed starts may back it off a node
+	// that stays for other trees of the repository.
+	b.WriteString("|w:" + j.root)
 	// The flags: a node that does not book by measurement books them
 	// instead of the estimate (SPEC §6.6).
 	fmt.Fprintf(&b, "|f:%g:%d", j.req.CPUs, j.req.Mem)
@@ -696,7 +699,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		learnedMem: j.est.LearnedMem, holdClass: c.holdClass, noMemLend: c.noMemLend, borrows: pl.Borrows,
 		facts: j.accept, noDocker: j.req.NoDocker, rid: ridOf(j),
 		end:  now.Add(time.Duration((c.overhead + c.run) * float64(time.Second))),
-		repo: j.repo, pl: pl, passed: c.passes, passedFirst: c.passFirst,
+		repo: j.repo, root: j.root, pl: pl, passed: c.passes, passedFirst: c.passFirst,
 	}
 	c.v.e.allocs[j.id] = a
 	c.v.allocs = append(c.v.allocs, a)
