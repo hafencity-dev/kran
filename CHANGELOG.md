@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Held room lent while its class is away
+- `[accept.hold] lend_to_restartable = true` lends the room a machine holds for a class to other machines' jobs that may be started again, estimated to end within `lend_max_run` (10m), once the class has been away `lend_after_quiet` (3m). A job of the class is placed and admitted as if those loans were not there, and the machine ends as many as it needs at once (newest first); their origins start them again in front. A job ended twice for the class waits for other room. `kran status` shows the lent room and the ends per day. Nothing is lent while a linked machine runs an older kran. Off by default.
+
 ### Every machine's jobs in one view
 - `kran status`, `kran top`, the dashboard and `/api/v1/state` (`mesh_jobs`) show the running and waiting jobs of the machines linked directly, each with its origin, as that origin shows it, marked `of <origin>`. Shown only: nothing here schedules, cancels or changes them. An origin that stops answering has its jobs shown stale with the time of its last answer for a minute, then left out. The dashboard's job lists gain an Origin column and the filter "This machine's only". Both machines need this version (peer method `mesh.jobs`).
 - The origin's scan of a working tree may take a minute (it was 10 s and failed under load); a scan running longer than 3 s is named in the job's waiting line.

@@ -730,6 +730,7 @@ type frameRec struct {
 }
 
 type fakeProc struct {
+	sigs     []string // every signal sent, in order
 	id       string
 	leaseTTL time.Duration
 	cmd      *exec.Cmd
@@ -974,6 +975,7 @@ func (p *fakeProc) Signal(name string) error {
 	}
 	p.mu.Lock()
 	cmd := p.cmd
+	p.sigs = append(p.sigs, name)
 	p.mu.Unlock()
 	if cmd == nil {
 		if p.setupCancel != nil && (sig == syscall.SIGTERM || sig == syscall.SIGKILL || sig == syscall.SIGINT) {
@@ -1027,4 +1029,23 @@ func (s *staticPeers) set(p []PeerConfig) {
 	s.peers = p
 	s.ver++
 	s.mu.Unlock()
+}
+
+// signalsTo lists the signals sent to a job's process here, in order.
+func (e *fakeExec) signalsTo(id string) []string {
+	e.mu.Lock()
+	p := e.procs[id]
+	e.mu.Unlock()
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.sigs...)
+}
+
+func (e *fakeExec) startedCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.started)
 }

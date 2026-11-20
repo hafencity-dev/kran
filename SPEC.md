@@ -2041,6 +2041,50 @@ it. One hold per machine; nothing running is ever stopped for it.
   less what is still held (above).
 * A machine older than this version holds nothing back.
 
+**Lending the held room (`lend_to_restartable`).** A machine may lend its
+held room to jobs outside the class while no job of the class needs it
+(off by default; nothing changes without it):
+
+* Who borrows: another machine's job (never one the machine's own CLI runs)
+  that may be started again (`JobSpec.MayBorrow`: `rerun_evicted`, no stdin,
+  not `--firm`), estimated to end within `lend_max_run` (default 10 min),
+  ended for the class fewer than `proto.MaxHoldEvictions` (2) times, that
+  fits nowhere without a loan. Its origin places it there "on loan"
+  (`Requirements.HoldLoan`) only when the machine says it lends now
+  (`hold_loans.open`); the machine's admission judges it again. A loan is
+  first in the kernel's kill order (`Placement.Borrows`).
+* When: no job of the class runs there, the last one ended at least
+  `lend_after_quiet` ago (default 3 min; the daemon's start counts as an
+  end), and every connected linked machine says `knows_hold_loans`.
+* How it counts: loans sit inside the held room, so what is still held
+  from other jobs is `max(0, hold − class bookings − loan bookings)`: the
+  room beside the hold is what it was. A job of the class is judged
+  against the machine without its loans, by every scheduler (their
+  bookings back to the ledger, the asks and the CPUs, their memory to the
+  live figure of the pool that holds it) and by the machine's admission;
+  `free` and `free_by_runtime`, what a job of the class gets, count the
+  loans as free.
+* When the class comes: the admission of a job of the class that does not
+  fit beside the loans picks loans newest first, one at a time, until it
+  fits, admits the job in the same call and ends them at once (KILL, no
+  grace; a container by `docker kill`, a native job by its cgroup or
+  process group; a loan not started yet loses its reservation and its
+  origin's next step is told busy). A loan that does not die keeps its
+  booking until its exit; the class's job is not held up by it. The exit
+  says `Evicted` with `HoldEvicted` and why; the origin starts the job again
+  in front of its queue (attempt + 1, `Requirements.HoldEvicted` + 1, not
+  made firm; these ends do not use up `MaxEvictionRestarts`).
+* Versions: an older origin never asks for a loan (the machine holds the
+  room from it as before); an older machine says no `hold.lend`, so no
+  origin asks it. While a connected linked machine does not know loans, the
+  machine lends nothing, says which one, and ends running loans at once
+  (its jobs of the class could not see them as free).
+* What others see: `hold_loans` (`open`, `why`, each loan's job, booking,
+  ask, VM and since when it is being ended, `evicted_today`); `kran status`:
+  `… · 10 cpus, 16.0 GiB of the held room lent to 3 jobs that may be started
+  again (ended when the class needs it) · 2 jobs ended for the held class
+  today`, or `held room not lent: <why>`.
+
 ### 6.13 Room a machine keeps free (`kran reserve`)
 
 `accept.reserve_cpus` and `accept.reserve_mem` are a machine's own
