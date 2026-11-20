@@ -113,6 +113,11 @@ func TestE2EBookByUseAcrossVersions(t *testing.T) {
 				t.Fatalf("B started beside A: %v, want %v", started, tc.starts)
 			}
 			if !tc.starts {
+				// It waits, and says so (review A, N6), not merely "not
+				// started yet".
+				if !strings.Contains(pb.stderr.String(), "waiting:") {
+					t.Fatalf("B did not start, yet says no wait: %s", pb.stderr.String())
+				}
 				if pa.exited() {
 					t.Fatalf("A ended early: %s", pa.stderr.String())
 				}
