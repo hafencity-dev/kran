@@ -205,6 +205,11 @@ func git(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// Killed at the limit: its stderr is empty, so say what
+			// happened (a loaded machine's disk, seen on 2026-11-20).
+			return out, fmt.Errorf("git %s: timed out after %s (the machine may be overloaded)", strings.Join(args, " "), gitTimeout)
+		}
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			return out, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
