@@ -204,6 +204,7 @@ mem = ""                      # memory every other job must leave free, e.g. "10
 for = []                      # the class: the same terms as refuse/take
 [submit]
 prefer = "auto"               # auto | local | remote
+rerun_evicted = false         # true: start a job again when kran's memory lending ended it; only such a job runs on lent memory (§6.1 step 8, §6.3)
 [ui]
 listen = "127.0.0.1:7270"     # set "" to disable; "tailscale" binds tailscale IP
 [runtime.container]
@@ -251,7 +252,9 @@ mem = "6GiB"
 Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
 `--mem SIZE`, `--any-os`, `-i/--stdin` (forward stdin to remote),
 `-q/--quiet`, `--json-events` (machine-readable progress on stderr),
-`--priority high|normal|low`, `--label k=v`, `--no-fallback`.
+`--priority high|normal|low`, `--label k=v`, `--no-fallback`,
+`--rerun-evicted` / `--no-rerun-evicted` (override `[submit] rerun_evicted`
+for this job, step 8).
 
 1. CLI resolves cwd, workspace (git toplevel; else cwd), owner (§6.4),
    env (§6.5), tty info, flags + `.kran.toml` rules → `proto.JobSpec`.
@@ -294,7 +297,7 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
    backoff and when the node is tried again. A job that may run nowhere else
    (`--remote`, `--no-fallback`) still fails at once. After `running` starts, an
    infrastructure failure ends the job with exit 125 and a clear message;
-   no automatic re-run.
+   no automatic re-run (the one exception is kran's own memory lending, step 8).
 7. Ctrl-C in the CLI → `signal{INT}` forwarded; a second Ctrl-C within 2 s
    → `signal{KILL}`. Closing the CLI connection = cancel.
 8. **Exactly once.** A job runs on its target or here, never both, so a
@@ -343,6 +346,34 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
      the session drops before that, it reconnects and sends it again, so
      a daemon that dies with the frame unread still records the result.
      Its own exit code is the command's either way.
+   * **A job kran's own lending ended starts again.** A job on lent memory
+     (a borrower, §6.3) that the kernel ended when the jobs that lent it
+     grew back did not fail; kran did that. Its exit says `evicted` (the
+     supervisor's, or a local job's `kran run`'s: the kernel's OOM killer
+     ended a borrower, not at its own cap). Where its caller allows it
+     (`[submit] rerun_evicted = true` on the origin, or `kran run
+     --rerun-evicted`; `--no-rerun-evicted` forbids it; off by default,
+     because a command with side effects must not run twice unasked), the
+     origin queues it again in front of every other job, booked firmly at
+     its ask (`firm`: it lends nothing and never borrows again, so it cannot
+     be ended twice for this reason). Its `kran run` stays attached and
+     prints one line, also with `--quiet` (`kran: mac's Linux VM ran short
+     of memory other jobs had lent this job, and the kernel ended it there
+     (kran's lending, not the command); attempt 2 starts, booked at its full
+     ask`; a `rerun` notice); the next attempt's decision follows, its output
+     after the first attempt's on the same stream, and kran run's exit is
+     the last attempt's. On its target an attempt has its own ID
+     (`<id>-r2`, `proto.AttemptJobID`), so it never meets the files, scope
+     or container of an earlier one there; `Job.attempt`, `evicted` (why
+     each earlier attempt ended) and `attempt_output` (the output before
+     it, for a reattach inside the attempt) keep this across a restart of
+     the origin. At most two restarts (`proto.MaxEvictionRestarts`). A
+     job that may not be started again is never placed on lent memory
+     (§6.3); one that ends evicted anyway (an older node placed it so) or
+     after its last restart ends with exit 125 and the reason `kran ended
+     the job, not the command: … ran short of memory other jobs had lent
+     it`, never as a failed command. An evicted attempt teaches the
+     estimator nothing; the attempt that finishes does.
 
 ### 6.2 Leases, supervisor, reaper (bulletproofing)
 
@@ -631,31 +662,53 @@ that does not say (older) never has a booking lent, by any scheduler.
   machine runs at most twice loaded, which slows jobs by at most what the
   score already expects of a busy machine, instead of without limit.
 * *Memory* (off by default; a machine turns it on with
-  `lend = ["cpus", "mem"]`). Only a job whose need kran has learned
-  lends memory, and never below that need: `Estimate.learned_mem`, from 3
-  or more runs of the same command (their largest peak, p90 from 10 runs,
-  × 1.25), else from 10 or more runs of its family in its repository
-  (the largest peak any of them had, × 1.25; agents rarely repeat a
-  command exactly, and "go test -run X in this repo" has the history its
-  exact command lacks). Such a job is *booked at that need from its
-  admission* when it asked for more, so the room is free before it
-  starts (the ask stays its cap's basis, §6.8). While it runs, its
-  booking is `min(ask, max(learned, peak × 1.5, peak + 1 GiB))`, `peak`
-  the most it used in this run: it grows at the next reading when the job
-  uses more, never falls below what its history says, and goes back to
-  the ask when its readings stop. A job without learned need lends no
-  memory in that run; its command has a history once it has run three
-  times. The memory the jobs there *asked* for stays at most
+  `lend = ["cpus", "mem"]`). Every job that is not firm, not of the
+  node's hold class and not a native job on macOS (no kill order to rank
+  it by, below) is booked by what it shows: from its admission at its
+  learned need where it has one and asked for more (`Estimate.learned_mem`,
+  from 3 or more runs of the same command, else from 10 or more runs of
+  its family in its repository, both by one rule: the largest peak, p90
+  from 10 runs, × 1.25, at least 0.6 × the largest), else at its ask;
+  after 2 minutes of fresh readings at `min(ask, max(peak × 1.5, peak +
+  1 GiB))`, `peak` the most it used in this run. It grows at the next
+  reading that shows more, never falls below the run's own peak (its next
+  phase, a link or the next package, is as large as its last), and goes
+  back to the ask when its readings stop. The learned need floors it only
+  during the warm-up. Why the run's own peak and not the history's: at a
+  random reading jobs held a median of a quarter of their final peak, so
+  a floor from history lends almost nothing; what protects the lent room
+  is not the headroom but that bookings grow back at once, that only a
+  job that may be started again borrows, and that a borrower goes first.
+  The memory the jobs there *asked* for stays at most
   `accept.mem_asks` (default 1.25) × kran's capacity there, so a wave of
   jobs growing back into their asks exceeds what kran may book by at
-  most a quarter, which the owner's reserve and the page cache absorb.
-  Memory kran does not see is inside that bound or kept out of lending: a
-  container job that has the Docker socket (it may start sibling
-  containers, a test database, whose memory is not its own reading)
-  lends no memory; a VM's own overhead is the runtime headroom and the
-  hypervisor's share (below), outside every booking; what native jobs
-  start outside kran is the reserve's business, as before. A native job
-  on macOS lends no memory (no kill order to rank it by, see below).
+  most a quarter: that is the most that can be lost at once. A container
+  job with the Docker socket lends too: what it starts beside itself (a
+  test database) is not its own reading, but it is in the runtime's
+  measured available memory, which bounds every admission, and it ranks
+  after every borrower in the kill order (its containers get the job's
+  score through kran's proxy, or Docker's 0 through the raw socket). A
+  VM's own overhead is the runtime headroom and the hypervisor's share
+  (below), outside every booking; what native jobs start outside kran is
+  the reserve's business, as before.
+  A node says it books memory this way (`NodeState.mem_by_use`); a node
+  that lends memory and does not say it (an older rule) gets no memory
+  lent by a scheduler of this version: every job's memory counts at its
+  ask there.
+* *Only a job that may be started again borrows.* A job is placed on lent
+  memory (the asks of a pool it is booked in, its own included, would
+  exceed what kran may book there) only if its caller allows a restart
+  (`spec.req.rerun_evicted`, §6.1 step 8), it forwards no input (`-i`: its
+  input could not be replayed), it is not firm and not of the node's hold
+  class. Every other job needs its ask to fit beside the others' asks, as
+  without memory lending: it waits, and its reason says so (`… by its
+  bookings, but that room is lent (…), and only a job that may be started
+  again runs on lent memory (kran run --rerun-evicted, [submit]
+  rerun_evicted)`). Every scheduler checks it, and the node's own
+  admission too: an origin sends `rerun` with the admission of a job that
+  may be started again; an older origin sends nothing, so its jobs are
+  never borrowers on a node of this version, which refuses such a
+  placement as `busy`.
 * *Never lent:* a `--firm` job (`kran run --firm`, a rule's `firm =
   true`); a job of the node's `[accept.hold]` class on that node (§6.12:
   the held room is only real if its own jobs keep their asks); anything
@@ -673,8 +726,8 @@ that does not say (older) never has a booking lent, by any scheduler.
   badness: its resident memory plus `oom_score_adj` thousandths of the
   machine's (or VM's) memory. kran gives a borrower the highest score,
   1000, and a container job that may lend memory there (a *lender*:
-  the node lends memory, the job has a learned need, it is not firm, not
-  of the hold class, has no Docker socket) 100, a native one too (raised
+  the node lends memory, the job is not firm and not of the hold class)
+  100, a native one too (raised
   just after its start, as a borrower's is; only ever raised: a process
   that inherited a higher score keeps it). The order is borrower, then
   kran's other jobs, then a lender, then the owner's own processes (0): a
@@ -695,9 +748,9 @@ that does not say (older) never has a booking lent, by any scheduler.
   had borrowed (jobs there grew back into what they had lent); rerun it,
   or run the jobs that must not be squeezed with --firm`. The origin
   passes `borrows` and `lends_mem` with the start; a target decides them
-  by its own admission. kran does not
-  rerun it by itself: a job that started runs at most once (§6.1 step 8),
-  its output has been shown. What "never worse than local" means here: a
+  by its own admission. kran starts it again where its caller allows (§6.1
+  step 8: only such a job is ever a borrower), booked firmly at its ask;
+  its exit says `evicted`. What "never worse than local" means here: a
   lender, a job that got its room first, is not the one ended for
   lending (unless it alone fills nearly the whole machine, above); a
   borrower is a job that would otherwise have waited, and the worst it
@@ -730,7 +783,15 @@ CPUs and bytes). `kran status`, `kran top` and the dashboard show
 per machine `asked 12 cpus, 48.0 GiB · booked 6 cpus, 12.0 GiB · using
 1.2 cpus, 3.4 GiB` (without "asked" where nothing is lent), and per
 running job what it asked for, is booked at now and uses (§6.6;
-`Job.booked`).
+`Job.booked`). While jobs wait for memory, `kran status` says how much
+the running jobs booked and do not use, the machines with the most
+first: `3 jobs wait for memory while 41.2 GiB are booked and not used
+(mac 18.0 GiB, box 12.0 GiB)`. In `kran status --json` every job says
+how long it waited (`waited_s`: so far while queued, until it was placed
+once it was) and a queued job what it waits for, as a closed word
+(`wait_for`: `memory`, `cpus`, `hold`, `slots`, `node`, `turn` (room is
+held for a job that waited longer, or it waits for a better machine),
+`other`), the bound most machines it waits for name.
 
 The asks the bounds count are the jobs' allocs: under §6.6 that is what
 was measured for a job (at most its flag), so `mem_asks` bounds a wave of
@@ -746,6 +807,18 @@ Mixed versions (`TestE2EBookingsAcrossVersions`):
 | new | old | the node says no `lends`: nothing is lent there; as before |
 | old | new | the old origin counts the node's `allocated` (asks) and its own jobs there at their asks: it sees less room than there is, never more; the node admits by its own rule (bookings, ask bounds) and refuses `busy` what does not fit |
 | old | old | unchanged |
+
+Memory booked by use (`mem_by_use`) and restarts (`rerun`), between this
+version and the one before it (which lends memory only for jobs with a
+learned need, never below it; `TestE2EBookByUseAcrossVersions`,
+`TestOldRuleNodeLendsNoMemory`, `TestAdmitRefusesBorrowerThatMayNotRestart`):
+
+| origin | node | what happens |
+|---|---|---|
+| new | new | bookings by use; only jobs that may be started again borrow; an evicted one starts again |
+| new | older | the node does not say `mem_by_use`: every job's memory counts at its ask there, so nothing of memory is lent to this origin's jobs; CPUs as before |
+| older | new | the older origin sends no `rerun`: the node never places its jobs on lent memory (`busy`, the origin places them elsewhere or they wait); they still lend there, protected by the kill order |
+| older | older | unchanged |
 
 **Room is judged in the runtime the job runs in.** A runtime *has memory
 of its own* when it does not run on the host's kernel: a container
@@ -1101,6 +1174,18 @@ duration/cpu only when they ran at least half the expected duration (the
 best estimate available: fingerprint, then repo-family, then default) —
 and, for the repo-family tier, at most 4 × its usual duration (a hang);
 canceled and lost runs only memory, at most.
+
+The learned need a job is booked at from its admission where memory is
+lent (§6.3, `Estimate.learned_mem`) follows the same rule for a command's
+own runs and for its family's in its repository: the largest peak, p90
+from 10 runs, × 1.25, at least 0.6 × the largest. Backtested on the
+record, the command tier booked 64 % beyond the peaks and missed 3.9 % of
+runs (a lower quantile: 52 % and 8 %); the family's high mark over 24
+different commands booked 3.2 times their peaks, p90 2.7 times at the
+same 3.9 % of misses. A miss costs nobody anything: the booking grows at
+the next reading and the cap comes from the ask. A wrapper without three
+runs of its own gets no learned need from the repository's other
+wrappers as a whole (below): they are no word about this command.
 
 Family "other" (a command kran does not know, most often a wrapper:
 `bash scripts/check.sh`, `make lint`, `./run.sh`) has repo tiers too: one
