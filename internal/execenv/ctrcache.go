@@ -59,6 +59,45 @@ type cacheUnit struct {
 	size int64
 	last time.Time // latest access or change of a file in it
 	mise bool      // a mise install: its version symlinks go with it
+	gone bool      // removed in this trim
+}
+
+// miseIncomplete is the file mise leaves in its cache directory
+// (cache/mise/<tool>/<version>/incomplete) while it installs a tool version
+// into the tools volume, and removes when the install is whole. A job killed
+// mid-install leaves it, and the next job that wants the version installs
+// it again. An install directory without it is taken for whole: if the
+// trim removed the marker and kept the half install, every later job of
+// that version on the node would fail ("not a valid shim").
+const miseIncomplete = "incomplete"
+
+// cutMiseInstalls are the tools volume's install units that the marker
+// unit u (a cache-volume mise/<tool> entry) says are cut short: they are
+// removed before u, so a marker never goes while its half install stays.
+// The trim runs only while no job holds the cache lock, so no install is in
+// progress and every marker it sees is from an install that was cut.
+func cutMiseInstalls(u *cacheUnit, tools string, units map[string]*cacheUnit) []*cacheUnit {
+	if u.mise || tools == "" || filepath.Base(filepath.Dir(u.path)) != "mise" || filepath.Dir(filepath.Dir(u.path)) != u.root {
+		return nil
+	}
+	ents, err := os.ReadDir(u.path)
+	if err != nil {
+		return nil
+	}
+	var out []*cacheUnit
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(u.path, e.Name(), miseIncomplete)); err != nil {
+			continue
+		}
+		h := units[filepath.Join(tools, "mise", "installs", filepath.Base(u.path), e.Name())]
+		if h != nil && !h.gone {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // cacheUnitDepth says whether rel (slash-separated, relative to the cache
@@ -299,9 +338,21 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 		if !short && o.Now().Sub(u.last) < o.Recent {
 			break // everything from here on was used just now
 		}
+		if u.gone {
+			continue
+		}
+		// A cut mise install goes before the marker that tells mise so.
+		for _, h := range cutMiseInstalls(u, o.Tools, units) {
+			if removeCacheUnit(h) == nil {
+				h.gone = true
+				cur -= h.size
+				rep.Removed++
+			}
+		}
 		if err := removeCacheUnit(u); err != nil {
 			continue
 		}
+		u.gone = true
 		cur -= u.size
 		rep.Removed++
 	}

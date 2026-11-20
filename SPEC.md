@@ -635,7 +635,14 @@ another directory and goes only with `--print-spec`.
   the home), and mise installs per tool version (with the version aliases
   pointing at them). Each is renamed into a trash directory first and
   deleted there, so an interrupted trim never leaves half an entry where a
-  tool looks. Every job container holds a shared lock on
+  tool looks. A job killed while mise installs a tool version leaves a half
+  install in `kran-tools` and mise's `incomplete` marker in its cache
+  (`mise/<tool>/<version>/incomplete`); with the marker the next job
+  installs the version again, while an install directory without it is
+  taken for whole and every job of that version fails. So the trim removes
+  such a half install before the marker's entry, never the marker alone
+  (the trim runs only while no job holds the lock, so every marker it sees
+  is from a cut install). Every job container holds a shared lock on
   `kran-cache/.kran-lock` for its lifetime (kran-init, through a process
   outside the job's tree); the trim takes it exclusively or skips, so it
   never runs while any job (of any daemon sharing the Docker) uses the

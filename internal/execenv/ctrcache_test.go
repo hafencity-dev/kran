@@ -428,3 +428,43 @@ func TestCacheTrimFutileLapses(t *testing.T) {
 		t.Fatal("the futile judgement did not lapse after a trim period")
 	}
 }
+
+// TestTrimNeverKeepsACutMiseInstallWithoutItsMarker: a job killed in the
+// middle of a mise install leaves a half install directory in the tools
+// volume and mise's "incomplete" marker in the cache volume; the marker
+// makes the next job install again. A trim that removes the marker's
+// entry removes the half install with it (and its version aliases), even
+// when the install was used just now; a whole install whose cache entry
+// goes stays.
+func TestTrimNeverKeepsACutMiseInstallWithoutItsMarker(t *testing.T) {
+	now := time.Date(2026, 11, 20, 19, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	base := t.TempDir()
+	cache, tools := filepath.Join(base, "cache"), filepath.Join(base, "tools")
+	t.Cleanup(func() { removeAllForce(base) })
+	cacheFixture(t, cache, cacheLockFile, 0, now)
+	cacheFixture(t, cache, "mise/go/1.24.9/"+miseIncomplete, 0, now.Add(-9*day))
+	cacheFixture(t, cache, "mise/node/remote-versions", 1<<10, now.Add(-9*day))
+	cacheFixture(t, cache, "go-build/aa/old-d", 1<<20, now.Add(-8*day))
+	cacheFixture(t, tools, "mise/installs/go/1.24.9/src/half", 1<<20, now.Add(-time.Minute))
+	os.Symlink("1.24.9", filepath.Join(tools, "mise/installs/go/1.24"))
+	cacheFixture(t, tools, "mise/installs/node/24.8.0/bin/node", 1<<20, now.Add(-time.Minute))
+	rep, err := trimCaches(context.Background(), cacheTrimOpts{Cache: cache, Tools: tools, Budget: 1 << 20, Floor: 10 * gib,
+		Recent: time.Hour, Now: func() time.Time { return now },
+		DiskSpace: func(string) (int64, int64, error) { return 50 * gib, 100 * gib, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(cache, "mise/go")) {
+		t.Fatalf("the marker's entry was kept: %+v", rep)
+	}
+	if exists(filepath.Join(tools, "mise/installs/go/1.24.9")) || exists(filepath.Join(tools, "mise/installs/go/1.24")) {
+		t.Fatal("the cut install (or its alias) stays without the marker: every later job of go 1.24.9 would fail")
+	}
+	if exists(filepath.Join(cache, "mise/node")) || !exists(filepath.Join(tools, "mise/installs/node/24.8.0/bin/node")) {
+		t.Fatal("a whole install went with its cache entry, or the cache entry stayed")
+	}
+	if rep.Used-rep.After != rep.Reclaimed || rep.Reclaimed < 2<<20 {
+		t.Fatalf("report %+v", rep)
+	}
+}

@@ -220,3 +220,123 @@ command -v node >/dev/null && echo "node: $(command -v node)" || echo no-node`),
 	}
 	t.Logf("job output:\n%s", out)
 }
+
+// TestContainerMiseInstallCutShort (review of 6b5862f): a container job
+// that is killed while mise installs a toolchain into the shared tools
+// volume, and a later job that runs that toolchain. Does mise notice the
+// unfinished install, or does every later job of that version on the node
+// break (a half install taken for good, as the sync helper's binary was)?
+// Also the same state made by hand: an install directory without its
+// binaries, with and without mise's marker in the cache volume.
+// Opt-in like TestContainerRealRunner:
+//
+//	KRAN_TEST_DOCKER=1 KRAN_TEST_RUNNER=1 go test -run ContainerMiseInstallCutShort ./internal/execenv/
+func TestContainerMiseInstallCutShort(t *testing.T) {
+	if os.Getenv("KRAN_TEST_RUNNER") != "1" {
+		t.Skip("set KRAN_TEST_DOCKER=1 KRAN_TEST_RUNNER=1 to test the real runner image")
+	}
+	te := newContainerEnv(t, false, func(o *Options, tun *tunables) {
+		o.Namespace = runnerTestNS
+		tun.runnerDockerfile = ""
+	})
+	ref, err := te.m.AcquireSlot(context.Background(), testRepo, "wt", proto.RuntimeContainer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	te.commit(ref, testRepo, map[string]string{"sub/f": "x"})
+	node := func(v string) jobOpt {
+		return func(r *StartRequest) {
+			r.Spec.OriginEnv = &proto.OriginEnv{User: "alice", Home: "/work/kran-test"}
+			r.Spec.Req.Toolchains = map[string]string{"node": v}
+		}
+	}
+	runJob := func(script string, opts ...jobOpt) (proto.Exit, string) {
+		t.Helper()
+		p := te.startCtr(ref, sh(script), opts...)
+		exit := waitExit(t, p, 10*time.Minute)
+		out, errOut := output(t, p)
+		return exit, out + errOut
+	}
+
+	// 1. A real kill in the middle of the install: Go's archive is large
+	// enough (about 70 MB) that the kill lands while mise downloads or
+	// unpacks it; the job is killed as soon as mise names the tool.
+	goTool := func(v string) jobOpt {
+		return func(r *StartRequest) {
+			r.Spec.OriginEnv = &proto.OriginEnv{User: "alice", Home: "/work/kran-test"}
+			r.Spec.Req.Toolchains = map[string]string{"go": v}
+		}
+	}
+	const g1 = "1.24.9"
+	lookGo := func() string {
+		_, out := runJob(fmt.Sprintf(`ls -la /kran/tools/mise/installs/go/ 2>&1; ls /kran/tools/mise/installs/go/%s 2>&1 | head; ls -la /kran/tools/mise/installs/go/%s/bin 2>&1 | head -5; find /kran/cache/mise /kran/cache/mise-state /kran/tools/mise -maxdepth 5 \( -iname '*incomplete*' -o -iname '*.lock' \) 2>/dev/null | head -20`, g1, g1))
+		return out
+	}
+	p := te.startCtr(ref, sh(`go version`), goTool(g1))
+	// Killed as soon as the install directory has its first files: while
+	// mise unpacks into it (if mise unpacked elsewhere and renamed, the
+	// directory would appear whole, and the kill would come after).
+	dk, _ := te.m.docker()
+	ctr := te.m.ns + "-job-" + p.JobID()
+	killed, seen := false, ""
+	var listings []string
+	for i := 0; i < 3000 && !killed; i++ {
+		out, err := dk.run(context.Background(), nil, "exec", ctr, "sh", "-c",
+			`find /kran/tools/mise /kran/cache/mise -maxdepth 4 \( -path '*go*' -o -iname '*incomplete*' -o -iname '*tmp*' \) 2>/dev/null | sort | head -20`)
+		if err != nil {
+			if i > 50 {
+				break // the container is gone
+			}
+			continue
+		}
+		l := strings.TrimSpace(string(out))
+		if len(listings) == 0 || listings[len(listings)-1] != l {
+			listings = append(listings, l)
+		}
+		// The first sign of the install, a download or an unpacking: kill.
+		if l != "" {
+			p.Signal("KILL")
+			killed, seen = true, l
+		}
+	}
+	t.Logf("   what the tools volume and mise's cache showed while the job ran: %q", listings)
+	t.Logf("   the install directory when the kill was sent: %q", seen)
+	exit := waitExit(t, p, 2*time.Minute)
+	out, errOut := output(t, p)
+	t.Logf("1. job killed during the install of go %s (killed=%v): exit %+v\n%s\n%s", g1, killed, exit, out, errOut)
+	t.Logf("   tools volume after the kill:\n%s", lookGo())
+	ex2, out2 := runJob(`go version`, goTool(g1))
+	t.Logf("   the next job: exit %d\n%s", ex2.Code, out2)
+	if ex2.Code != 0 || !strings.Contains(out2, "go"+g1) {
+		t.Errorf("after a kill during the install, a later job of go %s fails: exit %d\n%s", g1, ex2.Code, out2)
+	}
+	t.Logf("   tools volume after the next job:\n%s", lookGo())
+
+	// 2. The same state by hand, with and without mise's marker (cache
+	// volume: mise/<tool>/<version>/incomplete). Without it, an install
+	// directory is taken for whole: every later job of that version fails.
+	// That is the state a cache trim made when it deleted the marker's entry
+	// and kept the half install; the trim now removes them together
+	// (TestTrimNeverKeepsACutMiseInstallWithoutItsMarker). With it, mise
+	// installs the version again, as after the kill above.
+	half := func(v string, marker bool) string {
+		s := fmt.Sprintf(`mkdir -p /kran/tools/mise/installs/node/%s/lib && echo half >/kran/tools/mise/installs/node/%s/lib/x`, v, v)
+		if marker {
+			s += fmt.Sprintf(` && mkdir -p /kran/cache/mise/node/%s && : >/kran/cache/mise/node/%s/incomplete`, v, v)
+		}
+		return s
+	}
+	const noMarker, withMarker = "22.12.0", "22.11.0"
+	runJob(half(noMarker, false))
+	ex3, out3 := runJob(`node --version`, node(noMarker))
+	t.Logf("2a. a half install of node %s without the marker: exit %d\n%s", noMarker, ex3.Code, out3)
+	if ex3.Code == 0 {
+		t.Errorf("a half install without mise's marker ran (node %s): mise now checks installs itself, and the trim's pairing is no longer needed\n%s", noMarker, out3)
+	}
+	runJob(half(withMarker, true))
+	ex4, out4 := runJob(`node --version`, node(withMarker))
+	t.Logf("2b. a half install of node %s with the marker: exit %d\n%s", withMarker, ex4.Code, out4)
+	if ex4.Code != 0 || !strings.Contains(out4, "v"+withMarker) {
+		t.Errorf("a half install with mise's marker was not installed again (node %s): exit %d\n%s", withMarker, ex4.Code, out4)
+	}
+}
