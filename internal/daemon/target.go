@@ -422,13 +422,14 @@ func (t *targetSide) retryHoldKillsLocked(now time.Time) {
 // waitVictims holds a job of the class until the loans it ended are gone,
 // at most holdVictimWait: the class never runs its command on room a loan
 // still uses because a KILL is slow (review R4, R5). It returns the memory
-// the loans still alive at the end held (by their asks).
-func (t *targetSide) waitVictims(j *tjob) int64 {
+// the loans still alive at the end held, and the memory of those that are
+// gone and when the last of them went (by their asks).
+func (t *targetSide) waitVictims(j *tjob) (alive, freed int64, gone time.Time) {
 	t.mu.Lock()
 	victims := j.victims
 	t.mu.Unlock()
 	if len(victims) == 0 {
-		return 0
+		return 0, 0, time.Time{}
 	}
 	deadline := t.d.now().Add(holdVictimWait)
 	for {
@@ -443,26 +444,41 @@ func (t *targetSide) waitVictims(j *tjob) int64 {
 		if alive == 0 || !t.d.now().Before(deadline) {
 			if alive > 0 {
 				t.d.logf("target: job %s of the held class starts while loans it ended still run (%s)", j.ID, holdVictimWait)
-				return alive
 			}
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	// Its memory cap is read from a sample taken after they were gone
-	// (review R5), within the same bound.
-	var gone time.Time
 	t.mu.Lock()
 	for _, id := range victims {
-		if v := t.jobs[id]; v != nil && v.endedAt.After(gone) {
-			gone = v.endedAt
+		if v := t.jobs[id]; v != nil && v.ended {
+			freed += v.Alloc.Mem
+			if v.endedAt.After(gone) {
+				gone = v.endedAt
+			}
 		}
 	}
 	t.mu.Unlock()
-	for !gone.IsZero() && !t.d.deps.Prober.Sample().Time.After(gone) && t.d.now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+	return alive, freed, gone
+}
+
+// capMemAfterVictims is the memory available for the memory cap of a job of
+// the class in a runtime with memory of its own once the loans it ended are
+// gone (review R5b): the runtime's own figures are read every few seconds
+// and count as fresh for longer, so a reading may predate their exit. A
+// reading from inside the runtime taken after they went is the witness;
+// otherwise what they held (freed, by their asks) is added back. Never more
+// than the runtime's size. avail is runtimeMemAvailable's figure (0: the
+// runtime shares the host's memory, left as it is).
+func capMemAfterVictims(info proto.NodeInfo, kind proto.RuntimeKind, m proto.NodeMetrics, avail, freed int64, gone time.Time) int64 {
+	rt := runtimeInfo(info, kind)
+	if avail <= 0 || freed <= 0 || rt == nil {
+		return avail
 	}
-	return 0
+	if in := m.Runtimes[kind].Inside; in != nil && in.Time.After(gone) {
+		return max(0, min(rt.Mem, in.MemAvailable))
+	}
+	return min(rt.Mem, avail+freed)
 }
 
 // holdLoans is this node's loans of its held room as it reports them

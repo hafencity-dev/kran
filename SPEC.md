@@ -2093,7 +2093,11 @@ held room to jobs outside the class while no job of the class needs it
   job that ended them), but the class's command starts only once every
   loan being ended is gone, at most 15 s (then it starts, and the memory
   those still hold is taken off its memory cap's basis), with its cap read
-  from a sample taken after they were gone. Why a loan is being ended is
+  from a sample taken after they were gone; in a runtime with memory of its
+  own, from a reading inside the runtime taken after they went, or else the
+  runtime's figure with what they held added back (never more than the
+  runtime's size). A job of the class the machine places on itself ends the
+  loans it needs the same way (the daemon's next sweep sends the KILL). Why a loan is being ended is
   kept in the machine's record of it, so its exit says so after a restart
   too; a loan that finished by itself before the KILL reached it keeps its
   own exit. The exit

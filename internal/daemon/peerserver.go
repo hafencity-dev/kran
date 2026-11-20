@@ -623,8 +623,10 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 	// A job of the class starts once the loans it ended are gone; what
 	// those still alive hold is not available to its memory cap (review
 	// R4, R5).
-	stillHeld := t.waitVictims(j)
-	memAvail := runtimeMemAvailable(t.d.nodeInfo(), j.Runtime, t.d.deps.Prober.Sample())
+	stillHeld, freed, gone := t.waitVictims(j)
+	sample := t.d.deps.Prober.Sample()
+	memAvail := runtimeMemAvailable(t.d.nodeInfo(), j.Runtime, sample)
+	memAvail = capMemAfterVictims(t.d.nodeInfo(), j.Runtime, sample, memAvail, freed, gone)
 	if stillHeld > 0 && memAvail > 0 {
 		memAvail = max(0, memAvail-stillHeld)
 	}

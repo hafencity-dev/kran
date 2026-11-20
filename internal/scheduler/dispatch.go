@@ -742,6 +742,21 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		end:  now.Add(time.Duration((c.overhead + c.run) * float64(time.Second))),
 		repo: j.repo, root: j.root, pl: pl, passed: c.passes, passedFirst: c.passFirst,
 	}
+	if c.holdClass && c.v.self && c.v.base != nil {
+		// A job of this node's hold class placed here by this node itself
+		// (it runs locally): the loans it needs end, as at the admission of
+		// another origin's job of the class (review R13). Its workspace is
+		// the caller's own: it needs no slot.
+		if victims, _, ok := c.v.base.classVictims(c.rt, book.CPUs, book.Mem, c.ak, ""); ok {
+			for _, l := range victims {
+				if l.a != nil && l.ending.IsZero() {
+					l.a.ending = now
+					l.a.endWhy = fmt.Sprintf("%s ended it to give the room it holds for jobs with %s to one of them (job %s); kran's doing, not the command's",
+						c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "), j.id)
+				}
+			}
+		}
+	}
 	c.v.e.allocs[j.id] = a
 	// The node's view and the view its hold class is judged against
 	// (holdloan.go) both take the job, except a loan, which the class

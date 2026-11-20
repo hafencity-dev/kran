@@ -653,3 +653,27 @@ func TestHoldLoanOversizeClassJobEndsEveryLoan(t *testing.T) {
 		t.Fatalf("evictions %+v", ev)
 	}
 }
+
+// TestHoldLoanLocalClassJobEndsLoans (review R13): a job of the class that
+// the lending node places on itself (its own queue, run locally) sees the
+// loans as free, and the loans it needs end, as at another origin's
+// admission.
+func TestHoldLoanLocalClassJobEndsLoans(t *testing.T) {
+	s, clk := lendingNode(t, lendingHold())
+	clk.Advance(4 * time.Minute)
+	for _, id := range []string{"l1", "l2"} {
+		if pl, err := s.Admit(loanJob(id, 6, 300), proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+			t.Fatalf("%s: %+v %v", id, pl, err)
+		}
+		clk.Advance(time.Second)
+	}
+	// devmac's own 26 CPUs: 12 lent, 14 free (× 1.25 = 17.5); 20 fit once
+	// one loan ends.
+	pl := placed(t, s.Submit(newJob("ci", "z", 20, 4*gib, 600, classJob())))
+	if !pl.Local {
+		t.Fatalf("the class's own job: %+v", pl)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "l2" || !strings.Contains(ev[0].Why, "(job ci)") {
+		t.Fatalf("evictions %+v, want l2", ev)
+	}
+}
