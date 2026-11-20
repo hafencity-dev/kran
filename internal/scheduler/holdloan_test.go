@@ -317,3 +317,15 @@ func TestHoldLoanClassNeverBorrowsTheHold(t *testing.T) {
 		t.Fatalf("%+v %v", pl, err)
 	}
 }
+
+// TestHoldLoanShapeMemoKeepsTheRunBound: a job estimated beyond the run
+// bound waits; one of the same shape within it, queued behind, is still
+// lent the room (the pass's memo of shapes that fit nowhere must not
+// carry the first one's verdict over).
+func TestHoldLoanShapeMemoKeepsTheRunBound(t *testing.T) {
+	s, _ := lendingOrigin(t, true)
+	pending(t, s.Submit(newJob("long", "x", 6, gib, 900, remoteOnly(), rerun())))
+	if pl := placed(t, s.Submit(newJob("short", "x", 6, gib, 300, remoteOnly(), rerun()))); !pl.HoldLoan {
+		t.Fatalf("short: %+v", pl)
+	}
+}

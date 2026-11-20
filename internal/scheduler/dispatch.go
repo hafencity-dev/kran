@@ -422,6 +422,9 @@ func (j *sjob) shapeKey() string {
 	// learned need unless the job is firm, and only a job that may be
 	// started again fits on lent memory.
 	fmt.Fprintf(&b, "|m:%d:%t:%t", j.est.LearnedMem, j.req.Firm, j.mayBorrow)
+	// What a loan of held room judges (SPEC §6.12): the estimated run
+	// against the bound, and the ends for the class so far.
+	fmt.Fprintf(&b, "|hl:%g:%d", j.est.Duration, j.req.HoldEvicted)
 	if len(j.accept.Labels) > 0 {
 		keys := make([]string, 0, len(j.accept.Labels))
 		for k := range j.accept.Labels {
