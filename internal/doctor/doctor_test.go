@@ -483,3 +483,37 @@ func TestDoctorRerunWordsFollowTheExclusionRuleGuard(t *testing.T) {
 		t.Fatalf("%q, want %q", got, want)
 	}
 }
+
+// kran doctor names a sync helper binary whose content does not match the
+// hash in its name (a copy cut short), and says so plainly for a whole one.
+func TestDoctorNamesAShortSyncHelperBinary(t *testing.T) {
+	o := baseOpts(t)
+	whole := "3725ff8d075e78ce" + strings.Repeat("0", 48)
+	o.Exec = func(_ context.Context, name string, args ...string) (string, error) {
+		if name == "docker" && len(args) > 1 && args[0] == "exec" && args[1] == "kran-sync" {
+			return whole + "  /usr/local/bin/kran-sync-3725ff8d075e78ce\n" +
+				"0badbadbadbadbad" + strings.Repeat("1", 48) + "  /usr/local/bin/kran-sync-aaaaaaaaaaaaaaaa\n", nil
+		}
+		return "27.0", nil
+	}
+	r := find(Run(context.Background(), o), "runtime.container.sync_helper")
+	if r == nil || r.Level != Fail || !strings.Contains(r.Detail, "kran-sync-aaaaaaaaaaaaaaaa (its SHA-256 starts 0badbadbadbadbad)") ||
+		strings.Contains(r.Detail, "3725ff8d075e78ce (") || !strings.Contains(r.Fix, "docker rm -f kran-sync") {
+		t.Fatalf("%+v", r)
+	}
+	o.Exec = func(_ context.Context, name string, args ...string) (string, error) {
+		if name == "docker" && len(args) > 1 && args[0] == "exec" {
+			return whole + "  /usr/local/bin/kran-sync-3725ff8d075e78ce\n", nil
+		}
+		return "27.0", nil
+	}
+	if r := find(Run(context.Background(), o), "runtime.container.sync_helper"); r == nil || r.Level != OK {
+		t.Fatalf("a whole binary: %+v", r)
+	}
+	o.Exec = func(context.Context, string, ...string) (string, error) {
+		return "", errors.New("No such container: kran-sync")
+	}
+	if r := find(Run(context.Background(), o), "runtime.container.sync_helper"); r != nil {
+		t.Fatalf("no helper: %+v", r)
+	}
+}

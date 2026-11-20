@@ -3,6 +3,8 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -120,4 +122,52 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// checkSyncHelper reads the container runtime's sync helper on this machine
+// (a macOS node keeps container slots in a volume and writes them through
+// it): every helper binary there is named after the start of its SHA-256,
+// so one whose content does not match was copied in short (a daemon restart
+// cut the copy, live on 2026-11-20) and makes every sync fail at once. No
+// helper (Linux, no Docker): nothing to say.
+func (c *checker) checkSyncHelper(ctx context.Context) {
+	if c.o.Node != "" {
+		return
+	}
+	if _, err := c.o.LookPath("docker"); err != nil {
+		return
+	}
+	ns := os.Getenv("KRAN_NAMESPACE")
+	if ns == "" {
+		ns = "kran"
+	}
+	name := ns + "-sync"
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := c.o.Exec(cctx, "docker", "exec", name, "sh", "-c",
+		`for f in /usr/local/bin/kran-sync-*; do [ -f "$f" ] && sha256sum "$f"; done; true`)
+	if err != nil {
+		return // no helper running here
+	}
+	var bad, good []string
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 || !strings.HasPrefix(path.Base(f[1]), "kran-sync-") {
+			continue
+		}
+		want := strings.TrimPrefix(path.Base(f[1]), "kran-sync-")
+		if want == "" || !strings.HasPrefix(f[0], want) {
+			bad = append(bad, fmt.Sprintf("%s (its SHA-256 starts %s)", f[1], f[0][:min(16, len(f[0]))]))
+			continue
+		}
+		good = append(good, f[1])
+	}
+	switch {
+	case len(bad) > 0:
+		c.add(Result{ID: "runtime.container.sync_helper", Title: "sync helper binary", Level: Fail,
+			Detail: "not whole, copied in short: " + strings.Join(bad, ", ") + "; every sync of a container job here fails with \"no reply from the sync helper\"",
+			Fix:    "docker rm -f " + name + " (kran starts it again with the whole binary at the next job)"})
+	case len(good) > 0:
+		c.add(Result{ID: "runtime.container.sync_helper", Title: "sync helper binary", Level: OK, Detail: "whole: " + strings.Join(good, ", ")})
+	}
 }

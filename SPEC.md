@@ -1652,7 +1652,22 @@ pass, anything that holds the memory is stopped).
   testcontainers / `docker compose` in tests work (not with `.kran.toml
   docker = false` or `kran run --no-docker`); host networking makes
   `localhost:<published port>` work as on Linux. The slot sync helper lives
-  in its own container's file system, never in a volume jobs mount.
+  in its own container's file system, never in a volume jobs mount. Its
+  binary, `kran-sync-<first 16 hex of its SHA-256>`, is installed whole or
+  not at all: copied under a temporary name, checked by its SHA-256 inside
+  the helper, then renamed. An existing one is checked the same way (not
+  only that it is executable) when the daemon first uses the helper and
+  again after the helper answered nothing, before the one retry; a binary
+  that does not match is copied again (a copy a restart cut short once
+  left a third of it in place, and every sync failed until the helper was
+  recreated). `kran doctor` names a helper binary whose content does not
+  match its name. The other things kran puts in place in several steps
+  survive a restart in the middle: the runner image is tagged only by a
+  finished `docker build`; the volumes' directories are set up again at
+  every daemon start; kran-init's shims and mise config are written per job
+  into the job container's own file system; the Linux binary on a Mac is
+  checked before it is renamed into the cache (`kran link`, `kran
+  upgrade`).
 * **Docker from a job** (bind mounts): the job sees its workspace at the
   origin's path, but Docker resolves a bind mount's source on the Docker
   host (the Docker VM on macOS), where the slot lives elsewhere: in the

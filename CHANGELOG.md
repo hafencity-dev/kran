@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Fixed: a sync helper binary cut short no longer stops every container job
+- The Linux kran binary is copied into the sync helper under a temporary name, checked by its SHA-256 and only then renamed; an existing one is checked by content (not only `test -x`) at first use and after the helper answered nothing, and copied again when it does not match. Before, a daemon restart during the copy left a third of the binary in place and every container job's sync on that machine failed until the helper was recreated. `kran doctor` names such a binary.
+
 ### A home of their own for chosen jobs
 - `[runtime.container] fresh_home_for = [terms]` gives the container jobs that match an empty home of their own and a PATH without the shared cache's bin directory: nothing another job left in a home runs before or as their first line. Caches and toolchains stay shared.
 

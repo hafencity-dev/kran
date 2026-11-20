@@ -444,17 +444,53 @@ func (m *manager) ensureSync(ctx context.Context, dk *dockerEnv) error {
 	if dk.syncBin == bin {
 		return nil
 	}
-	if _, err := dk.run(ctx, nil, "exec", name, "test", "-x", bin); err != nil {
-		if _, err := dk.run(ctx, nil, "cp", m.opts.LinuxBinary, name+":"+bin); err != nil {
-			return fmt.Errorf("%w: copying the Linux kran binary: %v", ErrRuntimeUnavailable, err)
+	// The binary there is checked by its content, not only that it is
+	// there: a copy cut short (a daemon restart in the middle, live on
+	// 2026-11-20) left a third of it, which `test -x` took for good, and
+	// every sync failed until the helper was recreated.
+	if !syncBinIntact(ctx, dk, name, bin, sum) {
+		if err := installSyncBin(ctx, dk, name, m.runnerBinary(), bin, sum); err != nil {
+			return err
 		}
-		if _, err := dk.run(ctx, nil, "exec", "--user", "0", name, "chown", "0:0", bin); err != nil {
-			return fmt.Errorf("%w: installing the Linux kran binary: %v", ErrRuntimeUnavailable, err)
-		}
-		dk.run(ctx, nil, "exec", "--user", "0", name, "chmod", "0755", bin)
 	}
 	dk.syncBin = bin
 	dk.syncAt = m.now()
+	return nil
+}
+
+// syncBinIntact reports whether the helper's binary at bin is the whole
+// Linux kran binary: its SHA-256 (sha256sum in the helper) is sum, the
+// hash whose start names it.
+func syncBinIntact(ctx context.Context, dk *dockerEnv, name, bin, sum string) bool {
+	out, err := dk.run(ctx, nil, "exec", name, "sha256sum", bin)
+	f := strings.Fields(string(out))
+	return err == nil && len(f) > 0 && f[0] == sum
+}
+
+// installSyncBin puts the Linux kran binary into the helper atomically: it
+// is copied under a temporary name, checked by its SHA-256, made root's and
+// executable, and only then renamed to bin. A copy cut short leaves only
+// the temporary file, which the next try replaces; bin is either whole or
+// absent.
+func installSyncBin(ctx context.Context, dk *dockerEnv, name, src, bin, sum string) error {
+	tmp := bin + ".part"
+	dk.run(ctx, nil, "exec", "--user", "0", name, "rm", "-f", tmp)
+	if _, err := dk.run(ctx, nil, "cp", src, name+":"+tmp); err != nil {
+		return fmt.Errorf("%w: copying the Linux kran binary: %v", ErrRuntimeUnavailable, err)
+	}
+	if !syncBinIntact(ctx, dk, name, tmp, sum) {
+		dk.run(ctx, nil, "exec", "--user", "0", name, "rm", "-f", tmp)
+		return fmt.Errorf("%w: the Linux kran binary copied into the sync helper is not whole (its SHA-256 differs from %s); it is copied again at the next start", ErrRuntimeUnavailable, sum[:16])
+	}
+	if _, err := dk.run(ctx, nil, "exec", "--user", "0", name, "chown", "0:0", tmp); err != nil {
+		return fmt.Errorf("%w: installing the Linux kran binary: %v", ErrRuntimeUnavailable, err)
+	}
+	if _, err := dk.run(ctx, nil, "exec", "--user", "0", name, "chmod", "0755", tmp); err != nil {
+		return fmt.Errorf("%w: installing the Linux kran binary: %v", ErrRuntimeUnavailable, err)
+	}
+	if _, err := dk.run(ctx, nil, "exec", "--user", "0", name, "mv", "-f", tmp, bin); err != nil {
+		return fmt.Errorf("%w: installing the Linux kran binary: %v", ErrRuntimeUnavailable, err)
+	}
 	return nil
 }
 
@@ -522,10 +558,12 @@ func (m *manager) volumeRun(ctx context.Context, req applyReq, open blobOpener, 
 		case err == nil:
 			return need, nil
 		case attempt == 0 && errors.Is(err, errNoReply) && ctx.Err() == nil:
-			m.logf("sync helper did not answer (%v); checking it and retrying", err)
+			m.logf("sync helper did not answer (%v); checking it and its binary, and retrying", err)
 			if dk, _ := m.docker(); dk != nil {
+				// Check the binary again too (syncBinIntact), not only that
+				// the helper runs: a binary cut short dies at once.
 				dk.mu.Lock()
-				dk.syncAt = time.Time{}
+				dk.syncAt, dk.syncBin = time.Time{}, ""
 				dk.mu.Unlock()
 			}
 		case attempt == 0 && req.Compact && strings.Contains(err.Error(), "request without manifest"):

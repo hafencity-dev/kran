@@ -155,6 +155,7 @@ func Run(ctx context.Context, o Options) []Result {
 	c.checkVersion(ctx)
 	c.checkLocalResources(ctx)
 	c.checkRuntimes(ctx)
+	c.checkSyncHelper(ctx)
 	c.checkPipeLimits(ctx)
 	c.checkToolchains(ctx)
 	c.checkPeers(ctx)
