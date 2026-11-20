@@ -356,7 +356,9 @@ for this job, step 8).
      ended a borrower, not at its own cap). Where its caller allows it
      (the origin's `[submit] rerun_evicted = true` as the outer bound AND
      the repository's `.kran.toml` opting in, `rerun_evicted = true` or a
-     `[[rule]]`'s `rerun_evicted` for the commands it matches; or `kran run
+     `[[rule]]`'s `rerun_evicted` for the commands it matches, where a
+     `false` in ANY matching rule wins, an earlier general rule's silence
+     included; or `kran run
      --rerun-evicted` for one job; `--no-rerun-evicted` forbids it; off by
      default, because a command with side effects must not run twice
      unasked, and a machine-wide switch alone never covers one), the
