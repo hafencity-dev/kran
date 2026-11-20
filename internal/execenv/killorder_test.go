@@ -245,22 +245,22 @@ func TestVMOutOfMemoryReason(t *testing.T) {
 func TestBorrowerOutOfMemoryReason(t *testing.T) {
 	const want = "job ended because box ran short of memory it had borrowed (jobs there grew back into what they had lent); rerun it, or run the jobs that must not be squeezed with --firm"
 	s := &supervisor{spec: superSpec{Node: "box", MemMax: 8 << 30, Borrower: true}}
-	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 3 << 30, peakSeen: true}); ex.Reason != want || ex.Code != 137 {
-		t.Errorf("below its cap: %+v", ex)
+	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 3 << 30, peakSeen: true}); ex.Reason != want || ex.Code != 137 || !ex.Evicted {
+		t.Errorf("below its cap: %+v (an eviction: SPEC §6.1 step 8)", ex)
 	}
 	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 3 << 30}); ex.Reason != want {
 		t.Errorf("unmeasured: %+v", ex)
 	}
-	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 8 << 30, peakSeen: true}); !strings.HasPrefix(ex.Reason, "job hit its 8 GiB memory cap on box") {
-		t.Errorf("at its cap: %+v", ex)
+	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 8 << 30, peakSeen: true}); !strings.HasPrefix(ex.Reason, "job hit its 8 GiB memory cap on box") || ex.Evicted {
+		t.Errorf("at its cap: %+v (its own cap: no eviction)", ex)
 	}
 	s.spec.MemMax = 0
-	if ex := s.mainExit(stepResult{code: 143, oom: true}); ex.Reason != want {
+	if ex := s.mainExit(stepResult{code: 143, oom: true}); ex.Reason != want || !ex.Evicted {
 		t.Errorf("no cap of its own: %+v", ex)
 	}
 	// Not a borrower: as before.
 	s.spec.Borrower = false
-	if ex := s.mainExit(stepResult{code: 143, oom: true}); strings.Contains(ex.Reason, "borrowed") {
+	if ex := s.mainExit(stepResult{code: 143, oom: true}); strings.Contains(ex.Reason, "borrowed") || ex.Evicted {
 		t.Errorf("not a borrower: %+v", ex)
 	}
 }
