@@ -201,3 +201,58 @@ func TestRunnerBuildContext(t *testing.T) {
 		t.Error("changing kran-init does not change the image label")
 	}
 }
+
+// TestFreshHomePlan (SPEC §6.8): which jobs get a home of their own, where
+// it is mounted, its PATH and its environment; other jobs as before.
+func TestFreshHomePlan(t *testing.T) {
+	spec := func(labels map[string]string, owner string) proto.JobSpec {
+		return proto.JobSpec{Labels: labels, Owner: proto.Owner{Kind: proto.OwnerAgent, ID: owner}}
+	}
+	terms := []string{"class=ci", "owner:gate"}
+	for _, c := range []struct {
+		name string
+		s    proto.JobSpec
+		want bool
+	}{
+		{"label value", spec(map[string]string{"class": "ci"}, "x"), true},
+		{"another value", spec(map[string]string{"class": "docs"}, "x"), false},
+		{"owner", spec(nil, "gate"), true},
+		{"none", spec(nil, "x"), false},
+	} {
+		if got := freshHomeFor(terms, c.s); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	if freshHomeFor(nil, spec(map[string]string{"class": "ci"}, "gate")) {
+		t.Error("no terms: no job gets a home of its own")
+	}
+	for _, c := range []struct{ root, home, want string }{
+		{"/home/alice/repo", "/home/alice", "/home/alice"}, // the workspace is mounted inside it
+		{"/home/alice", "/home/alice", ctrFreshHome},       // the workspace is the home
+		{"/srv/w", "/srv/w/inner", ctrFreshHome},           // inside the workspace
+		{"/srv/w", "/usr/home", ctrFreshHome},              // reserved
+		{"/srv/w", "", ctrFreshHome},
+		{"/srv/w", "rel", ctrFreshHome},
+		{"/srv/w", "/home/a,src=/", ctrFreshHome}, // not writable as a mount
+	} {
+		if got := ctrFreshHomeFor(c.root, c.home); got != c.want {
+			t.Errorf("ctrFreshHomeFor(%q, %q) = %q, want %q", c.root, c.home, got, c.want)
+		}
+	}
+	if p := ctrPathFor("/home/alice", true); strings.Contains(p, ctrCache) || !strings.HasPrefix(p, ctrShims+":/home/alice/.local/bin:/home/alice/go/bin:") {
+		t.Errorf("fresh PATH %q", p)
+	}
+	if ctrPath("/home/alice") != ctrPathFor("/home/alice", false) || !strings.Contains(ctrPath("/home/alice"), ctrCache+"/cargo/bin") {
+		t.Errorf("the PATH of other jobs changed: %q", ctrPath("/home/alice"))
+	}
+	if m := freshHomeMount("/home/alice", "kran"); m != "type=volume,dst=/home/alice,volume-label=kran.ns=kran,volume-label=kran.tmp=1" {
+		t.Errorf("mount %q", m)
+	}
+	env := freshHomeEnv(map[string]string{"COREPACK_HOME": "/mine"})
+	if env["KRAN_INIT_HOME_FRESH"] != "1" || env["PLAYWRIGHT_BROWSERS_PATH"] != ctrCache+"/ms-playwright" {
+		t.Errorf("env %v", env)
+	}
+	if _, set := env["COREPACK_HOME"]; set {
+		t.Errorf("the job's own COREPACK_HOME was overridden: %v", env)
+	}
+}

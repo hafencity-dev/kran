@@ -142,6 +142,11 @@ type RuntimeConfig struct {
 		// (toolchains, module and package caches), e.g. "20GiB";
 		// "" = min(20 GiB, a quarter of the Docker disk).
 		CacheBudget string `toml:"cache_budget"`
+		// FreshHomeFor names the jobs (terms as accept.refuse) that run
+		// with a fresh, empty home of their own and a PATH without the
+		// shared volumes' bin directories: nothing an earlier job left in
+		// the shared home runs before or as their first line (SPEC §6.8).
+		FreshHomeFor []string `toml:"fresh_home_for"`
 	} `toml:"container"`
 }
 
@@ -228,6 +233,11 @@ func (c *Config) Validate() error {
 	for _, n := range c.Accept.PauseFrom {
 		if !ValidName(n) {
 			errs = append(errs, fmt.Errorf("accept.pause_from: %q is not a machine name (1-32 chars of a-z, 0-9, - and _)", n))
+		}
+	}
+	for _, t := range c.Runtime.Container.FreshHomeFor {
+		if !proto.ValidAcceptTerm(t) {
+			errs = append(errs, fmt.Errorf("runtime.container.fresh_home_for: %q is not a term; use \"key\", \"key=value\" (a job label) or \"owner:<kind or id>\"", t))
 		}
 	}
 	if h := c.Accept.Hold; h.Set() {

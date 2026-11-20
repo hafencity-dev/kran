@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A home of their own for chosen jobs
+- `[runtime.container] fresh_home_for = [terms]` gives the container jobs that match an empty home of their own and a PATH without the shared cache's bin directory: nothing another job left in a home runs before or as their first line. Caches and toolchains stay shared.
+
 ### kran answers for its own reading of a tree
 - `kran run --print-spec [--dir DIR] -- <cmd>` prints, as stable JSON with a format version and without the daemon, what kran would run for the command in that directory: the matched `.kran.toml` rule, the job's requirements (sizes, os, firm, rerun_evicted, no-docker, toolchains, kept here and why), priority, labels, setup and its source, sync lists, the environment `.kran.toml` sets and the names forwarded or dropped from the caller's. Two trees are compared by their output without `where`.
 

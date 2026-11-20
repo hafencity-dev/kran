@@ -409,6 +409,12 @@ func DockerProxy(args []string) int {
 		if dir := containerMountSource(*upstream, name, ctrTmp); dir != "" {
 			maps = sortDockerMaps(append(maps, dockerMap{Ctr: ctrTmp, Host: dir}))
 		}
+		// So is a fresh home of its own (SPEC §6.8).
+		if home := os.Getenv("HOME"); os.Getenv("KRAN_INIT_HOME_FRESH") != "" && path.IsAbs(home) {
+			if dir := containerMountSource(*upstream, name, path.Clean(home)); dir != "" {
+				maps = sortDockerMaps(append(maps, dockerMap{Ctr: path.Clean(home), Host: dir}))
+			}
+		}
 	}
 	os.Remove(*listen)
 	ln, err := net.Listen("unix", *listen)

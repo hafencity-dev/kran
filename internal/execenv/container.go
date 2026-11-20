@@ -624,6 +624,12 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		return append(append(append([]string{"mise", "exec"}, tools.eager...), "--"), argv...)
 	}
 	home, homeMount := ctrHomeFor(root, oe.Home, apiVersionAtLeast(dk.ver.APIVersion, 1, 45))
+	// A job the node gives a home of its own (runtime.container.fresh_home_for,
+	// SPEC §6.8): an empty volume of its own instead of the shared home.
+	fresh := freshHomeFor(m.opts.FreshHomeFor, req.Spec)
+	if fresh {
+		home, homeMount = ctrFreshHomeFor(root, oe.Home), false
+	}
 	user := ctrUser(oe, m.hostEnv().user)
 	initTools, initShims := tools.initEnv()
 	var groups []string
@@ -632,7 +638,7 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	}
 
 	fixed := map[string]string{
-		"HOME": home, "USER": user, "LOGNAME": user, "SHELL": "/bin/bash", "PATH": ctrPath(home), "TMPDIR": ctrTmp,
+		"HOME": home, "USER": user, "LOGNAME": user, "SHELL": "/bin/bash", "PATH": ctrPathFor(home, fresh), "TMPDIR": ctrTmp,
 		"GOCACHE": ctrCache + "/go-build", "GOMODCACHE": ctrCache + "/gomod",
 		"npm_config_cache": ctrCache + "/npm", "npm_config_store_dir": ctrCache + "/pnpm-store",
 		"UV_CACHE_DIR": ctrCache + "/uv", "PIP_CACHE_DIR": ctrCache + "/pip", "CARGO_HOME": ctrCache + "/cargo",
@@ -653,6 +659,11 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	}
 	if req.Spec.TTY != nil && req.Spec.Env["TERM"] == "" {
 		fixed["TERM"] = "xterm-256color"
+	}
+	if fresh {
+		for k, v := range freshHomeEnv(req.Spec.Env) {
+			fixed[k] = v
+		}
 	}
 	// User variables travel by name through the docker CLI's environment
 	// (`-e NAME`), so their values never show up in a process listing.
@@ -715,6 +726,9 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 			// nocopy: Docker would otherwise hand the home directory to
 			// root when it creates the workdir's mount points in it.
 			a = append(a, "--mount", "type=volume,src="+m.volume("cache")+",dst="+home+",volume-subpath=home,volume-nocopy=true")
+		}
+		if fresh {
+			a = append(a, "--mount", freshHomeMount(home, m.ns))
 		}
 		a = append(a, "--mount", slotMount)
 		// The Docker socket lets testcontainers and docker compose work in

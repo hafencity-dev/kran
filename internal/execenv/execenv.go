@@ -122,6 +122,10 @@ type Options struct {
 	// Container is config runtime.container.enabled: "auto" (default:
 	// offered when Docker is reachable), "true"/"on" or "false"/"off".
 	Container string
+	// FreshHomeFor names the container jobs (accept terms, judged by the
+	// job's labels, pin and owner) that run with a fresh home of their own
+	// (runtime.container.fresh_home_for, SPEC §6.8).
+	FreshHomeFor []string
 	// Namespace prefixes every system resource kran creates: systemd slice
 	// and scopes, Docker containers, volumes and the runner image. Default
 	// "kran". Tests and side-by-side installs use their own (e.g.

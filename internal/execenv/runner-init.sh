@@ -182,5 +182,11 @@ exec 8>&2
 chmod 0666 /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/8 2>/dev/null || true
 exec 8>&-
 
-unset KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE
+# --- a fresh home of its own (runtime.container.fresh_home_for): Docker made
+# the empty volume root's; root owns it, so chmod needs no capability.
+if [ -n "${KRAN_INIT_HOME_FRESH:-}" ] && [ "$kr_home" != / ] && [ -d "$kr_home" ]; then
+	chmod 1777 "$kr_home" || kr_warn "could not make the job's home writable"
+fi
+
+unset KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_HOME_FRESH
 exec setpriv --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- "$@" 9<&-

@@ -1626,7 +1626,26 @@ pass, anything that holds the memory is stopped).
   mount of the node's persistent container home (`kran-cache`, subpath
   `home`); `/kran/cache/home` when that path cannot be mounted (Docker < 26,
   a reserved path, or inside the workspace) and the workspace itself when
-  it is the home directory. `USER`/`LOGNAME` match the passwd entry. The
+  it is the home directory. **A home of its own**: jobs whose facts
+  (labels, `--node` pin, owner) match a term of the node's
+  `[runtime.container] fresh_home_for` (terms as `accept.refuse`; default
+  none) get instead an empty anonymous volume at the same path (at
+  `/kran/home` where the origin's home is the workspace, lies inside it or
+  cannot be mounted), labelled like the job's `/tmp` and removed with the
+  container; kran-init makes it writable for the job's user (`chmod 1777`,
+  as its owner, no capability), the Docker proxy maps it as it maps `/tmp`,
+  and the job's PATH leaves out the shared cache's bin directory (shims,
+  the fresh `~/.local/bin` and `~/go/bin`, then the system). So nothing an
+  earlier job left in the shared home (a program on PATH, a `mise.toml` or
+  `.tool-versions` that mise reads from the directories above the
+  workspace, dotfiles) runs before or as such a job's first line, also not
+  what an earlier job of the same class left. `COREPACK_HOME` and
+  `PLAYWRIGHT_BROWSERS_PATH` point into the shared cache for them unless
+  the job sets them. What they still share with other jobs is used only by
+  their own commands, after their first line: `/kran/cache` (build and
+  module caches, package stores, cargo) and `/kran/tools` (toolchains); the
+  workspace slot as for every job. Native jobs are not affected (they run
+  as the node's user). `USER`/`LOGNAME` match the passwd entry. The
   origin's `DOCKER_HOST` (unix sockets), `DOCKER_CONTEXT`, `DOCKER_CONFIG`
   and `DOCKER_CERT_PATH` are dropped: the job's Docker is the mounted
   socket. The Docker socket is available so

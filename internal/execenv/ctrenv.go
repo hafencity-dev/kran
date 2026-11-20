@@ -227,11 +227,73 @@ func ctrShmSize(memMax int64) int64 {
 
 // ctrPath is the job's PATH: tool shims first, then the user's own bin
 // directories (go install, pip --user, cargo install), then the system.
-func ctrPath(home string) string {
+func ctrPath(home string) string { return ctrPathFor(home, false) }
+
+// ctrPathFor is ctrPath; for a job with a fresh home of its own (fresh)
+// without the shared cache volume's bin directory: nothing another job
+// wrote is found before the system's programs (SPEC §6.8).
+func ctrPathFor(home string, fresh bool) string {
 	dirs := []string{ctrShims}
 	if home != "/" {
 		dirs = append(dirs, home+"/.local/bin", home+"/go/bin")
 	}
-	dirs = append(dirs, ctrCache+"/cargo/bin", "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
+	if !fresh {
+		dirs = append(dirs, ctrCache+"/cargo/bin")
+	}
+	dirs = append(dirs, "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
 	return strings.Join(dirs, ":")
+}
+
+// ctrFreshHome is a fresh home's path where the origin's home path cannot
+// be its place.
+const ctrFreshHome = "/kran/home"
+
+// freshHomeFor reports whether a job gets a fresh home of its own: its
+// facts (labels, --node pin, owner) match one of the node's
+// runtime.container.fresh_home_for terms (SPEC §6.8).
+func freshHomeFor(terms []string, spec proto.JobSpec) bool {
+	facts := proto.AcceptJob{Node: spec.Req.Node, Labels: spec.Labels, Owner: spec.Owner}
+	for _, t := range terms {
+		if proto.AcceptTermMatches(t, facts) {
+			return true
+		}
+	}
+	return false
+}
+
+// ctrFreshHomeFor is where a job's fresh home is mounted: the origin's
+// home path, as for every job (a workspace under it is mounted inside it),
+// or ctrFreshHome where that path is the workspace itself, lies inside it,
+// is reserved or cannot be written as a mount.
+func ctrFreshHomeFor(root, originHome string) string {
+	if originHome == "" || !path.IsAbs(originHome) || strings.ContainsAny(originHome, ":,\"\n\r\x00") {
+		return ctrFreshHome
+	}
+	h := path.Clean(originHome)
+	if h == root || h == "/" || strings.HasPrefix(h, root+"/") || reservedMount(h) {
+		return ctrFreshHome
+	}
+	return h
+}
+
+// freshHomeMount is the --mount of a fresh home: an anonymous volume,
+// labelled like the job's /tmp, so removing the container removes it and
+// the reaper finds one a crash left behind.
+func freshHomeMount(home, ns string) string {
+	return "type=volume,dst=" + home + ",volume-label=kran.ns=" + ns + ",volume-label=kran.tmp=1"
+}
+
+// freshHomeEnv is what a job with a fresh home gets besides it (SPEC §6.8):
+// KRAN_INIT_HOME_FRESH (kran-init makes the home writable for the job's
+// user; the Docker proxy maps it as it maps /tmp), and the two large
+// downloads tools keep under ~ moved into the shared cache, unless the job
+// sets them itself: corepack's package managers and Playwright's browsers.
+func freshHomeEnv(jobEnv map[string]string) map[string]string {
+	out := map[string]string{"KRAN_INIT_HOME_FRESH": "1"}
+	for k, v := range map[string]string{"COREPACK_HOME": ctrCache + "/corepack", "PLAYWRIGHT_BROWSERS_PATH": ctrCache + "/ms-playwright"} {
+		if _, set := jobEnv[k]; !set {
+			out[k] = v
+		}
+	}
+	return out
 }

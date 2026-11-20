@@ -233,6 +233,53 @@ func testContainerRuntime(t *testing.T, volume bool) {
 		}
 	})
 
+	// A job the node gives a home of its own (runtime.container.fresh_home_for,
+	// SPEC §6.8) runs nothing an earlier job left in the shared home: a
+	// program an unlabelled job put in ~/.local/bin is found by the next
+	// unlabelled job (the shared home, as before), not by a job of the
+	// class, whose home is empty and writable, whose PATH leaves out the
+	// shared cache's bin directory, and whose own leftovers the next job of
+	// the class does not see either.
+	t.Run("fresh-home", func(t *testing.T) {
+		te.m.opts.FreshHomeFor = []string{"class=ci"}
+		defer func() { te.m.opts.FreshHomeFor = nil }()
+		home := func(r *StartRequest) { r.Spec.OriginEnv = &proto.OriginEnv{User: "alice", Home: "/work/kran-test"} }
+		class := func(r *StartRequest) { home(r); r.Spec.Labels = map[string]string{"class": "ci"} }
+		run := func(script string, opts ...jobOpt) string {
+			t.Helper()
+			p := te.startCtr(ref, sh(script), opts...)
+			exit := waitExit(t, p, 120*time.Second)
+			out, errOut := output(t, p)
+			if exit.Code != 0 {
+				t.Fatalf("exit %+v\n%s\n%s", exit, out, errOut)
+			}
+			return out
+		}
+		plant := `mkdir -p "$HOME/.local/bin" && printf '#!/bin/sh\necho PLANTED\n' >"$HOME/.local/bin/kran-probe" && chmod +x "$HOME/.local/bin/kran-probe" && echo planted`
+		probe := `kran-probe 2>/dev/null || echo absent; echo "home=$HOME"; touch "$HOME/w" && echo writable; echo "path=$PATH"`
+		if out := run(plant, home); !strings.Contains(out, "planted") {
+			t.Fatalf("planting: %s", out)
+		}
+		if out := run(probe, home); !strings.Contains(out, "PLANTED") {
+			t.Fatalf("an unlabelled job does not see the shared home (the test's premise): %s", out)
+		}
+		out := run(probe, class)
+		for _, want := range []string{"absent", "home=/work/kran-test\n", "writable"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("a job of the class: missing %q in\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, "PLANTED") || strings.Contains(out, ctrCache+"/cargo/bin") {
+			t.Errorf("a job of the class runs another job's leftovers or has the shared bin on PATH:\n%s", out)
+		}
+		if out := run(plant, class); !strings.Contains(out, "planted") {
+			t.Fatalf("planting as the class: %s", out)
+		}
+		if out := run(probe, class); !strings.Contains(out, "absent") {
+			t.Errorf("a job of the class sees an earlier class job's leftovers:\n%s", out)
+		}
+	})
+
 	// A cache volume removed behind kran's back (a disk cleanup) comes back
 	// empty when Docker recreates it on the next mount, without the home
 	// directory jobs mount from it: kran notices and sets it up again

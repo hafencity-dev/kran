@@ -293,3 +293,16 @@ func TestAcceptLend(t *testing.T) {
 		}
 	}
 }
+
+// runtime.container.fresh_home_for takes accept terms (SPEC §6.8).
+func TestFreshHomeForTerms(t *testing.T) {
+	c := Defaults()
+	c.Runtime.Container.FreshHomeFor = []string{"class=ci", "owner:agent"}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.Runtime.Container.FreshHomeFor = []string{"=x"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "runtime.container.fresh_home_for") {
+		t.Fatalf("a bad term: %v", err)
+	}
+}
