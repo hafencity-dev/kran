@@ -82,7 +82,12 @@ type sjob struct {
 	backoffUntil time.Time // the latest end of any exclusion above
 	rejects      int
 	requeued     bool
-	reason       string
+	// mayBorrow: it may run on lent memory (JobSpec.MayBorrow); attempt:
+	// its attempt (Job.Attempt), a restart after kran's lending ended it
+	// goes first (SPEC §6.1 step 8) and has its own ID on its target.
+	mayBorrow bool
+	attempt   int
+	reason    string
 	shape        string // cached shapeKey; reset when priority changes
 }
 
@@ -134,6 +139,9 @@ type allocation struct {
 	noMemLend  bool
 	restored   bool
 	borrows    bool
+	// rid is the job's ID on its node where it differs (a restarted
+	// attempt, proto.AttemptJobID): what the node's report lists.
+	rid string
 	// facts and noDocker let booking judge the hold class and memory
 	// lending against the node's current rule and OS, also for a job
 	// restored before its node's state was known.
@@ -158,6 +166,14 @@ type allocation struct {
 	// can start (else it fits in room that one does not need).
 	passed      string
 	passedFirst bool
+}
+
+// reportID is the ID the allocation's node lists it by.
+func (a *allocation) reportID() string {
+	if a.rid != "" {
+		return a.rid
+	}
+	return a.job
 }
 
 type breaker struct {
@@ -206,10 +222,11 @@ type sched struct {
 }
 
 type hold struct {
-	job string
-	res proto.Resources // what it would be booked at
-	ask proto.Resources // what it asks for (SPEC §6.3, the ask bounds)
-	vm  bool
+	job      string
+	res      proto.Resources // what it would be booked at
+	ask      proto.Resources // what it asks for (SPEC §6.3, the ask bounds)
+	noBorrow bool            // its ask must fit without lent memory (ask.noBorrow)
+	vm       bool
 }
 
 func newScheduler(opts Options) Scheduler {
@@ -269,6 +286,8 @@ func (s *sched) Submit(job *proto.Job) Ticket {
 		accept:      proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner},
 		noFallback:  job.Spec.NoFallback,
 		interactive: job.Spec.TTY != nil,
+		mayBorrow:   job.Spec.MayBorrow(),
+		attempt:     job.Attempt,
 		t:           newTicket(id),
 	}
 	if j.req.Toolchains != nil {

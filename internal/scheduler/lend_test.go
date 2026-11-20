@@ -31,6 +31,7 @@ func lender(now time.Time) proto.NodeState {
 		},
 		Status: proto.NodeOnline, Accepts: true,
 		Lends:    []string{proto.LendCPUs, proto.LendMem},
+		MemByUse: true,
 		AskLimit: &proto.Resources{CPUs: 28, Mem: 75 * gib},
 		Reserve:  proto.Resources{CPUs: 2, Mem: 4 * gib},
 		Link:     proto.LinkInfo{Connected: true, RTTMillis: 4, BandwidthBps: 100e6},
@@ -53,6 +54,10 @@ var useA = proto.Resources{CPUs: 1, Mem: 4 * gib}
 func learned(mem int64) jobOpt { return func(j *proto.Job) { j.Estimate.LearnedMem = mem } }
 
 func firmJob() jobOpt { return withReq(func(r *proto.Requirements) { r.Firm = true }) }
+
+// rerunnable lets the job be started again when kran's lending ends it
+// (Requirements.RerunEvicted): only such a job is placed on lent memory.
+func rerunnable() jobOpt { return withReq(func(r *proto.Requirements) { r.RerunEvicted = true }) }
 
 type lendEnv struct {
 	t    *testing.T
@@ -132,7 +137,7 @@ func TestLendFirstPlacementOfPinnedJob(t *testing.T) {
 	if b := e.booked(); b.CPUs != 12 {
 		t.Fatalf("a books %+v during its warm-up, want its 12 CPUs", b)
 	}
-	tb := e.s.Submit(bJob())
+	tb := e.s.Submit(bJob(rerunnable()))
 	pending(t, tb)
 	if r := reason(e.s, "b"); !strings.Contains(r, "there has") {
 		t.Fatalf("reason %q", r)
@@ -187,7 +192,7 @@ func TestLendAdmissionBooksLearnedNeed(t *testing.T) {
 func TestLendFirstPlacementUnpinned(t *testing.T) {
 	e := lendSetup(t, nil)
 	e.step(lendWarmup, useA)
-	pl := placed(t, e.s.Submit(newJob("b", "y", 8, 24*gib, 600)))
+	pl := placed(t, e.s.Submit(newJob("b", "y", 8, 24*gib, 600, rerunnable())))
 	if pl.Node != "there" {
 		t.Fatalf("b: %+v", pl)
 	}
@@ -210,7 +215,7 @@ func TestLendOnlyWhereAndWhenAllowed(t *testing.T) {
 		{"node lends nothing", func(n *proto.NodeState) { n.Lends = []string{} }, nil, askA},
 		{"older node", func(n *proto.NodeState) { n.Lends, n.AskLimit = nil, nil }, nil, askA},
 		{"node lends CPUs only", func(n *proto.NodeState) { n.Lends = []string{proto.LendCPUs} }, nil, cpusOnly},
-		{"no learned need", nil, []jobOpt{learned(0)}, cpusOnly},
+		{"older node lending memory by its own rule", func(n *proto.NodeState) { n.MemByUse = false }, nil, cpusOnly},
 		{"firm job", nil, []jobOpt{firmJob()}, askA},
 		{"hold class", func(n *proto.NodeState) { *n = holdOn(*n, 1, gib) }, []jobOpt{classJob()}, askA},
 		{"host short of memory", func(n *proto.NodeState) { n.Metrics.MemPressure = 30 }, nil, askA},
@@ -235,28 +240,28 @@ func TestLendOnlyWhereAndWhenAllowed(t *testing.T) {
 	}
 }
 
-// Memory is never lent for a job kran cannot rank in the kill order or
-// does not see in full: a container job with the Docker socket (its
-// sibling containers are not in its reading), a native job on macOS.
+// Memory is never lent by a job kran cannot rank in the kill order: a
+// native job on macOS. A container job with the Docker socket lends (R4):
+// what it starts beside itself is in the runtime's measured memory, which
+// bounds every admission, and a borrower goes before it in the kill order.
 func TestLendNoMemoryWhereKranDoesNotSeeIt(t *testing.T) {
 	st := lender(t0)
 	for _, tc := range []struct {
-		name     string
-		os       string
-		rt       proto.RuntimeKind
-		noDocker bool
-		want     bool
+		name string
+		os   string
+		rt   proto.RuntimeKind
+		want bool
 	}{
-		{"native on Linux", "linux", proto.RuntimeNative, false, false},
-		{"native on macOS", "darwin", proto.RuntimeNative, false, true},
-		{"container with the Docker socket", "linux", proto.RuntimeContainer, false, true},
-		{"container without it", "linux", proto.RuntimeContainer, true, false},
+		{"native on Linux", "linux", proto.RuntimeNative, false},
+		{"native on macOS", "darwin", proto.RuntimeNative, true},
+		{"container (Docker socket or not) on Linux", "linux", proto.RuntimeContainer, false},
+		{"container in a Mac's Linux VM", "darwin", proto.RuntimeContainer, false},
 	} {
 		st.Info.OS = tc.os
-		if got := noMemLendOn(st, tc.rt, tc.noDocker); got != tc.want {
+		if got := noMemLendOn(st, tc.rt); got != tc.want {
 			t.Errorf("%s: never lends memory %v, want %v", tc.name, got, tc.want)
 		}
-		if got := admissionMem(st, tc.rt, false, 48*gib, 5*gib, false, false, noMemLendOn(st, tc.rt, tc.noDocker)); (got == 48*gib) != tc.want {
+		if got := admissionMem(st, tc.rt, false, 48*gib, 5*gib, false, false, noMemLendOn(st, tc.rt)); (got == 48*gib) != tc.want {
 			t.Errorf("%s: booked at %s from admission", tc.name, fmtBytes(got))
 		}
 	}
@@ -284,22 +289,28 @@ func TestLendGrowsBackAndKeepsMemoryPeak(t *testing.T) {
 }
 
 // The memory margin: a job using little books at least 1 GiB more than its
-// peak (review P14), and never less than its learned need (review B1 ii).
-func TestLendMemoryFloorAndMargin(t *testing.T) {
+// peak (review P14). After the warm-up its learned need is no floor any
+// more (R4: what it shows decides, with or without a learned need); during
+// the warm-up it is.
+func TestLendMemoryMarginWithoutLearnedFloor(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		learned int64
-		want    int64
+		name     string
+		learned  int64
+		inWarmup int64
 	}{
-		{"the margin, the learned need below it", gib / 2, 2 * gib},
-		{"the learned need, above peak and margin", 10 * gib, 10 * gib},
+		{"no learned need", 0, 48 * gib},
+		{"a learned need below the margin", gib / 2, 2 * gib},
+		{"a learned need above peak and margin", 10 * gib, 10 * gib},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			use := proto.Resources{CPUs: 0.2, Mem: gib}
 			e := lendSetupUse(t, nil, use, learned(tc.learned))
+			if b := e.booked(); b.Mem != tc.inWarmup {
+				t.Fatalf("a books %s in its warm-up, want %s", fmtBytes(b.Mem), fmtBytes(tc.inWarmup))
+			}
 			e.step(lendWarmup, use)
-			if b := e.booked(); b.Mem != tc.want {
-				t.Fatalf("a books %s using 1 GiB, want %s", fmtBytes(b.Mem), fmtBytes(tc.want))
+			if b := e.booked(); b.Mem != 2*gib {
+				t.Fatalf("a books %s using 1 GiB after its warm-up, want 2 GiB", fmtBytes(b.Mem))
 			}
 		})
 	}
@@ -372,7 +383,7 @@ func TestLendAskLimits(t *testing.T) {
 		if r := reason(e.s, "c"); !strings.Contains(r, "mem_asks") {
 			t.Fatalf("reason %q", r)
 		}
-		placed(t, e.s.Submit(newJob("d", "y", 1, 27*gib, 600, onNode("there"))))
+		placed(t, e.s.Submit(newJob("d", "y", 1, 27*gib, 600, onNode("there"), rerunnable())))
 	})
 }
 
@@ -510,7 +521,7 @@ func TestLendShortJobOnOrigin(t *testing.T) {
 			s.UpdateJobUsage("long", useA)
 			s.UpdateNode(here(clk.Now()))
 			// It needs 20 GiB; by asks the ledger leaves 10.
-			short := s.Submit(newJob("short", "y", 1, 20*gib, 3))
+			short := s.Submit(newJob("short", "y", 1, 20*gib, 3, rerunnable()))
 			if !tc.starts {
 				pending(t, short)
 				if r := reason(s, "short"); !strings.Contains(r, "too short to send elsewhere") {
@@ -576,7 +587,7 @@ func TestLendAdmitOnTarget(t *testing.T) {
 	if _, err := s.Admit(ja, proto.RuntimeNative); err != nil {
 		t.Fatal(err)
 	}
-	jb := newJob("b", "y", 8, 24*gib, 600)
+	jb := newJob("b", "y", 8, 24*gib, 600, rerunnable())
 	clk.Advance(2 * time.Second)
 	s.UpdateJobUsage("a", useA)
 	s.UpdateNode(me(clk.Now()))
@@ -688,7 +699,7 @@ func TestLendVMJobAndHostCharge(t *testing.T) {
 				n.Info.Runtimes[0].Mem = 48 * gib
 				n.Info.Runtimes[1].Mem, n.Info.Runtimes[1].CPUs = fgib(25.4), 10
 				n.Reserve = proto.Resources{CPUs: 1, Mem: gib}
-				n.Lends = tc.lends
+				n.Lends, n.MemByUse = tc.lends, true
 				n.Metrics.MemAvailable = avail
 				n.Metrics.MemPressure = 50
 				comp := fgib(15.9)
@@ -737,7 +748,7 @@ func TestLendVMJobAndHostCharge(t *testing.T) {
 func macVM(lends []string, vmAvail int64) func(time.Time) proto.NodeState {
 	return func(now time.Time) proto.NodeState {
 		n := vmHost(now)
-		n.Lends = lends
+		n.Lends, n.MemByUse = lends, true
 		inside(&n, 40*gib, vmAvail, vmAvail)
 		return n
 	}
@@ -760,7 +771,7 @@ func TestLendVMPoolLedger(t *testing.T) {
 	clk.Advance(2 * time.Second)
 	s.UpdateJobUsage("a", use)
 	s.UpdateNode(mac(clk.Now()))
-	tb := s.Submit(newJob("b", "y", 8, 20*gib, 600, onNode("there"), noSock))
+	tb := s.Submit(newJob("b", "y", 8, 20*gib, 600, onNode("there"), noSock, rerunnable()))
 	pending(t, tb)
 	if r := reason(s, "b"); !strings.Contains(r, "there's Linux VM has") {
 		t.Fatalf("reason %q", r)

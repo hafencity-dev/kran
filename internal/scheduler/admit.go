@@ -55,10 +55,12 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	// §6.12), exact in the CPU check (cpuFits), as on every origin.
 	held := v.heldFrom(facts)
 	outside := st.AcceptRule.HeldFrom(facts) != (proto.Resources{})
-	ak := ask{cpu: res.CPUs, mem: res.Mem, held: held}
 	// Booked at its learned need from admission where this node lends it
-	// memory (SPEC §6.3); its ask stays its alloc.
-	holdClass, noMemLend := inHoldClass(st, facts), noMemLendOn(st, kind, job.Spec.Req.NoDocker)
+	// memory (SPEC §6.3); its ask stays its alloc. Only a job that may be
+	// started again runs on lent memory: whatever its origin computed, this
+	// node refuses (busy) one that may not and would.
+	holdClass, noMemLend := inHoldClass(st, facts), noMemLendOn(st, kind)
+	ak := ask{cpu: res.CPUs, mem: res.Mem, held: held, noBorrow: !mayBorrowOn(job.Spec.MayBorrow(), holdClass)}
 	book := proto.Resources{CPUs: res.CPUs, Mem: admissionMem(st, kind, rv.vm, res.Mem, est.LearnedMem, job.Spec.Req.Firm, holdClass, noMemLend)}
 	reason := "admitted"
 	switch {
@@ -96,7 +98,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		return Placement{}, &AdmitError{Code: "busy", Reason: self + ": " + noSlotReason(self, capacity)}
 	}
 	pl := Placement{JobID: id, Node: self, Runtime: kind, Alloc: res, Reason: reason, Borrows: v.borrows(rv, res.Mem),
-		LendsMem: lendsMem(st, est.LearnedMem, job.Spec.Req.Firm, holdClass, noMemLend)}
+		LendsMem: lendsMem(st, job.Spec.Req.Firm, holdClass, noMemLend)}
 	a := &allocation{
 		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, book: book, firm: job.Spec.Req.Firm, at: now,
 		learnedMem: est.LearnedMem, holdClass: holdClass, noMemLend: noMemLend, borrows: pl.Borrows,

@@ -169,6 +169,10 @@ type Exit struct {
 	// (its output says ENOSPC, or the disk was all but full when it
 	// ended): rerunning it may well pass. The code stays the command's.
 	DiskShort bool `json:"disk_short,omitempty"`
+	// Evicted: the job ran on memory other jobs lent (a borrower) and the
+	// kernel ended it when they grew back (SPEC §6.3): kran's doing, not
+	// the command's. The origin starts it again where its caller allows.
+	Evicted bool `json:"evicted,omitempty"`
 }
 
 type Reattach struct {

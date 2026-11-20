@@ -8,11 +8,12 @@ import (
 )
 
 // Bookings follow use (SPEC §6.3). A job is placed with its ask (what it
-// was admitted with) and books it in full at first. Once it has been
-// measured for lendWarmup, what it booked and does not use is lent to
-// other jobs: its booking becomes half again its peak, at least
-// lendMemMargin (memory) or lendCPUMargin (CPUs) more, never more than its
-// ask. Memory keeps its peak for the job's whole run; CPU forgets it after
+// was admitted with) and books it in full at first (memory: its learned
+// need where it has one). Once it has been measured for lendWarmup, what it
+// booked and does not use is lent to other jobs: its booking becomes half
+// again its peak, at least lendMemMargin (memory) or lendCPUMargin (CPUs)
+// more, never more than its ask. Memory keeps its peak for the job's whole
+// run (its next phase is as large as its last); CPU forgets it after
 // lendCPUWindow. Every check of room reads the booking (allocation.book),
 // never the ask; the ask (allocation.res, Placement.Alloc) stays what the
 // job's cap is derived from.
@@ -82,30 +83,43 @@ func lendStop(st proto.NodeState, rt proto.RuntimeKind, vm bool) bool {
 	return !in.Good(m.Time) || in.MemAvailable < in.MemTotal/10
 }
 
-// lendsMem reports whether a job with these facts may lend memory on the
-// node (SPEC §6.3): the node lends memory, the job's need is learned, it
-// is not firm, not of the node's hold class, and kran can rank it in the
-// kernel's kill order and sees all its memory: not a container job with the
-// Docker socket (its sibling containers are not its reading), not a native
-// job on macOS.
-func lendsMem(st proto.NodeState, learned int64, firm, holdClass, noMemLend bool) bool {
-	return proto.LendsWhat(st.Lends, proto.LendMem) && learned > 0 && !firm && !holdClass && !noMemLend
+// lendsMemory reports whether the node lends memory by the rule of this
+// version (SPEC §6.3): its accept.lend names memory and it says it books by
+// use. A node that lends memory by an older rule (it does not say
+// mem_by_use) gets no memory lent by this scheduler: every job's memory
+// counts at its ask there.
+func lendsMemory(st proto.NodeState) bool {
+	return proto.LendsWhat(st.Lends, proto.LendMem) && st.MemByUse
 }
 
-// noMemLendOn reports a job that never lends memory in rt on the node.
-func noMemLendOn(st proto.NodeState, rt proto.RuntimeKind, noDocker bool) bool {
-	if rt == proto.RuntimeContainer {
-		return !noDocker
-	}
-	return st.Info.OS == "darwin"
+// lendsMem reports whether a job with these facts may lend memory on the
+// node (SPEC §6.3): the node lends memory, the job is not firm, not of the
+// node's hold class, and kran can rank it in the kernel's kill order: not a
+// native job on macOS. A job without a learned need lends too, and so does
+// a container job with the Docker socket: what it starts beside itself is
+// in the runtime's measured memory, which bounds every admission, and a
+// borrower goes before it in the kill order.
+func lendsMem(st proto.NodeState, firm, holdClass, noMemLend bool) bool {
+	return lendsMemory(st) && !firm && !holdClass && !noMemLend
 }
+
+// noMemLendOn reports a job that never lends memory in rt on the node: a
+// native job on macOS (no kill order kran can rank it in).
+func noMemLendOn(st proto.NodeState, rt proto.RuntimeKind) bool {
+	return rt != proto.RuntimeContainer && st.Info.OS == "darwin"
+}
+
+// mayBorrowOn reports whether a job may be placed on lent memory on the
+// node (SPEC §6.3): only a job that may be started again (JobSpec.MayBorrow,
+// which also keeps firm jobs out), and never one of the node's hold class.
+func mayBorrowOn(mayBorrow, holdClass bool) bool { return mayBorrow && !holdClass }
 
 // admissionMem is the memory a job is booked at when it is placed: its
 // ask, or its learned need where the node lends memory to it and it asked
 // for more (SPEC §6.3: the room is free before the job starts; the ask
 // stays its cap's basis).
 func admissionMem(st proto.NodeState, rt proto.RuntimeKind, vm bool, ask, learned int64, firm, holdClass, noMemLend bool) int64 {
-	if !lendsMem(st, learned, firm, holdClass, noMemLend) || lendStop(st, rt, vm) {
+	if learned <= 0 || !lendsMem(st, firm, holdClass, noMemLend) || lendStop(st, rt, vm) {
 		return ask
 	}
 	return min(ask, learned)
@@ -115,9 +129,10 @@ func admissionMem(st proto.NodeState, rt proto.RuntimeKind, vm bool, ask, learne
 //
 // CPUs: after lendWarmup of fresh readings, half again the most it used in
 // the last lendCPUWindow, at least lendCPUMargin more, never above its ask.
-// Memory (where lent): from admission its learned need; with readings, also
-// at least half again its peak and lendMemMargin more; never above its
-// ask; its ask again when its readings stop, or after a restart until it is
+// Memory (where lent): from admission its learned need (its ask without
+// one) until it has been measured for lendWarmup; then half again the most
+// it used in this run, at least lendMemMargin more, never above its ask;
+// its ask again when its readings stop, or after a restart until it is
 // read again.
 func (a *allocation) booking(st proto.NodeState, now time.Time) proto.Resources {
 	b := a.res
@@ -130,12 +145,19 @@ func (a *allocation) booking(st proto.NodeState, now time.Time) proto.Resources 
 		p := math.Max(a.recentCPU(now), a.live.CPUs)
 		b.CPUs = math.Min(a.res.CPUs, math.Max(p*lendFactor, p+lendCPUMargin))
 	}
-	if lendsMem(st, a.learnedMem, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt, a.noDocker)) {
+	if lendsMem(st, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt)) {
 		switch {
 		case fresh:
 			peak := max(a.peakMem, a.live.Mem)
-			b.Mem = min(a.res.Mem, max(a.learnedMem, int64(float64(peak)*lendFactor), peak+lendMemMargin))
-		case a.live == nil && !a.restored:
+			shown := max(int64(float64(peak)*lendFactor), peak+lendMemMargin)
+			switch {
+			case now.Sub(a.liveSince) >= lendWarmup:
+				b.Mem = min(a.res.Mem, shown)
+			case a.learnedMem > 0:
+				// Its warm-up: its learned need, or more if it shows more.
+				b.Mem = min(a.res.Mem, max(a.learnedMem, shown))
+			}
+		case a.live == nil && !a.restored && a.learnedMem > 0:
 			b.Mem = min(a.res.Mem, a.learnedMem) // admission: not read yet
 		}
 	}

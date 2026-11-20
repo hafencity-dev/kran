@@ -16,8 +16,8 @@ import (
 
 // TestFitPathsTable (SPEC §6.3, review B5) holds every path that decides
 // whether a job fits a node against every dimension of that decision, in
-// one table: bookings against asks, the hold, the reserve, workspace slots
-// and --firm. Each path is a probe: does job b fit on "there" now, decided
+// one table: bookings against asks, who may borrow, the hold, the reserve,
+// workspace slots and --firm. Each path is a probe: does job b fit on "there" now, decided
 // the way that path decides it? Each dimension is a scenario with the
 // answer every path must give. A cell that does not apply says why.
 //
@@ -39,12 +39,22 @@ type fitScenario struct {
 }
 
 var fitScenarios = []fitScenario{
-	{dim: "booking", name: "lent room counts as free", want: true},
-	{dim: "booking", name: "the asks stay within the ask limit",
+	// b runs on lent memory here (72 GiB asked on 60): only as a job that
+	// may be started again (R4). The scenarios that test another bound let
+	// it be started again, so that bound is what decides.
+	{dim: "booking", name: "lent room counts as free", bOpts: []jobOpt{rerunnable()}, want: true},
+	{dim: "booking", name: "the asks stay within the ask limit", bOpts: []jobOpt{rerunnable()},
 		mut: func(n *proto.NodeState) { n.AskLimit = &proto.Resources{CPUs: 28, Mem: 60 * gib} }},
+	{dim: "borrow", name: "only a job that may be started again runs on lent memory"},
+	{dim: "borrow", name: "a firm job never borrows", bOpts: []jobOpt{rerunnable(), firmJob()}},
+	{dim: "borrow", name: "the hold class never borrows",
+		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }, bOpts: []jobOpt{classJob(), rerunnable()}},
+	// A ci job of 12 GiB fits beside a's 48 GiB ask on 60: the held room is
+	// its class's, and it needs no lent memory.
 	{dim: "hold", name: "a job of the class may use the held room",
-		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }, bOpts: []jobOpt{classJob()}, want: true},
-	{dim: "hold", name: "lent room never counts into the held room",
+		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) },
+		bOpts: []jobOpt{classJob(), func(j *proto.Job) { j.Estimate.Mem = 12 * gib }}, want: true},
+	{dim: "hold", name: "lent room never counts into the held room", bOpts: []jobOpt{rerunnable()},
 		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }},
 	// A CPU hold (review round 2 L2b): 4 of 14 CPUs held. b (1 CPU) fits by
 	// bookings (1 ≤ (12 − 4) × 1.25), but not by asks: a asked 12, and
@@ -53,18 +63,18 @@ var fitScenarios = []fitScenario{
 	{dim: "hold", name: "the held CPUs count exactly by asks",
 		mut:   func(n *proto.NodeState) { *n = holdOn(*n, 4, 0) },
 		bOpts: []jobOpt{func(j *proto.Job) { j.Estimate.CPUs, j.Estimate.Mem = 1, gib }}},
-	{dim: "reserve", name: "the live bound keeps the reserve",
+	{dim: "reserve", name: "the live bound keeps the reserve", bOpts: []jobOpt{rerunnable()},
 		// 29 GiB available: 29 − 4 (reserve) − 2 (a's unused booking) = 23
 		// GiB live, b needs 24.
 		mut: func(n *proto.NodeState) { n.Metrics.MemAvailable = 29 * gib }},
-	{dim: "slots", name: "no free workspace slot",
+	{dim: "slots", name: "no free workspace slot", bOpts: []jobOpt{rerunnable()},
 		mut: func(n *proto.NodeState) {
 			for i := range n.Info.Runtimes {
 				n.Info.Runtimes[i].SlotLoc = proto.SlotLocHost
 			}
 			n.Slots = &proto.SlotState{PerRepo: 4, Repos: []proto.RepoSlots{{Repo: "repo-y", Loc: proto.SlotLocHost, Slots: 4, Busy: 4, Max: 4}}}
 		}},
-	{dim: "firm", name: "a firm job lends nothing", aOpts: []jobOpt{firmJob()}},
+	{dim: "firm", name: "a firm job lends nothing", aOpts: []jobOpt{firmJob()}, bOpts: []jobOpt{rerunnable()}},
 }
 
 // fitEnv is a scheduler with a placed on there and warmed up.
@@ -133,7 +143,7 @@ func (e *fitEnv) cand(sc fitScenario) (*sjob, *cand) {
 	j := e.job(sc)
 	est := j.Estimate
 	normalizeEstimate(&est)
-	sj := &sjob{id: j.Spec.ID, est: est, repo: j.Spec.Workspace.RepoID, req: j.Spec.Req,
+	sj := &sjob{id: j.Spec.ID, est: est, repo: j.Spec.Workspace.RepoID, req: j.Spec.Req, mayBorrow: j.Spec.MayBorrow(),
 		accept: proto.AcceptJob{Node: j.Spec.Req.Node, Labels: j.Spec.Labels, Owner: j.Spec.Owner}}
 	v := e.s.view("there", e.clk.Now())
 	return sj, e.s.candidate(sj, v, v.rts[0], e.clk.Now())

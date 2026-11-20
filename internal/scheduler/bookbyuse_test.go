@@ -1,0 +1,245 @@
+package scheduler
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
+)
+
+// R4 (SPEC §6.3): on a machine that lends memory every job that is not
+// firm and not of the hold class is booked by what it shows after its
+// warm-up, with or without a learned need; only a job that may be started
+// again is placed on lent memory; the machine's measured memory and its
+// reserve stay the bound. The fixtures are lend_test.go's: "there" has 60
+// GiB kran may book, 56 GiB available, a 4-GiB reserve and an ask limit of
+// 75 GiB; "a" asks 12 CPUs and 48 GiB.
+
+// A wrapped script (no learned need, booked at its flag) shrinks to what
+// it shows once warmed up, grows back at the next reading that shows more,
+// never below its own peak in the run, and counts its ask again when its
+// readings stop.
+func TestBookByUseShrinksAndGrowsBack(t *testing.T) {
+	use := proto.Resources{CPUs: 1, Mem: 2 * gib}
+	e := lendSetupUse(t, nil, use, learned(0))
+	if b := e.booked(); b != askA {
+		t.Fatalf("in its warm-up a job without a learned need books %+v, want its ask", b)
+	}
+	e.step(lendWarmup, use)
+	if b := e.booked(); b.Mem != 3*gib {
+		t.Fatalf("after its warm-up, using 2 GiB: booked %s, want 3 GiB (× 1.5)", fmtBytes(b.Mem))
+	}
+	e.step(2*time.Second, proto.Resources{CPUs: 1, Mem: 10 * gib})
+	if b := e.booked(); b.Mem != 15*gib {
+		t.Fatalf("the next reading shows 10 GiB: booked %s, want 15 GiB", fmtBytes(b.Mem))
+	}
+	e.step(time.Minute, use)
+	if b := e.booked(); b.Mem != 15*gib {
+		t.Fatalf("back at 2 GiB: booked %s, want its run's peak booking, 15 GiB", fmtBytes(b.Mem))
+	}
+	e.step(2*time.Second, proto.Resources{CPUs: 1, Mem: 40 * gib})
+	if b := e.booked(); b.Mem != askA.Mem {
+		t.Fatalf("at 40 GiB: booked %s, want at most its ask", fmtBytes(b.Mem))
+	}
+	e.clk.Advance(lendStale + time.Second)
+	e.s.UpdateNode(e.node(e.clk.Now()))
+	if b := e.booked(); b != askA {
+		t.Fatalf("without a fresh reading: booked %+v, want its ask", b)
+	}
+}
+
+// The machine's real memory stays the bound (SPEC §6.3): a restartable job
+// that fits every booking still waits while the measured available memory,
+// less the reserve and less what placed jobs have not used yet, cannot
+// hold it, and starts when the reading allows it.
+func TestBookByUseReserveIsNeverCrossedInvariant(t *testing.T) {
+	avail := int64(56 * gib)
+	e := lendSetup(t, func(n *proto.NodeState) { n.Metrics.MemAvailable = avail }, learned(0))
+	e.step(lendWarmup, useA)
+	if b := e.booked(); b.Mem != 6*gib {
+		t.Fatalf("a books %+v", b)
+	}
+	// Bookings leave 54 GiB; the machine's own programs take memory: 12
+	// GiB available, less the 4-GiB reserve and a's 2 unused: 6 GiB.
+	avail = 12 * gib
+	e.step(2*time.Second, useA)
+	tb := e.s.Submit(newJob("b", "y", 1, 7*gib, 600, onNode("there"), rerunnable()))
+	pending(t, tb)
+	if r := reason(e.s, "b"); !strings.Contains(r, "of its live memory") || !strings.Contains(r, "reserve") {
+		t.Fatalf("reason %q", r)
+	}
+	placed(t, e.s.Submit(newJob("c", "y", 1, 6*gib, 600, onNode("there"), rerunnable())))
+	avail = 40 * gib
+	e.step(2*time.Second, useA)
+	placed(t, tb)
+}
+
+// Only a job that may be started again runs on lent memory (SPEC §6.3): the
+// same job without --rerun-evicted, with forwarded input, or firm waits,
+// and its reason says why; with it, it is placed and marked a borrower. A
+// job whose ask fits beside the others' asks needs no restart permission.
+func TestOnlyRestartableJobsBorrow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		opts   []jobOpt
+		borrow bool
+	}{
+		{"may not be started again", nil, false},
+		{"forwards its input", []jobOpt{rerunnable(), func(j *proto.Job) { j.Spec.Stdin = true }}, false},
+		{"firm", []jobOpt{rerunnable(), firmJob()}, false},
+		{"may be started again", []jobOpt{rerunnable()}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := lendSetup(t, nil)
+			e.step(lendWarmup, useA)
+			tb := e.s.Submit(bJob(tc.opts...)) // 24 GiB beside a's 48 asked: 72 of 60
+			if !tc.borrow {
+				pending(t, tb)
+				if r := reason(e.s, "b"); !strings.Contains(r, "rerun-evicted") {
+					t.Fatalf("reason %q", r)
+				}
+				// Beside the asks it fits: no permission needed.
+				if pl := placed(t, e.s.Submit(newJob("c", "y", 1, 12*gib, 600, append([]jobOpt{onNode("there")}, tc.opts...)...))); pl.Borrows {
+					t.Fatalf("c fits beside the asks, yet borrows: %+v", pl)
+				}
+				return
+			}
+			if pl := placed(t, tb); !pl.Borrows || pl.Alloc.Mem != 24*gib {
+				t.Fatalf("b: %+v", pl)
+			}
+		})
+	}
+}
+
+// A firm job is booked at its ask for its whole run and never borrows.
+func TestFirmJobNeverBorrows(t *testing.T) {
+	e := lendSetup(t, nil, firmJob(), rerunnable())
+	e.step(10*time.Minute, useA)
+	if b := e.booked(); b != askA {
+		t.Fatalf("the firm job books %+v, want its ask", b)
+	}
+	// A second firm job that would need lent room: none is lent, and it may
+	// not borrow anyway.
+	pending(t, e.s.Submit(newJob("f", "y", 1, 13*gib, 600, onNode("there"), firmJob(), rerunnable())))
+}
+
+// The hold class (SPEC §6.12) never lends and never borrows: a ci job that
+// may be started again, whose ask would sit on room another job lent,
+// waits; one that fits beside the asks starts at once, as without lending.
+func TestHoldClassNeverBorrows(t *testing.T) {
+	e := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) })
+	e.step(lendWarmup, useA)
+	if b := e.booked(); b.Mem != 6*gib {
+		t.Fatalf("a (outside the class) books %+v", b)
+	}
+	pending(t, e.s.Submit(newJob("ci1", "y", 1, 16*gib, 600, onNode("there"), classJob(), rerunnable())))
+	if r := reason(e.s, "ci1"); !strings.Contains(r, "rerun-evicted") {
+		t.Fatalf("reason %q", r)
+	}
+	pl := placed(t, e.s.Submit(newJob("ci2", "y", 1, 12*gib, 600, onNode("there"), classJob(), rerunnable())))
+	if pl.Borrows || pl.LendsMem {
+		t.Fatalf("ci2: %+v (the class never borrows or lends)", pl)
+	}
+	e.step(lendWarmup, useA)
+	if b := e.bookedOf("ci2"); b.Mem != 12*gib {
+		t.Fatalf("ci2 books %+v, want its ask", b)
+	}
+}
+
+// A node that lends memory by an older rule (it does not say mem_by_use)
+// gets no memory lent by this scheduler: its jobs count at their asks, also
+// where its report says they are booked at less.
+func TestOldRuleNodeLendsNoMemory(t *testing.T) {
+	clk := &fakeClock{t0}
+	old := func(now time.Time) proto.NodeState {
+		n := lender(now)
+		n.MemByUse = false
+		// Another origin's job there, asked 48 GiB, booked at 6 by the node.
+		n.Allocated = proto.Resources{CPUs: 12, Mem: 48 * gib}
+		n.Booked = &proto.Resources{CPUs: 2, Mem: 6 * gib}
+		n.AllocatedJobs = []string{"other"}
+		n.Running = 1
+		return n
+	}
+	s := schedAt(t, clk, "here", smallOrigin(t0), old(t0))
+	tk := s.Submit(newJob("b", "y", 1, 20*gib, 600, onNode("there"), rerunnable()))
+	pending(t, tk)
+	if r := reason(s, "b"); !strings.Contains(r, "of what kran may book there") {
+		t.Fatalf("reason %q", r)
+	}
+	// What fits beside the asks still goes there.
+	placed(t, s.Submit(newJob("c", "y", 1, 12*gib, 600, onNode("there"))))
+}
+
+// The node's own admission refuses a job that would run on lent memory and
+// may not be started again (busy), whatever its origin computed: an older
+// origin sends no restart permission, so its jobs are never borrowers.
+func TestAdmitRefusesBorrowerThatMayNotRestart(t *testing.T) {
+	clk := &fakeClock{t0}
+	me := func(now time.Time) proto.NodeState {
+		n := lender(now)
+		n.Self, n.Link = true, proto.LinkInfo{}
+		return n
+	}
+	s := schedAt(t, clk, "there", me(t0))
+	if _, err := s.Admit(newJob("a", "x", askA.CPUs, askA.Mem, 3600, learned(5*gib)), proto.RuntimeNative); err != nil {
+		t.Fatal(err)
+	}
+	for d := time.Duration(0); d <= lendWarmup; d += 2 * time.Second {
+		clk.Advance(2 * time.Second)
+		s.UpdateJobUsage("a", useA)
+		s.UpdateNode(me(clk.Now()))
+	}
+	_, err := s.Admit(newJob("b", "y", 8, 24*gib, 600), proto.RuntimeNative)
+	var ae *AdmitError
+	if err == nil || !asAdmit(err, &ae) || ae.Code != "busy" || !strings.Contains(ae.Reason, "rerun-evicted") {
+		t.Fatalf("an old origin's borrower: %v", err)
+	}
+	if pl, err := s.Admit(newJob("b2", "y", 8, 24*gib, 600, rerunnable()), proto.RuntimeNative); err != nil || !pl.Borrows {
+		t.Fatalf("a restartable borrower: %+v, %v", pl, err)
+	}
+}
+
+func asAdmit(err error, ae **AdmitError) bool {
+	e, ok := err.(*AdmitError)
+	if ok {
+		*ae = e
+	}
+	return ok
+}
+
+// A job started again after kran's lending ended it (Job.Attempt 2) goes
+// first in the queue, and its node lists it by its attempt's ID: the
+// scheduler counts it once.
+func TestRestartedAttemptGoesFirstAndIsCountedOnce(t *testing.T) {
+	clk := &fakeClock{t0}
+	s := schedAt(t, clk, "here", smallOrigin(t0), lender(t0))
+	// Fill there: a asks 48 of its 60 GiB, firm (nothing lent).
+	placed(t, s.Submit(newJob("a", "x", 12, 48*gib, 3600, onNode("there"), firmJob())))
+	first := s.Submit(newJob("q1", "y", 1, 45*gib, 600, onNode("there")))
+	again := newJob("q2", "z", 1, 20*gib, 600, onNode("there"), firmJob(), rerunnable())
+	again.Attempt = 2
+	second := s.Submit(again)
+	pending(t, first)
+	pending(t, second)
+	if q := s.Snapshot().Queue; len(q) != 2 || q[0] != "q2" {
+		t.Fatalf("queue %v, want the restarted attempt first", q)
+	}
+	s.Release("a", nil)
+	pl := placed(t, second)
+	pending(t, first)
+	// The node now reports the attempt by its own ID: counted once.
+	n := lender(clk.Now())
+	n.Allocated = proto.Resources{CPUs: 1, Mem: 20 * gib}
+	n.Booked = &proto.Resources{CPUs: 1, Mem: 20 * gib}
+	n.AllocatedJobs = []string{proto.AttemptJobID("q2", 2)}
+	n.Running = 1
+	s.UpdateNode(n)
+	s.mu.Lock()
+	v := s.view("there", clk.Now())
+	s.mu.Unlock()
+	if v.host.allocMem != 20*gib || v.running != 1 {
+		t.Fatalf("there counts %s booked and %d running for %+v, want 20 GiB and 1", fmtBytes(v.host.allocMem), v.running, pl)
+	}
+}

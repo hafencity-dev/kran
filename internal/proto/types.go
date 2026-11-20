@@ -5,6 +5,7 @@ package proto
 
 import (
 	"math"
+	"strconv"
 	"time"
 )
 
@@ -404,6 +405,12 @@ type NodeState struct {
 	// (also every node older than lending), and then no scheduler counts a
 	// booking there below its ask.
 	Lends []string `json:"lends,omitempty"`
+	// MemByUse: where the node lends memory, it books every job that may
+	// lend by what it has shown in this run, places only jobs that may be
+	// started again on lent memory, and reports a borrower its lending
+	// ended (Exit.Evicted) (SPEC §6.3). false (older): no scheduler of this
+	// version lends memory there; it counts every job's memory at its ask.
+	MemByUse bool `json:"mem_by_use,omitempty"`
 	// Booked is Σ the bookings of the jobs admitted here now: Allocated
 	// (what they were admitted with) less what is lent. nil from a node that
 	// does not say (older): then it is Allocated.
@@ -607,6 +614,17 @@ type Requirements struct {
 	// kran measured for it (kran run --firm, a rule's firm = true; SPEC
 	// §6.6).
 	Firm bool `json:"firm,omitempty"`
+	// RerunEvicted: the job may be started again when kran's own memory
+	// lending ends it ([submit] rerun_evicted, kran run --rerun-evicted;
+	// SPEC §6.1 step 8, §6.3). Only such a job is placed on lent memory.
+	RerunEvicted bool `json:"rerun_evicted,omitempty"`
+}
+
+// MayBorrow reports whether a job may be placed on memory other jobs lent
+// (SPEC §6.3): its caller allows a restart, it forwards no input (which a
+// restart could not replay), and it is not firm.
+func (s JobSpec) MayBorrow() bool {
+	return s.Req.RerunEvicted && !s.Stdin && !s.Req.Firm
 }
 
 // LimitsFor is what a job's limits (its memory cap, a container's --cpus)
@@ -764,6 +782,50 @@ type Job struct {
 	PlacedAt  time.Time `json:"placed_at,omitempty"`
 	RunningAt time.Time `json:"running_at,omitempty"`
 	Phase     *Phase    `json:"phase,omitempty"`
+	// Attempt counts the job's starts once kran's lending ended one and it
+	// started again (SPEC §6.1 step 8): 0 or 1 is the first. Evicted says
+	// why each earlier attempt ended. AttemptOutput is how much output the
+	// earlier attempts wrote (the current attempt's output on its target
+	// starts there).
+	Attempt       int      `json:"attempt,omitempty"`
+	Evicted       []string `json:"evicted,omitempty"`
+	AttemptOutput int64    `json:"attempt_output,omitempty"`
+	// WaitedSeconds is how long a queued job has waited so far, a finished
+	// or placed one in all before it was placed; WaitFor names what it
+	// waits for now, as a closed word (WaitMemory, WaitCPUs, WaitHold, ...;
+	// "" when placed or unknown).
+	WaitedSeconds float64 `json:"waited_s,omitempty"`
+	WaitFor       string  `json:"wait_for,omitempty"`
+}
+
+// What a queued job waits for (Job.WaitFor): the bound that kept it from
+// the machine it would come to first.
+const (
+	WaitMemory = "memory" // memory: the bookings, the live memory or the asks of its pool
+	WaitCPUs   = "cpus"   // CPUs
+	WaitHold   = "hold"   // room a machine holds back for a class of jobs (SPEC §6.12)
+	WaitSlots  = "slots"  // workspace slots of its repository (SPEC §6.7)
+	WaitNode   = "node"   // the machine it is pinned to is offline, drained or refuses it
+	WaitTurn   = "turn"   // room exists; it is held for a job that waited longer, or waits for a better machine
+	WaitOther  = "other"  // anything else (backoff after a failed start, a restart of kran)
+)
+
+// MaxEvictionRestarts is how often kran starts a job again that its own
+// memory lending ended (SPEC §6.1 step 8).
+const MaxEvictionRestarts = 2
+
+// AttemptJobID is the ID a job's attempt n has on its target: the job's own
+// for the first, "<id>-r<n>" for a restart, so a restart never meets the
+// files, scope or container of an earlier attempt there.
+func AttemptJobID(id string, attempt int) string {
+	if attempt <= 1 {
+		return id
+	}
+	suffix := "-r" + strconv.Itoa(attempt)
+	if len(id)+len(suffix) > 64 {
+		id = id[:64-len(suffix)]
+	}
+	return id + suffix
 }
 
 // ---------------------------------------------------------------------------

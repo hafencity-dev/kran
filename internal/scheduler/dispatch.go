@@ -149,6 +149,10 @@ func (s *sched) ordered(now time.Time) []*sjob {
 			tag += 1 / prioWeight[j.prio]
 			class := 2
 			switch {
+			case j.attempt > 1:
+				// Started again after kran's lending ended it: in front
+				// (SPEC §6.1 step 8).
+				class = -1
 			case now.Sub(j.queuedAt) >= s.opts.StarvationAfter:
 				class = 0
 			case j.requeued:
@@ -262,12 +266,12 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	c.held = v.heldFrom(j.accept)
 	c.hold = v.e.st.AcceptRule.HeldFrom(j.accept)
 	c.outside = c.hold != (proto.Resources{})
-	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held}
 	c.oversize = c.mem > v.capMem(rt)
 	// Booked at its learned need from admission where the node lends it
 	// memory (SPEC §6.3); the ask stays its alloc and cap basis.
 	c.holdClass = inHoldClass(v.e.st, j.accept)
-	c.noMemLend = noMemLendOn(v.e.st, rt.rt.Kind, j.req.NoDocker)
+	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held, noBorrow: !mayBorrowOn(j.mayBorrow, c.holdClass)}
+	c.noMemLend = noMemLendOn(v.e.st, rt.rt.Kind)
 	c.mem = admissionMem(v.e.st, rt.rt.Kind, rt.vm, c.mem, j.est.LearnedMem, j.req.Firm, c.holdClass, c.noMemLend)
 	c.needCPU, c.needMem = c.cpu+c.held.CPUs, c.mem+c.held.Mem
 	if !c.oversize {
@@ -396,6 +400,10 @@ func (j *sjob) shapeKey() string {
 	fmt.Fprintf(&b, "|f:%g:%d", j.req.CPUs, j.req.Mem)
 	// A typical-booked first run also needs its cap floor free.
 	fmt.Fprintf(&b, "|t:%t", j.est.Typical)
+	// What lending judges (SPEC §6.3): the admission booking follows the
+	// learned need unless the job is firm, and only a job that may be
+	// started again fits on lent memory.
+	fmt.Fprintf(&b, "|m:%d:%t:%t", j.est.LearnedMem, j.req.Firm, j.mayBorrow)
 	if len(j.accept.Labels) > 0 {
 		keys := make([]string, 0, len(j.accept.Labels))
 		for k := range j.accept.Labels {
@@ -625,7 +633,7 @@ func (s *sched) maybeHold(j *sjob, cands []*cand, starving bool, holds map[strin
 	}
 	res := proto.Resources{CPUs: target.cpu, Mem: target.mem}
 	target.v.hold(target.rt, res)
-	holds[target.v.name] = hold{job: j.id, res: res, ask: proto.Resources{CPUs: target.cpu, Mem: target.ak.mem}, vm: target.rt.vm}
+	holds[target.v.name] = hold{job: j.id, res: res, ask: proto.Resources{CPUs: target.cpu, Mem: target.ak.mem}, noBorrow: target.ak.noBorrow, vm: target.rt.vm}
 	j.reason += "; next in line on " + target.v.name
 	return true
 }
@@ -642,6 +650,15 @@ func (s *sched) holdAll(j *sjob, c *cand, holds map[string]hold) bool {
 	}
 	holds[c.v.name] = hold{job: j.id, res: res, ask: res, vm: c.rt.vm}
 	return true
+}
+
+// ridOf is the job's ID on its node where it differs from its own (a
+// restarted attempt): "" for a first attempt.
+func ridOf(j *sjob) string {
+	if j.attempt <= 1 {
+		return ""
+	}
+	return proto.AttemptJobID(j.id, j.attempt)
 }
 
 // loggedWait: placing a job that waited this long logs why it waited.
@@ -667,12 +684,12 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		Reason:   reason,
 		Fallback: fallback,
 		Borrows:  c.v.borrows(c.rt, res.Mem),
-		LendsMem: lendsMem(c.v.e.st, j.est.LearnedMem, j.req.Firm, c.holdClass, c.noMemLend),
+		LendsMem: lendsMem(c.v.e.st, j.req.Firm, c.holdClass, c.noMemLend),
 	}
 	a := &allocation{
 		job: j.id, node: c.v.name, rt: c.rt.rt.Kind, vm: c.rt.vm, vmKnown: true, res: res, book: book, firm: j.req.Firm, at: now,
 		learnedMem: j.est.LearnedMem, holdClass: c.holdClass, noMemLend: c.noMemLend, borrows: pl.Borrows,
-		facts: j.accept, noDocker: j.req.NoDocker,
+		facts: j.accept, noDocker: j.req.NoDocker, rid: ridOf(j),
 		end:  now.Add(time.Duration((c.overhead + c.run) * float64(time.Second))),
 		repo: j.repo, pl: pl, passed: c.passes, passedFirst: c.passFirst,
 	}

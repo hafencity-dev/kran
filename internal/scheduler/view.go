@@ -83,6 +83,10 @@ type ask struct {
 	cpu  float64
 	mem  int64
 	held proto.Resources
+	// noBorrow: the job may not run on lent memory (SPEC §6.3: it may not
+	// be started again, is firm, or of the node's hold class): its ask
+	// must fit beside the others' asks within what kran may book there.
+	noBorrow bool
 }
 
 // asksFit reports whether a job of ak fits the pool by asks, with extra
@@ -90,6 +94,9 @@ type ask struct {
 func (p *pool) asksFit(ak ask, backCPU float64, backMem int64) bool {
 	cpu, mem := p.askCPU-backCPU, p.askMem-backMem
 	if cpu+ak.cpu > p.askCapCPU+1e-9 || mem+ak.mem > p.askCapMem {
+		return false
+	}
+	if ak.noBorrow && mem+ak.mem > p.capMem {
 		return false
 	}
 	// The held room by asks, exact: the overcommit applies to the asks
@@ -427,19 +434,24 @@ func boundNote(p *pool, ledger, live int64, ignoreHolds bool) string {
 }
 
 // borrows reports whether a job asking for mem in rt would run on lent
-// memory: what the jobs of the pool its memory is booked in asked for, its
+// memory: what the jobs of a pool its memory is booked in asked for, its
 // own included, exceeds what kran may book there.
 func (v *nodeView) borrows(rt rtView, mem int64) bool {
-	p := &v.host
-	if v.inVM(rt) {
-		p = v.vm
+	for _, p := range v.pools(rt) {
+		if p.askMem+mem > p.capMem {
+			return true
+		}
 	}
-	return p.askMem+mem > p.capMem
+	return false
 }
 
 // askNote says why a pool whose bookings leave room keeps a job out by
 // asks (SPEC §6.3): the ask limit, or a hold measured against asks.
 func askNote(p *pool, ak ask) string {
+	if ak.noBorrow && p.askMem+ak.mem > p.capMem && p.askCPU+ak.cpu <= p.askCapCPU+1e-9 && p.askMem+ak.mem <= p.askCapMem {
+		return fmt.Sprintf(" by its bookings, but that room is lent (the jobs there asked for %s of the %s kran may book), and only a job that may be started again runs on lent memory (kran run --rerun-evicted, [submit] rerun_evicted)",
+			fmtBytes(p.askMem), fmtBytes(p.capMem))
+	}
 	if p.askCPU+ak.cpu > p.askCapCPU+1e-9 || p.askMem+ak.mem > p.askCapMem {
 		return fmt.Sprintf(" by its bookings, but the jobs there asked for %s CPUs and %s of the %s CPUs and %s they may ask for together (its accept.cpu_asks, mem_asks)",
 			fmtNum(p.askCPU), fmtBytes(p.askMem), fmtNum(p.askCapCPU), fmtBytes(p.askCapMem))
@@ -522,7 +534,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		if inHoldClass(st, a.facts) {
 			ownClass.CPUs += a.res.CPUs
 			ownClass.Mem += a.res.Mem
-			if !inReport[a.job] {
+			if !inReport[a.reportID()] {
 				unreportedClass.CPUs += a.res.CPUs
 				unreportedClass.Mem += a.res.Mem
 			}
@@ -541,7 +553,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			vmAskCPU += a.res.CPUs
 			vmAskMem += a.res.Mem
 		}
-		if !inReport[a.job] {
+		if !inReport[a.reportID()] {
 			notReportedCPU += a.book.CPUs
 			notReportedMem += a.book.Mem
 			notReportedAskCPU += a.res.CPUs
@@ -560,6 +572,11 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	reportedBooked := st.Allocated
 	if st.Booked != nil {
 		reportedBooked = *st.Booked
+	}
+	if !lendsMemory(st) {
+		// Memory is lent there by no rule this scheduler knows (an older
+		// node): every job's memory counts at its ask (SPEC §6.3).
+		reportedBooked.Mem = st.Allocated.Mem
 	}
 	switch {
 	case v.self:
