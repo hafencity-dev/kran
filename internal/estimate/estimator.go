@@ -231,12 +231,15 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 	}
 	est.DurationSource = durSource
 	// What kran has learned this command needs (SPEC §6.3, lending): its
-	// own runs, else its family in this repository.
+	// own runs, else its family in this repository, by the same rule (the
+	// family's high mark over 24 different commands booked 3.2 times their
+	// peaks). The repository's other wrappers as a whole are no word about
+	// this wrapper (SPEC §6.6): they give it no learned need.
 	switch {
 	case len(learned.peaks) >= learnedMemRuns:
 		est.LearnedMem, est.LearnedRuns = learnedMem(learned.peaks, 0), len(learned.peaks)
-	case ge.memRuns >= learnedFamilyRuns:
-		est.LearnedMem, est.LearnedRuns = int64(float64(ge.maxMem)*memHeadroom), ge.memRuns
+	case ge.memRuns >= learnedFamilyRuns && !others:
+		est.LearnedMem, est.LearnedRuns = ge.learnedMem, ge.memRuns
 	}
 
 	// A caller's --cpus/--mem (or a rule's) caps what was measured; with

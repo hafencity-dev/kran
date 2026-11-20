@@ -449,7 +449,8 @@ func TestP90(t *testing.T) {
 }
 
 // The learned need (SPEC §6.3): from 3 runs of the command itself, else
-// from 10 runs of its family in its repository (largest peak × 1.25);
+// from 10 runs of its family in its repository, by the same rule (the
+// largest peak, p90 from ten runs, × 1.25, at least 0.6 × the largest);
 // none before.
 func TestLearnedNeed(t *testing.T) {
 	e := NewWithOptions(nil, Options{Self: "here"})
@@ -475,7 +476,39 @@ func TestLearnedNeed(t *testing.T) {
 		s := proto.JobSpec{Argv: []string{"go", "test", fmt.Sprintf("./c%d/...", i)}, Workspace: proto.Workspace{RepoID: "r"}}
 		e.Observe(finished(s, e.Fingerprint(&s), "here", proto.JobSucceeded, 60, 60, 3*gib, t0.Add(time.Duration(10+i)*time.Minute)))
 	}
-	if est := e.Estimate(&other, ofp, 20); est.LearnedMem != 5*gib || est.LearnedRuns != 10 {
-		t.Fatalf("10 family runs (largest 4 GiB): learned %.2f GiB from %d", float64(est.LearnedMem)/float64(gib), est.LearnedRuns)
+	// The ten runs peaked at 2, 2, 4 and seven times 3 GiB: p90 is 3 GiB,
+	// so 3.75 GiB, not the family's high mark (4 GiB × 1.25).
+	if est := e.Estimate(&other, ofp, 20); est.LearnedMem != 3*gib*5/4 || est.LearnedRuns != 10 {
+		t.Fatalf("10 family runs (p90 3 GiB): learned %.2f GiB from %d", float64(est.LearnedMem)/float64(gib), est.LearnedRuns)
+	}
+}
+
+// A wrapper without runs of its own gets no learned need from the
+// repository's other wrappers as a whole (SPEC §6.6: they are no word about
+// this command). The reading of 2026-11-20 showed such a job with "learned
+// 10.3 GiB from 24 runs": the largest peak of any wrapper there, which
+// would have been its lending floor above its 4 GiB flag.
+func TestWrapperGetsNoLearnedNeedFromOtherWrappers(t *testing.T) {
+	e := NewWithOptions(nil, Options{Self: "here"})
+	mk := func(sh string) proto.JobSpec {
+		return proto.JobSpec{Shell: sh, Argv: []string{"sh", "-c", sh}, Workspace: proto.Workspace{RepoID: "r"}}
+	}
+	for i := 0; i < 24; i++ {
+		s := mk(fmt.Sprintf("bash scripts/w%d.sh", i))
+		e.Observe(finished(s, e.Fingerprint(&s), "here", proto.JobSucceeded, 120, 240, int64(1+i%9)*gib, t0.Add(time.Duration(i)*time.Minute)))
+	}
+	job := mk("sh ./.job.sh")
+	job.Req = proto.Requirements{Mem: 4 * gib}
+	est := e.Estimate(&job, e.Fingerprint(&job), 20)
+	if est.Source != "flag" || est.Mem != 4*gib || est.LearnedMem != 0 || est.LearnedRuns != 0 {
+		t.Fatalf("a new wrapper with --mem 4G among 24 runs of other wrappers: %+v", est)
+	}
+	// Its own runs teach it: from three on it has a need of its own.
+	for i := 0; i < 3; i++ {
+		e.Observe(finished(job, e.Fingerprint(&job), "here", proto.JobSucceeded, 120, 240, 3*gib, t0.Add(time.Duration(30+i)*time.Minute)))
+	}
+	est = e.Estimate(&job, e.Fingerprint(&job), 20)
+	if est.LearnedMem != 3*gib*5/4 || est.LearnedRuns != 3 || est.Mem != 3*gib*5/4 {
+		t.Fatalf("the wrapper after three runs of 3 GiB: %+v", est)
 	}
 }

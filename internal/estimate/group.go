@@ -176,9 +176,13 @@ type groupEst struct {
 	duration float64
 	cpus     float64
 	mem      int64
-	// memRuns are the runs with a peak; maxMem the largest of them.
-	memRuns int
-	maxMem  int64
+	// memRuns are the runs with a peak; maxMem the largest of them;
+	// learnedMem the learned need they give (SPEC §6.3): the command tier's
+	// rule, p90 from ten runs × memHeadroom, at least memOfMax × the
+	// largest, without the family default blended in.
+	memRuns    int
+	maxMem     int64
+	learnedMem int64
 	// memTypical is what a command of the group without runs of its own
 	// is booked at (typicalHeadroom): the median peak × 1.5, the family
 	// default blended in raising only. mem stays the prior a command's own
@@ -237,6 +241,7 @@ func (g *group) estimate(d familyDefault) groupEst {
 			q = quantile(f, 0.9)
 		}
 		learned := math.Max(q*memHeadroom, top*memOfMax)
+		ge.learnedMem = int64(learned)
 		// Blending only ever raises it: memory must not be undersized.
 		m := math.Max(learned, blendLog(learned, float64(d.Mem), n, memPriorWeight))
 		ge.mem = max(minGroupMem, int64(m))
