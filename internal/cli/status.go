@@ -94,6 +94,10 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 				n.Free.CPUs, n.Info.CPUs, humanBytes(n.Free.Mem), humanBytes(n.Info.MemTotal), runtimeRoom(n), n.Running)
 			// What is booked, used and lent there, and what it keeps free
 			// (SPEC §6.3, §6.13).
+			if n.EvictedToday > 0 {
+				// Jobs kran's memory lending ended there today (SPEC §6.3).
+				detail += fmt.Sprintf(" · %d %s for memory today", n.EvictedToday, plural(n.EvictedToday, "job ended", "jobs ended"))
+			}
 			if b := n.BookingSummary(); b != "" {
 				detail += " · " + b
 			}

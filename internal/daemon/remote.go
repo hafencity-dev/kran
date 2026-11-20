@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -173,6 +174,15 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	})
 
 	spec.ID = rid
+	if job.Attempt > 1 {
+		// Which start of the job this is (SPEC §6.1 step 8).
+		env := make(map[string]string, len(spec.Env)+1)
+		for k, v := range spec.Env {
+			env[k] = v
+		}
+		env["KRAN_ATTEMPT"] = strconv.Itoa(job.Attempt)
+		spec.Env = env
+	}
 	// kran run must still be there when the job starts: one that lost its
 	// session before it saw the decision runs the command itself, and one
 	// that reconnects reattaches (SPEC §6.1). The session's end cancels

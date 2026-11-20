@@ -410,6 +410,7 @@ func (t *targetSide) status() peerStatus {
 		MeasuredBooking: d.cfg.Accept.measuredBooking(),
 		Lends:           d.cfg.Accept.lends(),
 		MemByUse:        true,
+		EvictedToday:    d.evictions.today(d.now()),
 		Booked:          resourcesPtr(snap.Booked[d.self]),
 	}
 	if on, by, at := d.peers.selfDrain(); on {
@@ -565,6 +566,9 @@ func (t *targetSide) watch(ctx context.Context, j *tjob) {
 	}
 	u := ex.Usage
 	t.d.deps.Sched.Release(j.ID, &u)
+	if ex.Evicted {
+		t.d.evictions.record(t.d.now())
+	}
 	t.d.publishSelf()
 }
 

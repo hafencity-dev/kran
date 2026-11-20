@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -492,6 +493,11 @@ func (d *Daemon) localEnvelope(e *jobEntry, p scheduler.Placement) *proto.LocalE
 		// lender comes after the others (SPEC §6.3).
 		NodeLendsMem: proto.LendsWhat(d.cfg.Accept.lends(), proto.LendMem),
 	}
+	if a := e.snapshot().Attempt; a > 1 {
+		// Which start of the job this is, after kran's lending ended an
+		// earlier one (SPEC §6.1 step 8).
+		env.Env["KRAN_ATTEMPT"] = strconv.Itoa(a)
+	}
 	// SPEC §6.8: --mem caps a job; without it only a job that kran.slice
 	// does not bound (no systemd user session here) keeps the node's
 	// default cap from its estimate (proto.DefaultMemCap).
@@ -569,6 +575,9 @@ func (d *Daemon) waitLocal(ctx context.Context, e *jobEntry) *proto.Exit {
 				if c {
 					x.State = proto.JobCanceled
 					x.Reason = reason
+				}
+				if x.Evicted {
+					d.evictions.record(d.now())
 				}
 				if x.Evicted && !c {
 					return &x

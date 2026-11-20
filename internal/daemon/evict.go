@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/scheduler"
@@ -38,6 +40,17 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	d.deps.Sched.Release(e.id, nil)
 	e.unplace()
 	next := attempt + 1
+	// The restart is marked in the output itself (review A, N3): a reader
+	// of a captured stdout sees where one attempt ended and the next
+	// begins, not a partial run followed by a whole one. A caller whose
+	// stdout is read by a program asks for the stderr line only
+	// (kran run --rerun-mark stderr).
+	if job.Spec.RerunMark != proto.RerunMarkStderr {
+		mark := fmt.Sprintf("\nkran: attempt %d ended here: %s ran short of memory other jobs had lent it (kran's lending, not the command); attempt %d starts below\n", attempt, where, next)
+		if err := e.spool.appendData(proto.FrameStdout, []byte(mark)); err != nil {
+			d.logf("job %s: %v", e.id, err)
+		}
+	}
 	out := e.spool.outputBytes()
 	e.mu.Lock()
 	e.started, e.streaming, e.exitReported = false, false, false
@@ -91,4 +104,32 @@ func (d *Daemon) memoryWhere(node string, rt proto.RuntimeKind) string {
 		return node + "'s Linux VM"
 	}
 	return node
+}
+
+// evictCount counts the borrowers kran's memory lending ended on this
+// machine (Exit.Evicted, whoever placed them) since its local midnight:
+// what kran status shows per machine (NodeState.EvictedToday). It starts
+// from zero when the daemon starts.
+type evictCount struct {
+	mu  sync.Mutex
+	day string
+	n   int
+}
+
+func (c *evictCount) record(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if d := now.Local().Format("2006-01-02"); d != c.day {
+		c.day, c.n = d, 0
+	}
+	c.n++
+}
+
+func (c *evictCount) today(now time.Time) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now.Local().Format("2006-01-02") != c.day {
+		return 0
+	}
+	return c.n
 }

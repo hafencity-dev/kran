@@ -71,6 +71,7 @@ found; 128+n killed by signal n; 2 usage error.`,
 	fs.BoolVar(&f.NoFallback, "no-fallback", false, "exit 125 instead of running here when kran cannot place the job")
 	fs.BoolVar(&f.Firm, "firm", false, "book --cpus/--mem as given, whatever kran measured, and never lend what the job does not use")
 	fs.BoolVar(&f.RerunEvicted, "rerun-evicted", false, "if kran's memory lending ends the job, start it again (at most twice; overrides [submit] rerun_evicted)")
+	fs.StringVar(&f.RerunMark, "rerun-mark", "", "where a restart after kran's lending is marked: both (default: a line on stdout too) or stderr (for a stdout a program reads)")
 	fs.BoolVar(&f.NoRerunEvicted, "no-rerun-evicted", false, "never start the job again by itself; it then never runs on memory other jobs lent")
 	fs.BoolVar(&f.NoDocker, "no-docker", false, "do not give a container job the Docker socket (root-equivalent on rootful Docker)")
 	fs.StringArrayVar(&f.ExtraEnv, "env", nil, "also forward this environment variable, even if it looks secret (repeatable)")

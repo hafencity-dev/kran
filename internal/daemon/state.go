@@ -130,6 +130,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		MeasuredBooking: d.cfg.Accept.measuredBooking(),
 		Lends:           d.cfg.Accept.lends(),
 		MemByUse:        true,
+		EvictedToday:    d.evictions.today(d.now()),
 		Booked:          resourcesPtr(snap.Booked[d.self]),
 	}
 	ns.AskLimit = d.cfg.Accept.askLimit(ns.Capacity)

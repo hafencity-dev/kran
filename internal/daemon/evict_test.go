@@ -52,8 +52,15 @@ func TestEvictedBorrowerStartsAgain(t *testing.T) {
 		t.Fatalf("%v %+v", err, res.exit)
 	}
 	id := res.jobID
-	if out := res.out(); !strings.Contains(out, "partial "+id+"\n") || !strings.Contains(out, "ran "+id+"-r2\n") {
+	out := res.out()
+	if !strings.Contains(out, "partial "+id+"\n") || !strings.Contains(out, "ran "+id+"-r2\n") {
 		t.Fatalf("output %q: want attempt 1's partial line, then attempt 2's", out)
+	}
+	// The restart is marked on stdout too, between the attempts (review A,
+	// N3): a captured stdout shows where attempt 1 ended.
+	mark := strings.Index(out, "kran: attempt 1 ended here: b ran short of memory other jobs had lent it")
+	if mark < strings.Index(out, "partial "+id) || mark > strings.Index(out, "ran "+id+"-r2") {
+		t.Fatalf("output %q: want the restart marked between the attempts", out)
 	}
 	ns := rerunNotices(res)
 	if len(ns) != 1 || !strings.Contains(ns[0].Message, "attempt 2 starts, booked at its full ask") ||
@@ -75,6 +82,11 @@ func TestEvictedBorrowerStartsAgain(t *testing.T) {
 	b.sched.mu.Unlock()
 	if len(adm) != 2 || !adm[0].RerunEvicted || adm[0].Firm || adm[1].RerunEvicted || !adm[1].Firm {
 		t.Fatalf("admissions on b %+v: the first may borrow, the second is firm and may not", adm)
+	}
+	// b counts the eviction, and a sees it in b's status (review A, N6).
+	waitFor(t, 10*time.Second, "b's evictions today at a", func() bool { return viewOf(a, "b").EvictedToday == 1 })
+	if n := viewOf(b, "b").EvictedToday; n != 1 {
+		t.Fatalf("b counts %d evictions today, want 1", n)
 	}
 	j := waitJobState(t, a, id, proto.JobSucceeded)
 	if j.Attempt != 2 || len(j.Evicted) != 1 || !j.Spec.Req.Firm || !strings.Contains(j.Evicted[0], "borrowed") {
@@ -197,4 +209,37 @@ func waitJobState(t *testing.T, n *testNode, id string, s proto.JobState) proto.
 	}
 	t.Fatalf("job %s: state %s, want %s", id, j.State, s)
 	return j
+}
+
+// A caller whose stdout a program reads asks for the restart to be marked on
+// stderr only (kran run --rerun-mark stderr); the restarted attempt's
+// command learns its attempt from KRAN_ATTEMPT (review A, N3).
+func TestRerunMarkStderrOnlyAndAttemptEnv(t *testing.T) {
+	_, a, b := twoNodes(t)
+	b.sched.mu.Lock()
+	b.sched.admitBorrows = true
+	b.sched.mu.Unlock()
+	b.exec.mu.Lock()
+	b.exec.evictBorrowers = 1
+	b.exec.mu.Unlock()
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(30 * time.Second)
+	defer cancel()
+	spec := rerunSpec(ws, "echo done", true)
+	spec.RerunMark = proto.RerunMarkStderr
+	res, err := runCLI(ctx, a.sock(), spec, cliOpts{})
+	if err != nil || res.exit == nil || res.exit.Code != 0 {
+		t.Fatalf("%v %+v", err, res.exit)
+	}
+	if out := res.out(); strings.Contains(out, "kran:") {
+		t.Fatalf("stdout %q: the restart must be marked on stderr only", out)
+	}
+	if ns := rerunNotices(res); len(ns) != 1 {
+		t.Fatalf("rerun notices %+v", ns)
+	}
+	d := a.daemon()
+	e := &jobEntry{d: d, id: "j", job: proto.Job{Attempt: 2}}
+	if env := d.localEnvelope(e, scheduler.Placement{JobID: "j", Node: "a", Local: true, Alloc: proto.Resources{CPUs: 1, Mem: 1 << 30}}); env.Env["KRAN_ATTEMPT"] != "2" {
+		t.Fatalf("local envelope env %v, want KRAN_ATTEMPT=2", env.Env)
+	}
 }

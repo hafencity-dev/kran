@@ -5,6 +5,7 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/service"
 	"github.com/hafencity-dev/kran/internal/version"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 // Level is the severity of a result.
@@ -62,6 +64,10 @@ type Options struct {
 	Peers func() (*config.Peers, error)
 	// Config is this machine's config.toml (default config.Load).
 	Config func() (*config.Config, error)
+	// Project is the repository the doctor runs in, with its .kran.toml
+	// (default: workspace.Detect of the working directory); ok false
+	// outside a repository.
+	Project func(ctx context.Context) (root string, pc *workspace.ProjectConfig, ok bool)
 }
 
 func (o *Options) defaults() {
@@ -98,6 +104,23 @@ func (o *Options) defaults() {
 	if o.Config == nil {
 		o.Config = func() (*config.Config, error) { return config.Load("") }
 	}
+	if o.Project == nil {
+		o.Project = func(ctx context.Context) (string, *workspace.ProjectConfig, bool) {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return "", nil, false
+			}
+			ws, err := workspace.Detect(ctx, cwd)
+			if err != nil || !ws.Git {
+				return "", nil, false
+			}
+			pc, err := workspace.LoadProjectConfig(ws.Root)
+			if err != nil || pc == nil {
+				return "", nil, false
+			}
+			return ws.Root, pc, true
+		}
+	}
 }
 
 type checker struct {
@@ -123,7 +146,7 @@ func Run(ctx context.Context, o Options) []Result {
 	c.checkToolchains(ctx)
 	c.checkPeers(ctx)
 	c.checkMaxJobs()
-	c.checkMemoryLending()
+	c.checkMemoryLending(ctx)
 	if o.Fix {
 		for i := range c.results {
 			r := &c.results[i]

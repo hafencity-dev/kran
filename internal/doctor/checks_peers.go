@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/config"
 	"github.com/hafencity-dev/kran/internal/link"
 	"github.com/hafencity-dev/kran/internal/proto"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 const slowLinkBps = 10 << 20 // 10 MiB/s: below this, syncing big workspaces hurts
@@ -192,7 +194,7 @@ func (c *checker) checkMaxJobs() {
 // names "mem", SPEC §6.3), whether this machine's jobs can use it: only a
 // job that may be started again runs on lent memory, and a machine that
 // lends memory by an older rule gets none lent by this kran.
-func (c *checker) checkMemoryLending() {
+func (c *checker) checkMemoryLending(ctx context.Context) {
 	if c.state == nil {
 		return
 	}
@@ -203,6 +205,11 @@ func (c *checker) checkMemoryLending() {
 		}
 		if !n.MemByUse {
 			older = append(older, n.Info.Name)
+			continue
+		}
+		if n.AcceptRule != nil && n.AcceptRule.Hold != nil {
+			c.add(Result{ID: "lend_mem_hold", Title: "memory lending on " + n.Info.Name, Level: Info, Node: n.Info.Name,
+				Detail: n.Info.Name + " holds room for a class of jobs, so no job borrows memory there: its jobs lend, but nothing runs on what they lend (the held room stays the class's)"})
 			continue
 		}
 		lending = append(lending, n.Info.Name)
@@ -221,11 +228,42 @@ func (c *checker) checkMemoryLending() {
 	}
 	who := strings.Join(lending, ", ")
 	if rerun {
-		c.add(Result{ID: "lend_mem", Title: "memory lending", Level: OK,
-			Detail: who + " lend memory; jobs from here may run on it and are started again (at most twice) if kran's lending ends one ([submit] rerun_evicted)"})
+		detail := who + " lend memory. A job from here runs on it, and is started again (at most twice) if kran's lending ends it, only where its repository's .kran.toml opts in (rerun_evicted = true, or a [[rule]]'s rerun_evicted for the commands it matches) or it is run with kran run --rerun-evicted; [submit] rerun_evicted alone covers no command"
+		if root, pc, ok := c.o.Project(ctx); ok {
+			detail += "; " + projectRerunWords(root, pc)
+		}
+		c.add(Result{ID: "lend_mem", Title: "memory lending", Level: OK, Detail: detail})
 		return
 	}
 	c.add(Result{ID: "lend_mem", Title: "memory lending", Level: Info,
 		Detail: who + " lend memory, but jobs from here may not be started again ([submit] rerun_evicted is off), so none of them runs on lent memory there: they wait for room by their asks",
-		Fix:    "set rerun_evicted = true under [submit] in this machine's config.toml if its jobs may run twice, or pass kran run --rerun-evicted for those that may"})
+		Fix:    "set rerun_evicted = true under [submit] in this machine's config.toml, and opt in in the .kran.toml of each repository whose commands may run twice (rerun_evicted = true, or per [[rule]]); or pass kran run --rerun-evicted for single jobs that may"})
+}
+
+// projectRerunWords says which commands of the repository at root may be
+// started again (its .kran.toml's rerun_evicted and rules).
+func projectRerunWords(root string, pc *workspace.ProjectConfig) string {
+	var yes, no []string
+	for _, r := range pc.Rules {
+		if r.RerunEvicted == nil {
+			continue
+		}
+		if *r.RerunEvicted {
+			yes = append(yes, strconv.Quote(r.Match))
+		} else {
+			no = append(no, strconv.Quote(r.Match))
+		}
+	}
+	s := "in " + root + ": "
+	switch {
+	case pc.RerunEvicted && len(no) > 0:
+		s += "every command except those matching " + strings.Join(no, ", ")
+	case pc.RerunEvicted:
+		s += "every command"
+	case len(yes) > 0:
+		s += "commands matching " + strings.Join(yes, ", ")
+	default:
+		s += "no command (its .kran.toml does not opt in)"
+	}
+	return s
 }

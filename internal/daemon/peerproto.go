@@ -243,6 +243,8 @@ type peerStatus struct {
 	// MemByUse: proto.NodeState.MemByUse (SPEC §6.3); absent from an
 	// older node, whose memory lending no scheduler of this version uses.
 	MemByUse bool `json:"mem_by_use,omitempty"`
+	// EvictedToday: proto.NodeState.EvictedToday.
+	EvictedToday int `json:"evicted_today,omitempty"`
 	// Allocs are the remote jobs running here (for live usage).
 	Allocs []allocInfo `json:"allocs,omitempty"`
 }

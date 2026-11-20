@@ -15,6 +15,7 @@ import (
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/service"
 	"github.com/hafencity-dev/kran/internal/version"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 type fakeClient struct {
@@ -386,6 +387,8 @@ func TestDoctorSaysWhenLentMemoryCannotBeUsed(t *testing.T) {
 		{Info: proto.NodeInfo{Name: "box"}, Status: proto.NodeOnline, Lends: []string{proto.LendCPUs, proto.LendMem}, MemByUse: true},
 		{Info: proto.NodeInfo{Name: "old"}, Status: proto.NodeOnline, Lends: []string{proto.LendCPUs, proto.LendMem}},
 		{Info: proto.NodeInfo{Name: "cpus"}, Status: proto.NodeOnline, Lends: []string{proto.LendCPUs}, MemByUse: true},
+		{Info: proto.NodeInfo{Name: "gate"}, Status: proto.NodeOnline, Lends: []string{proto.LendCPUs, proto.LendMem}, MemByUse: true,
+			AcceptRule: &proto.AcceptRule{Hold: &proto.AcceptHold{CPUs: 4}}},
 	}}
 	for _, rerun := range []bool{false, true} {
 		o := baseOpts(t)
@@ -394,17 +397,30 @@ func TestDoctorSaysWhenLentMemoryCannotBeUsed(t *testing.T) {
 			c.Submit.RerunEvicted = rerun
 			return &c, nil
 		}
+		yes := true
+		o.Project = func(context.Context) (string, *workspace.ProjectConfig, bool) {
+			return "/work/repo", &workspace.ProjectConfig{Rules: []workspace.Rule{{Match: "go test*", RerunEvicted: &yes}}}, true
+		}
 		c := &checker{o: o, state: state}
-		c.checkMemoryLending()
+		c.checkMemoryLending(context.Background())
 		r := find(c.results, "lend_mem")
 		if r == nil || !strings.Contains(r.Detail, "box lend memory") || strings.Contains(r.Detail, "cpus") {
 			t.Fatalf("rerun %v: %+v", rerun, c.results)
+		}
+		if h := find(c.results, "lend_mem_hold"); h == nil || h.Node != "gate" || !strings.Contains(h.Detail, "no job borrows memory there") {
+			t.Fatalf("the machine with a hold (review A, B2): %+v", c.results)
 		}
 		if rerun != (r.Level == OK) || (!rerun && (!strings.Contains(r.Detail, "none of them runs on lent memory") || !strings.Contains(r.Fix, "rerun_evicted = true"))) {
 			t.Fatalf("rerun %v: %+v", rerun, r)
 		}
 		if o := find(c.results, "lend_mem_older"); o == nil || o.Node != "old" || o.Level != Warn {
 			t.Fatalf("the older machine: %+v", c.results)
+		}
+		// What the switch covers (review A, N5): never every command by
+		// itself; here the repository's rule.
+		if rerun && (!strings.Contains(r.Detail, "[submit] rerun_evicted alone covers no command") ||
+			!strings.Contains(r.Detail, `in /work/repo: commands matching "go test*"`)) {
+			t.Fatalf("what restarts: %q", r.Detail)
 		}
 	}
 }

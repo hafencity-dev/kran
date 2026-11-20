@@ -85,7 +85,12 @@ type ProjectConfig struct {
 		Key []string `toml:"key"`
 	} `toml:"setup"`
 	Rules []Rule `toml:"rule"`
-	Path  string `toml:"-"` // file it was loaded from ("" = none)
+	// RerunEvicted: this repository's commands may be started again when
+	// kran's memory lending ends one (SPEC §6.1 step 8), where the origin's
+	// [submit] rerun_evicted allows it too; a rule's rerun_evicted decides
+	// for the commands it matches.
+	RerunEvicted bool   `toml:"rerun_evicted"`
+	Path         string `toml:"-"` // file it was loaded from ("" = none)
 }
 
 type Rule struct {
@@ -99,6 +104,10 @@ type Rule struct {
 	// Firm: matching jobs are booked at the rule's cpus/mem whatever kran
 	// measured for them (SPEC §6.6).
 	Firm bool `toml:"firm"`
+	// RerunEvicted: matching commands may (true) or may not (false) be
+	// started again when kran's lending ends one; absent: the
+	// repository's rerun_evicted.
+	RerunEvicted *bool `toml:"rerun_evicted"`
 }
 
 // LoadProjectConfig reads `.kran.toml` from root (missing file = zero config).

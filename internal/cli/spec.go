@@ -19,8 +19,10 @@ import (
 // RunFlags are the parsed flags of `kran run`.
 type RunFlags struct {
 	Local, Remote, AnyOS, Stdin, Quiet, JSONEvents, NoFallback, GPU, NoDocker, Firm bool
-	// RerunEvicted and NoRerunEvicted override [submit] rerun_evicted.
+	// RerunEvicted and NoRerunEvicted override [submit] rerun_evicted;
+	// RerunMark is where a restart is marked ("" both streams, "stderr").
 	RerunEvicted, NoRerunEvicted bool
+	RerunMark                    string
 	Node, Mem, Priority, Sh      string
 	CPUs                         float64
 	Labels, ExtraEnv             []string
@@ -109,10 +111,12 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 		req.Prefer = in.Config.PreferMode()
 	}
 	// May kran start it again when its own memory lending ends it (SPEC
-	// §6.1 step 8)? This machine's [submit] rerun_evicted, a flag over it.
-	if in.Config != nil {
-		req.RerunEvicted = in.Config.Submit.RerunEvicted
-	}
+	// §6.1 step 8)? Only where this machine's [submit] rerun_evicted allows
+	// it AND the repository's .kran.toml opts in (its rerun_evicted, or the
+	// matching rule's): a machine-wide switch alone never makes a deploy
+	// restartable. --rerun-evicted is the caller's word for this one job;
+	// --no-rerun-evicted forbids it.
+	req.RerunEvicted = rerunAllowed(in.Config, pc, rule)
 	switch {
 	case f.RerunEvicted && f.NoRerunEvicted:
 		return spec, usagef("give --rerun-evicted or --no-rerun-evicted, not both")
@@ -120,6 +124,13 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 		req.RerunEvicted = true
 	case f.NoRerunEvicted:
 		req.RerunEvicted = false
+	}
+	switch f.RerunMark {
+	case "", "both":
+	case proto.RerunMarkStderr:
+		spec.RerunMark = proto.RerunMarkStderr
+	default:
+		return spec, usagef("--rerun-mark %q: use both or stderr", f.RerunMark)
 	}
 	if pc.OS == proto.OSAny {
 		req.OS = proto.OSAny
@@ -276,6 +287,20 @@ func shellName(env []string) string {
 		}
 	}
 	return "sh"
+}
+
+// rerunAllowed is whether a job may be started again by the origin's and
+// the repository's configuration (BuildSpec): the origin's [submit]
+// rerun_evicted is the outer bound, the repository's opt-in (a matching
+// rule's rerun_evicted, else the file's) the inner one.
+func rerunAllowed(cfg *config.Config, pc *workspace.ProjectConfig, rule *workspace.Rule) bool {
+	if cfg == nil || !cfg.Submit.RerunEvicted || pc == nil {
+		return false
+	}
+	if rule != nil && rule.RerunEvicted != nil {
+		return *rule.RerunEvicted
+	}
+	return pc.RerunEvicted
 }
 
 // matchRule returns the first rule whose glob matches the command line.

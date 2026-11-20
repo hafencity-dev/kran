@@ -170,6 +170,9 @@ type Daemon struct {
 	// manifests: what this origin synced where (peer protocol 1.1).
 	manifests *originManifests
 	stats     *statsTracker
+	// evictions counts the jobs kran's memory lending ended on this
+	// machine today (NodeState.EvictedToday).
+	evictions evictCount
 	history   metricsHistory
 	token     string
 

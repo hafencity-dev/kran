@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,30 +11,47 @@ import (
 
 	"github.com/hafencity-dev/kran/internal/config"
 	"github.com/hafencity-dev/kran/internal/proto"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
-// [submit] rerun_evicted says whether this machine's jobs may be started
-// again when kran's lending ends one (SPEC §6.1 step 8); off by default;
-// --rerun-evicted and --no-rerun-evicted override it per job.
+// Whether a job may be started again when kran's lending ends it (SPEC
+// §6.1 step 8, review A N5): the origin's [submit] rerun_evicted is the
+// outer bound and the repository's .kran.toml must opt in (its
+// rerun_evicted, or the matching rule's), so a machine-wide switch alone
+// never makes a deploy restartable; --rerun-evicted is the caller's word
+// for one job, --no-rerun-evicted forbids it.
 func TestBuildSpecRerunEvicted(t *testing.T) {
+	yes, no := true, false
 	for _, tc := range []struct {
 		name      string
-		cfg       bool
-		yes, no   bool
+		cfg, repo bool
+		rule      *bool
+		flagYes   bool
+		flagNo    bool
 		want, bad bool
 	}{
-		{"default", false, false, false, false, false},
-		{"config", true, false, false, true, false},
-		{"flag", false, true, false, true, false},
-		{"flag over config", true, false, true, false, false},
-		{"both flags", false, true, true, false, true},
+		{name: "default"},
+		{name: "origin only", cfg: true},
+		{name: "repository only", repo: true},
+		{name: "origin and repository", cfg: true, repo: true, want: true},
+		{name: "a rule says no", cfg: true, repo: true, rule: &no},
+		{name: "a rule says yes", cfg: true, rule: &yes, want: true},
+		{name: "a rule without the origin", rule: &yes},
+		{name: "the flag alone", flagYes: true, want: true},
+		{name: "--no-rerun-evicted over both", cfg: true, repo: true, flagNo: true},
+		{name: "both flags", flagYes: true, flagNo: true, bad: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			in := testInput("go", "test", "./...")
+			in := testInput("make", "deploy")
 			cfg := config.Defaults()
 			cfg.Submit.RerunEvicted = tc.cfg
 			in.Config = &cfg
-			in.Flags.RerunEvicted, in.Flags.NoRerunEvicted = tc.yes, tc.no
+			pc := &workspace.ProjectConfig{RerunEvicted: tc.repo}
+			if tc.rule != nil {
+				pc.Rules = []workspace.Rule{{Match: "make*", RerunEvicted: tc.rule}}
+			}
+			in.Project = func(root string) (*workspace.ProjectConfig, error) { return pc, nil }
+			in.Flags.RerunEvicted, in.Flags.NoRerunEvicted = tc.flagYes, tc.flagNo
 			spec, err := BuildSpec(context.Background(), in)
 			if tc.bad {
 				if err == nil {
@@ -149,5 +168,24 @@ func TestStatusSaysMemoryBookedAndNotUsed(t *testing.T) {
 	st.Jobs = st.Jobs[1:2]
 	if got := memoryWaitLine(st); got != "" {
 		t.Fatalf("no job waits for memory: %q", got)
+	}
+}
+
+// kran status shows per machine how many jobs kran's memory lending ended
+// there today, and --json carries the count (review A, N6).
+func TestStatusCountsEvictionsPerMachine(t *testing.T) {
+	st := &proto.State{Self: "here", Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "here"}, Self: true, Status: proto.NodeOnline},
+		{Info: proto.NodeInfo{Name: "mac"}, Status: proto.NodeOnline, EvictedToday: 2},
+	}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, time.Now())
+	if got := out.String(); !strings.Contains(got, "2 jobs ended for memory today") || strings.Count(got, "for memory today") != 1 {
+		t.Fatalf("status:\n%s", got)
+	}
+	b, _ := json.Marshal(st.Nodes[1])
+	if !strings.Contains(string(b), `"evicted_today":2`) {
+		t.Fatalf("json %s", b)
 	}
 }

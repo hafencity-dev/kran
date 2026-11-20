@@ -411,6 +411,10 @@ type NodeState struct {
 	// ended (Exit.Evicted) (SPEC §6.3). false (older): no scheduler of this
 	// version lends memory there; it counts every job's memory at its ask.
 	MemByUse bool `json:"mem_by_use,omitempty"`
+	// EvictedToday is how many jobs kran's memory lending ended on this
+	// machine since its local midnight (Exit.Evicted; counted by the
+	// machine, from its daemon's start).
+	EvictedToday int `json:"evicted_today,omitempty"`
 	// Booked is Σ the bookings of the jobs admitted here now: Allocated
 	// (what they were admitted with) less what is lent. nil from a node that
 	// does not say (older): then it is Allocated.
@@ -620,6 +624,10 @@ type Requirements struct {
 	RerunEvicted bool `json:"rerun_evicted,omitempty"`
 }
 
+// RerunMarkStderr: a job started again marks the restart on stderr only
+// (JobSpec.RerunMark); otherwise on both streams.
+const RerunMarkStderr = "stderr"
+
 // MayBorrow reports whether a job may be placed on memory other jobs lent
 // (SPEC §6.3): its caller allows a restart, it forwards no input (which a
 // restart could not replay), and it is not firm.
@@ -651,15 +659,20 @@ type TTY struct {
 
 // JobSpec is what the CLI submits.
 type JobSpec struct {
-	ID         string            `json:"id"` // assigned by the daemon if empty
-	Argv       []string          `json:"argv"`
-	Shell      string            `json:"shell,omitempty"` // --sh string; Argv then is [$SHELL,"-c",Shell]
-	Cwd        string            `json:"cwd"`             // absolute on origin
-	Workspace  Workspace         `json:"workspace"`
-	Env        map[string]string `json:"env"` // already filtered (SPEC §6.5)
-	Req        Requirements      `json:"req"`
-	TTY        *TTY              `json:"tty,omitempty"` // nil = not a terminal
-	Stdin      bool              `json:"stdin"`         // forward stdin
+	ID        string            `json:"id"` // assigned by the daemon if empty
+	Argv      []string          `json:"argv"`
+	Shell     string            `json:"shell,omitempty"` // --sh string; Argv then is [$SHELL,"-c",Shell]
+	Cwd       string            `json:"cwd"`             // absolute on origin
+	Workspace Workspace         `json:"workspace"`
+	Env       map[string]string `json:"env"` // already filtered (SPEC §6.5)
+	Req       Requirements      `json:"req"`
+	TTY       *TTY              `json:"tty,omitempty"` // nil = not a terminal
+	Stdin     bool              `json:"stdin"`         // forward stdin
+	// RerunMark: where a restart after kran's lending ended the job is
+	// marked in its output: "" both streams (a line on stdout too),
+	// RerunMarkStderr only stderr (kran run --rerun-mark stderr, for a
+	// stdout a program reads).
+	RerunMark  string            `json:"rerun_mark,omitempty"`
 	Owner      Owner             `json:"owner"`
 	Priority   Priority          `json:"priority"`
 	Labels     map[string]string `json:"labels,omitempty"`
