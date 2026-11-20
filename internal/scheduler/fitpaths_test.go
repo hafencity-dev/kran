@@ -52,7 +52,7 @@ var fitScenarios = []fitScenario{
 	// A ci job of 12 GiB fits beside a's 48 GiB ask on 60: the held room is
 	// its class's, and it needs no lent memory.
 	{dim: "hold", name: "a job of the class may use the held room",
-		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) },
+		mut:   func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) },
 		bOpts: []jobOpt{classJob(), func(j *proto.Job) { j.Estimate.Mem = 12 * gib }}, want: true},
 	{dim: "hold", name: "lent room never counts into the held room", bOpts: []jobOpt{rerunnable()},
 		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }},

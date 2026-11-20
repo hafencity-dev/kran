@@ -88,7 +88,7 @@ type sjob struct {
 	mayBorrow bool
 	attempt   int
 	reason    string
-	shape        string // cached shapeKey; reset when priority changes
+	shape     string // cached shapeKey; reset when priority changes
 }
 
 // exclusion is one node's failed starts for one job. The node is out for
