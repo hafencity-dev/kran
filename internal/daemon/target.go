@@ -244,6 +244,11 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 	if d.deps.Exec == nil {
 		return &admitError{codeNotAccepting, fmt.Sprintf("%s cannot run jobs for other nodes (its executor failed to start; see kran doctor %s)", d.self, d.self)}
 	}
+	if d.cfg.NativeOff && (b.Runtime == proto.RuntimeNative || b.Runtime == "") {
+		// Its owner runs other machines' jobs only in its Linux container
+		// (runtime.native.enabled = false), whatever an origin placed.
+		return &admitError{codeRefused, nativeOffReason(d.self)}
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if j := t.jobs[id]; j != nil && !j.ended {
@@ -385,12 +390,37 @@ func (t *targetSide) sweep() {
 	}
 }
 
+// offeredInfo is this node's info as other machines see it: without its
+// native runtime where its owner keeps other machines' jobs out of it
+// (runtime.native.enabled = false), so every scheduler places them
+// elsewhere or in its container, and says why.
+func (t *targetSide) offeredInfo() proto.NodeInfo {
+	info := t.d.nodeInfo()
+	if !t.d.cfg.NativeOff {
+		return info
+	}
+	rts := make([]proto.Runtime, len(info.Runtimes))
+	copy(rts, info.Runtimes)
+	for i := range rts {
+		if rts[i].Kind == proto.RuntimeNative {
+			rts[i].Available, rts[i].Reason = false, nativeOffReason(t.d.self)
+		}
+	}
+	info.Runtimes = rts
+	return info
+}
+
+// nativeOffReason says why a machine takes no native jobs of others.
+func nativeOffReason(node string) string {
+	return "native runs are off on " + node + " (its runtime.native.enabled = false: jobs of other machines run there only in its Linux container)"
+}
+
 // status is what this node tells subscribed peers.
 func (t *targetSide) status() peerStatus {
 	d := t.d
 	snap := d.deps.Sched.Snapshot()
 	st := peerStatus{
-		Info:            d.nodeInfo(),
+		Info:            t.offeredInfo(),
 		Metrics:         d.deps.Prober.Sample(),
 		Capacity:        t.selfCapacity(),
 		Reserve:         d.reserve(),

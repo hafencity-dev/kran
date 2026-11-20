@@ -847,7 +847,7 @@ func (d *Daemon) hello(ctx context.Context, s transport.Session) (proto.Hello, e
 }
 
 func (d *Daemon) helloBody() proto.Hello {
-	return proto.Hello{Node: d.nodeInfo(), Protocol: protocolString(), Peers: d.peers.names()}
+	return proto.Hello{Node: d.target.offeredInfo(), Protocol: protocolString(), Peers: d.peers.names()}
 }
 
 // applyRemoteLive copies the live usage a target reports into our jobs.

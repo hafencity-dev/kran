@@ -207,6 +207,8 @@ prefer = "auto"               # auto | local | remote
 rerun_evicted = false         # outer bound: with the repository's opt-in (.kran.toml rerun_evicted), start a job again when kran's memory lending ended it; only such a job runs on lent memory (§6.1 step 8, §6.3)
 [ui]
 listen = "127.0.0.1:7270"     # set "" to disable; "tailscale" binds tailscale IP
+[runtime.native]
+enabled = "auto"              # "false": other machines' jobs never run natively here (only in its Linux container); this machine's own jobs are not affected; the node shows it unavailable to them ("native runs are off on <it>") and refuses a native admission
 [runtime.container]
 enabled = "auto"              # auto = when docker reachable and needed
 cache_budget = ""             # container jobs' shared caches; "" = min(20GiB, 1/4 of the Docker disk)

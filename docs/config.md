@@ -31,6 +31,8 @@ prefer = "auto"               # auto | local | remote
 rerun_evicted = false         # true, with a repository's opt-in in its .kran.toml: start a job again by itself when kran's memory lending ended it (only such jobs run on lent memory)
 [ui]
 listen = "127.0.0.1:7270"     # "" disables; "tailscale" binds the tailscale address
+[runtime.native]
+enabled = "auto"              # auto | true | false: "false" runs other machines' jobs here only in the Linux container, never with your own toolchains, keyring and volume (your own jobs are not affected; kran doctor advises it on a Mac whose volume ignores case)
 [runtime.container]
 enabled = "auto"              # auto | true | false
 ```

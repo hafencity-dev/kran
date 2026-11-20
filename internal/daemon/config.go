@@ -24,6 +24,9 @@ type NodeConfig struct {
 	// the tailscale IP on port 7270).
 	UIListen         string
 	ContainerEnabled string // auto | true | false
+	// NativeOff: runtime.native.enabled = "false": other machines' jobs do
+	// not run natively here (this machine's own do).
+	NativeOff bool
 	CacheBudget      int64  // runtime.container.cache_budget in bytes (0 = automatic)
 	DiskReserve      int64  // accept.disk_reserve in bytes (0 = automatic)
 	SlotsPerRepo     int    // accept.slots_per_repo (0 = one per two CPUs, at least 4)
@@ -128,6 +131,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 		SlotsPerRepo:     c.Accept.SlotsPerRepo,
 		UIListen:         c.UI.Listen,
 		ContainerEnabled: c.Runtime.Container.Enabled,
+		NativeOff:        c.Runtime.Native.Enabled == "false",
 	}
 	if h := c.Accept.Hold; h.Set() {
 		nc.Accept.Rule.Hold = &proto.AcceptHold{CPUs: float64(h.CPUs), Mem: h.MemBytes(), For: h.For}

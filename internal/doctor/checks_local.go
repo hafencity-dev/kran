@@ -198,3 +198,44 @@ func modeText(mode, manager string) string {
 	}
 	return manager
 }
+
+// checkNativeVolume advises a Mac that offers its native runtime to other
+// machines' jobs while the volume their copies live on matches file names
+// regardless of case: a repository with names that differ only in case is
+// copied wrongly there, and native jobs use the owner's own toolchains and
+// keyring. Advice, not a refusal: runtime.native.enabled = false keeps
+// other machines' jobs in the Linux container (SPEC §6.8).
+func (c *checker) checkNativeVolume() {
+	if c.o.GOOS != "darwin" {
+		return
+	}
+	if cfg, err := c.o.Config(); err == nil && cfg != nil && cfg.Runtime.Native.Enabled == "false" {
+		return
+	}
+	insensitive, err := c.o.CaseInsensitive(c.o.SlotsDir)
+	if err != nil || !insensitive {
+		return
+	}
+	c.add(Result{ID: "native_case", Title: "native runs on a case-insensitive volume", Level: Info,
+		Detail: "this machine runs other machines' jobs natively, and the volume of " + c.o.SlotsDir + " matches file names regardless of case: a repository with names that differ only in case is copied wrongly there, and native jobs use your own toolchains and keyring",
+		Fix:    "set enabled = \"false\" under [runtime.native] in config.toml (then kran service restart) to run other machines' jobs here only in the Linux container"})
+}
+
+// caseInsensitive probes dir's volume: it creates a file with a lower-case
+// name in dir and looks it up in upper case, then removes it by its exact
+// name. A missing dir is created as kran would.
+func caseInsensitive(dir string) (bool, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, err
+	}
+	f, err := os.CreateTemp(dir, ".kran-case-probe-")
+	if err != nil {
+		return false, err
+	}
+	name := f.Name()
+	f.Close()
+	defer os.Remove(name)
+	base := filepath.Base(name)
+	_, err = os.Stat(filepath.Join(dir, strings.ToUpper(base)))
+	return err == nil, nil
+}

@@ -103,6 +103,13 @@ type UIConfig struct {
 }
 
 type RuntimeConfig struct {
+	// Native: whether other machines' jobs may run natively here, with
+	// the owner's own toolchains, caches and volume (auto | true | false;
+	// false: they run here only in the Linux container). This machine's
+	// own jobs are not affected.
+	Native struct {
+		Enabled string `toml:"enabled"` // auto | true | false
+	} `toml:"native"`
 	Container struct {
 		Enabled string `toml:"enabled"` // auto | true | false
 		// CacheBudget bounds the shared caches of container jobs
@@ -121,6 +128,7 @@ func Defaults() Config {
 		UI:     UIConfig{Listen: "127.0.0.1:7270"},
 	}
 	c.Runtime.Container.Enabled = "auto"
+	c.Runtime.Native.Enabled = "auto"
 	return c
 }
 
@@ -252,6 +260,11 @@ func (c *Config) Validate() error {
 	case "auto", "true", "false":
 	default:
 		errs = append(errs, fmt.Errorf("runtime.container.enabled = %q; use auto, true or false", c.Runtime.Container.Enabled))
+	}
+	switch c.Runtime.Native.Enabled {
+	case "", "auto", "true", "false":
+	default:
+		errs = append(errs, fmt.Errorf("runtime.native.enabled = %q; use auto, true or false", c.Runtime.Native.Enabled))
 	}
 	return errors.Join(errs...)
 }

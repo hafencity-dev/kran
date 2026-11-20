@@ -424,3 +424,47 @@ func TestDoctorSaysWhenLentMemoryCannotBeUsed(t *testing.T) {
 		}
 	}
 }
+
+// A Mac that offers native runs to other machines' jobs while their copies
+// live on a case-insensitive volume is advised to keep them in the Linux
+// container; with runtime.native.enabled = false, a case-sensitive volume or
+// on Linux nothing is said.
+func TestDoctorAdvisesNativeOffOnCaseInsensitiveVolume(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		goos        string
+		native      string
+		insensitive bool
+		advice      bool
+	}{
+		{"mac, case-insensitive", "darwin", "auto", true, true},
+		{"mac, native off", "darwin", "false", true, false},
+		{"mac, case-sensitive", "darwin", "auto", false, false},
+		{"linux", "linux", "auto", true, false},
+	} {
+		o := baseOpts(t)
+		o.GOOS = tc.goos
+		o.SlotsDir = t.TempDir()
+		o.CaseInsensitive = func(string) (bool, error) { return tc.insensitive, nil }
+		o.Config = func() (*config.Config, error) {
+			c := config.Defaults()
+			c.Runtime.Native.Enabled = tc.native
+			return &c, nil
+		}
+		c := &checker{o: o}
+		c.checkNativeVolume()
+		r := find(c.results, "native_case")
+		if (r != nil) != tc.advice || (r != nil && !strings.Contains(r.Fix, "[runtime.native]")) {
+			t.Errorf("%s: %+v", tc.name, c.results)
+		}
+	}
+	// The probe itself reads this machine's own temp volume and leaves
+	// nothing behind.
+	dir := t.TempDir()
+	if _, err := caseInsensitive(dir); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Fatalf("the probe left %v", left)
+	}
+}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/hafencity-dev/kran/internal/client"
 	"github.com/hafencity-dev/kran/internal/config"
+	"github.com/hafencity-dev/kran/internal/paths"
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/service"
 	"github.com/hafencity-dev/kran/internal/version"
@@ -68,6 +69,12 @@ type Options struct {
 	// (default: workspace.Detect of the working directory); ok false
 	// outside a repository.
 	Project func(ctx context.Context) (root string, pc *workspace.ProjectConfig, ok bool)
+	// CaseInsensitive reports whether the volume dir lives on matches file
+	// names regardless of case (default: a probe file in dir).
+	CaseInsensitive func(dir string) (bool, error)
+	// SlotsDir is where other machines' native jobs get their copies
+	// (default paths.SlotsDir).
+	SlotsDir string
 }
 
 func (o *Options) defaults() {
@@ -103,6 +110,12 @@ func (o *Options) defaults() {
 	}
 	if o.Config == nil {
 		o.Config = func() (*config.Config, error) { return config.Load("") }
+	}
+	if o.CaseInsensitive == nil {
+		o.CaseInsensitive = caseInsensitive
+	}
+	if o.SlotsDir == "" {
+		o.SlotsDir = paths.SlotsDir()
 	}
 	if o.Project == nil {
 		o.Project = func(ctx context.Context) (string, *workspace.ProjectConfig, bool) {
@@ -147,6 +160,7 @@ func Run(ctx context.Context, o Options) []Result {
 	c.checkPeers(ctx)
 	c.checkMaxJobs()
 	c.checkMemoryLending(ctx)
+	c.checkNativeVolume()
 	if o.Fix {
 		for i := range c.results {
 			r := &c.results[i]
