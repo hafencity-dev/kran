@@ -48,19 +48,19 @@ var fitScenarios = []fitScenario{
 	{dim: "borrow", name: "only a job that may be started again runs on lent memory"},
 	{dim: "borrow", name: "a firm job never borrows", bOpts: []jobOpt{rerunnable(), firmJob()}},
 	{dim: "borrow", name: "the hold class never borrows",
-		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }, bOpts: []jobOpt{classJob(), rerunnable()}},
+		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib); n.Metrics.MemAvailable = 62 * gib }, bOpts: []jobOpt{classJob(), rerunnable()}},
 	// A ci job of 6 GiB fits beside a's 48 GiB ask on 60 and in the live
 	// memory with a at its ask (56 - 4 - 44 = 8 GiB): the held room is its
 	// class's, and it needs no lent memory.
 	{dim: "hold", name: "a job of the class may use the held room",
-		mut:   func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) },
+		mut:   func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib); n.Metrics.MemAvailable = 62 * gib },
 		bOpts: []jobOpt{classJob(), func(j *proto.Job) { j.Estimate.Mem = 6 * gib }}, want: true},
 	// Review A, B1: a job that may not be started again does not fit live
 	// memory that only a's lending frees (8 GiB with a at its ask).
 	{dim: "borrow", name: "lent live memory is lent room too",
 		bOpts: []jobOpt{func(j *proto.Job) { j.Estimate.Mem = 12 * gib }}},
 	{dim: "hold", name: "lent room never counts into the held room", bOpts: []jobOpt{rerunnable()},
-		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }},
+		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib); n.Metrics.MemAvailable = 62 * gib }},
 	// A CPU hold (review round 2 L2b): 4 of 14 CPUs held. b (1 CPU) fits by
 	// bookings (1 ≤ (12 − 4) × 1.25), but not by asks: a asked 12, and
 	// 12 + 1 > (14 − 4) × 1.25. Overcommitting the held CPUs too would let
@@ -71,7 +71,13 @@ var fitScenarios = []fitScenario{
 	{dim: "reserve", name: "the live bound keeps the reserve", bOpts: []jobOpt{rerunnable()},
 		// 29 GiB available: 29 − 4 (reserve) − 2 (a's unused booking) = 23
 		// GiB live, b needs 24.
-		mut: func(n *proto.NodeState) { n.Metrics.MemAvailable = 29 * gib }},
+		// (after a was placed: a may not be started again, so it needs its
+		// 48 GiB ask in the live memory when it starts, review A delta D2).
+		mut: func(n *proto.NodeState) {
+			if n.Metrics.Time.After(t0) {
+				n.Metrics.MemAvailable = 29 * gib
+			}
+		}},
 	{dim: "slots", name: "no free workspace slot", bOpts: []jobOpt{rerunnable()},
 		mut: func(n *proto.NodeState) {
 			for i := range n.Info.Runtimes {

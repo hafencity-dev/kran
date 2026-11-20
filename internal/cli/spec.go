@@ -116,7 +116,7 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	// matching rule's): a machine-wide switch alone never makes a deploy
 	// restartable. --rerun-evicted is the caller's word for this one job;
 	// --no-rerun-evicted forbids it.
-	req.RerunEvicted = rerunAllowed(in.Config, pc, rule)
+	req.RerunEvicted = rerunAllowed(in.Config, pc, cmdline)
 	switch {
 	case f.RerunEvicted && f.NoRerunEvicted:
 		return spec, usagef("give --rerun-evicted or --no-rerun-evicted, not both")
@@ -291,16 +291,13 @@ func shellName(env []string) string {
 
 // rerunAllowed is whether a job may be started again by the origin's and
 // the repository's configuration (BuildSpec): the origin's [submit]
-// rerun_evicted is the outer bound, the repository's opt-in (a matching
-// rule's rerun_evicted, else the file's) the inner one.
-func rerunAllowed(cfg *config.Config, pc *workspace.ProjectConfig, rule *workspace.Rule) bool {
-	if cfg == nil || !cfg.Submit.RerunEvicted || pc == nil {
+// rerun_evicted is the outer bound, the repository's opt-in the inner one
+// (ProjectConfig.RerunEvictedFor: a false in any matching rule wins).
+func rerunAllowed(cfg *config.Config, pc *workspace.ProjectConfig, cmdline string) bool {
+	if cfg == nil || !cfg.Submit.RerunEvicted {
 		return false
 	}
-	if rule != nil && rule.RerunEvicted != nil {
-		return *rule.RerunEvicted
-	}
-	return pc.RerunEvicted
+	return pc.RerunEvictedFor(cmdline, globMatch)
 }
 
 // matchRule returns the first rule whose glob matches the command line.

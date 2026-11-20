@@ -242,28 +242,29 @@ func (c *checker) checkMemoryLending(ctx context.Context) {
 
 // projectRerunWords says which commands of the repository at root may be
 // started again (its .kran.toml's rerun_evicted and rules).
+// It reads the file by the rule kran run applies
+// (ProjectConfig.RerunCoverage, RerunEvictedFor: a false in any matching
+// rule wins over everything else that matches).
 func projectRerunWords(root string, pc *workspace.ProjectConfig) string {
-	var yes, no []string
-	for _, r := range pc.Rules {
-		if r.RerunEvicted == nil {
-			continue
+	all, yesP, noP := pc.RerunCoverage()
+	quote := func(ps []string) string {
+		q := make([]string, len(ps))
+		for i, p := range ps {
+			q[i] = strconv.Quote(p)
 		}
-		if *r.RerunEvicted {
-			yes = append(yes, strconv.Quote(r.Match))
-		} else {
-			no = append(no, strconv.Quote(r.Match))
-		}
+		return strings.Join(q, ", ")
 	}
 	s := "in " + root + ": "
 	switch {
-	case pc.RerunEvicted && len(no) > 0:
-		s += "every command except those matching " + strings.Join(no, ", ")
-	case pc.RerunEvicted:
+	case all:
 		s += "every command"
-	case len(yes) > 0:
-		s += "commands matching " + strings.Join(yes, ", ")
+	case len(yesP) > 0:
+		s += "commands matching " + quote(yesP)
 	default:
-		s += "no command (its .kran.toml does not opt in)"
+		return s + "no command (its .kran.toml does not opt in)"
+	}
+	if len(noP) > 0 {
+		s += ", never one matching " + quote(noP) + " (whatever else matches it)"
 	}
 	return s
 }

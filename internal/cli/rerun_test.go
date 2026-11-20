@@ -189,3 +189,33 @@ func TestStatusCountsEvictionsPerMachine(t *testing.T) {
 		t.Fatalf("json %s", b)
 	}
 }
+
+// Review A delta, D1 (probe P4): a rule's rerun_evicted = false wins over
+// every other rule that matches the command, an earlier general one too: a
+// repository with rerun_evicted = true, a first rule `*` for sizes and a
+// later `./deploy.sh*` with rerun_evicted = false never restarts a deploy,
+// and still restarts its other commands.
+func TestRerunExclusionWinsOverAnEarlierMatchingRuleGuard(t *testing.T) {
+	no := false
+	pc := &workspace.ProjectConfig{RerunEvicted: true, Rules: []workspace.Rule{
+		{Match: "*", CPUs: 2},
+		{Match: "./deploy.sh*", RerunEvicted: &no},
+	}}
+	cfg := config.Defaults()
+	cfg.Submit.RerunEvicted = true
+	for _, tc := range []struct {
+		argv []string
+		want bool
+	}{
+		{[]string{"./deploy.sh", "prod"}, false},
+		{[]string{"go", "test", "./..."}, true},
+	} {
+		in := testInput(tc.argv...)
+		in.Config = &cfg
+		in.Project = func(root string) (*workspace.ProjectConfig, error) { return pc, nil }
+		spec, err := BuildSpec(context.Background(), in)
+		if err != nil || spec.Req.RerunEvicted != tc.want {
+			t.Fatalf("%v: %v, restartable %v, want %v", tc.argv, err, spec.Req.RerunEvicted, tc.want)
+		}
+	}
+}

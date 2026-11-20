@@ -115,3 +115,47 @@ func LoadProjectConfig(root string) (*ProjectConfig, error) { return loadProject
 
 // DefaultSetup returns the auto-detected setup for argv in root, or nil.
 func DefaultSetup(root string, argv []string) *proto.SetupSpec { return defaultSetup(root, argv) }
+
+// RerunEvictedFor reports whether the repository lets a command (its
+// command line) be started again when kran's lending ends it (SPEC §6.1
+// step 8). Every rule that matches it counts, not only the first (a general
+// first rule for sizes must not hide a later exclusion): a false in any
+// matching rule wins, else a true in any matching rule, else the file's
+// rerun_evicted. match is the rules' glob matcher.
+func (pc *ProjectConfig) RerunEvictedFor(cmdline string, match func(pattern, s string) bool) bool {
+	if pc == nil {
+		return false
+	}
+	yes := false
+	for _, r := range pc.Rules {
+		if r.RerunEvicted == nil || !match(r.Match, cmdline) {
+			continue
+		}
+		if !*r.RerunEvicted {
+			return false
+		}
+		yes = true
+	}
+	return yes || pc.RerunEvicted
+}
+
+// RerunCoverage is RerunEvictedFor in words' terms: whether the file opts
+// every command in, and the patterns of the rules that opt commands in
+// (yes) or keep them out (no); a command matching a no pattern is never
+// started again, whatever else matches it.
+func (pc *ProjectConfig) RerunCoverage() (all bool, yes, no []string) {
+	if pc == nil {
+		return false, nil, nil
+	}
+	for _, r := range pc.Rules {
+		if r.RerunEvicted == nil {
+			continue
+		}
+		if *r.RerunEvicted {
+			yes = append(yes, r.Match)
+		} else {
+			no = append(no, r.Match)
+		}
+	}
+	return pc.RerunEvicted, yes, no
+}

@@ -105,6 +105,17 @@ type ask struct {
 	// be started again, is firm, or of the node's hold class): its ask
 	// must fit beside the others' asks within what kran may book there.
 	noBorrow bool
+	// holds: noBorrow because the node holds room for a class (§6.12),
+	// not because of the job: the reason says so.
+	holds bool
+}
+
+// borrowWords is why a job that may not borrow waits for lent room.
+func (ak ask) borrowWords() string {
+	if ak.holds {
+		return "and no job runs on lent memory on a machine that holds room for a class of jobs"
+	}
+	return "and only a job that may be started again runs on lent memory (kran run --rerun-evicted, [submit] rerun_evicted)"
 }
 
 // asksFit reports whether a job of ak fits the pool by asks, with extra
@@ -416,15 +427,15 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ak ask, ignoreHol
 		return sh
 	}
 	if ak.noBorrow {
-		if p := v.lacksByAsks(rt, mem, ignoreHolds); p != nil {
+		if p := v.lacksByAsks(rt, ak.mem+ak.held.Mem, ignoreHolds); p != nil {
 			// Its live memory has room only because jobs there lend.
 			free := p.liveFree()
 			if ignoreHolds {
 				free += p.holdLive
 			}
 			return shortage{p: p, mem: true, freeMem: free, freeCPU: p.freeCPU(),
-				note: fmt.Sprintf(" by its bookings, but that room is lent (with every job there at its ask, its live memory leaves %s), and only a job that may be started again runs on lent memory (kran run --rerun-evicted, [submit] rerun_evicted)",
-					fmtBytes(max(0, p.liveAskFree(ignoreHolds))))}
+				note: fmt.Sprintf(" by its bookings, but that room is lent (with every job there at its ask, its live memory leaves %s), %s",
+					fmtBytes(max(0, p.liveAskFree(ignoreHolds))), ak.borrowWords())}
 		}
 	}
 	cpus := math.Inf(1)
@@ -501,8 +512,8 @@ func (v *nodeView) lacksByAsks(rt rtView, mem int64, ignoreHolds bool) *pool {
 // asks (SPEC §6.3): the ask limit, or a hold measured against asks.
 func askNote(p *pool, ak ask) string {
 	if ak.noBorrow && p.askMem+ak.mem > p.capMem && p.askCPU+ak.cpu <= p.askCapCPU+1e-9 && p.askMem+ak.mem <= p.askCapMem {
-		return fmt.Sprintf(" by its bookings, but that room is lent (the jobs there asked for %s of the %s kran may book), and only a job that may be started again runs on lent memory (kran run --rerun-evicted, [submit] rerun_evicted)",
-			fmtBytes(p.askMem), fmtBytes(p.capMem))
+		return fmt.Sprintf(" by its bookings, but that room is lent (the jobs there asked for %s of the %s kran may book), %s",
+			fmtBytes(p.askMem), fmtBytes(p.capMem), ak.borrowWords())
 	}
 	if p.askCPU+ak.cpu > p.askCapCPU+1e-9 || p.askMem+ak.mem > p.askCapMem {
 		return fmt.Sprintf(" by its bookings, but the jobs there asked for %s CPUs and %s of the %s CPUs and %s they may ask for together (its accept.cpu_asks, mem_asks)",
@@ -847,8 +858,10 @@ func cpuFits(cpu, heldCPU, free float64) bool {
 // clamped CPU need, ak.held the part of it held back (cpuFits).
 func (v *nodeView) fits(rt rtView, cpu float64, mem int64, ak ask, ignoreHolds bool) bool {
 	heldCPU := ak.held.CPUs
-	if ak.noBorrow && v.lacksByAsks(rt, mem, ignoreHolds) != nil {
-		return false // it fits only on room other jobs lent
+	if ak.noBorrow && v.lacksByAsks(rt, ak.mem+ak.held.Mem, ignoreHolds) != nil {
+		// It fits only on room other jobs lent; it counts at its ask, as
+		// without memory lending (review A delta, D2).
+		return false
 	}
 	for _, c := range v.charges(rt, mem, ignoreHolds) {
 		if !c.p.asksFit(ak, 0, 0) {
@@ -1014,7 +1027,7 @@ const shortCPUOvercommit = 2.0
 // CPU only within shortCPUOvercommit × capacity. ignoreHolds leaves room
 // held for a starving job out (backfill.go decides whether that is fine).
 func (v *nodeView) fitsShort(rt rtView, cpu float64, mem int64, ak ask, ignoreHolds bool) bool {
-	if ak.noBorrow && v.lacksByAsks(rt, mem, ignoreHolds) != nil {
+	if ak.noBorrow && v.lacksByAsks(rt, ak.mem+ak.held.Mem, ignoreHolds) != nil {
 		return false
 	}
 	for _, c := range v.charges(rt, mem, ignoreHolds) {

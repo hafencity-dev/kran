@@ -135,6 +135,11 @@ func TestHoldClassGetsItsRoomAsWithoutLendingInvariant(t *testing.T) {
 		placed(t, e.s.Submit(newJob("ci1", "y", 1, 8*gib, 600, onNode("there"), classJob())))
 		e.step(lendWarmup, useA)
 		pending(t, e.s.Submit(newJob("b", "z", 1, 12*gib, 600, onNode("there"), rerunnable())))
+		// b may be started again; its line says why it still may not
+		// borrow there (review A delta, B2 note).
+		if r := reason(e.s, "b"); mem && (strings.Contains(r, "rerun-evicted") || !strings.Contains(r, "holds room for a class")) {
+			t.Fatalf("b's reason %q", r)
+		}
 		e.s.Release("ci1", nil)
 		if _, ok := isPlaced(e.s.Submit(newJob("ci2", "y", 1, 8*gib, 600, onNode("there"), classJob()))); !ok {
 			t.Fatalf("memory lent %v: ci2 (class, within its hold) waits: %q", mem, reason(e.s, "ci2"))
@@ -362,7 +367,7 @@ func TestWaitForIsAClosedWord(t *testing.T) {
 	if w := e.s.Snapshot().WaitFor["m"]; w != proto.WaitMemory {
 		t.Fatalf("m waits for %q, want memory", w)
 	}
-	h := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 1, 10*gib) })
+	h := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 1, 10*gib); n.Metrics.MemAvailable = 62 * gib })
 	pending(t, h.s.Submit(newJob("o", "y", 1, 8*gib, 600, onNode("there"))))
 	if w := h.s.Snapshot().WaitFor["o"]; w != proto.WaitHold {
 		t.Fatalf("o waits for %q, want hold (%s)", w, reason(h.s, "o"))
@@ -388,5 +393,35 @@ func TestRestoredAttemptIsCountedOnce(t *testing.T) {
 	s.mu.Unlock()
 	if v.host.allocMem != 20*gib || v.running != 1 {
 		t.Fatalf("there counts %s and %d running, want 20 GiB and 1", fmtBytes(v.host.allocMem), v.running)
+	}
+}
+
+// Review A delta, D2 (probe P3): a job that may not be started again is
+// checked at its ask, not at its own learned need, so it waits exactly as
+// with memory lending off: a is firm at 48 GiB and uses 4; 58 GiB are
+// available, so 10 GiB remain with a at its ask; n asks 12 GiB, has a
+// learned need of 5 GiB and may not be restarted. Restartable, it is
+// placed at its learned need: no other job lends it room (a counts at its
+// ask), so it is no borrower; its own growth beyond its need is its own.
+func TestNonRestartableJobCountsAtItsAskInvariant(t *testing.T) {
+	for _, mem := range []bool{false, true} {
+		for _, rerun := range []bool{false, true} {
+			e := lendSetup(t, func(n *proto.NodeState) {
+				n.Metrics.MemAvailable = 58 * gib
+				if !mem {
+					n.Lends = []string{proto.LendCPUs}
+				}
+			}, firmJob())
+			e.step(lendWarmup, useA)
+			opts := []jobOpt{onNode("there"), learned(5 * gib)}
+			if rerun {
+				opts = append(opts, rerunnable())
+			}
+			pl, ok := isPlaced(e.s.Submit(newJob("n", "y", 1, 12*gib, 600, opts...)))
+			if want := mem && rerun; ok != want || (ok && pl.Borrows) {
+				t.Fatalf("memory lent %v, restartable %v: placed %v (%+v), want placed %v (as no borrower); reason %q",
+					mem, rerun, ok, pl, want, reason(e.s, "n"))
+			}
+		}
 	}
 }

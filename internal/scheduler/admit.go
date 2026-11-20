@@ -60,7 +60,8 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	// started again runs on lent memory: whatever its origin computed, this
 	// node refuses (busy) one that may not and would.
 	holdClass, noMemLend := inHoldClass(st, facts), noMemLendOn(st, kind)
-	ak := ask{cpu: res.CPUs, mem: res.Mem, held: held, noBorrow: !mayBorrowOn(st, job.Spec.MayBorrow(), holdClass, noMemLend)}
+	ak := ask{cpu: res.CPUs, mem: res.Mem, held: held, noBorrow: !mayBorrowOn(st, job.Spec.MayBorrow(), holdClass, noMemLend),
+		holds: nodeHolds(st) && job.Spec.MayBorrow() && !holdClass}
 	book := proto.Resources{CPUs: res.CPUs, Mem: admissionMem(st, kind, rv.vm, res.Mem, est.LearnedMem, job.Spec.Req.Firm, holdClass, noMemLend)}
 	reason := "admitted"
 	switch {

@@ -225,6 +225,10 @@ func TestLendOnlyWhereAndWhenAllowed(t *testing.T) {
 			n.Reserve.Mem = 10 * gib
 			if n.Metrics.Time.After(t0) {
 				n.Metrics.MemAvailable = 8 * gib // after a was placed
+			} else {
+				// a may not be started again: it needs its 48 GiB ask
+				// beside the reserve when it starts (review A delta, D2).
+				n.Metrics.MemAvailable = 62 * gib
 			}
 		}, nil, askA},
 		{"no metrics", func(n *proto.NodeState) { n.Metrics.Time = time.Time{} }, nil, askA},
@@ -455,7 +459,13 @@ func TestLendWaitEstimateReadsBookings(t *testing.T) {
 // the ledger (48 GiB). a's end gives back what it holds live, its booking
 // (6 GiB: 40 GiB), so 41 GiB fit only once d ends too.
 func TestLendLookAheadsReadLiveBookings(t *testing.T) {
-	e := lendSetup(t, func(n *proto.NodeState) { n.Metrics.MemAvailable = 40 * gib })
+	// 40 GiB available after a started (a may not be started again: it
+	// started with its 48 GiB ask free, review A delta D2).
+	e := lendSetup(t, func(n *proto.NodeState) {
+		if n.Metrics.Time.After(t0) {
+			n.Metrics.MemAvailable = 40 * gib
+		}
+	})
 	placedOn(t, e, "d", 2, 6*gib, 7200)
 	e.step(lendWarmup, useA)
 	e.s.mu.Lock()

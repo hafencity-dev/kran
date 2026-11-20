@@ -468,3 +468,18 @@ func TestDoctorAdvisesNativeOffOnCaseInsensitiveVolume(t *testing.T) {
 		t.Fatalf("the probe left %v", left)
 	}
 }
+
+// kran doctor states what restarts by the rule kran run applies (review A
+// delta, D1): with a general first rule and a later exclusion, the
+// exclusion is named as winning.
+func TestDoctorRerunWordsFollowTheExclusionRuleGuard(t *testing.T) {
+	no := false
+	pc := &workspace.ProjectConfig{RerunEvicted: true, Rules: []workspace.Rule{
+		{Match: "*", CPUs: 2},
+		{Match: "./deploy.sh*", RerunEvicted: &no},
+	}}
+	got := projectRerunWords("/work/repo", pc)
+	if want := `in /work/repo: every command, never one matching "./deploy.sh*" (whatever else matches it)`; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}

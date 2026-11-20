@@ -271,7 +271,8 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	// memory (SPEC §6.3); the ask stays its alloc and cap basis.
 	c.holdClass = inHoldClass(v.e.st, j.accept)
 	c.noMemLend = noMemLendOn(v.e.st, rt.rt.Kind)
-	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held, noBorrow: !mayBorrowOn(v.e.st, j.mayBorrow, c.holdClass, c.noMemLend)}
+	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held, noBorrow: !mayBorrowOn(v.e.st, j.mayBorrow, c.holdClass, c.noMemLend),
+		holds: nodeHolds(v.e.st) && j.mayBorrow && !c.holdClass}
 	c.mem = admissionMem(v.e.st, rt.rt.Kind, rt.vm, c.mem, j.est.LearnedMem, j.req.Firm, c.holdClass, c.noMemLend)
 	c.needCPU, c.needMem = c.cpu+c.held.CPUs, c.mem+c.held.Mem
 	if !c.oversize {
