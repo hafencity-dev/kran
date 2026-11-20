@@ -152,8 +152,8 @@ func (c *checker) checkSyncHelper(ctx context.Context) {
 	var bad, good []string
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Fields(line)
-		if len(f) != 2 || !strings.HasPrefix(path.Base(f[1]), "kran-sync-") {
-			continue
+		if len(f) != 2 || !strings.HasPrefix(path.Base(f[1]), "kran-sync-") || strings.Contains(path.Base(f[1]), ".part") {
+			continue // a temporary file of an install in progress or cut short: never run (review S2)
 		}
 		want := strings.TrimPrefix(path.Base(f[1]), "kran-sync-")
 		if want == "" || !strings.HasPrefix(f[0], want) {

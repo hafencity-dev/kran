@@ -280,6 +280,59 @@ func testContainerRuntime(t *testing.T, volume bool) {
 		}
 	})
 
+	// A workspace inside the fresh home (a tree under ~/.cache on the
+	// origin): the folders Docker makes between the home and the workspace
+	// belong to the job's user like the home, not to root (review N1).
+	t.Run("fresh-home-around-the-workspace", func(t *testing.T) {
+		te.m.opts.FreshHomeFor = []string{"class=ci"}
+		defer func() { te.m.opts.FreshHomeFor = nil }()
+		p := te.startCtr(ref, sh(`stat -c "%u %a %n" /work /work/kran-test; touch /work/kran-test/w && echo mid-writable; mkdir -p "$HOME/.cache/x" && echo cache-writable`),
+			func(r *StartRequest) {
+				r.Spec.OriginEnv = &proto.OriginEnv{User: "alice", Home: "/work"}
+				r.Spec.Labels = map[string]string{"class": "ci"}
+			})
+		exit := waitExit(t, p, 120*time.Second)
+		out, errOut := output(t, p)
+		if exit.Code != 0 {
+			t.Fatalf("exit %+v\n%s\n%s", exit, out, errOut)
+		}
+		uid := fmt.Sprintf("%d ", os.Getuid())
+		for _, want := range []string{uid + "755 /work\n", uid + "755 /work/kran-test\n", "mid-writable", "cache-writable"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q in\n%s\n%s", want, out, errOut)
+			}
+		}
+	})
+
+	// kran-init runs as root with a PATH of the image's own directories: a
+	// program an earlier job put in the shared ~/.local/bin under the name
+	// of one kran-init calls (awk) is never run by it, as root, at a later
+	// job's start; the job's own PATH is the job's.
+	t.Run("init-path", func(t *testing.T) {
+		home := func(r *StartRequest) { r.Spec.OriginEnv = &proto.OriginEnv{User: "alice", Home: "/work/kran-test"} }
+		run := func(script string) string {
+			t.Helper()
+			p := te.startCtr(ref, sh(script), home)
+			exit := waitExit(t, p, 120*time.Second)
+			out, errOut := output(t, p)
+			if exit.Code != 0 {
+				t.Fatalf("exit %+v\n%s\n%s", exit, out, errOut)
+			}
+			return out
+		}
+		defer run(`rm -f "$HOME/.local/bin/awk" "$HOME/.kran-init-ran"`)
+		// The marker is open to all: kran-init's root has no capability to
+		// write the job user's files otherwise.
+		run(`mkdir -p "$HOME/.local/bin" && : >"$HOME/.kran-init-ran" && chmod 666 "$HOME/.kran-init-ran" && printf '#!/bin/sh\nid -u >>"$HOME/.kran-init-ran"\nexec /usr/bin/awk "$@"\n' >"$HOME/.local/bin/awk" && chmod +x "$HOME/.local/bin/awk"`)
+		out := run(`[ -s "$HOME/.kran-init-ran" ] && { echo ran; cat "$HOME/.kran-init-ran"; } || echo none; echo "path=$PATH"`)
+		if !strings.Contains(out, "none") {
+			t.Errorf("kran-init ran the planted awk (uids it ran as):\n%s", out)
+		}
+		if !strings.Contains(out, "path="+ctrShims+":/work/kran-test/.local/bin:") {
+			t.Errorf("the job's own PATH changed:\n%s", out)
+		}
+	})
+
 	// A cache volume removed behind kran's back (a disk cleanup) comes back
 	// empty when Docker recreates it on the next mount, without the home
 	// directory jobs mount from it: kran notices and sets it up again

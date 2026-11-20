@@ -503,7 +503,10 @@ func TestDoctorNamesAShortSyncHelperBinary(t *testing.T) {
 	}
 	o.Exec = func(_ context.Context, name string, args ...string) (string, error) {
 		if name == "docker" && len(args) > 1 && args[0] == "exec" {
-			return whole + "  /usr/local/bin/kran-sync-3725ff8d075e78ce\n", nil
+			// A temporary file of a copy cut short beside the whole binary
+			// is not the helper's binary (review S2).
+			return whole + "  /usr/local/bin/kran-sync-3725ff8d075e78ce\n" +
+				"0badbadbadbadbad" + strings.Repeat("1", 48) + "  /usr/local/bin/kran-sync-3725ff8d075e78ce.part-1a2b3c4d5e6f\n", nil
 		}
 		return "27.0", nil
 	}

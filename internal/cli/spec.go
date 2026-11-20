@@ -55,6 +55,10 @@ type SpecInput struct {
 	// EnvDropped receives the names the environment filter dropped as
 	// secrets (names only; nil = not wanted).
 	EnvDropped func([]string)
+	// RuleMatched receives the .kran.toml rule that matched the command and
+	// its place among the rules (nil = not wanted; not called when none
+	// matches).
+	RuleMatched func(index int, r *workspace.Rule)
 }
 
 var localhostRe = regexp.MustCompile(`(?i)(^|[^a-z0-9.-])(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])([^a-z0-9.-]|$)`)
@@ -108,7 +112,10 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	}
 
 	cmdline := commandLine(spec)
-	rule := matchRule(pc.Rules, cmdline)
+	ruleIndex, rule := matchRuleIndex(pc.Rules, cmdline)
+	if rule != nil && in.RuleMatched != nil {
+		in.RuleMatched(ruleIndex, rule)
+	}
 
 	req := proto.Requirements{OS: proto.OSSame, Prefer: proto.PreferAuto}
 	if in.Config != nil && in.Config.Submit.Prefer != "" {
@@ -306,12 +313,19 @@ func rerunAllowed(cfg *config.Config, pc *workspace.ProjectConfig, cmdline strin
 
 // matchRule returns the first rule whose glob matches the command line.
 func matchRule(rules []workspace.Rule, cmdline string) *workspace.Rule {
+	_, r := matchRuleIndex(rules, cmdline)
+	return r
+}
+
+// matchRuleIndex is the first rule that matches the command line and its
+// place among the rules (-1, nil when none does).
+func matchRuleIndex(rules []workspace.Rule, cmdline string) (int, *workspace.Rule) {
 	for i := range rules {
 		if globMatch(rules[i].Match, cmdline) {
-			return &rules[i]
+			return i, &rules[i]
 		}
 	}
-	return nil
+	return -1, nil
 }
 
 // globMatch supports * (any run, including spaces and slashes) and ?.

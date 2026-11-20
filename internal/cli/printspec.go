@@ -22,7 +22,13 @@ const PrintedSpecFormat = 1
 // directory, read from the directory, its .kran.toml, this machine's
 // config.toml, the flags and the environment, without placing anything and
 // without the daemon. Two trees are compared by comparing their output
-// without Where: everything else is relative to the tree.
+// without Where: everything else is relative to the tree. Two things are
+// this machine's, not the tree's: Requirements follow this machine's
+// config.toml (prefer, rerun_evicted) and its local Go version (a go
+// command's toolchain), so compare two trees on one machine. Priority is
+// what a run without a terminal gets (a script, an agent); an interactive
+// kran run gets high. The job's owner is not detected or printed, although
+// owner: terms of accept rules, holds and fresh_home_for judge it.
 type PrintedSpec struct {
 	Format  int    `json:"format"`
 	Kran    string `json:"kran"` // the version that printed it
@@ -106,6 +112,10 @@ func printSpec(ctx context.Context, in SpecInput) (*PrintedSpec, error) {
 	in.Notice = func(msg string) { out.Notices = append(out.Notices, msg) }
 	var dropped []string
 	in.EnvDropped = func(names []string) { dropped = names }
+	in.RuleMatched = func(i int, r *workspace.Rule) {
+		out.Rule = &PrintedRule{Index: i, Match: r.Match, CPUs: r.CPUs, Mem: r.Mem, Local: r.Local, OS: r.OS, GPU: r.GPU,
+			Priority: r.Priority, Firm: r.Firm, RerunEvicted: r.RerunEvicted}
+	}
 	in.TTY = nil
 	spec, err := BuildSpec(ctx, in)
 	if err != nil {
@@ -116,13 +126,6 @@ func printSpec(ctx context.Context, in SpecInput) (*PrintedSpec, error) {
 	}
 	out.Command.Argv, out.Command.Shell, out.Command.Dir = spec.Argv, spec.Shell, filepath.ToSlash(spec.Workspace.Rel)
 	out.ProjectConfig = pc.Path != ""
-	for i, r := range pc.Rules {
-		if globMatch(r.Match, commandLine(spec)) {
-			out.Rule = &PrintedRule{Index: i, Match: r.Match, CPUs: r.CPUs, Mem: r.Mem, Local: r.Local, OS: r.OS, GPU: r.GPU,
-				Priority: r.Priority, Firm: r.Firm, RerunEvicted: r.RerunEvicted}
-			break
-		}
-	}
 	out.Requirements, out.Priority, out.Labels = spec.Req, spec.Priority, spec.Labels
 	out.NoFallback, out.RerunMark = spec.NoFallback, spec.RerunMark
 	out.Setup = spec.Setup

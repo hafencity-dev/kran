@@ -277,7 +277,13 @@ values), and the notices `kran run` would print. `where` (the tree's root,
 repository ID, branch) names the tree and the machine; everything else is
 relative to the tree, so two trees are compared by comparing the output
 without `where`, run by the same kran with the same flags and environment.
-Whether a job runs natively or in a Linux container is decided at placement
+Two parts are this machine's, not the tree's: `requirements` follow this
+machine's `config.toml` (`prefer`, `rerun_evicted`) and its local Go
+version (a go command's toolchain), so two trees are compared on one
+machine; and `priority` is what a run without a terminal gets (a script,
+an agent: an interactive `kran run` gets high). The job's owner is not
+detected or printed (accept rules', holds' and `fresh_home_for`'s
+`owner:` terms judge it). Whether a job runs natively or in a Linux container is decided at placement
 by the target (§6.3) from these requirements. A field may be added within a
 format; a change of meaning or a removal raises `format`. `--dir` reads
 another directory and goes only with `--print-spec`.
@@ -1622,7 +1628,13 @@ pass, anything that holds the memory is stopped).
   (Docker's root-owned pipes or pty) mode 0666, so the job can reopen them
   by path (`/dev/stdin`, `> /dev/stderr`). Its inputs
   come as `KRAN_INIT_*` variables, validated in kran and again in the script,
-  and are unset before the job starts. `HOME` is the origin's home path, a
+  and are unset before the job starts. kran-init calls only the image's own
+  programs, with a fixed system PATH of its own (`/usr/local/sbin` …
+  `/bin`): the job's PATH starts with directories other jobs can write (the
+  shared home's `~/.local/bin` and `~/go/bin`, the shared cache's
+  `cargo/bin`), and a program planted there must never run as root at a
+  later job's start. The job's PATH is given back for the job alone, when
+  kran-init execs it. `HOME` is the origin's home path, a
   mount of the node's persistent container home (`kran-cache`, subpath
   `home`); `/kran/cache/home` when that path cannot be mounted (Docker < 26,
   a reserved path, or inside the workspace) and the workspace itself when
@@ -1632,8 +1644,10 @@ pass, anything that holds the memory is stopped).
   none) get instead an empty anonymous volume at the same path (at
   `/kran/home` where the origin's home is the workspace, lies inside it or
   cannot be mounted), labelled like the job's `/tmp` and removed with the
-  container; kran-init makes it writable for the job's user (`chmod 1777`,
-  as its owner, no capability), the Docker proxy maps it as it maps `/tmp`,
+  container; kran-init gives it, and the folders Docker made in it between
+  it and a workspace inside it (a tree under `~/.cache` on the origin), to
+  the job's user (`chown`: such a job's container alone gets CAP_CHOWN, for
+  kran-init, which drops it with root), the Docker proxy maps it as it maps `/tmp`,
   and the job's PATH leaves out the shared cache's bin directory (shims,
   the fresh `~/.local/bin` and `~/go/bin`, then the system). So nothing an
   earlier job left in the shared home (a program on PATH, a `mise.toml` or
@@ -1654,8 +1668,12 @@ pass, anything that holds the memory is stopped).
   `localhost:<published port>` work as on Linux. The slot sync helper lives
   in its own container's file system, never in a volume jobs mount. Its
   binary, `kran-sync-<first 16 hex of its SHA-256>`, is installed whole or
-  not at all: copied under a temporary name, checked by its SHA-256 inside
-  the helper, then renamed. An existing one is checked the same way (not
+  not at all: copied under a temporary name of its own per attempt (from
+  the runner image's own `/usr/local/lib/kran/kran` inside the helper when
+  that is the same binary, else from the host), checked by its SHA-256
+  inside the helper, then renamed. A check that cannot run (the helper does
+  not answer) copies nothing and fails the start with that reason; only a
+  real mismatch is copied again. An existing one is checked the same way (not
   only that it is executable) when the daemon first uses the helper and
   again after the helper answered nothing, before the one retry; a binary
   that does not match is copied again (a copy a restart cut short once

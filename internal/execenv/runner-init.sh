@@ -10,15 +10,24 @@ set -f # toolchain lists are split on spaces, never globbed
 
 kr_warn() { printf 'kran: %s\n' "$*" >&2; }
 
+# kran-init runs as root: it calls only the image's own programs, never one
+# found on the job's PATH, whose first directories other jobs can write (the
+# shared home's ~/.local/bin and ~/go/bin, the shared cache's cargo/bin): a
+# planted awk or flock there would run as root at every later job's start.
+# The job's PATH is given back for the job alone, at the exec below.
+kr_job_path=${PATH:-}
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
 kr_lib=/usr/local/lib/kran
 kr_uid=${KRAN_INIT_UID:-}
 kr_gid=${KRAN_INIT_GID:-}
 case $kr_uid in '' | *[!0-9]* | 0) kr_warn "the job has no valid uid ($kr_uid)"; exit 125 ;; esac
 case $kr_gid in '' | *[!0-9]*) kr_warn "the job has no valid gid ($kr_gid)"; exit 125 ;; esac
-if ! command -v setpriv >/dev/null 2>&1; then
+kr_setpriv=$(command -v setpriv) || {
 	kr_warn "the runner image has no setpriv; remove it so kran builds it again"
 	exit 125
-fi
+}
 
 # A user or group name kran can write into /etc/passwd and /etc/group.
 kr_valid_name() {
@@ -183,10 +192,23 @@ chmod 0666 /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/8 2>/dev/null || true
 exec 8>&-
 
 # --- a fresh home of its own (runtime.container.fresh_home_for): Docker made
-# the empty volume root's; root owns it, so chmod needs no capability.
+# the empty volume, and the folders between it and a workspace inside it
+# (mount points: ~/.cache/<tool>/run for a tree under ~/.cache), root's
+# with 0755. They become the job's user's, as a home is (CAP_CHOWN is given
+# to such a job's container for this alone; the job never has it).
 if [ -n "${KRAN_INIT_HOME_FRESH:-}" ] && [ "$kr_home" != / ] && [ -d "$kr_home" ]; then
-	chmod 1777 "$kr_home" || kr_warn "could not make the job's home writable"
+	kr_d=${KRAN_ORIGIN_ROOT:-}
+	case $kr_d in "$kr_home"/*) ;; *) kr_d=$kr_home ;; esac
+	while [ "$kr_d" != "$kr_home" ]; do
+		kr_d=${kr_d%/*}
+		if [ -d "$kr_d" ] && [ ! -L "$kr_d" ]; then
+			chown "$kr_uid:$kr_gid" "$kr_d" || kr_warn "could not give $kr_d to the job's user"
+		fi
+	done
+	[ "$kr_home" = "${KRAN_ORIGIN_ROOT:-}" ] || chown "$kr_uid:$kr_gid" "$kr_home" || kr_warn "could not give the job's home to its user"
 fi
 
 unset KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_HOME_FRESH
-exec setpriv --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- "$@" 9<&-
+PATH=$kr_job_path
+export PATH
+exec "$kr_setpriv" --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- "$@" 9<&-

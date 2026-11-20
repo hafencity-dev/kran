@@ -46,7 +46,15 @@ exec)
   [ "$1" = --interactive ] && { echo apply >> "$d/applies"; exit 1; }
   shift # the container
   case "$1" in
-  sha256sum) [ -f "$c$2" ] || { echo "sha256sum: $2: No such file" >&2; exit 1; }; sha256sum "$c$2" | sed "s#$c##"; exit 0 ;;
+  sh)
+    p="$5"
+    case "$3" in
+    *sha256sum*)
+      [ -f "$d/checkfail" ] && { echo "Error response from daemon: container is restarting" >&2; exit 1; }
+      if [ -e "$c$p" ]; then sha256sum "$c$p" | sed "s#$c##"; else echo absent; fi; exit 0 ;;
+    *part-*) rm -f "$c$p".part-*; exit 0 ;;
+    esac ;;
+  cp) [ -f "$c$2" ] || exit 1; echo "$2 $3" >> "$d/inner"; cat "$c$2" > "$c$3"; exit 0 ;;
   rm) rm -f "$c$3"; exit 0 ;;
   chown) exit 0 ;;
   chmod) chmod "$2" "$c$3"; exit 0 ;;
@@ -113,8 +121,8 @@ func TestSyncHelperBinaryCutShortIsReplaced(t *testing.T) {
 	if got := fileSum(t, bin); got != sum {
 		t.Fatalf("helper binary %s, want the whole binary %s", got, sum)
 	}
-	if _, err := os.Stat(bin + ".part"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("temporary file left: %v", err)
+	if left, _ := filepath.Glob(bin + ".part*"); len(left) > 0 {
+		t.Fatalf("temporary files left: %v", left)
 	}
 	if n := countLines(filepath.Join(dir, "cps")); n != 1 {
 		t.Fatalf("%d copies, want 1", n)
@@ -139,10 +147,11 @@ func TestSyncHelperCopyCutShortIsNeverTakenForWhole(t *testing.T) {
 	if !errors.Is(err, ErrRuntimeUnavailable) || !strings.Contains(err.Error(), "not whole") {
 		t.Fatalf("a short copy: %v", err)
 	}
-	for _, p := range []string{bin, bin + ".part"} {
-		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s left after a short copy: %v", filepath.Base(p), err)
-		}
+	if _, err := os.Stat(bin); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the helper binary is there after a short copy: %v", err)
+	}
+	if left, _ := filepath.Glob(bin + ".part*"); len(left) > 0 {
+		t.Fatalf("temporary files left after a short copy: %v", left)
 	}
 	if err := m.ensureSync(context.Background(), dk); err != nil || fileSum(t, bin) != sum {
 		t.Fatalf("the next start: %v, binary %s", err, fileSum(t, bin))
@@ -171,5 +180,64 @@ func TestSyncHelperNoReplyChecksTheBinaryAndRetries(t *testing.T) {
 	}
 	if n := countLines(filepath.Join(dir, "cps")); n != 2 || fileSum(t, bin) != sum {
 		t.Fatalf("copies %d, binary %s: the retry did not check and replace the binary", n, fileSum(t, bin))
+	}
+}
+
+// TestSyncHelperCheckThatCannotRunCopiesNothing (review S1): when the look
+// at the helper's binary cannot run (the helper does not answer), kran
+// copies nothing on its word: the start fails saying the check could not
+// run, a whole binary stays, and the next start looks again.
+func TestSyncHelperCheckThatCannotRunCopiesNothing(t *testing.T) {
+	m, dk, dir, sum := syncHelperEnv(t)
+	bin := filepath.Join(dir, "ctr", "usr", "local", "bin", "kran-sync-"+sum[:16])
+	if err := m.ensureSync(context.Background(), dk); err != nil {
+		t.Fatal(err)
+	}
+	dk.syncBin = "" // as after a helper that did not answer
+	if err := os.WriteFile(filepath.Join(dir, "checkfail"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := m.ensureSync(context.Background(), dk)
+	if !errors.Is(err, ErrRuntimeUnavailable) || !strings.Contains(err.Error(), "could not check the sync helper's binary") {
+		t.Fatalf("a check that cannot run: %v", err)
+	}
+	if n := countLines(filepath.Join(dir, "cps")); n != 1 || fileSum(t, bin) != sum {
+		t.Fatalf("copies %d, binary %s: copied on the word of a check that did not run", n, fileSum(t, bin))
+	}
+	os.Remove(filepath.Join(dir, "checkfail"))
+	if err := m.ensureSync(context.Background(), dk); err != nil || countLines(filepath.Join(dir, "cps")) != 1 {
+		t.Fatalf("the next start: %v, copies %d", err, countLines(filepath.Join(dir, "cps")))
+	}
+}
+
+// TestSyncHelperCopiesTheImagesOwnBinaryFirst: the runner image carries the
+// same Linux binary; the helper copies it inside itself and nothing comes
+// from the host. An image whose binary is another (or none) makes kran copy
+// the host's.
+func TestSyncHelperCopiesTheImagesOwnBinaryFirst(t *testing.T) {
+	m, dk, dir, sum := syncHelperEnv(t)
+	img := filepath.Join(dir, "ctr", "usr", "local", "lib", "kran", "kran")
+	if err := os.MkdirAll(filepath.Dir(img), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(m.opts.LinuxBinary)
+	if err := os.WriteFile(img, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "ctr", "usr", "local", "bin", "kran-sync-"+sum[:16])
+	if err := m.ensureSync(context.Background(), dk); err != nil || fileSum(t, bin) != sum {
+		t.Fatalf("%v, binary %s", err, fileSum(t, bin))
+	}
+	if countLines(filepath.Join(dir, "cps")) != 0 || countLines(filepath.Join(dir, "inner")) != 1 {
+		t.Fatalf("host copies %d, copies inside %d: want the image's own", countLines(filepath.Join(dir, "cps")), countLines(filepath.Join(dir, "inner")))
+	}
+
+	m2, dk2, dir2, sum2 := syncHelperEnv(t)
+	img2 := filepath.Join(dir2, "ctr", "usr", "local", "lib", "kran", "kran")
+	os.MkdirAll(filepath.Dir(img2), 0o755)
+	os.WriteFile(img2, []byte("an older kran"), 0o755)
+	bin2 := filepath.Join(dir2, "ctr", "usr", "local", "bin", "kran-sync-"+sum2[:16])
+	if err := m2.ensureSync(context.Background(), dk2); err != nil || fileSum(t, bin2) != sum2 || countLines(filepath.Join(dir2, "cps")) != 1 {
+		t.Fatalf("another binary in the image: %v, binary %s, host copies %d", err, fileSum(t, bin2), countLines(filepath.Join(dir2, "cps")))
 	}
 }
