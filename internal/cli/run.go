@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -76,6 +77,8 @@ found; 128+n killed by signal n; 2 usage error.`,
 	fs.BoolVar(&f.NoDocker, "no-docker", false, "do not give a container job the Docker socket (root-equivalent on rootful Docker)")
 	fs.StringArrayVar(&f.ExtraEnv, "env", nil, "also forward this environment variable, even if it looks secret (repeatable)")
 	fs.StringVar(&f.Sh, "sh", "", "run this string with your shell instead of a command")
+	fs.BoolVar(&f.PrintSpec, "print-spec", false, "print what kran would run, as JSON, and run nothing (no daemon needed)")
+	fs.StringVar(&f.Dir, "dir", "", "with --print-spec: read this directory instead of the current one")
 	return cmd
 }
 
@@ -88,6 +91,20 @@ func (a *App) doRun(ctx context.Context, f RunFlags, args []string) int {
 	if err != nil {
 		a.errorf("cannot determine the working directory: %v", err)
 		return proto.ExitInfra
+	}
+	if f.Dir != "" {
+		if !f.PrintSpec {
+			a.errorf("--dir goes with --print-spec; to run a command in another directory, cd there")
+			return proto.ExitUsage
+		}
+		if !filepath.IsAbs(f.Dir) {
+			f.Dir = filepath.Join(cwd, f.Dir)
+		}
+		if st, err := os.Stat(f.Dir); err != nil || !st.IsDir() {
+			a.errorf("--dir %s: not a directory", f.Dir)
+			return proto.ExitUsage
+		}
+		cwd = filepath.Clean(f.Dir)
 	}
 	home, _ := os.UserHomeDir()
 	env := a.Env()
@@ -107,6 +124,23 @@ func (a *App) doRun(ctx context.Context, f RunFlags, args []string) int {
 		}
 		d := config.Defaults()
 		cfg = &d
+	}
+	if f.PrintSpec {
+		p, err := printSpec(ctx, SpecInput{Flags: f, Argv: args, Cwd: cwd, Env: env, Home: home, Now: time.Now(), PID: os.Getpid(), Config: cfg})
+		if err != nil {
+			var ue *UsageError
+			if asUsage(err, &ue) {
+				a.errorf("%s", ue.Msg)
+				return proto.ExitUsage
+			}
+			a.errorf("%v", err)
+			return proto.ExitInfra
+		}
+		if err := writePrintedSpec(a.Out, p); err != nil {
+			a.errorf("%v", err)
+			return proto.ExitInfra
+		}
+		return 0
 	}
 	var envSet map[string]string
 	var envDropped []string

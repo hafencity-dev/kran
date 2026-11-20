@@ -261,6 +261,26 @@ for this job, step 8).
 
 1. CLI resolves cwd, workspace (git toplevel; else cwd), owner (§6.4),
    env (§6.5), tty info, flags + `.kran.toml` rules → `proto.JobSpec`.
+
+**What a job runs (`kran run --print-spec [--dir DIR] [flags] -- <cmd…>`).**
+Step 1 alone, printed as JSON (`cli.PrintedSpec`, `format` 1) instead of
+running anything: no daemon is asked and nothing is placed. It holds the
+command, its directory relative to the tree, whether the tree has a
+`.kran.toml` and the rule that matched (its place and fields), the job's
+requirements (sizes, os policy, prefer, node pin, gpu, firm,
+`rerun_evicted`, no-docker, toolchains, kept-here and why), priority,
+labels, the setup and where it came from (`.kran.toml` or kran's
+detection), the sync includes and excludes, the environment `.kran.toml`
+sets (names and values: the tree's own content) and the names forwarded
+from the caller's environment or dropped as secrets (names only, never
+values), and the notices `kran run` would print. `where` (the tree's root,
+repository ID, branch) names the tree and the machine; everything else is
+relative to the tree, so two trees are compared by comparing the output
+without `where`, run by the same kran with the same flags and environment.
+Whether a job runs natively or in a Linux container is decided at placement
+by the target (§6.3) from these requirements. A field may be added within a
+format; a change of meaning or a removal raises `format`. `--dir` reads
+another directory and goes only with `--print-spec`.
 2. CLI dials the local daemon. **If the daemon is unreachable** (or answers
    with an incompatible version), the CLI runs the command locally right away
    (`kran: daemon not running — running locally (start it: kran service start)`),

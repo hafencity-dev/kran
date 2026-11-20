@@ -77,7 +77,7 @@ kran agents install
 
 Installs the kran skill for Claude Code, a short block in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, and a Claude Code `PreToolUse` hook that runs long tests, checks and builds as `kran run --sh '...'` automatically (`go test`, `cargo test`, `pytest`, `vitest`, `pnpm build`, `make test`, `docker build`, ...). Dev servers, watchers, installs, quick commands and anything meant to leave a file on this machine are never touched. `kran agents uninstall` removes exactly what was added. Details in [docs/agents.md](docs/agents.md).
 
-For scripts and agents: `kran status --json`, `kran jobs --json`, `kran run --json-events` (progress as JSON lines on stderr) and the exit codes above.
+For scripts and agents: `kran status --json`, `kran jobs --json`, `kran run --json-events` (progress as JSON lines on stderr) and the exit codes above. `kran run --print-spec [--dir DIR] -- <cmd>` prints, as JSON and without the daemon, exactly what kran would run for that command in that directory (the matched `.kran.toml` rule, sizes and flags, setup, sync lists, environment names, toolchains); compare two trees by comparing their output without its `where` part.
 
 ## Troubleshooting
 

@@ -23,9 +23,13 @@ type RunFlags struct {
 	// RerunMark is where a restart is marked ("" both streams, "stderr").
 	RerunEvicted, NoRerunEvicted bool
 	RerunMark                    string
-	Node, Mem, Priority, Sh      string
-	CPUs                         float64
-	Labels, ExtraEnv             []string
+	// PrintSpec prints what kran would run (PrintedSpec) instead of running
+	// it; Dir is the directory it is read for (default: the current one).
+	PrintSpec               bool
+	Dir                     string
+	Node, Mem, Priority, Sh string
+	CPUs                    float64
+	Labels, ExtraEnv        []string
 }
 
 // SpecInput is everything BuildSpec needs, injectable for tests.

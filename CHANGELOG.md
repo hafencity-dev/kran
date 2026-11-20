@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### kran answers for its own reading of a tree
+- `kran run --print-spec [--dir DIR] -- <cmd>` prints, as stable JSON with a format version and without the daemon, what kran would run for the command in that directory: the matched `.kran.toml` rule, the job's requirements (sizes, os, firm, rerun_evicted, no-docker, toolchains, kept here and why), priority, labels, setup and its source, sync lists, the environment `.kran.toml` sets and the names forwarded or dropped from the caller's. Two trees are compared by their output without `where`.
+
 ### Held room lent while its class is away
 - `[accept.hold] lend_to_restartable = true` lends the room a machine holds for a class to other machines' jobs that may be started again, estimated to end within `lend_max_run` (10m), once the class has been away `lend_after_quiet` (3m). A job of the class is placed and admitted as if those loans were not there, and the machine ends as many as it needs at once (newest first); their origins start them again in front. A job ended twice for the class waits for other room. `kran status` shows the lent room and the ends per day. Nothing is lent while a linked machine runs an older kran. Off by default.
 
