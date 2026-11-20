@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hafencity-dev/kran/internal/client"
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
@@ -53,4 +55,66 @@ func TestNativeOffKeepsOtherMachinesJobsOut(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("b started %d jobs of a natively", n)
 	}
+}
+
+// The node's own admission refuses a native placement while
+// runtime.native.enabled = false, whatever the origin computed (an older
+// origin that does not read the offer): code refused, the reason names the
+// switch (review A delta).
+func TestNativeOffRefusesANativeAdmission(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	b := c.nodes["b"]
+	b.cfg.NativeOff = true
+	d := b.start()
+	for _, rt := range []proto.RuntimeKind{proto.RuntimeNative, ""} {
+		err := d.target.admit("j1", "a", admitBody{Origin: "a", Alloc: proto.Resources{CPUs: 1, Mem: 1 << 30}, Runtime: rt}, nil)
+		var ae *admitError
+		if !errors.As(err, &ae) || ae.code != codeRefused || !strings.Contains(ae.msg, "native runs are off on b") {
+			t.Fatalf("runtime %q: %v, want refused with the switch named", rt, err)
+		}
+	}
+}
+
+// A job that can only run natively on such a machine and may run nowhere
+// else (--remote, --no-fallback) is told why it cannot run there: its
+// waiting line, or its exit if nothing could ever take it, names the switch
+// (real scheduler; review A delta).
+func TestNativeOffRemoteOnlyJobSaysWhy(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	a.real, b.real = true, true
+	b.cfg.NativeOff = true
+	b.start()
+	a.start()
+	waitFor(t, 10*time.Second, "b online in a's real scheduler", func() bool {
+		for _, n := range a.daemon().State().Nodes {
+			if n.Info.Name == "b" && n.Status == proto.NodeOnline && n.Info.CPUs > 0 {
+				return true
+			}
+		}
+		return false
+	})
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(15 * time.Second)
+	defer cancel()
+	spec := shSpec(ws, "echo should-not-run")
+	spec.Req.Prefer, spec.NoFallback = proto.PreferRemote, true
+	said := ""
+	res, err := runCLI(ctx, a.sock(), spec, cliOpts{hook: func(_ client.RunSession, t proto.FrameType, p []byte, _ *cliResult) error {
+		if t == proto.FrameNotice && strings.Contains(string(p), "native runs are off on b") {
+			said = string(p)
+			return errCLIDies // seen: the job's own words name the switch
+		}
+		return nil
+	}})
+	if said == "" && (err != nil || res.exit == nil || res.exit.Code != proto.ExitInfra || !strings.Contains(res.exit.Reason, "native runs are off on b")) {
+		t.Fatalf("neither a waiting line nor an exit names the switch: %v %+v notices %+v", err, res.exit, res.notices)
+	}
+	if res.out() != "" {
+		t.Fatalf("the job ran: %q", res.out())
+	}
+	if said == "" {
+		said = res.exit.Reason
+	}
+	t.Logf("what it was told: %s", said)
 }
