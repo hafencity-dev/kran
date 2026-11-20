@@ -111,8 +111,17 @@ func noMemLendOn(st proto.NodeState, rt proto.RuntimeKind) bool {
 
 // mayBorrowOn reports whether a job may be placed on lent memory on the
 // node (SPEC §6.3): only a job that may be started again (JobSpec.MayBorrow,
-// which also keeps firm jobs out), and never one of the node's hold class.
-func mayBorrowOn(mayBorrow, holdClass bool) bool { return mayBorrow && !holdClass }
+// which also keeps firm jobs out), and that kran can rank first in the
+// kernel's kill order (not a native job on macOS: noMemLend). On a node that
+// holds room back for a class (§6.12) no job borrows: the class never does,
+// and a borrower outside it would keep the class out of its held room once
+// the class's own jobs end (they count against the hold while they run).
+func mayBorrowOn(st proto.NodeState, mayBorrow, holdClass, noMemLend bool) bool {
+	return mayBorrow && !holdClass && !noMemLend && !nodeHolds(st)
+}
+
+// nodeHolds reports whether the node holds room back for a class of jobs.
+func nodeHolds(st proto.NodeState) bool { return st.AcceptRule != nil && st.AcceptRule.Hold != nil }
 
 // admissionMem is the memory a job is booked at when it is placed: its
 // ask, or its learned need where the node lends memory to it and it asked

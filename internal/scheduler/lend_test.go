@@ -407,7 +407,9 @@ func TestLendHoldClassNeverLends(t *testing.T) {
 // lends, and another job outside it fits by bookings but not by asks
 // beside the hold, so it waits.
 func TestLendHeldRoomCountsAsks(t *testing.T) {
-	e := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) })
+	// 62 GiB available: with a at its ask the live memory leaves 14 GiB
+	// (review A, B1), so c (4 GiB beside the 8 held) fits by asks there too.
+	e := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib); n.Metrics.MemAvailable = 62 * gib })
 	e.step(lendWarmup, useA)
 	if b := e.booked(); b.Mem != 6*gib {
 		t.Fatalf("a books %+v", b)
@@ -472,7 +474,8 @@ func TestLendLookAheadsReadLiveBookings(t *testing.T) {
 // placedOn places a job of cpus and mem on there and reports it using all of it.
 func placedOn(t *testing.T, e *lendEnv, id string, cpus float64, mem int64, dur float64) Placement {
 	t.Helper()
-	pl := placed(t, e.s.Submit(newJob(id, "z", cpus, mem, dur, onNode("there"))))
+	// It may be started again: it may sit on lent memory (review A, B1).
+	pl := placed(t, e.s.Submit(newJob(id, "z", cpus, mem, dur, onNode("there"), rerunnable())))
 	e.s.UpdateJobUsage(id, proto.Resources{CPUs: cpus, Mem: mem})
 	return pl
 }
@@ -723,9 +726,12 @@ func TestLendVMJobAndHostCharge(t *testing.T) {
 			clk.Advance(2 * time.Second)
 			s.UpdateJobUsage("a", use)
 			s.UpdateNode(laptop(clk.Now()))
-			tb := s.Submit(newJob("b", "y", 4, 8*gib, 600, onNode("there"), noSock))
+			// b sits on what a lends (a may still grow 11.6 GiB into the host's
+			// compressed pages): only as a job that may be started again, and
+			// then as a borrower (review A, B1).
+			tb := s.Submit(newJob("b", "y", 4, 8*gib, 600, onNode("there"), noSock, rerunnable()))
 			if tc.starts {
-				if pl := placed(t, tb); pl.Node != "there" || pl.Runtime != proto.RuntimeContainer {
+				if pl := placed(t, tb); pl.Node != "there" || pl.Runtime != proto.RuntimeContainer || !pl.Borrows {
 					t.Fatalf("b: %+v", pl)
 				}
 				return

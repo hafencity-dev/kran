@@ -270,8 +270,8 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	// Booked at its learned need from admission where the node lends it
 	// memory (SPEC §6.3); the ask stays its alloc and cap basis.
 	c.holdClass = inHoldClass(v.e.st, j.accept)
-	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held, noBorrow: !mayBorrowOn(j.mayBorrow, c.holdClass)}
 	c.noMemLend = noMemLendOn(v.e.st, rt.rt.Kind)
+	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held, noBorrow: !mayBorrowOn(v.e.st, j.mayBorrow, c.holdClass, c.noMemLend)}
 	c.mem = admissionMem(v.e.st, rt.rt.Kind, rt.vm, c.mem, j.est.LearnedMem, j.req.Firm, c.holdClass, c.noMemLend)
 	c.needCPU, c.needMem = c.cpu+c.held.CPUs, c.mem+c.held.Mem
 	if !c.oversize {
@@ -686,7 +686,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		Alloc:    res,
 		Reason:   reason,
 		Fallback: fallback,
-		Borrows:  c.v.borrows(c.rt, res.Mem),
+		Borrows:  c.v.borrows(c.rt, res.Mem, book.Mem),
 		LendsMem: lendsMem(c.v.e.st, j.req.Firm, c.holdClass, c.noMemLend),
 	}
 	a := &allocation{

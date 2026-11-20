@@ -49,11 +49,16 @@ var fitScenarios = []fitScenario{
 	{dim: "borrow", name: "a firm job never borrows", bOpts: []jobOpt{rerunnable(), firmJob()}},
 	{dim: "borrow", name: "the hold class never borrows",
 		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }, bOpts: []jobOpt{classJob(), rerunnable()}},
-	// A ci job of 12 GiB fits beside a's 48 GiB ask on 60: the held room is
-	// its class's, and it needs no lent memory.
+	// A ci job of 6 GiB fits beside a's 48 GiB ask on 60 and in the live
+	// memory with a at its ask (56 - 4 - 44 = 8 GiB): the held room is its
+	// class's, and it needs no lent memory.
 	{dim: "hold", name: "a job of the class may use the held room",
 		mut:   func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) },
-		bOpts: []jobOpt{classJob(), func(j *proto.Job) { j.Estimate.Mem = 12 * gib }}, want: true},
+		bOpts: []jobOpt{classJob(), func(j *proto.Job) { j.Estimate.Mem = 6 * gib }}, want: true},
+	// Review A, B1: a job that may not be started again does not fit live
+	// memory that only a's lending frees (8 GiB with a at its ask).
+	{dim: "borrow", name: "lent live memory is lent room too",
+		bOpts: []jobOpt{func(j *proto.Job) { j.Estimate.Mem = 12 * gib }}},
 	{dim: "hold", name: "lent room never counts into the held room", bOpts: []jobOpt{rerunnable()},
 		mut: func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib) }},
 	// A CPU hold (review round 2 L2b): 4 of 14 CPUs held. b (1 CPU) fits by

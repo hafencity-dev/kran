@@ -40,6 +40,12 @@ type pool struct {
 	liveAvail   int64
 	liveReserve int64
 	livePending int64
+	// liveAsk is liveMem with every placed job counted at its ask instead
+	// of its booking (SPEC §6.3): room that exists only because jobs lend
+	// is lent room in the live figure too. A job that fits the live
+	// memory only by the bookings borrows; one that may not borrow must
+	// fit it by the asks.
+	liveAsk int64
 	// cpuPenalty is non-kran CPU load beyond the owner's reserve.
 	cpuPenalty float64
 	holdCPU    float64 // held for a starving job during this pass
@@ -57,6 +63,18 @@ func (p *pool) ledgerFree() int64 { return p.capMem - p.allocMem - p.holdMem }
 
 // liveFree is what the live metrics leave.
 func (p *pool) liveFree() int64 { return p.liveMem - p.holdLive }
+
+// liveAskFree is what the live metrics leave with every placed job at its
+// ask.
+func (p *pool) liveAskFree(ignoreHolds bool) int64 {
+	if p.liveAsk >= unlimited {
+		return unlimited
+	}
+	if ignoreHolds {
+		return p.liveAsk
+	}
+	return p.liveAsk - p.holdLive
+}
 
 // freeMem is the room for a job that takes its whole size from both.
 func (p *pool) freeMem() int64 { return min(p.ledgerFree(), p.liveFree()) }
@@ -319,7 +337,13 @@ func (v *nodeView) returnsLive(p *pool, a *allocation) bool {
 // take books a placed job in the runtime's pools: its booking r, its ask
 // in the ask sums.
 func (v *nodeView) take(rt rtView, r, ak proto.Resources) {
-	for _, c := range v.charges(rt, r.Mem, false) {
+	// What its ask takes from each pool's live memory by asks, judged
+	// before its booking claims the VM's growth below.
+	askCh := v.charges(rt, ak.Mem, false)
+	for i, c := range v.charges(rt, r.Mem, false) {
+		if c.p.liveAsk < unlimited {
+			c.p.liveAsk -= askCh[i].live
+		}
 		c.p.take(r.CPUs, c.mem, c.live)
 		c.p.askCPU += ak.CPUs
 		c.p.askMem += ak.Mem
@@ -391,6 +415,18 @@ func (v *nodeView) shortage(rt rtView, cpu float64, mem int64, ak ask, ignoreHol
 		}
 		return sh
 	}
+	if ak.noBorrow {
+		if p := v.lacksByAsks(rt, mem, ignoreHolds); p != nil {
+			// Its live memory has room only because jobs there lend.
+			free := p.liveFree()
+			if ignoreHolds {
+				free += p.holdLive
+			}
+			return shortage{p: p, mem: true, freeMem: free, freeCPU: p.freeCPU(),
+				note: fmt.Sprintf(" by its bookings, but that room is lent (with every job there at its ask, its live memory leaves %s), and only a job that may be started again runs on lent memory (kran run --rerun-evicted, [submit] rerun_evicted)",
+					fmtBytes(max(0, p.liveAskFree(ignoreHolds))))}
+		}
+	}
 	cpus := math.Inf(1)
 	for _, p := range v.pools(rt) {
 		cpus = math.Min(cpus, p.freeCPU())
@@ -433,16 +469,32 @@ func boundNote(p *pool, ledger, live int64, ignoreHolds bool) string {
 	return out + ")"
 }
 
-// borrows reports whether a job asking for mem in rt would run on lent
-// memory: what the jobs of a pool its memory is booked in asked for, its
-// own included, exceeds what kran may book there.
-func (v *nodeView) borrows(rt rtView, mem int64) bool {
+// borrows reports whether a job asking for mem in rt, booked at book,
+// would run on lent memory: what the jobs of a pool its memory is booked
+// in asked for, its own included, exceeds what kran may book there, or its
+// booking fits that pool's live memory only by the other jobs' bookings,
+// not by their asks (review A, B1).
+func (v *nodeView) borrows(rt rtView, mem, book int64) bool {
 	for _, p := range v.pools(rt) {
 		if p.askMem+mem > p.capMem {
 			return true
 		}
 	}
-	return false
+	return v.lacksByAsks(rt, book, false) != nil
+}
+
+// lacksByAsks is the first pool whose live memory, with every placed job at
+// its ask (pool.liveAsk), cannot hold a job booked at mem in rt: the job
+// would sit on room other jobs lent (SPEC §6.3). nil when every pool can.
+// The job itself counts at its own booking: its own growth beyond its
+// learned need is its own, as for any job beyond its estimate.
+func (v *nodeView) lacksByAsks(rt rtView, mem int64, ignoreHolds bool) *pool {
+	for _, c := range v.charges(rt, mem, ignoreHolds) {
+		if lacks(c.live, c.p.liveAskFree(ignoreHolds)) {
+			return c.p
+		}
+	}
+	return nil
 }
 
 // askNote says why a pool whose bookings leave room keeps a job out by
@@ -507,7 +559,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	if capMem <= 0 {
 		capMem = info.MemTotal - st.Reserve.Mem
 	}
-	v.host = pool{capCPU: math.Max(0, capCPU), capMem: max(0, capMem), liveMem: unlimited,
+	v.host = pool{capCPU: math.Max(0, capCPU), capMem: max(0, capMem), liveMem: unlimited, liveAsk: unlimited,
 		press: hostPressure(st.Metrics, info)}
 
 	// Allocations: this scheduler's own (and, on the self node, foreign
@@ -639,7 +691,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		}
 		// The VM keeps some memory for its own kernel and Docker.
 		overhead := max(512*mib, rv.rt.Mem/20)
-		vp := &pool{capCPU: float64(rv.rt.CPUs), capMem: max(0, rv.rt.Mem-overhead), liveMem: unlimited,
+		vp := &pool{capCPU: float64(rv.rt.CPUs), capMem: max(0, rv.rt.Mem-overhead), liveMem: unlimited, liveAsk: unlimited,
 			allocCPU: vmCPU, allocMem: vmMem, askCPU: vmAskCPU, askMem: vmAskMem,
 			askCapCPU: unboundedAsks, askCapMem: unlimited, press: vmPressure(v.host.press, 0)}
 		if l := st.AskLimit; l != nil && v.host.capCPU > 0 && v.host.capMem > 0 {
@@ -648,21 +700,24 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			vp.askCapMem = int64(float64(vp.capMem) * float64(l.Mem) / float64(v.host.capMem))
 		}
 		if rm, ok := m.Runtimes[rt.Kind]; ok && !m.Time.IsZero() {
-			pending := int64(0)
+			pending, pendingAsk := int64(0), int64(0)
 			visible := 0.0
 			for _, a := range e.allocs {
 				if a.vm {
 					pending += pendingMem(a, m.Time, false)
+					pendingAsk += pendingAskMem(a, m.Time, false)
 					visible += visibleCPUOf(a, m.Time)
 				}
 			}
 			if rm.MemAvailable > 0 {
 				vp.liveMem = rm.MemAvailable - pending
+				vp.liveAsk = rm.MemAvailable - pendingAsk
 			}
 			if in := rm.Inside; in.Good(m.Time) {
 				// The runtime's own kernel is the better witness of what a
 				// job can get there; the other figure still bounds it.
 				vp.liveMem = min(vp.liveMem, in.MemAvailable-overhead-pending)
+				vp.liveAsk = min(vp.liveAsk, in.MemAvailable-overhead-pendingAsk)
 				// What a job there can newly take from the host: memory
 				// free inside (perhaps never handed over), and pages the
 				// host swapped out or compressed (perhaps the runtime's;
@@ -698,16 +753,19 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		// Memory admitted jobs have not touched yet still comes off the
 		// host's live figure: in full for jobs on the host, and for jobs in
 		// the VM with what they can newly take from the host (SPEC §6.3).
-		var pending, pendingVM int64
+		var pending, pendingVM, pendingAsk, pendingVMAsk int64
 		visibleCPU := math.Max(0, foreignCPU)
 		for _, a := range e.allocs {
 			if a.vm && v.vm != nil {
 				pendingVM += pendingMem(a, m.Time, v.self)
+				pendingVMAsk += pendingAskMem(a, m.Time, v.self)
 			} else {
 				pending += pendingMem(a, m.Time, v.self)
+				pendingAsk += pendingAskMem(a, m.Time, v.self)
 			}
 			visibleCPU += visibleCPUOf(a, m.Time)
 		}
+		grow0 := v.vmGrow // before the bookings claim their part of it
 		if v.vmGuard == guardNone && m.MemAvailable-pending-withVMMOverhead(min(pendingVM, v.vmGrow), v.vmMeasured) < st.Reserve.Mem {
 			// What admitted jobs have not used yet will come off the host's
 			// available memory: jobs on the host with all of it, jobs in
@@ -725,6 +783,11 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			pendingVM = withVMMOverhead(claimed, v.vmMeasured)
 		}
 		v.host.liveMem = m.MemAvailable - st.Reserve.Mem - pending - pendingVM
+		// The same with every placed job at its ask (pool.liveAsk).
+		if v.vmGuard == guardNone {
+			pendingVMAsk = withVMMOverhead(min(pendingVMAsk, grow0), v.vmMeasured)
+		}
+		v.host.liveAsk = m.MemAvailable - st.Reserve.Mem - pendingAsk - pendingVMAsk
 		v.host.liveAvail, v.host.liveReserve, v.host.livePending = m.MemAvailable, st.Reserve.Mem, pending+pendingVM
 		busy := m.CPUBusy * float64(info.CPUs)
 		nonKran := math.Max(0, busy-visibleCPU)
@@ -753,6 +816,14 @@ func pendingMem(a *allocation, mt time.Time, local bool) int64 {
 	return 0
 }
 
+// pendingAskMem is pendingMem with the allocation counted at its ask: what
+// the job may still grow into without lending (pool.liveAsk).
+func pendingAskMem(a *allocation, mt time.Time, local bool) int64 {
+	b := *a
+	b.book.Mem = a.res.Mem
+	return pendingMem(&b, mt, local)
+}
+
 // visibleCPUOf is the kran CPU load of an allocation as the sample at mt saw it.
 func visibleCPUOf(a *allocation, mt time.Time) float64 {
 	if !a.at.Before(mt) {
@@ -776,6 +847,9 @@ func cpuFits(cpu, heldCPU, free float64) bool {
 // clamped CPU need, ak.held the part of it held back (cpuFits).
 func (v *nodeView) fits(rt rtView, cpu float64, mem int64, ak ask, ignoreHolds bool) bool {
 	heldCPU := ak.held.CPUs
+	if ak.noBorrow && v.lacksByAsks(rt, mem, ignoreHolds) != nil {
+		return false // it fits only on room other jobs lent
+	}
 	for _, c := range v.charges(rt, mem, ignoreHolds) {
 		if !c.p.asksFit(ak, 0, 0) {
 			return false
@@ -940,6 +1014,9 @@ const shortCPUOvercommit = 2.0
 // CPU only within shortCPUOvercommit × capacity. ignoreHolds leaves room
 // held for a starving job out (backfill.go decides whether that is fine).
 func (v *nodeView) fitsShort(rt rtView, cpu float64, mem int64, ak ask, ignoreHolds bool) bool {
+	if ak.noBorrow && v.lacksByAsks(rt, mem, ignoreHolds) != nil {
+		return false
+	}
 	for _, c := range v.charges(rt, mem, ignoreHolds) {
 		if !c.p.asksFit(ak, 0, 0) {
 			return false
