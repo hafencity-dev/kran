@@ -66,7 +66,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	holdClass, noMemLend := inHoldClass(st, facts), noMemLendOn(st, kind)
 	ak := ask{cpu: res.CPUs, mem: res.Mem, held: held, noBorrow: !mayBorrowOn(st, job.Spec.MayBorrow(), holdClass, noMemLend),
 		holds: nodeHolds(st) && job.Spec.MayBorrow() && !holdClass}
-	book := proto.Resources{CPUs: res.CPUs, Mem: admissionMem(st, kind, rv.vm, res.Mem, est.LearnedMem, job.Spec.Req.Firm, holdClass, noMemLend)}
+	book := proto.Resources{CPUs: res.CPUs, Mem: admissionMem(st, kind, rv.vm, res.Mem, admissionNeed(est), job.Spec.Req.Firm, holdClass, noMemLend)}
 	reason := "admitted"
 	// Held room lent to other jobs (SPEC §6.12): a job of the class is
 	// judged without the loans, and those it needs end at once, newest
@@ -165,7 +165,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	}
 	a := &allocation{
 		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, book: book, firm: job.Spec.Req.Firm, at: now,
-		learnedMem: est.LearnedMem, holdClass: holdClass, noMemLend: noMemLend, borrows: pl.Borrows, holdLoan: loan,
+		learnedMem: est.LearnedMem, memCurve: est.MemCurve, holdClass: holdClass, noMemLend: noMemLend, borrows: pl.Borrows, holdLoan: loan,
 		facts: facts, noDocker: job.Spec.Req.NoDocker,
 		end:     now.Add(time.Duration(est.Duration * float64(time.Second))),
 		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl,

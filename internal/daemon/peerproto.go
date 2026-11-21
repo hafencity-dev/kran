@@ -144,6 +144,10 @@ type admitBody struct {
 	Firm       bool  `json:"firm,omitempty"`
 	LearnedMem int64 `json:"learned_mem,omitempty"`
 	NoDocker   bool  `json:"no_docker,omitempty"`
+	// MemCurve: the job's family's use curve by age (proto.Estimate
+	// .MemCurve, SPEC §6.3). An older origin sends none: its jobs are
+	// booked by their own peak there.
+	MemCurve []int64 `json:"mem_curve,omitempty"`
 	// Rerun: the job may be started again when kran's lending ends it
 	// (proto.JobSpec.MayBorrow, SPEC §6.3): only then may it be placed on
 	// lent memory here. An older origin sends none: its jobs never are.

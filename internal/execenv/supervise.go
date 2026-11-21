@@ -75,8 +75,13 @@ type supervisor struct {
 	killing    bool
 	sent       map[string]bool // signals passed on to the job on request (job.signal)
 
-	statMu   sync.Mutex
-	peakMem  int64
+	statMu  sync.Mutex
+	peakMem int64
+	// ageStart is the job's first reading; memAge the most live memory per
+	// age bucket since (proto.Usage.MemByAge). Setup included: the booking
+	// covers the whole job, and its age is counted from its first reading.
+	ageStart time.Time
+	memAge   []int64
 	treeCPU  float64 // last sampled CPU seconds of the tree (pgid/docker)
 	lastCPU  float64
 	lastTime time.Time
@@ -209,6 +214,7 @@ func (s *supervisor) run() int {
 	usage.WallSeconds = time.Since(t0).Seconds()
 	exit = s.mainExit(res)
 	usage.CPUSeconds, usage.PeakMem = res.cpu, res.peak
+	usage.MemByAge = s.memByAge()
 	exit.Usage = usage
 	s.writeStatus(exit)
 	return 0
@@ -775,8 +781,44 @@ func (s *supervisor) sample() {
 		s.statMu.Unlock()
 		// Live use for the books (SPEC §6.3) leaves out page cache the
 		// kernel can give back; the peak above keeps it, as memory.peak does.
+		s.recordAge(now, mem-cache)
 		writeJSONAtomic(filepath.Join(s.dir, fileLive), liveSample{Time: now.UTC(), CPUs: rate, Mem: mem - cache})
 	}
+}
+
+// recordAge keeps a live reading in its age bucket (Usage.MemByAge).
+func (s *supervisor) recordAge(now time.Time, live int64) {
+	s.statMu.Lock()
+	defer s.statMu.Unlock()
+	if s.ageStart.IsZero() {
+		s.ageStart = now
+	}
+	s.memAge = addMemByAge(s.memAge, now.Sub(s.ageStart), live)
+}
+
+// addMemByAge records live at age in curve (one entry per bucket reached):
+// a bucket the readings skipped (a stall) gets the figure of the one
+// before it.
+func addMemByAge(curve []int64, age time.Duration, live int64) []int64 {
+	b := proto.MemAgeBucket(age)
+	for len(curve) < b { // skipped buckets
+		prev := int64(0)
+		if n := len(curve); n > 0 {
+			prev = curve[n-1]
+		}
+		curve = append(curve, prev)
+	}
+	if len(curve) == b {
+		curve = append(curve, live)
+	}
+	curve[b] = max(curve[b], live)
+	return curve
+}
+
+func (s *supervisor) memByAge() []int64 {
+	s.statMu.Lock()
+	defer s.statMu.Unlock()
+	return append([]int64(nil), s.memAge...)
 }
 
 func (s *supervisor) sampledPeak() int64 {

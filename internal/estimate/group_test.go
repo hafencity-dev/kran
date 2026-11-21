@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -122,7 +123,7 @@ func TestRepoFamilyTierLearnsFromOtherCommands(t *testing.T) {
 
 	// A fresh estimator over the same store knows the tier.
 	e2 := NewWithOptions(st, Options{Self: "gx10"})
-	if est2 := e2.Estimate(&fresh, "", 20); est2 != est {
+	if est2 := e2.Estimate(&fresh, "", 20); !reflect.DeepEqual(est2, est) {
 		t.Errorf("reload: %+v vs %+v", est2, est)
 	}
 

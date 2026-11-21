@@ -325,11 +325,14 @@ func alwaysLocal(job *proto.Job, nodes map[string]proto.NodeState, rejected map[
 type fakeEst struct {
 	mu       sync.Mutex
 	observed []proto.Job
+	curve    []int64 // Estimate.MemCurve of every job (SPEC §6.3)
 }
 
 func (e *fakeEst) Fingerprint(s *proto.JobSpec) string { return strings.Join(s.Argv, " ") }
 func (e *fakeEst) Estimate(s *proto.JobSpec, fp string, cpus int) proto.Estimate {
-	return proto.Estimate{CPUs: 1, Mem: 1 << 30, Duration: 1, Source: "family:other"}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return proto.Estimate{CPUs: 1, Mem: 1 << 30, Duration: 1, Source: "family:other", MemCurve: e.curve}
 }
 func (e *fakeEst) Speed(fp, node string) float64 { return 1 }
 func (e *fakeEst) Observe(j *proto.Job) {
@@ -490,6 +493,9 @@ type fakeExec struct {
 	acquireTries int
 	releases     int
 	runtimes     []proto.Runtime // nil: one native runtime
+	// memByAge: what a finished command reports as its memory by age
+	// (proto.Usage.MemByAge; nil: nothing, as an older target).
+	memByAge []int64
 	// startMemAvail: StartRequest.MemAvailable of the last Start.
 	startMemAvail int64
 	// startBorrower, startNodeLendsMem: StartRequest.Borrower and
@@ -694,7 +700,10 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 		return p, nil
 	}
 	dir := filepath.Join(req.Slot.Path, filepath.FromSlash(req.Spec.Workspace.Rel))
-	p, err := startFakeProc(req.Spec, dir, x.leaseTTL, req.OnPhase, setup)
+	x.mu.Lock()
+	byAge := append([]int64(nil), x.memByAge...)
+	x.mu.Unlock()
+	p, err := startFakeProc(req.Spec, dir, x.leaseTTL, req.OnPhase, setup, byAge)
 	if err != nil {
 		return nil, err
 	}
@@ -746,6 +755,7 @@ type frameRec struct {
 
 type fakeProc struct {
 	exec     *fakeExec // the executor that started it (failKill)
+	memByAge []int64   // its exit's Usage.MemByAge (fakeExec.memByAge at its start)
 	sigs     []string  // every signal sent, in order
 	id       string
 	leaseTTL time.Duration
@@ -779,9 +789,9 @@ func (w procWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func startFakeProc(spec proto.JobSpec, dir string, lease time.Duration, onPhase func(proto.Phase), setup time.Duration) (*fakeProc, error) {
+func startFakeProc(spec proto.JobSpec, dir string, lease time.Duration, onPhase func(proto.Phase), setup time.Duration, byAge []int64) (*fakeProc, error) {
 	p := &fakeProc{id: spec.ID, leaseTTL: lease, notify: make(chan struct{}), doneCh: make(chan struct{}), lastRenew: time.Now(),
-		setupCancel: make(chan struct{})}
+		setupCancel: make(chan struct{}), memByAge: byAge}
 	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
 	cmd.Dir = dir
 	cmd.Stdout = procWriter{p, proto.FrameStdout}
@@ -864,6 +874,7 @@ func (p *fakeProc) wait() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	x := proto.Exit{JobID: p.id, State: proto.JobSucceeded}
+	x.Usage.MemByAge = p.memByAge
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {

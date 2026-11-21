@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Memory is booked by the family's use at the job's age
+- Where a machine lends memory, a job whose command family has a use curve is booked at what the family's runs in its repository still used from the job's age on (p90 × 1.25), from its admission: no warm-up at the learned need, no margin of × 1.5 or 1 GiB over its own peak, and an early peak (a build before the tests) no longer holds the booking for the rest of the run. A run that shows more than the curve at its age is booked by its own peak, as before. Targets report each run's memory by age; a family's curve needs 10 runs with one, so the rule starts by itself once the machines run this version and have finished such runs. Measured before: two laptops booked three to four times what their jobs used, and the peak rule's margin explained 82 to 89 % of what was booked and not used.
+
 ### Fixed: a sync helper binary cut short no longer stops every container job
 - The Linux kran binary is copied into the sync helper under a temporary name, checked by its SHA-256 and only then renamed; an existing one is checked by content (not only `test -x`) at first use and after the helper answered nothing, and copied again when it does not match. Before, a daemon restart during the copy left a third of the binary in place and every container job's sync on that machine failed until the helper was recreated. `kran doctor` names such a binary.
 

@@ -83,6 +83,7 @@ type tjob struct {
 	Node       string
 	Firm       bool
 	LearnedMem int64
+	MemCurve   []int64
 	NoDocker   bool
 	Borrows    bool
 	LendsMem   bool
@@ -124,6 +125,7 @@ type tjobRecord struct {
 	Node       string            `json:"node,omitempty"`
 	Firm       bool              `json:"firm,omitempty"`
 	LearnedMem int64             `json:"learned_mem,omitempty"`
+	MemCurve   []int64           `json:"mem_curve,omitempty"`
 	NoDocker   bool              `json:"no_docker,omitempty"`
 	HoldLoan   bool              `json:"hold_loan,omitempty"`
 	// HoldEnd: why this node ends the loan for its class ("" while it does
@@ -150,8 +152,8 @@ func (t *targetSide) persistLocked() {
 	for id, j := range t.jobs {
 		if j.started && !j.ended {
 			recs[id] = tjobRecord{Origin: j.Origin, Alloc: j.Alloc, Runtime: j.Runtime, Slot: j.Slot, Owner: j.Owner, Argv: j.Argv,
-				Labels: j.Labels, Node: j.Node, Firm: j.Firm, LearnedMem: j.LearnedMem, NoDocker: j.NoDocker, HoldLoan: j.HoldLoan,
-				HoldEnd: j.holdEnd}
+				Labels: j.Labels, Node: j.Node, Firm: j.Firm, LearnedMem: j.LearnedMem, MemCurve: j.MemCurve, NoDocker: j.NoDocker,
+				HoldLoan: j.HoldLoan, HoldEnd: j.holdEnd}
 		}
 	}
 	b, _ := json.Marshal(recs)
@@ -197,8 +199,8 @@ func (t *targetSide) restore() {
 	for _, id := range active {
 		r := recs[id]
 		j := &tjob{ID: id, Origin: r.Origin, Alloc: r.Alloc, Runtime: r.Runtime, Slot: r.Slot, Owner: r.Owner, Argv: r.Argv,
-			Labels: r.Labels, Node: r.Node, Firm: r.Firm, LearnedMem: r.LearnedMem, NoDocker: r.NoDocker, HoldLoan: r.HoldLoan,
-			holdEnd: r.HoldEnd, started: true, phaseCh: make(chan struct{}), reservedAt: t.d.now()}
+			Labels: r.Labels, Node: r.Node, Firm: r.Firm, LearnedMem: r.LearnedMem, MemCurve: r.MemCurve, NoDocker: r.NoDocker,
+			HoldLoan: r.HoldLoan, holdEnd: r.HoldEnd, started: true, phaseCh: make(chan struct{}), reservedAt: t.d.now()}
 		if j.holdEnd != "" {
 			j.holdEndAt = t.d.now() // the sweep sends its KILL again
 		}
@@ -263,8 +265,9 @@ func (j *tjob) asJob() *proto.Job {
 		Spec: proto.JobSpec{ID: j.ID, Argv: j.Argv, Owner: j.Owner, Labels: j.Labels,
 			Req: proto.Requirements{Node: j.Node, Firm: j.Firm, NoDocker: j.NoDocker, RerunEvicted: j.Rerun,
 				HoldLoan: j.HoldLoan, HoldEvicted: j.HoldEvicted}},
-		Estimate: proto.Estimate{CPUs: j.Alloc.CPUs, Mem: j.Alloc.Mem, Source: "origin", LearnedMem: j.LearnedMem},
-		Origin:   j.Origin,
+		Estimate: proto.Estimate{CPUs: j.Alloc.CPUs, Mem: j.Alloc.Mem, Source: "origin", LearnedMem: j.LearnedMem,
+			MemCurve: j.MemCurve},
+		Origin: j.Origin,
 	}
 }
 
@@ -303,8 +306,8 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 	// What a hold judges (SPEC §6.12) and what decides lending (§6.3); an
 	// older origin sends none of them.
 	j := &tjob{ID: id, Origin: origin, Alloc: b.Alloc, Runtime: b.Runtime, Owner: b.Owner, Argv: b.Argv,
-		Labels: b.Labels, Node: b.Node, Firm: b.Firm, LearnedMem: b.LearnedMem, NoDocker: b.NoDocker, Rerun: b.Rerun,
-		HoldLoan: b.HoldLoan, HoldEvicted: b.HoldEvicted,
+		Labels: b.Labels, Node: b.Node, Firm: b.Firm, LearnedMem: b.LearnedMem, MemCurve: b.MemCurve, NoDocker: b.NoDocker,
+		Rerun: b.Rerun, HoldLoan: b.HoldLoan, HoldEvicted: b.HoldEvicted,
 		sess: sess, reservedAt: d.now(), phaseCh: make(chan struct{})}
 	job := j.asJob()
 	job.Estimate.Duration = b.Duration

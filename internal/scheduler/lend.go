@@ -17,6 +17,14 @@ import (
 // lendCPUWindow. Every check of room reads the booking (allocation.book),
 // never the ask; the ask (allocation.res, Placement.Alloc) stays what the
 // job's cap is derived from.
+//
+// Memory by age: a job whose family has a use curve (Estimate.MemCurve) is
+// booked, from its admission, at the curve's entry for its age: what runs
+// of its family still used from that age on (p90, × 1.25). No warm-up,
+// no margin over its own peak, and an early peak (a build before the
+// tests) no longer holds the booking for the rest of the run. A reading
+// above the curve at its age shows a run unlike its family: from then on
+// it is booked by its own peak as above.
 const (
 	lendWarmup    = 2 * time.Minute
 	lendStale     = 20 * time.Second
@@ -44,6 +52,12 @@ func (a *allocation) observe(live proto.Resources, now time.Time) {
 	l := live
 	a.live, a.liveAt = &l, now
 	a.peakMem = max(a.peakMem, live.Mem)
+	if a.curveStart.IsZero() {
+		a.curveStart = now
+	}
+	if len(a.memCurve) > 0 && live.Mem > proto.MemCurveAt(a.memCurve, now.Sub(a.curveStart)) {
+		a.offCurve = true
+	}
 	if n := len(a.cpuPeaks); n > 0 && now.Sub(a.cpuPeaks[n-1].at) < lendCPUBucket {
 		a.cpuPeaks[n-1].max = math.Max(a.cpuPeaks[n-1].max, live.CPUs)
 	} else {
@@ -131,6 +145,19 @@ func mayBorrowOn(st proto.NodeState, mayBorrow, holdClass, noMemLend bool) bool 
 // nodeHolds reports whether the node holds room back for a class of jobs.
 func nodeHolds(st proto.NodeState) bool { return st.AcceptRule != nil && st.AcceptRule.Hold != nil }
 
+// admissionNeed is what a job needs at its start where memory is lent: its
+// family's curve at age 0, else its learned need (0: not known).
+func admissionNeed(est proto.Estimate) int64 {
+	if len(est.MemCurve) > 0 {
+		return est.MemCurve[0]
+	}
+	return est.LearnedMem
+}
+
+// onCurve reports whether the allocation is booked by its family's use
+// curve (lend.go, memory by age).
+func (a *allocation) onCurve() bool { return len(a.memCurve) > 0 && !a.offCurve }
+
 // admissionMem is the memory a job is booked at when it is placed: its
 // ask, or its learned need where the node lends memory to it and it asked
 // for more (SPEC §6.3: the room is free before the job starts; the ask
@@ -162,7 +189,14 @@ func (a *allocation) booking(st proto.NodeState, now time.Time) proto.Resources 
 		p := math.Max(a.recentCPU(now), a.live.CPUs)
 		b.CPUs = math.Min(a.res.CPUs, math.Max(p*lendFactor, p+lendCPUMargin))
 	}
-	if lendsMem(st, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt)) {
+	if lendsMem(st, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt)) && a.onCurve() {
+		switch {
+		case fresh:
+			b.Mem = min(a.res.Mem, proto.MemCurveAt(a.memCurve, now.Sub(a.curveStart)))
+		case a.live == nil && !a.restored:
+			b.Mem = min(a.res.Mem, a.memCurve[0]) // admission: not read yet
+		}
+	} else if lendsMem(st, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt)) {
 		switch {
 		case fresh:
 			peak := max(a.peakMem, a.live.Mem)

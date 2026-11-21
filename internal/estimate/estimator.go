@@ -241,6 +241,18 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 	case ge.memRuns >= learnedFamilyRuns && !others:
 		est.LearnedMem, est.LearnedRuns = ge.learnedMem, ge.memRuns
 	}
+	// What the family still used from each age on (SPEC §6.3, by age). A
+	// command whose own runs (3 or more) needed more than the family's
+	// start starts from its own need: the curve is scaled up to it. The
+	// family's own high mark does not scale it: that is what the curve
+	// replaces.
+	if !others && len(ge.memCurve) > 0 {
+		own := int64(0)
+		if len(learned.peaks) >= learnedMemRuns {
+			own = learnedMem(learned.peaks, 0)
+		}
+		est.MemCurve = scaleCurve(ge.memCurve, own)
+	}
 
 	// A caller's --cpus/--mem (or a rule's) caps what was measured; with
 	// nothing measured it is the booking, as before.
@@ -414,6 +426,20 @@ func learnedMem(peaks []int64, prior int64) int64 {
 	return int64(m)
 }
 
+// scaleCurve is curve, raised by the factor that lifts its first entry to
+// need where need is more (a command heavier than its family).
+func scaleCurve(curve []int64, need int64) []int64 {
+	out := append([]int64(nil), curve...)
+	if len(out) == 0 || need <= out[0] {
+		return out
+	}
+	k := float64(need) / float64(out[0])
+	for i := range out {
+		out[i] = int64(float64(out[i]) * k)
+	}
+	return out
+}
+
 func p90(v []int64) int64 {
 	if len(v) == 0 {
 		return 0
@@ -562,6 +588,9 @@ func (e *estimator) Observe(job *proto.Job) {
 		return
 	}
 	gr := groupRun{M: s.PeakMem}
+	if job.State == proto.JobSucceeded || job.State == proto.JobFailed {
+		gr.A = curveMiB(u.MemByAge)
+	}
 	wall, cpuSec := s.WallSeconds, s.CPUSeconds
 	if job.State == proto.JobFailed {
 		// A failed run far longer than the family's usual hung or hit a

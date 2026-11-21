@@ -138,6 +138,14 @@ type allocation struct {
 	// after a restart, counts its ask until read; borrows: placed on lent
 	// memory, first in the kernel's kill order (SPEC §6.3).
 	learnedMem int64
+	// memCurve is its family's use curve by age (Estimate.MemCurve): where
+	// memory is lent the job is booked at the entry of its age (lend.go);
+	// curveStart is its first reading, from which its age counts, and
+	// offCurve says a reading showed more than the curve there: the run
+	// is booked by its own peak from then on.
+	memCurve   []int64
+	curveStart time.Time
+	offCurve   bool
 	holdClass  bool
 	noMemLend  bool
 	restored   bool

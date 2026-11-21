@@ -36,7 +36,7 @@ func (s *sched) Restore(job *proto.Job, pl Placement) {
 	// keeps what decides whether it may lend at all.
 	a := &allocation{job: id, node: pl.Node, rt: pl.Runtime, res: pl.Alloc, book: pl.Alloc, firm: job.Spec.Req.Firm, at: now, end: end,
 		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl,
-		restored: true, learnedMem: est.LearnedMem, borrows: pl.Borrows, holdLoan: pl.HoldLoan,
+		restored: true, learnedMem: est.LearnedMem, memCurve: est.MemCurve, borrows: pl.Borrows, holdLoan: pl.HoldLoan,
 		facts:    proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner},
 		noDocker: job.Spec.Req.NoDocker}
 	if job.Attempt > 1 {

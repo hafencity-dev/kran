@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -109,16 +110,25 @@ func TestCapFromAskAndMeasuredMemory(t *testing.T) {
 // P2): a guest job's --firm and its Docker-socket choice reach the target's
 // admission, are kept in the record of its started jobs, and are the
 // target's again after its daemon restarted while the job ran, so a
-// restored firm job never lends there.
+// restored firm job never lends there. Its family's use curve by age does
+// the same, and the run's own memory by age comes back to the origin.
 func TestGuestLendingFactsReachTheTargetAndSurviveARestart(t *testing.T) {
 	_, a, b := twoNodes(t)
+	curve := []int64{3 << 30, 2 << 30, 1 << 30}
+	a.est.mu.Lock()
+	a.est.curve = curve
+	a.est.mu.Unlock()
+	b.exec.mu.Lock()
+	b.exec.memByAge = []int64{1 << 30, 512 << 20}
+	b.exec.mu.Unlock()
 	ws := workspaceDir(t, map[string]string{"f": "x"})
 	ctx, cancel := testContext(60 * time.Second)
 	defer cancel()
 	spec := shSpec(ws, "echo x; sleep 3; echo y")
 	spec.Req.Node, spec.Req.Firm, spec.Req.NoDocker = "b", true, true
 	facts := func(j *tjob) bool {
-		return j != nil && j.Firm && j.NoDocker && j.Node == "b" && j.asJob().Spec.Req.Firm
+		return j != nil && j.Firm && j.NoDocker && j.Node == "b" && j.asJob().Spec.Req.Firm &&
+			reflect.DeepEqual(j.MemCurve, curve) && reflect.DeepEqual(j.asJob().Estimate.MemCurve, curve)
 	}
 	guest := func() *tjob {
 		tg := b.daemon().target
@@ -151,7 +161,7 @@ func TestGuestLendingFactsReachTheTargetAndSurviveARestart(t *testing.T) {
 						return ok && json.Unmarshal([]byte(v), &recs) == nil && len(recs) == 1
 					})
 					for _, r := range recs {
-						if !r.Firm || !r.NoDocker || r.Node != "b" {
+						if !r.Firm || !r.NoDocker || r.Node != "b" || !reflect.DeepEqual(r.MemCurve, curve) {
 							why = fmt.Sprintf("record: %+v", r)
 							return
 						}
@@ -174,6 +184,18 @@ func TestGuestLendingFactsReachTheTargetAndSurviveARestart(t *testing.T) {
 	if res.exit == nil || res.exit.Code != 0 {
 		t.Fatalf("exit %+v", res.exit)
 	}
+	// The run's memory by age, from b's readings, is what a's estimator
+	// learns the curve from.
+	waitFor(t, 10*time.Second, "the run's memory by age at the origin", func() bool {
+		a.est.mu.Lock()
+		defer a.est.mu.Unlock()
+		for _, j := range a.est.observed {
+			if reflect.DeepEqual(j.Usage.MemByAge, []int64{1 << 30, 512 << 20}) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // A job the target's admission placed on lent memory starts there as a

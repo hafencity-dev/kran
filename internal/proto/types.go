@@ -799,6 +799,14 @@ type Estimate struct {
 	// it (SPEC §6.3).
 	LearnedMem  int64 `json:"learned_mem,omitempty"`
 	LearnedRuns int   `json:"learned_runs,omitempty"`
+	// MemCurve is what jobs of this command's family in its repository
+	// still used from each age on (MemAgeEdges): entry i is p90 over the
+	// runs that lived into age bucket i of the most memory each used from
+	// there to its end, × 1.25. Empty: not known (fewer than
+	// MemCurveMinRuns runs with a curve). Where memory is lent a job is
+	// booked at the entry of its age, until a reading shows more (SPEC
+	// §6.3).
+	MemCurve []int64 `json:"mem_curve,omitempty"`
 	// ResultOnly: the command is a check (tests, vet, type check, lint)
 	// whose result is its output and exit code; it writes no file the
 	// caller would need afterwards, so where it runs costs nothing but time.
@@ -810,8 +818,14 @@ type Estimate struct {
 }
 
 type Usage struct {
-	CPUSeconds   float64 `json:"cpu_seconds"`
-	PeakMem      int64   `json:"peak_mem"`
+	CPUSeconds float64 `json:"cpu_seconds"`
+	PeakMem    int64   `json:"peak_mem"`
+	// MemByAge is the most memory the job used in each age bucket
+	// (MemAgeEdges), as its live readings count it (page cache the kernel
+	// can take back left out where the runtime tells it apart): what the
+	// family's use curve is learned from (Estimate.MemCurve). One entry per
+	// bucket the job reached; empty from an older target.
+	MemByAge     []int64 `json:"mem_by_age,omitempty"`
 	WallSeconds  float64 `json:"wall_seconds"`
 	SyncBytes    int64   `json:"sync_bytes,omitempty"`
 	SyncSeconds  float64 `json:"sync_seconds,omitempty"`
@@ -1054,4 +1068,30 @@ type JobRef struct {
 	Argv   []string   `json:"argv,omitempty"`
 	Alloc  Resources  `json:"alloc"`
 	Live   *Resources `json:"live,omitempty"`
+}
+
+// MemAgeEdges are the ends of the age buckets a job's memory use is kept in
+// (Usage.MemByAge, Estimate.MemCurve): the age is the time since the job's
+// first reading; the last bucket has no end. Doubling buckets: a curve
+// says most where jobs change most, early.
+var MemAgeEdges = []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute,
+	4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, 64 * time.Minute}
+
+// MemAgeBucket is the bucket of age (0 … len(MemAgeEdges)).
+func MemAgeBucket(age time.Duration) int {
+	for i, e := range MemAgeEdges {
+		if age < e {
+			return i
+		}
+	}
+	return len(MemAgeEdges)
+}
+
+// MemCurveAt is the curve's entry for a job of age (the last entry for an
+// age beyond it); 0 for an empty curve.
+func MemCurveAt(curve []int64, age time.Duration) int64 {
+	if len(curve) == 0 {
+		return 0
+	}
+	return curve[min(MemAgeBucket(age), len(curve)-1)]
 }

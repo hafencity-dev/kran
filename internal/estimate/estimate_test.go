@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -235,7 +236,7 @@ func TestLearnedEstimate(t *testing.T) {
 
 	// A fresh estimator over the same store sees the same history.
 	e2 := NewWithOptions(st, Options{Self: "gx10"})
-	if est2 := e2.Estimate(&spec, fp, 20); est2 != est {
+	if est2 := e2.Estimate(&spec, fp, 20); !reflect.DeepEqual(est2, est) {
 		t.Errorf("reload: %+v vs %+v", est2, est)
 	}
 

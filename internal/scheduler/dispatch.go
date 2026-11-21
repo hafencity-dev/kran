@@ -277,7 +277,7 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	c.noMemLend = noMemLendOn(v.e.st, rt.rt.Kind)
 	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held, noBorrow: !mayBorrowOn(v.e.st, j.mayBorrow, c.holdClass, c.noMemLend),
 		holds: nodeHolds(v.e.st) && j.mayBorrow && !c.holdClass}
-	c.mem = admissionMem(v.e.st, rt.rt.Kind, rt.vm, c.mem, j.est.LearnedMem, j.req.Firm, c.holdClass, c.noMemLend)
+	c.mem = admissionMem(v.e.st, rt.rt.Kind, rt.vm, c.mem, admissionNeed(j.est), j.req.Firm, c.holdClass, c.noMemLend)
 	c.needCPU, c.needMem = c.cpu+c.held.CPUs, c.mem+c.held.Mem
 	if !c.oversize {
 		c.fits = v.fits(rt, c.needCPU, c.needMem, c.ak, false)
@@ -421,7 +421,7 @@ func (j *sjob) shapeKey() string {
 	// What lending judges (SPEC §6.3): the admission booking follows the
 	// learned need unless the job is firm, and only a job that may be
 	// started again fits on lent memory.
-	fmt.Fprintf(&b, "|m:%d:%t:%t", j.est.LearnedMem, j.req.Firm, j.mayBorrow)
+	fmt.Fprintf(&b, "|m:%d:%v:%t:%t", j.est.LearnedMem, j.est.MemCurve, j.req.Firm, j.mayBorrow)
 	// What a loan of held room judges (SPEC §6.12): the estimated run
 	// against the bound, and the ends for the class so far.
 	fmt.Fprintf(&b, "|hl:%g:%d", j.est.Duration, j.req.HoldEvicted)
@@ -737,7 +737,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 	}
 	a := &allocation{
 		job: j.id, node: c.v.name, rt: c.rt.rt.Kind, vm: c.rt.vm, vmKnown: true, res: res, book: book, firm: j.req.Firm, at: now,
-		learnedMem: j.est.LearnedMem, holdClass: c.holdClass, noMemLend: c.noMemLend, borrows: pl.Borrows,
+		learnedMem: j.est.LearnedMem, memCurve: j.est.MemCurve, holdClass: c.holdClass, noMemLend: c.noMemLend, borrows: pl.Borrows,
 		facts: j.accept, noDocker: j.req.NoDocker, rid: ridOf(j), holdLoan: c.loan,
 		end:  now.Add(time.Duration((c.overhead + c.run) * float64(time.Second))),
 		repo: j.repo, root: j.root, pl: pl, passed: c.passes, passedFirst: c.passFirst,
