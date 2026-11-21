@@ -40,18 +40,22 @@ type Options struct {
 	// speed prior before any run of a job was measured on that node.
 	Score func(node string) float64
 	Logf  func(format string, args ...any)
+	// Now is the clock of the careful time after a lending end (curve.go);
+	// nil: time.Now.
+	Now func() time.Time
 }
 
 // NewWithOptions is New with node-aware priors. st may be nil (estimates are
 // then kept in memory only).
 func NewWithOptions(st store.Store, opts Options) Estimator {
 	e := &estimator{st: st, opts: opts, cache: map[string]*fpEntry{}, famSpeed: map[string]map[string]*ewma{},
-		groups: map[string]*group{}}
+		groups: map[string]*group{}, curves: map[string]*curveGroup{}}
 	if e.opts.Logf == nil {
 		e.opts.Logf = func(string, ...any) {}
 	}
 	e.loadFamilySpeed()
 	e.loadGroups()
+	e.loadCurves()
 	return e
 }
 
@@ -76,6 +80,17 @@ type estimator struct {
 	groups      map[string]*group
 	groupSeq    uint64
 	groupsDirty bool
+	// curves are the use curves by age (curve.go), keyed by curveIDOf.
+	curves      map[string]*curveGroup
+	curveSeq    uint64
+	curvesDirty bool
+}
+
+func (e *estimator) now() time.Time {
+	if e.opts.Now != nil {
+		return e.opts.Now()
+	}
+	return time.Now()
 }
 
 type fpEntry struct {
@@ -241,17 +256,9 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 	case ge.memRuns >= learnedFamilyRuns && !others:
 		est.LearnedMem, est.LearnedRuns = ge.learnedMem, ge.memRuns
 	}
-	// What the family still used from each age on (SPEC §6.3, by age). A
-	// command whose own runs (3 or more) needed more than the family's
-	// start starts from its own need: the curve is scaled up to it. The
-	// family's own high mark does not scale it: that is what the curve
-	// replaces.
-	if !others && len(ge.memCurve) > 0 {
-		own := int64(0)
-		if len(learned.peaks) >= learnedMemRuns {
-			own = learnedMem(learned.peaks, 0)
-		}
-		est.MemCurve = scaleCurve(ge.memCurve, own)
+	ownNeed := int64(0)
+	if len(learned.peaks) >= learnedMemRuns {
+		ownNeed = learnedMem(learned.peaks, 0)
 	}
 
 	// A caller's --cpus/--mem (or a rule's) caps what was measured; with
@@ -293,6 +300,20 @@ func (e *estimator) Estimate(spec *proto.JobSpec, fp string, nodeCPUs int) proto
 	est.CPUs = math.Max(minCPUs, roundTo(est.CPUs, 0.1))
 	if est.Mem < minMem {
 		est.Mem = minMem
+	}
+	// What the command's curve family still used from each age on (SPEC
+	// §6.3, by age; curve.go). A command whose own runs (3 or more) needed
+	// more than the curve's start starts from its own need: the curve is
+	// scaled up to it. The family's own high mark does not scale it: that
+	// is what the curve replaces. A wrapper without runs of its own gets
+	// none from the repository's other wrappers.
+	if !others {
+		e.mu.Lock()
+		c := e.memCurveLocked(curveIDOf(spec, est.CPUs))
+		e.mu.Unlock()
+		if len(c) > 0 {
+			est.MemCurve = scaleCurve(c, ownNeed)
+		}
 	}
 	est.ResultOnly = resultOnly(spec)
 	return est
@@ -589,7 +610,9 @@ func (e *estimator) Observe(job *proto.Job) {
 	}
 	gr := groupRun{M: s.PeakMem}
 	if job.State == proto.JobSucceeded || job.State == proto.JobFailed {
-		gr.A = curveMiB(u.MemByAge)
+		// Only a run that ran to its end has a curve: a canceled one
+		// stops early, an evicted attempt is no finished run.
+		e.addCurveRunLocked(curveIDOf(&job.Spec, jobCPUs(job)), curveMiB(u.MemByAge))
 	}
 	wall, cpuSec := s.WallSeconds, s.CPUSeconds
 	if job.State == proto.JobFailed {
@@ -635,6 +658,7 @@ func (e *estimator) Observe(job *proto.Job) {
 			}
 		}
 		e.saveGroups(ctx)
+		e.saveCurves(ctx)
 	}
 }
 

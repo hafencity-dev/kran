@@ -13,10 +13,16 @@ func TestMemAgeBucketsAndCurve(t *testing.T) {
 		}
 	}
 	c := []int64{8, 8, 3}
-	if MemCurveAt(c, 0) != 8 || MemCurveAt(c, 20*time.Second) != 8 || MemCurveAt(c, 40*time.Second) != 3 || MemCurveAt(c, time.Hour) != 3 {
-		t.Error("curve entries by age")
+	for age, want := range map[time.Duration]int64{0: 8, 20 * time.Second: 8, 40 * time.Second: 3} {
+		if v, ok := MemCurveAt(c, age); !ok || v != want {
+			t.Errorf("curve at %s = %d %v, want %d", age, v, ok, want)
+		}
 	}
-	if MemCurveAt(nil, time.Hour) != 0 {
-		t.Error("an empty curve says 0")
+	// Past its last entry the curve says nothing: no carrying forward.
+	if _, ok := MemCurveAt(c, time.Minute); ok {
+		t.Error("a curve of three entries spoke for an age of a minute")
+	}
+	if _, ok := MemCurveAt(nil, 0); ok {
+		t.Error("an empty curve spoke")
 	}
 }

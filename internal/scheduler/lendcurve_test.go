@@ -16,34 +16,40 @@ var buildThenTests = []int64{8 * gib, 8 * gib, 8 * gib, 8 * gib, 3 * gib, 2 * gi
 func curve(c []int64) jobOpt { return func(j *proto.Job) { j.Estimate.MemCurve = c } }
 
 // The booking follows the curve: from admission its first entry (not the
-// learned need), the build's 7 GiB inside it, and once the job is past the
-// age its family's runs built at, the tests' entry; the old rule kept 1.5
-// × the 7 GiB peak for the whole run.
+// learned need), then its entry at the job's age, never below the run's own
+// peak so far × 1.25, and past the curve's last entry (an age too few runs
+// lived to) today's rule.
 func TestLendBooksByTheCurveAtTheJobsAge(t *testing.T) {
-	e := lendSetupUse(t, nil, proto.Resources{CPUs: 1, Mem: gib}, curve(buildThenTests))
+	c := []int64{8 * gib, 8 * gib, 8 * gib, 8 * gib, 3 * gib, gib * 3 / 2} // to 8 minutes
+	one := proto.Resources{CPUs: 1, Mem: gib}
+	e := lendSetupUse(t, nil, one, curve(c))
 	if b := e.booked(); b.Mem != 8*gib {
 		t.Fatalf("a books %s at its start, want the curve's first entry, 8 GiB", fmtBytes(b.Mem))
 	}
-	e.step(20*time.Second, proto.Resources{CPUs: 4, Mem: 7 * gib})
-	if b := e.booked(); b.Mem != 8*gib {
-		t.Fatalf("a books %s building with 7 GiB, want 8 GiB", fmtBytes(b.Mem))
-	}
-	e.step(90*time.Second, useA) // 4 GiB, still under 2 minutes
-	if b := e.booked(); b.Mem != 8*gib {
-		t.Fatalf("a books %s at %s, want 8 GiB", fmtBytes(b.Mem), e.age())
-	}
-	e.step(time.Minute, proto.Resources{CPUs: 1, Mem: gib})
+	e.step(150*time.Second, one)
 	if b := e.booked(); b.Mem != 3*gib {
-		t.Fatalf("a books %s at %s using 1 GiB, want the curve's 3 GiB (its 7 GiB peak no longer holds it)", fmtBytes(b.Mem), e.age())
+		t.Fatalf("a books %s at %s using 1 GiB, want the curve's 3 GiB", fmtBytes(b.Mem), e.age())
 	}
-	e.step(2*time.Minute, proto.Resources{CPUs: 1, Mem: gib})
-	if b := e.booked(); b.Mem != 2*gib {
-		t.Fatalf("a books %s at %s, want 2 GiB", fmtBytes(b.Mem), e.age())
+	e.step(2*time.Minute, one)
+	if b := e.booked(); b.Mem != gib*3/2 {
+		t.Fatalf("a books %s at %s, want the curve's 1.5 GiB", fmtBytes(b.Mem), e.age())
 	}
-	// Older than its curve's last bucket: the last entry stays.
-	e.step(time.Hour, proto.Resources{CPUs: 1, Mem: gib})
+	// Past 8 minutes no entry: today's rule, max(1.5 × 1, 1 + 1) GiB.
+	e.step(4*time.Minute, one)
 	if b := e.booked(); b.Mem != 2*gib {
-		t.Fatalf("a books %s at %s, want the curve's last entry", fmtBytes(b.Mem), e.age())
+		t.Fatalf("a books %s at %s, past its curve, want today's rule (2 GiB)", fmtBytes(b.Mem), e.age())
+	}
+}
+
+// The run's own peak so far × 1.25 is the floor: a build of 4 GiB at 20 s
+// keeps 5 GiB booked through tests the curve puts at 3 GiB (review fix 1).
+func TestLendCurveNeverBelowTheRunsOwnPeak(t *testing.T) {
+	c := []int64{8 * gib, 8 * gib, 8 * gib, 8 * gib, 3 * gib, 2 * gib}
+	e := lendSetupUse(t, nil, proto.Resources{CPUs: 1, Mem: gib}, curve(c))
+	e.step(20*time.Second, proto.Resources{CPUs: 4, Mem: 4 * gib})
+	e.step(130*time.Second, proto.Resources{CPUs: 1, Mem: gib})
+	if b := e.booked(); b.Mem != 5*gib {
+		t.Fatalf("a books %s at %s after a 4 GiB peak, want 5 GiB (peak × 1.25 over the curve's 3)", fmtBytes(b.Mem), e.age())
 	}
 }
 
@@ -120,4 +126,29 @@ func (e *lendEnv) age() time.Duration {
 	e.s.mu.Lock()
 	defer e.s.mu.Unlock()
 	return e.clk.Now().Sub(e.s.jobs["a"].alloc.curveStart)
+}
+
+// The reviewer's late spike (REVIEW-AGE-CURVE T1): a whole-package run in a
+// family whose window is mostly short runs. Its curve ends where fewer than
+// 20 of the 24 runs lived (8 minutes; estimate's
+// TestLateSpikeRunsAreNotBookedByTheShortRunsCurve), so from there on the
+// run is booked as today, not at the short runs' 1.9 GiB, until and through
+// its 6 GiB spike at 17 minutes.
+func TestLendLateSpikeBookedAsTodayPastTheCurve(t *testing.T) {
+	shortRuns := []int64{3840 << 20, 3840 << 20, 3840 << 20, 1920 << 20, 1920 << 20, 1920 << 20}
+	quiet := proto.Resources{CPUs: 1, Mem: gib}
+	onCurve := lendSetupUse(t, nil, quiet, curve(shortRuns))
+	today := lendSetupUse(t, nil, quiet)
+	for _, s := range []struct {
+		to  time.Duration
+		use proto.Resources
+	}{
+		{10 * time.Minute, quiet}, {16 * time.Minute, quiet}, {17 * time.Minute, proto.Resources{CPUs: 1, Mem: 6 * gib}},
+	} {
+		onCurve.step(s.to-onCurve.age(), s.use)
+		today.step(s.to-today.age(), s.use)
+		if c, w := onCurve.booked().Mem, today.booked().Mem; c < w {
+			t.Fatalf("at %s using %s the curve books %s, today's rule %s", s.to, fmtBytes(s.use.Mem), fmtBytes(c), fmtBytes(w))
+		}
+	}
 }

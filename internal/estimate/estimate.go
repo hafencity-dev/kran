@@ -21,6 +21,9 @@ type Estimator interface {
 	Observe(job *proto.Job)
 	// Family returns the command family name ("go-test", "next-build", …, "other").
 	Family(argv []string) string
+	// MemoryEvicted records that kran's memory lending ended a run of the
+	// job: its command's use curve is not used for a while (SPEC §6.3).
+	MemoryEvicted(job *proto.Job)
 }
 
 func New(st store.Store) Estimator { return newEstimator(st) }

@@ -18,13 +18,13 @@ import (
 // never the ask; the ask (allocation.res, Placement.Alloc) stays what the
 // job's cap is derived from.
 //
-// Memory by age: a job whose family has a use curve (Estimate.MemCurve) is
-// booked, from its admission, at the curve's entry for its age: what runs
-// of its family still used from that age on (p90, × 1.25). No warm-up,
-// no margin over its own peak, and an early peak (a build before the
-// tests) no longer holds the booking for the rest of the run. A reading
-// above the curve at its age shows a run unlike its family: from then on
-// it is booked by its own peak as above.
+// Memory by age: a job whose curve family has a use curve
+// (Estimate.MemCurve) is booked, from its admission, at the curve's entry
+// for its age (what runs of its family still used from that age on, p90 ×
+// 1.25), at least its own peak so far × curveOwnPeak: no warm-up and no
+// margin of × 1.5 or 1 GiB. Older than the curve's last entry (an age too
+// few runs lived to), or after a reading above the curve at its age (a run
+// unlike its family), it is booked by its own peak as above.
 const (
 	lendWarmup    = 2 * time.Minute
 	lendStale     = 20 * time.Second
@@ -55,7 +55,7 @@ func (a *allocation) observe(live proto.Resources, now time.Time) {
 	if a.curveStart.IsZero() {
 		a.curveStart = now
 	}
-	if len(a.memCurve) > 0 && live.Mem > proto.MemCurveAt(a.memCurve, now.Sub(a.curveStart)) {
+	if c, ok := proto.MemCurveAt(a.memCurve, now.Sub(a.curveStart)); ok && live.Mem > c {
 		a.offCurve = true
 	}
 	if n := len(a.cpuPeaks); n > 0 && now.Sub(a.cpuPeaks[n-1].at) < lendCPUBucket {
@@ -154,9 +154,29 @@ func admissionNeed(est proto.Estimate) int64 {
 	return est.LearnedMem
 }
 
-// onCurve reports whether the allocation is booked by its family's use
-// curve (lend.go, memory by age).
-func (a *allocation) onCurve() bool { return len(a.memCurve) > 0 && !a.offCurve }
+// curveBooking is what the allocation's family curve books it at now (lend.go,
+// memory by age): the curve's entry at its age, at least its own peak so
+// far × curveOwnPeak; false when the curve does not book it: none, a
+// reading above it, or an age past its last entry (then the run's own
+// peak books it, as without a curve). Before its first reading: the first
+// entry.
+func (a *allocation) curveBooking(now time.Time) (int64, bool) {
+	if len(a.memCurve) == 0 || a.offCurve {
+		return 0, false
+	}
+	if a.curveStart.IsZero() {
+		return a.memCurve[0], true
+	}
+	c, ok := proto.MemCurveAt(a.memCurve, now.Sub(a.curveStart))
+	if !ok {
+		return 0, false
+	}
+	return max(c, int64(float64(a.peakMem)*curveOwnPeak)), true
+}
+
+// curveOwnPeak: a run on its curve is never booked below its own peak so
+// far × this.
+const curveOwnPeak = 1.25
 
 // admissionMem is the memory a job is booked at when it is placed: its
 // ask, or its learned need where the node lends memory to it and it asked
@@ -189,12 +209,12 @@ func (a *allocation) booking(st proto.NodeState, now time.Time) proto.Resources 
 		p := math.Max(a.recentCPU(now), a.live.CPUs)
 		b.CPUs = math.Min(a.res.CPUs, math.Max(p*lendFactor, p+lendCPUMargin))
 	}
-	if lendsMem(st, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt)) && a.onCurve() {
+	if c, on := a.curveBooking(now); on && lendsMem(st, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt)) {
 		switch {
 		case fresh:
-			b.Mem = min(a.res.Mem, proto.MemCurveAt(a.memCurve, now.Sub(a.curveStart)))
+			b.Mem = min(a.res.Mem, c)
 		case a.live == nil && !a.restored:
-			b.Mem = min(a.res.Mem, a.memCurve[0]) // admission: not read yet
+			b.Mem = min(a.res.Mem, c) // admission: not read yet
 		}
 	} else if lendsMem(st, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt)) {
 		switch {

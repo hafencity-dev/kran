@@ -27,6 +27,11 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	job := e.snapshot()
 	attempt := max(1, job.Attempt)
 	where := d.memoryWhere(x.Node, job.Runtime)
+	// Its command's use curve is not used for a while: the next runs of
+	// its family are booked by their own peak (SPEC §6.3, by age).
+	if est := d.deps.Est; est != nil {
+		est.MemoryEvicted(&job)
+	}
 	allowed := job.Spec.Req.RerunEvicted && !job.Spec.Stdin
 	// Ends for a node's held class do not use up the restarts for memory
 	// (they are bounded on their own, proto.MaxHoldEvictions).

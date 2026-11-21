@@ -92,6 +92,14 @@ func TestEvictedBorrowerStartsAgain(t *testing.T) {
 	if j.Attempt != 2 || len(j.Evicted) != 1 || !j.Spec.Req.Firm || !strings.Contains(j.Evicted[0], "borrowed") {
 		t.Fatalf("job record: attempt %d, evicted %q, firm %v", j.Attempt, j.Evicted, j.Spec.Req.Firm)
 	}
+	// The origin's estimator is told, once: the job's curve family is
+	// careful for a while (SPEC §6.3, by age).
+	a.est.mu.Lock()
+	told := append([]string(nil), a.est.evicted...)
+	a.est.mu.Unlock()
+	if len(told) != 1 || told[0] != id {
+		t.Fatalf("estimator told of lending ends %v, want [%s]", told, id)
+	}
 }
 
 // At most two restarts: a job its node keeps placing on lent memory (an

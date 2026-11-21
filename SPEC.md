@@ -739,25 +739,37 @@ that does not say (older) never has a booking lent, by any scheduler.
   a floor from history lends almost nothing; what protects the lent room
   is not the headroom but that bookings grow back at once, that only a
   job that may be started again borrows, and that a borrower goes first.
-  *By age*, where the job's family has a use curve
-  (`Estimate.mem_curve`): the history at the job's *age* replaces both the
-  peak rule and the warm-up. Every target reports a run's memory by age
+  *By age*, where the job's curve family has a use curve
+  (`Estimate.mem_curve`): the history at the job's *age* replaces the
+  warm-up and the margin. Every target reports a run's memory by age
   (`Usage.mem_by_age`: the most its live readings showed in each of the
   buckets 0–15 s, –30 s, –1, –2, –4, –8, –16, –32, –64 minutes and
-  beyond, `proto.MemAgeEdges`), the origin keeps it with the family's
-  runs in the repository (succeeded and failed runs; a canceled one stops
-  early), and the curve's entry for an age bucket is p90, over the runs
-  that lived into it, of the most each used from there to its end, ×
-  1.25; it needs 10 such runs (`MemCurveMinRuns`) at that age and keeps
-  its last entry beyond. A command whose own runs (3 or more) needed more
-  than the curve's first entry gets the curve scaled up to its own need;
-  a wrapper with no runs of its own gets none from the repository's
-  other wrappers. The job is booked, from its admission, at `min(ask,
-  curve at its age)`, its age counted from its first reading: an early
-  peak (a build before the tests) holds the booking only for as long as
-  the family's runs still reach it, and no margin is added over what the
-  family reached. A reading above the curve at the job's age shows a run
-  unlike its family: from then on it is booked by its own peak as above.
+  beyond, `proto.MemAgeEdges`). The origin keeps it with the run's *curve
+  family*: its family variant in the repository, the shape of its
+  arguments (the names of its flags without their values, so "a whole
+  package" and "tests by name" of one wrapper are two families) and its
+  CPU class (its CPU allocation rounded up to 2, 4, 8, …: a parallel build
+  uses memory by its CPUs). It keeps the family's last 24 runs that ran to
+  their end (succeeded or failed; a canceled run stops early, an evicted
+  attempt is no finished run). The curve's entry for an age bucket is
+  p90, over the runs that lived into it, of the most each used from there
+  to its end, × 1.25, and it exists only where at least 20 of those runs
+  lived (`MemCurveMinRuns`): the curve ends at the first bucket fewer
+  reached, since it says nothing about an age few runs lived to. A
+  command whose own runs (3 or more) needed more than the curve's first
+  entry gets the curve scaled up to its own need; a wrapper with no runs
+  of its own gets none from the repository's other wrappers. The job is
+  booked, from its admission, at `min(ask, max(curve at its age, its own
+  peak so far × 1.25))`, its age counted from its first reading: no
+  warm-up, and no margin of × 1.5 or 1 GiB. Older than the curve's last
+  entry, or after a reading above the curve at its age (a run unlike its
+  family), it is booked by its own peak as above for the rest of its run.
+  After kran's lending ended a run for memory (§6.1 step 8), its curve
+  family gets no curve for 24 hours, each such end starting the time
+  again, also across a restart: its runs are booked by their own peak, so
+  a family whose runs grow late is not under-booked again as soon as its
+  window has forgotten the careful reruns (a wave of evictions does not
+  repeat every two hours).
   Why: on two laptops bound by memory, jobs booked three to four times
   what they used; of what was booked and not used over a day's 1,200
   container jobs on the three machines that lend memory, the peak rule's
@@ -766,10 +778,10 @@ that does not say (older) never has a booking lent, by any scheduler.
   and callers' `--mem` for commands kran had not seen about 3 % (a lower
   bound, with the peak standing in for use); the run's earlier peak kept
   for the rest of the run comes on top (a build at 2.7 GiB held a 4 GiB
-  booking through tests at 0.8 GiB). The
-  curve is the history the paragraph above found too weak as a floor,
-  taken at the job's age: a job that is past its family's peak no longer
-  books it. What protects the lent room is unchanged.
+  booking through tests at 0.8 GiB). The curve is the history the
+  paragraph above found too weak as a floor, taken at the job's age; the
+  run's own peak stays the floor, with a margin of a quarter instead of a
+  half or 1 GiB. What protects the lent room is unchanged.
   The memory the jobs there *asked* for stays at most
   `accept.mem_asks` (default 1.25) × kran's capacity there, so a wave of
   jobs growing back into their asks exceeds what kran may book by at
@@ -1292,9 +1304,10 @@ same 3.9 % of misses. A miss costs nobody anything: the booking grows at
 the next reading and the cap comes from the ask. A wrapper without three
 runs of its own gets no learned need from the repository's other
 wrappers as a whole (below): they are no word about this command. Where
-the family has a use curve by age (§6.3), its first entry takes the
-learned need's place at admission, and its entry at the job's age the
-place of the run's peak after it.
+the command's curve family has a use curve by age (§6.3), its first entry
+takes the learned need's place at admission, and its entry at the job's
+age (at least the run's own peak × 1.25) the place of the peak rule after
+it.
 
 Family "other" (a command kran does not know, most often a wrapper:
 `bash scripts/check.sh`, `make lint`, `./run.sh`) has repo tiers too: one

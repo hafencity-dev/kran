@@ -325,7 +325,8 @@ func alwaysLocal(job *proto.Job, nodes map[string]proto.NodeState, rejected map[
 type fakeEst struct {
 	mu       sync.Mutex
 	observed []proto.Job
-	curve    []int64 // Estimate.MemCurve of every job (SPEC §6.3)
+	curve    []int64  // Estimate.MemCurve of every job (SPEC §6.3)
+	evicted  []string // the jobs MemoryEvicted was told of
 }
 
 func (e *fakeEst) Fingerprint(s *proto.JobSpec) string { return strings.Join(s.Argv, " ") }
@@ -341,6 +342,11 @@ func (e *fakeEst) Observe(j *proto.Job) {
 	e.mu.Unlock()
 }
 func (e *fakeEst) Family(argv []string) string { return "other" }
+func (e *fakeEst) MemoryEvicted(j *proto.Job) {
+	e.mu.Lock()
+	e.evicted = append(e.evicted, j.Spec.ID)
+	e.mu.Unlock()
+}
 func (e *fakeEst) count() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -9,8 +9,6 @@ import (
 	"path"
 	"sort"
 	"strings"
-
-	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // The repo-family tier sits between a fingerprint's own history and the
@@ -76,10 +74,6 @@ type groupRun struct {
 	// Capped: C was bound by the job's CPU cap.
 	Capped bool  `json:"k,omitempty"`
 	M      int64 `json:"m,omitempty"` // peak memory
-	// A is the run's memory by age (proto.Usage.MemByAge) in MiB: one
-	// entry per age bucket it lived into. Only runs that ran to their end
-	// (succeeded or failed) keep one: a canceled run's curve stops early.
-	A []int32 `json:"a,omitempty"`
 }
 
 type group struct {
@@ -189,8 +183,6 @@ type groupEst struct {
 	memRuns    int
 	maxMem     int64
 	learnedMem int64
-	// memCurve is the group's use curve by age (proto.Estimate.MemCurve).
-	memCurve []int64
 	// memTypical is what a command of the group without runs of its own
 	// is booked at (typicalHeadroom): the median peak × 1.5, the family
 	// default blended in raising only. mem stays the prior a command's own
@@ -256,54 +248,10 @@ func (g *group) estimate(d familyDefault) groupEst {
 		t := quantile(f, 0.5) * typicalHeadroom
 		ge.memTypical = max(minGroupMem, int64(math.Max(t, blendLog(t, float64(d.Mem), n, memPriorWeight))))
 	}
-	ge.memCurve = memCurve(g.Runs)
 	return ge
 }
 
 const mib = 1 << 20
-
-// MemCurveMinRuns is how many runs with a curve the group needs at an age
-// bucket before its curve says anything there (proto.Estimate.MemCurve).
-const MemCurveMinRuns = 10
-
-// memCurve is the group's use curve (SPEC §6.3, by age): for each age
-// bucket, over the runs that lived into it, p90 of the most each used from
-// there to its end, × memHeadroom. It ends at the first bucket fewer than
-// MemCurveMinRuns runs reached (proto.MemCurveAt carries its last entry
-// beyond); nil when bucket 0 has fewer.
-func memCurve(runs []groupRun) []int64 {
-	var curve []int64
-	for b := 0; b <= len(proto.MemAgeEdges); b++ {
-		var rest []float64
-		for _, r := range runs {
-			if len(r.A) <= b {
-				continue
-			}
-			m := int32(0)
-			for _, v := range r.A[b:] {
-				m = max(m, v)
-			}
-			rest = append(rest, float64(m)*float64(mib))
-		}
-		if len(rest) < MemCurveMinRuns {
-			break
-		}
-		curve = append(curve, max(minGroupMem, int64(quantile(rest, 0.9)*memHeadroom)))
-	}
-	return curve
-}
-
-// curveMiB is a usage curve in MiB, rounded up (groupRun.A).
-func curveMiB(c []int64) []int32 {
-	if len(c) == 0 {
-		return nil
-	}
-	out := make([]int32, len(c))
-	for i, v := range c {
-		out[i] = int32((v + mib - 1) / mib)
-	}
-	return out
-}
 
 // blendLog mixes a learned value from n runs with a prior worth k runs, in
 // log space.

@@ -799,13 +799,15 @@ type Estimate struct {
 	// it (SPEC §6.3).
 	LearnedMem  int64 `json:"learned_mem,omitempty"`
 	LearnedRuns int   `json:"learned_runs,omitempty"`
-	// MemCurve is what jobs of this command's family in its repository
-	// still used from each age on (MemAgeEdges): entry i is p90 over the
-	// runs that lived into age bucket i of the most memory each used from
-	// there to its end, × 1.25. Empty: not known (fewer than
-	// MemCurveMinRuns runs with a curve). Where memory is lent a job is
-	// booked at the entry of its age, until a reading shows more (SPEC
-	// §6.3).
+	// MemCurve is what runs of this command's curve family (its repo
+	// family, the shape of its arguments, its CPU class) still used from
+	// each age on (MemAgeEdges): entry i is p90 over the runs that lived
+	// into age bucket i of the most memory each used from there to its
+	// end, × 1.25. It ends at the first bucket fewer than 20 of the
+	// family's last 24 runs reached; empty: not known, or the family is
+	// careful after a lending end. Where memory is lent a job is booked at
+	// the entry of its age, at least its own peak × 1.25, until a reading
+	// shows more or it is older than the curve (SPEC §6.3).
 	MemCurve []int64 `json:"mem_curve,omitempty"`
 	// ResultOnly: the command is a check (tests, vet, type check, lint)
 	// whose result is its output and exit code; it writes no file the
@@ -1087,11 +1089,12 @@ func MemAgeBucket(age time.Duration) int {
 	return len(MemAgeEdges)
 }
 
-// MemCurveAt is the curve's entry for a job of age (the last entry for an
-// age beyond it); 0 for an empty curve.
-func MemCurveAt(curve []int64, age time.Duration) int64 {
-	if len(curve) == 0 {
-		return 0
+// MemCurveAt is the curve's entry for a job of age; false past its last
+// entry (an age too few runs lived to: the curve says nothing there) and
+// for an empty curve.
+func MemCurveAt(curve []int64, age time.Duration) (int64, bool) {
+	if b := MemAgeBucket(age); b < len(curve) {
+		return curve[b], true
 	}
-	return curve[min(MemAgeBucket(age), len(curve)-1)]
+	return 0, false
 }
