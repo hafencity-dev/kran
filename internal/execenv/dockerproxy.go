@@ -165,7 +165,11 @@ const createdByLabel = "kran.created_by"
 // rewriteCreate is rewriteCreateContainer for job (its ID, "" for none):
 // the container is also labelled createdByLabel=job.
 func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte, bool, error) {
-	if score > 0 {
+	// With a score or a job to label, the body must read to Docker as it
+	// reads to kran (checkCreateKeys): Labels, like the score's keys, only
+	// in Docker's own spelling and once, so kran.created_by is not lost to
+	// a "labels" Docker would take instead (review, OOM round 2, F4).
+	if score > 0 || job != "" {
 		if err := checkCreateKeys(body); err != nil {
 			return nil, false, err
 		}
@@ -256,14 +260,15 @@ func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte
 
 // checkCreateKeys refuses a create body whose meaning to Docker could
 // differ from kran's reading (see rewriteCreateContainer): exactly one
-// JSON object, HostConfig in Docker's spelling at most once, and in it
-// OomScoreAdj and OomKillDisable in Docker's spelling at most once.
+// JSON object, HostConfig and Labels in Docker's spelling at most once,
+// and in HostConfig OomScoreAdj, OomKillDisable and RestartPolicy in
+// Docker's spelling at most once.
 func checkCreateKeys(body []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return errors.New("the request body is not a JSON object")
 	}
-	top, err := scanKeys(dec, "HostConfig")
+	top, err := scanKeys(dec, "HostConfig", "Labels")
 	if err != nil {
 		return err
 	}
@@ -448,7 +453,7 @@ func rewriteRequest(maps []dockerMap, score int, job string, req *http.Request) 
 		return errors.New("request body too large")
 	}
 	nb, changed, err := fn(maps, body)
-	if err != nil && score > 0 && createContainerRe.MatchString(req.URL.Path) {
+	if err != nil && (score > 0 || job != "") && createContainerRe.MatchString(req.URL.Path) {
 		// Passed on unread it could reach Docker with any score it asks.
 		return fmt.Errorf("the Docker proxy refused this container create (%v); kran gives the containers a job creates the job's place in the kernel's kill order and passes on only a create it can read", err)
 	}

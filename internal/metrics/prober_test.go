@@ -282,10 +282,12 @@ func TestCgroupUsage(t *testing.T) {
 }
 
 // TestDockerVMOtherContainers (SPEC §6.3): in a runtime with memory of its
-// own, the containers that are not kran's (no kran.ns label) are counted at
-// the most each used since it started, at most its memory limit, and at
-// what they use now; kran's own are not. A restart (a new StartedAt) starts
-// its peak again; a container that went is forgotten.
+// own, a container a kran job created (kran.created_by) is counted at the
+// most it used since it started, at most its memory limit, and at what it
+// uses now; kran's own and those no kran job created ("own", the machine's
+// service) are not: their use is in the runtime's live reading. A restart
+// (a new StartedAt) starts its peak again; a container that went is
+// forgotten.
 func TestDockerVMOtherContainers(t *testing.T) {
 	const pg, job, nolimit = "aaaa1111", "bbbb2222", "cccc3333"
 	fr := &fakeRunner{out: map[string]string{"info --format": "8 8305770496\n"}}
@@ -318,17 +320,17 @@ func TestDockerVMOtherContainers(t *testing.T) {
 		return name + "\t1.00%\t" + use + " / " + limit + "\t" + id + "\n"
 	}
 	rm := step(row("dbserver", pg, "512MiB", "4GiB") + row("kran-job-1", job, "3GiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
-	if rm.OthersBooked != (512+100)<<20 || rm.OthersUsed != (512+100)<<20 {
+	if rm.OthersBooked != 512<<20 || rm.OthersUsed != 512<<20 {
 		t.Fatalf("idle: %+v", rm)
 	}
 	step(row("dbserver", pg, "1.75GiB", "4GiB") + row("kran-job-1", job, "3.5GiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
 	rm = step(row("dbserver", pg, "600MiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
-	if rm.OthersBooked != 1792<<20+100<<20 || rm.OthersUsed != (600+100)<<20 {
-		t.Fatalf("after a 1.75 GiB peak: booked %d MiB, used %d MiB; want 1892 and 700", rm.OthersBooked>>20, rm.OthersUsed>>20)
+	if rm.OthersBooked != 1792<<20 || rm.OthersUsed != 600<<20 {
+		t.Fatalf("after a 1.75 GiB peak: booked %d MiB, used %d MiB; want 1792 and 600", rm.OthersBooked>>20, rm.OthersUsed>>20)
 	}
 	// One by one, the largest first, with the job that created it through
 	// kran's proxy: what kran status shows.
-	want := []proto.OtherContainer{{Name: "dbserver", Counted: 1792 << 20, Used: 600 << 20, CreatedBy: "0hqjobpg01"}, {Name: "own", Counted: 100 << 20, Used: 100 << 20}}
+	want := []proto.OtherContainer{{Name: "dbserver", Counted: 1792 << 20, Used: 600 << 20, CreatedBy: "0hqjobpg01"}}
 	if !reflect.DeepEqual(rm.Others, want) {
 		t.Fatalf("others %+v, want %+v", rm.Others, want)
 	}
@@ -337,17 +339,17 @@ func TestDockerVMOtherContainers(t *testing.T) {
 	set(row("dbserver", pg, "300MiB", "4GiB")+row("own", nolimit, "100MiB", "7.735GiB"), inspect("2026-11-20T15:01:00Z"))
 	d.refresh(context.Background())
 	rm, _ = d.runtimeMetrics(proto.NodeMetrics{Time: now})
-	if rm.OthersBooked != (300+100)<<20 {
-		t.Fatalf("after a restart: booked %d MiB, want 400", rm.OthersBooked>>20)
+	if rm.OthersBooked != 300<<20 {
+		t.Fatalf("after a restart: booked %d MiB, want 300", rm.OthersBooked>>20)
 	}
 	// A container without a limit is bounded by the runtime's memory; a
 	// limit bounds the peak.
-	if b, _, _ := sumOthers(map[string]*otherCtr{}, map[string]otherCtr{"x": {limit: 1 << 30}, "y": {}},
+	if b, _, _ := sumOthers(map[string]*otherCtr{}, map[string]otherCtr{"x": {limit: 1 << 30, createdBy: "j1"}, "y": {createdBy: "j2"}},
 		[]dockerStat{{id: "x", mem: 3 << 30, limit: 1 << 30}, {id: "y", mem: 9 << 30, limit: 8 << 30}}, now); b != 9<<30 {
 		t.Fatalf("limits: booked %d GiB, want 1 + 8", b>>30)
 	}
 	// Stale: the peaks stay, what they use now does not (review O1).
-	if rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: now.Add(time.Minute)}); rm.OthersBooked != (300+100)<<20 || rm.OthersUsed != 0 {
+	if rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: now.Add(time.Minute)}); rm.OthersBooked != 300<<20 || rm.OthersUsed != 0 {
 		t.Fatalf("stale: %+v", rm)
 	}
 }
@@ -359,7 +361,7 @@ func TestOthersUnderStress(t *testing.T) {
 	const pg = "aaaa1111"
 	fr := &fakeRunner{out: map[string]string{"info --format": "8 8305770496\n"}}
 	fr.out["stats --no-stream"] = "dbserver\t1.00%\t1.75GiB / 4GiB\t" + pg + "\n"
-	fr.out["inspect --format"] = pg + "\t\t2026-11-19T18:16:23Z\t4294967296\n"
+	fr.out["inspect --format"] = pg + "\t\t2026-11-19T18:16:23Z\t4294967296\t0hqjob1\n"
 	p := newProberWith(Options{}, fr.run)
 	now := time.Date(2026, 11, 20, 15, 0, 0, 0, time.UTC)
 	p.now = func() time.Time { return now }
@@ -384,5 +386,27 @@ func TestOthersUnderStress(t *testing.T) {
 	}
 	if fr.count("stats --no-stream") != reads {
 		t.Fatal("stats read again within 25 s under stress: the probe does not test the stale case")
+	}
+}
+
+// TestOnlyContainersJobsCreatedAreCountedAtTheirPeak (review, OOM round 2):
+// a machine's own long-lived services (no kran.created_by: they were not
+// created through kran's proxy) are not counted at their kept peaks, which
+// only rise until they restart and would take the room a node holds for a
+// class; their use stays in the runtime's live reading. A container a kran
+// job created is counted at its peak.
+func TestOnlyContainersJobsCreatedAreCountedAtTheirPeak(t *testing.T) {
+	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
+	inspected := map[string]otherCtr{
+		"svc1": {started: "2026-11-19T19:29:33Z", limit: 32 << 30},
+		"svc2": {started: "2026-11-19T19:29:33Z"}, // no limit
+		"db":   {started: "2026-11-21T09:00:00Z", limit: 4 << 30, createdBy: "0hqjob9"},
+	}
+	stats := []dockerStat{{id: "svc1", name: "svc1", mem: 20 << 30}, {id: "svc2", name: "svc2", mem: 9 << 30, limit: 54 << 30},
+		{id: "db", name: "db", mem: 2 << 30}}
+	known := map[string]*otherCtr{}
+	booked, used, list := sumOthers(known, inspected, stats, now)
+	if booked != 2<<30 || used != 2<<30 || len(list) != 1 || list[0].Name != "db" || list[0].CreatedBy != "0hqjob9" {
+		t.Fatalf("booked %d GiB, used %d GiB, list %+v: want only the job's db at 2 GiB", booked>>30, used>>30, list)
 	}
 }

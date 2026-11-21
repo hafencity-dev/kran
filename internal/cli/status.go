@@ -673,10 +673,10 @@ func memoryWaitLine(st proto.State) string {
 	return l
 }
 
-// othersWords says which containers that are not kran's a machine counts in
-// its runtime with memory of its own, at what (SPEC §6.3): the largest
-// three by name, with the job that created one through kran's proxy, so
-// its owner sees why the machine lends less. "" when it counts none.
+// othersWords says which containers kran jobs created and left running a
+// machine counts in its runtime with memory of its own, at what (SPEC
+// §6.3): the largest three by name, with the job that created each, so its
+// owner sees why the machine lends less. "" when it counts none.
 func othersWords(n proto.NodeState) string {
 	var all []proto.OtherContainer
 	var sum int64
@@ -699,5 +699,5 @@ func othersWords(n proto.NodeState) string {
 		}
 		parts = append(parts, p)
 	}
-	return fmt.Sprintf("counts %s not kran's at their peak, %s: %s", plural(len(all), "1 container", fmt.Sprintf("%d containers", len(all))), humanBytes(sum), strings.Join(parts, ", "))
+	return fmt.Sprintf("counts %s jobs created at their peak, %s: %s", plural(len(all), "1 container", fmt.Sprintf("%d containers", len(all))), humanBytes(sum), strings.Join(parts, ", "))
 }

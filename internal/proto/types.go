@@ -247,13 +247,14 @@ type RuntimeMetrics struct {
 	// scheduler then keeps the host as the gate (SPEC §6.3, guard).
 	Inside *RuntimeInside `json:"inside,omitempty"`
 	// OthersBooked and OthersUsed are, for a runtime with memory of its own,
-	// the containers in it that are not kran's (no kran.ns label: a test
-	// database server a job left running for later jobs, the owner's own):
+	// the containers in it that kran jobs created and left running (they
+	// carry kran.created_by: a test database server left for later jobs):
 	// Σ the most each used since it started, at most its memory limit, and
 	// Σ what each uses now. Nobody books their memory, so the scheduler
 	// counts the first as booked in the runtime and the rest of it, beyond
-	// what they use now, as memory they may still take (SPEC §6.3). 0: none,
-	// or not read.
+	// what they use now, as memory they may still take (SPEC §6.3).
+	// Containers no kran job created are not in it: their use is in the
+	// runtime's live reading. 0: none, or not read.
 	OthersBooked int64 `json:"others_booked,omitempty"`
 	OthersUsed   int64 `json:"others_used,omitempty"`
 	// Others are those containers one by one, the largest count first:
@@ -261,8 +262,9 @@ type RuntimeMetrics struct {
 	Others []OtherContainer `json:"others,omitempty"`
 }
 
-// OtherContainer is one container of a runtime with memory of its own that
-// is not kran's, as the node counts it (RuntimeMetrics.Others).
+// OtherContainer is one container a kran job created and left running in a
+// runtime with memory of its own, as the node counts it
+// (RuntimeMetrics.Others).
 type OtherContainer struct {
 	Name string `json:"name"`
 	// Counted is the most it used since it started (or since the node's

@@ -10,15 +10,17 @@ import (
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
-// The runtime's other containers (SPEC §6.3): in a runtime with memory of
-// its own every container that is not kran's (it carries no kran.ns label:
-// a test database server a job created through kran's Docker proxy and
-// left running for later jobs, a compose service, the owner's own) uses
-// memory nobody books. kran counts each at the most it used since it
-// started, at most its memory limit, so that admission and lending see it.
-// The peak is what kran read (every docker stats, dockerStatsEvery) since
-// the container started or since this daemon started, whichever is later:
-// Docker reports no peak of its own on cgroup v2.
+// The containers kran jobs left in a runtime with memory of its own (SPEC
+// §6.3): one a job created through kran's Docker proxy carries the
+// kran.created_by label (a test database server left running for later
+// jobs, a compose service), and it uses memory nobody books. kran counts
+// each at the most it used since it started, at most its memory limit, so
+// that admission and lending see it. Containers no kran job created (the
+// machine's own services) are not counted so: their use is in the
+// runtime's live reading, as before. The peak is what kran read (every
+// docker stats, dockerStatsEvery) since the container started or since this
+// daemon started, whichever is later: Docker reports no peak of its own on
+// cgroup v2.
 
 // othersInspectEvery is how often the start time of a known container is
 // read again (a restart begins a new life: its peak starts again).
@@ -87,7 +89,12 @@ func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats 
 		}
 		o.seen = now
 		o.peak = max(o.peak, s.mem)
-		if o.kran {
+		if o.kran || o.createdBy == "" {
+			// kran's own, or one no kran job created (the machine's own
+			// services): its use is in the runtime's live reading, as it
+			// always was; its kept peak, which only rises until it
+			// restarts, would take room from every job there, the held
+			// class's too (review, OOM round 2).
 			continue
 		}
 		b := o.peak

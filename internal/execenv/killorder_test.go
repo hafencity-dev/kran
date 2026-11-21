@@ -672,6 +672,20 @@ func TestProxyLabelsWhatAJobCreates(t *testing.T) {
 	if out, changed, _ := rewriteCreate(nil, 0, "", []byte(body)); changed || string(out) != body {
 		t.Errorf("no job: %s", out)
 	}
+	// Labels in another spelling, or twice, could read to Docker as a body
+	// without kran's label (it takes the later key): refused, with or
+	// without a score (review, OOM round 2, F4).
+	for _, b := range []string{`{"Image":"x","labels":{"a":"b"}}`, `{"Image":"x","Labels":{"a":"b"},"Labels":{"c":"d"}}`} {
+		for _, score := range []int{0, ctrOOMScoreLender} {
+			if out, _, err := rewriteCreate(nil, score, "0hqjob1", []byte(b)); err == nil {
+				t.Errorf("score %d, %s: passed as %s", score, b, out)
+			}
+		}
+		// Without a job and a score the proxy reads nothing (as before).
+		if out, changed, _ := rewriteCreate(nil, 0, "", []byte(b)); changed || string(out) != b {
+			t.Errorf("no job, no score, %s: changed to %s", b, out)
+		}
+	}
 
 	dir, err := os.MkdirTemp("", "kdl")
 	if err != nil {

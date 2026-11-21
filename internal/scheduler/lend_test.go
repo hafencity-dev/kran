@@ -914,3 +914,46 @@ func TestVMOthersAreBooked(t *testing.T) {
 		})
 	}
 }
+
+// The reviewer's probe (OOM round 2): a 40 GiB VM that holds 24 GiB for a
+// class, a 7 GiB job of the class pinned there. The machine's own services
+// are not counted at their kept peaks (no kran job created them: the node
+// reports none), only by what they use now, in the VM's live reading: the
+// job is placed, however high their peaks. Containers kran jobs created
+// are counted at theirs: with 30 GiB of them the job waits, and its reason
+// names them instead of calling their room placed jobs'.
+func TestHeldClassAndCountedContainers(t *testing.T) {
+	noSock := withReq(func(r *proto.Requirements) { r.NoDocker = true })
+	node := func(booked, used int64, names ...string) func(time.Time) proto.NodeState {
+		return func(now time.Time) proto.NodeState {
+			n := macVM([]string{proto.LendCPUs}, 33*gib)(now) // 38 less 5 GiB the containers use now
+			n.AcceptRule = &proto.AcceptRule{Hold: &proto.AcceptHold{CPUs: 8, Mem: 24 * gib, For: []string{"class=ci"}}}
+			rm := n.Metrics.Runtimes[proto.RuntimeContainer]
+			rm.OthersBooked, rm.OthersUsed = booked, used
+			for _, name := range names {
+				rm.Others = append(rm.Others, proto.OtherContainer{Name: name, Counted: booked / int64(len(names)), CreatedBy: "j1"})
+			}
+			n.Metrics.Runtimes[proto.RuntimeContainer] = rm
+			return n
+		}
+	}
+	t.Run("the machine's own services", func(t *testing.T) {
+		clk := &fakeClock{t0}
+		s := schedAt(t, clk, "here", smallOrigin(t0), node(0, 0)(t0))
+		if _, ok := isPlaced(s.Submit(newJob("g", "x", 4, 7*gib, 600, onNode("there"), noSock, classJob()))); !ok {
+			t.Fatalf("the class job waits beside the machine's own services: %s", reason(s, "g"))
+		}
+	})
+	t.Run("containers jobs created", func(t *testing.T) {
+		clk := &fakeClock{t0}
+		s := schedAt(t, clk, "here", smallOrigin(t0), node(30*gib, 5*gib, "db-a", "db-b")(t0))
+		tk := s.Submit(newJob("g", "x", 4, 7*gib, 600, onNode("there"), noSock, classJob()))
+		if _, ok := isPlaced(tk); ok {
+			t.Fatal("placed although 30 GiB of containers jobs created are counted")
+		}
+		r := reason(s, "g")
+		if !strings.Contains(r, "containers jobs created, counted at their peak (db-a, db-b)") || strings.Contains(r, "placed jobs have not used yet") {
+			t.Fatalf("reason %q", r)
+		}
+	})
+}

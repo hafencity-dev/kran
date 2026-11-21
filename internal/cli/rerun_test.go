@@ -247,7 +247,7 @@ func TestStatusShowsMachineOOMEndsAndCountedContainers(t *testing.T) {
 		"1 job ended for lent memory today",
 		"3 jobs ended as the machine ran out of memory today",
 		"2 jobs hit their own memory cap today",
-		"counts 4 containers not kran's at their peak, 2.5 GiB: db-dev-twin 1.8 GiB (made by job 0hpzz1), db-dev 512.0 MiB (made by job 0hpzz1), db-gate1 128.0 MiB, 1 more",
+		"counts 4 containers jobs created at their peak, 2.5 GiB: db-dev-twin 1.8 GiB (made by job 0hpzz1), db-dev 512.0 MiB (made by job 0hpzz1), db-gate1 128.0 MiB, 1 more",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("status lacks %q:\n%s", want, got)

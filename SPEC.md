@@ -955,13 +955,17 @@ applies to it. A runtime with memory of its own has a pool of its own:
   what admitted jobs have not used yet. `accept.reserve_mem` and
   `reserve_cpus` are the owner's headroom on the host and are not taken
   off inside the runtime.
-* *The runtime's other containers*: every running container in it that
-  is not kran's (it carries no `kran.ns` label: a test database server a
-  job left running for later jobs, a compose service, the owner's own)
-  uses memory nobody books, and a DB test drives such a server's memory
-  up from another container than its own. The node counts each at the
-  most it used since it started, at most its memory limit (the runtime's
-  memory without one), and reports the sum with the sum of what they use
+* *The containers kran jobs left running*: a container a job created
+  through kran's Docker proxy (it carries `kran.created_by`: a test
+  database server left running for later jobs, a compose service) uses
+  memory nobody books, and a DB test drives such a server's memory up
+  from another container than its own. The node counts each at the most
+  it used since it started, at most its memory limit (the runtime's memory
+  without one). Containers no kran job created (the machine's own
+  services, which may be many and large) are not counted so: their use is
+  in the runtime's live reading, as it always was; their kept peaks, which
+  only rise until they restart, would take room from every job there,
+  the room a node holds for a class too. The node reports the sum with the sum of what they use
   now (`runtime.others_booked`, `others_used`, and each one in
   `runtime.others`: its name, the figure counted, its use now and the job
   that created it through kran's proxy, `kran.created_by`; `kran status`
@@ -977,7 +981,9 @@ applies to it. A runtime with memory of its own has a pool of its own:
   room is that much smaller (its ledger: the runtime's memory less the
   headroom less the others' peaks), and what they do not use now, their
   peaks less their use, comes off its live memory and the host's like
-  memory admitted jobs have not used yet: they may take it again. On
+  memory admitted jobs have not used yet: they may take it again, and a
+  wait reason says so by name (`… that containers jobs created, counted
+  at their peak (a, b), may take again`), not as placed jobs' room. On
   2026-11-20 five test database servers on a 7.7 GiB VM, peaking at
   about 2.4 GiB together, sat outside every booking while lending handed
   out the jobs' unused caps, and the VM ran out at least nine times.
@@ -1908,7 +1914,9 @@ pass, anything that holds the memory is stopped).
   otherwise than kran: not exactly one JSON object (`null`, an array,
   trailing data), a `HostConfig` that is not an object, or `HostConfig`,
   `OomScoreAdj`, `OomKillDisable`, `RestartPolicy` in any spelling but
-  Docker's own (Docker folds case) or more than once. It sends every request with `Connection:
+  Docker's own (Docker folds case) or more than once, and the same for
+  `Labels` whenever the proxy labels the create (`kran.created_by`: a
+  `labels` Docker would take instead loses the label). It sends every request with `Connection:
   close`, one request per connection, so nothing follows a request unread.
   Updates, execs and every other request pass unchanged. On rootless Docker
   kran sets no score. The score is given only at create time (the `docker
