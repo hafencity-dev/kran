@@ -246,6 +246,16 @@ type RuntimeMetrics struct {
 	// from inside (no good reading, or a node that does not take one); the
 	// scheduler then keeps the host as the gate (SPEC §6.3, guard).
 	Inside *RuntimeInside `json:"inside,omitempty"`
+	// OthersBooked and OthersUsed are, for a runtime with memory of its own,
+	// the containers in it that are not kran's (no kran.ns label: a test
+	// database server a job left running for later jobs, the owner's own):
+	// Σ the most each used since it started, at most its memory limit, and
+	// Σ what each uses now. Nobody books their memory, so the scheduler
+	// counts the first as booked in the runtime and the rest of it, beyond
+	// what they use now, as memory they may still take (SPEC §6.3). 0: none,
+	// or not read.
+	OthersBooked int64 `json:"others_booked,omitempty"`
+	OthersUsed   int64 `json:"others_used,omitempty"`
 }
 
 // RuntimeInside is what a runtime's own kernel says about its memory

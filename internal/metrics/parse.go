@@ -583,12 +583,14 @@ var sizeUnits = map[string]float64{
 	"k": 1 << 10, "m": 1 << 20, "g": 1 << 30,
 }
 
-// dockerStat is one container row of `docker stats --no-stream --format
-// '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'`.
+// dockerStat is one container row of `docker stats --no-stream --no-trunc
+// --format '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.ID}}'`.
 type dockerStat struct {
-	name string
-	cpus float64 // cores (100% = one core)
-	mem  int64
+	name  string
+	cpus  float64 // cores (100% = one core)
+	mem   int64
+	limit int64  // its memory limit (the runtime's memory without one); 0: not shown
+	id    string // "" from a row without it
 }
 
 func parseDockerStats(s string) []dockerStat {
@@ -602,9 +604,15 @@ func parseDockerStats(s string) []dockerStat {
 		if v, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(f[1]), "%"), 64); err == nil {
 			st.cpus = v / 100
 		}
-		used, _, _ := strings.Cut(f[2], "/")
+		used, limit, _ := strings.Cut(f[2], "/")
 		if v, err := parseSize(used); err == nil {
 			st.mem = v
+		}
+		if v, err := parseSize(limit); err == nil {
+			st.limit = v
+		}
+		if len(f) > 3 {
+			st.id = strings.TrimSpace(f[3])
 		}
 		out = append(out, st)
 	}

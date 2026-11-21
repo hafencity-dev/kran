@@ -182,7 +182,12 @@ func rewriteCreateContainer(maps []dockerMap, score int, body []byte) ([]byte, b
 		}
 		hc = map[string]json.RawMessage{}
 	}
-	changed := applyOOMScore(hc, score)
+	var changed bool
+	if outlivesJob(hc) {
+		changed = applyOOMFloor(hc)
+	} else {
+		changed = applyOOMScore(hc, score)
+	}
 	if raw, ok := hc["Binds"]; ok {
 		var binds []string
 		if json.Unmarshal(raw, &binds) == nil {
@@ -238,7 +243,7 @@ func checkCreateKeys(body []byte) error {
 	if hc := bytes.TrimSpace(top["HostConfig"]); len(hc) > 0 && hc[0] == '{' {
 		sub := json.NewDecoder(bytes.NewReader(hc))
 		sub.Token()
-		if _, err := scanKeys(sub, "OomScoreAdj", "OomKillDisable"); err != nil {
+		if _, err := scanKeys(sub, "OomScoreAdj", "OomKillDisable", "RestartPolicy"); err != nil {
 			return err
 		}
 	}
@@ -304,6 +309,43 @@ func applyOOMScore(hc map[string]json.RawMessage, score int) bool {
 	if asked < score {
 		hc["OomScoreAdj"], _ = json.Marshal(score)
 		changed = true
+	}
+	var disable bool
+	if raw, ok := hc["OomKillDisable"]; ok && json.Unmarshal(raw, &disable) == nil && disable {
+		hc["OomKillDisable"], _ = json.Marshal(false)
+		changed = true
+	}
+	return changed
+}
+
+// outlivesJob reports whether a container created with this HostConfig
+// outlives the job that creates it, as the proxy can see it at create time:
+// a restart policy of "always" or "unless-stopped" (Docker starts it again
+// after it ends, after the engine's restart and the VM's: a test database
+// server, a compose service meant to stay). The proxy cannot see whether a
+// job will remove a container it created; one without such a policy is the
+// job's, ends with it or is left behind, and keeps the job's score.
+func outlivesJob(hc map[string]json.RawMessage) bool {
+	var rp struct{ Name string }
+	if raw, ok := hc["RestartPolicy"]; !ok || json.Unmarshal(raw, &rp) != nil {
+		return false
+	}
+	return rp.Name == "always" || rp.Name == "unless-stopped"
+}
+
+// applyOOMFloor gives a container that outlives its job (outlivesJob)
+// Docker's 0, the machine's own containers' place in the kill order, never
+// the job's score: it serves every later job, and a job's memory must not
+// end it before the jobs (SPEC §6.8). A higher score asked for is kept; a
+// negative one is raised to 0, and OomKillDisable is dropped.
+func applyOOMFloor(hc map[string]json.RawMessage) bool {
+	changed := false
+	if raw, ok := hc["OomScoreAdj"]; ok {
+		asked := 0
+		if json.Unmarshal(raw, &asked) != nil || asked < 0 {
+			hc["OomScoreAdj"], _ = json.Marshal(0)
+			changed = true
+		}
 	}
 	var disable bool
 	if raw, ok := hc["OomKillDisable"]; ok && json.Unmarshal(raw, &disable) == nil && disable {

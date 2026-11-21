@@ -133,6 +133,11 @@ type dockerProbe struct {
 	memUsed  int64   // Σ container memory
 	byName   map[string]dockerStat
 	idByName map[string]string
+	// others: the runtime's containers by ID, as far as kran knows them
+	// (others.go): whose they are, when they started, the most they used.
+	others                   map[string]*otherCtr
+	othersAt                 time.Time // the last stats read the sums below come from
+	othersBooked, othersUsed int64
 
 	// The reading taken inside the runtime (inside.go).
 	insideGate *probeGate
@@ -146,7 +151,7 @@ type dockerProbe struct {
 func newDockerProbe(p *prober) *dockerProbe {
 	return &dockerProbe{p: p, vm: runtime.GOOS != "linux", goos: runtime.GOOS, lookup: DockerBinary, statsGate: newProbeGate(dockerStatsEvery, 2*time.Minute),
 		insideGate: newProbeGate(proto.RuntimeInsideEvery, 2*time.Minute),
-		byName:     map[string]dockerStat{}, idByName: map[string]string{}}
+		byName:     map[string]dockerStat{}, idByName: map[string]string{}, others: map[string]*otherCtr{}}
 }
 
 // ownMemory reports whether the engine has memory of its own, apart from
@@ -227,6 +232,7 @@ func (d *dockerProbe) refresh(ctx context.Context) {
 			d.p.logOnce("docker-stats", "metrics: docker stats failed: %v (retrying less often)", err)
 		} else {
 			d.store(stats, now)
+			d.trackOthers(ctx, info, stats, now)
 		}
 	}
 	d.readInside(ctx, info, now)
@@ -318,7 +324,7 @@ func dockerAPIInfo(ctx context.Context, endpoint string) (int, int64, error) {
 }
 
 func (d *dockerProbe) stats(ctx context.Context, bin, host string, names ...string) ([]dockerStat, error) {
-	args := append([]string{"stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"}, names...)
+	args := append([]string{"stats", "--no-stream", "--no-trunc", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.ID}}"}, names...)
 	out, err := d.p.run(ctx, 10*time.Second, bin, hostArgs(host, args...)...)
 	if err != nil {
 		return nil, err
@@ -369,6 +375,9 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 	if d.inside.Good(host.Time) && d.inside.MemTotal == d.info.MemTotal {
 		in := *d.inside
 		rm.Inside = &in
+	}
+	if !d.othersAt.IsZero() && host.Time.Sub(d.othersAt) <= dockerStatsFresh {
+		rm.OthersBooked, rm.OthersUsed = d.othersBooked, d.othersUsed
 	}
 	return rm, true, d.insidePublished(rm.Inside, host.Time)
 }

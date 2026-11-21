@@ -955,6 +955,24 @@ applies to it. A runtime with memory of its own has a pool of its own:
   what admitted jobs have not used yet. `accept.reserve_mem` and
   `reserve_cpus` are the owner's headroom on the host and are not taken
   off inside the runtime.
+* *The runtime's other containers*: every running container in it that
+  is not kran's (it carries no `kran.ns` label: a test database server a
+  job left running for later jobs, a compose service, the owner's own)
+  uses memory nobody books, and a DB test drives such a server's memory
+  up from another container than its own. The node counts each at the
+  most it used since it started, at most its memory limit (the runtime's
+  memory without one), and reports the sum with the sum of what they use
+  now (`runtime.others_booked`, `others_used`; the peak is what the node
+  read in its `docker stats` since the container started or since the
+  daemon started, whichever is later: Docker reports no peak on cgroup
+  v2; a restart, a new `StartedAt`, begins a new life). The runtime's
+  room is that much smaller (its ledger: the runtime's memory less the
+  headroom less the others' peaks), and what they do not use now, their
+  peaks less their use, comes off its live memory and the host's like
+  memory admitted jobs have not used yet: they may take it again. On
+  2026-11-20 five test database servers on a 7.7 GiB VM, peaking at
+  about 2.4 GiB together, sat outside every booking while lending handed
+  out the jobs' unused caps, and the VM ran out at least nine times.
 * *CPU on the host*: the runtime's CPUs are host threads, set aside for
   nobody, so the job's CPUs count in the host pool too, as before.
 * *The host's ledger* (`capacity_mem - Σ allocated_mem`): the job's
@@ -1855,8 +1873,21 @@ pass, anything that holds the memory is stopped).
   afterwards inherits it); the kernel's memory-cgroup OOM inside
   kran.slice orders by the same score. kran's helpers
   (the sync helper, the cache trim) stay at 0 and so come after every job.
-  A container a job creates through kran's Docker proxy (a test database, a
-  compose service) gets at least the job's own score in its `POST
+  A container a job creates through kran's Docker proxy that *outlives
+  the job* gets Docker's 0, never the job's score: the proxy sees only
+  the create, so it decides by the restart policy there, `always` or
+  `unless-stopped` (Docker starts it again after it ends, after the
+  engine's and the VM's restart: a test database server, a compose
+  service meant to stay); a higher score asked for is kept, a negative
+  one raised to 0, `OomKillDisable` dropped. It serves every later job,
+  and a job's memory must not end it before the jobs: on 2026-11-20 five
+  test database servers a `--mem` job had created at 500 were what a full
+  VM ended first, every time, beside lenders at 100. A container created
+  before this rule keeps its score (Docker cannot change it): it is
+  recreated once to get 0.
+  Any other container a job creates through kran's Docker proxy (a test
+  database for this job alone, a compose service it stops) gets at least
+  the job's own score in its `POST
   /containers/create` (`applyOOMScore`; the proxy reads it from
   `KRAN_INIT_OOM_SCORE`, which kran-init unsets before the job starts): a
   higher score asked for is kept, a lower or negative one is raised to the
@@ -1865,8 +1896,8 @@ pass, anything that holds the memory is stopped).
   proxy refused this container create (…)`) one that Docker could read
   otherwise than kran: not exactly one JSON object (`null`, an array,
   trailing data), a `HostConfig` that is not an object, or `HostConfig`,
-  `OomScoreAdj`, `OomKillDisable` in any spelling but Docker's own (Docker
-  folds case) or more than once. It sends every request with `Connection:
+  `OomScoreAdj`, `OomKillDisable`, `RestartPolicy` in any spelling but
+  Docker's own (Docker folds case) or more than once. It sends every request with `Connection:
   close`, one request per connection, so nothing follows a request unread.
   Updates, execs and every other request pass unchanged. On rootless Docker
   kran sets no score. The score is given only at create time (the `docker
@@ -1884,11 +1915,22 @@ pass, anything that holds the memory is stopped).
   (`/services/create`) are not rewritten. A fence would need the real
   socket kept out of jobs (§9).
 
-  A container the OOM killer ended while its measured peak was below half
-  its cap is reported as `the kernel's out-of-memory killer ended the job
-  on mac: mac's Linux VM ran out of memory and took this job (its
-  highest measured use was 1 GiB of its 8 GiB cap)`, exit 137, not as a cap
-  breach. Local and native jobs on Linux keep the score they inherit (a
+  A container the OOM killer ended while its cap is at or above all the
+  memory of the kernel it runs on (the VM's on a Mac: a `--mem 8G` job in
+  a 7.7 GiB VM keeps its ask as its cap, which can never be reached
+  first), or while its measured peak was below half its cap, is reported
+  as `the kernel's out-of-memory killer ended the job on mac: mac's Linux
+  VM ran out of memory as a whole and took this job, not the job's own cap
+  (its highest measured use was 1 GiB of its 8 GiB cap); kran starts it
+  again where its caller allows`, exit 137, not as a cap breach; the same
+  for a job without a cap of its own. Such an end is the machine's books
+  (`Exit.runtime_oom`, with `evicted`), not the command's: its origin
+  starts it again like a lending end (§6.1 step 8: where the caller allows
+  it, at most twice, booked at its full ask), with a restart mark and a
+  notice that say the machine ran out (`… ran out of memory as a whole
+  and its kernel took this job`), and a job that may not start again ends
+  as kran's (125) saying so. Its curve family is careful as after a
+  lending end (§6.3). Local and native jobs on Linux keep the score they inherit (a
   systemd scope takes no `OOMScoreAdjust`).
 * Why a job ended: a job whose scope, job cgroup or container saw the
   kernel's OOM killer end a process (systemd's `Result=oom-kill` of a local

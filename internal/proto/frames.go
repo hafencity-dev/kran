@@ -180,6 +180,12 @@ type Exit struct {
 	// holds for a class (the job ran there on loan) to a job of that class
 	// (SPEC §6.12), not for memory.
 	HoldEvicted bool `json:"hold_evicted,omitempty"`
+	// RuntimeOOM: with Evicted, the machine (or the Linux VM the job ran in)
+	// ran out of memory as a whole and its kernel ended the job, which did
+	// not run on lent memory and was below its own cap: kran's doing as the
+	// machine's books, not the command's, and started again like a lending
+	// end (SPEC §6.8). An older node sends it as a plain failure.
+	RuntimeOOM bool `json:"runtime_oom,omitempty"`
 }
 
 type Reattach struct {

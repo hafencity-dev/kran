@@ -19,8 +19,10 @@ import (
 func TestRemoteExitReasonsWithoutCap(t *testing.T) {
 	s := &supervisor{spec: superSpec{Node: "gx10"}}
 	ex := s.mainExit(stepResult{code: 143, signal: "TERM", oom: true})
-	if ex.State != proto.JobFailed || ex.Code != 143 ||
-		ex.Reason != "the kernel's out-of-memory killer ended a process of the job on gx10: gx10 ran out of memory (the job has no memory cap of its own)" {
+	// The machine ran out as a whole: restartable like a lending end
+	// (Exit.RuntimeOOM, SPEC §6.8).
+	if ex.State != proto.JobFailed || ex.Code != 143 || !ex.Evicted || !ex.RuntimeOOM ||
+		ex.Reason != "the kernel's out-of-memory killer ended a process of the job on gx10: gx10 ran out of memory (the job has no memory cap of its own); kran starts it again where its caller allows" {
 		t.Errorf("OOM without a cap: %+v", ex)
 	}
 	if ex := s.mainExit(stepResult{code: 137, signal: "KILL"}); ex.Reason != "job ended by signal KILL on gx10" {

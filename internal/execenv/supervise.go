@@ -854,6 +854,9 @@ func (s *supervisor) setupExit(res stepResult) proto.Exit {
 		exit.State = proto.JobCanceled
 		exit.Code = res.code
 		exit.Reason = "canceled during setup"
+	case res.oom && s.spec.MemMax > 0 && s.spec.RuntimeMem > 0 && s.spec.MemMax >= s.spec.RuntimeMem:
+		exit.Reason = fmt.Sprintf("the kernel's out-of-memory killer ended setup `%s` on %s: %s ran out of memory as a whole, not the job's own cap (its %s cap is more than the %s it has)",
+			s.spec.Setup.Run, s.spec.Node, s.memWhere(), fmtGiB(s.spec.MemMax), fmtGiB(s.spec.RuntimeMem))
 	case res.oom && s.spec.MemMax > 0:
 		exit.Reason = fmt.Sprintf("setup `%s` hit the job's %s memory cap on %s (%s)", s.spec.Setup.Run, fmtGiB(s.spec.MemMax), s.spec.Node, s.capSource())
 	case res.oom:
@@ -886,12 +889,19 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 			exit.Reason, exit.Evicted = s.borrowedReason(), true
 			break
 		}
+		if r != killOOM && s.spec.RuntimeMem > 0 && s.spec.MemMax >= s.spec.RuntimeMem {
+			// A cap at or above all the memory of the kernel the job runs
+			// on can never be reached first: the machine or its VM ran out.
+			exit.Reason = s.runtimeOOMReason(res, fmt.Sprintf("its %s cap is more than the %s %s has", fmtGiB(s.spec.MemMax), fmtGiB(s.spec.RuntimeMem), s.memWhere()))
+			exit.Evicted, exit.RuntimeOOM = true, true
+			break
+		}
 		if r != killOOM && res.peakSeen && res.peak < s.spec.MemMax/2 {
 			// Killed far below its cap: not the cap but the VM or host
 			// ran out of memory, and the kernel picked this job (kran's
 			// jobs rank first in its kill order: ctrOOMScoreDefault).
-			exit.Reason = fmt.Sprintf("the kernel's out-of-memory killer ended the job on %s: %s ran out of memory and took this job (its highest measured use was %s of its %s cap)",
-				s.spec.Node, s.memWhere(), fmtGiB(res.peak), fmtGiB(s.spec.MemMax))
+			exit.Reason = s.runtimeOOMReason(res, fmt.Sprintf("its highest measured use was %s of its %s cap", fmtGiB(res.peak), fmtGiB(s.spec.MemMax)))
+			exit.Evicted, exit.RuntimeOOM = true, true
 			break
 		}
 		exit.Reason = fmt.Sprintf("job hit its %s memory cap on %s (%s) — rerun with --mem %s", fmtGiB(s.spec.MemMax), s.spec.Node, s.capSource(), suggestMem(s.spec.MemMax))
@@ -901,10 +911,11 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 		// job's own exit (often a TERM from the rest of the tree being
 		// stopped) would not say so.
 		exit.State = proto.JobFailed
-		exit.Reason = fmt.Sprintf("the kernel's out-of-memory killer ended a process of the job on %s: %s ran out of memory (the job has no memory cap of its own)",
+		exit.Reason = fmt.Sprintf("the kernel's out-of-memory killer ended a process of the job on %s: %s ran out of memory (the job has no memory cap of its own); kran starts it again where its caller allows",
 			s.spec.Node, s.memWhere())
+		exit.Evicted, exit.RuntimeOOM = true, true
 		if s.spec.Borrower {
-			exit.Reason, exit.Evicted = s.borrowedReason(), true
+			exit.Reason, exit.RuntimeOOM = s.borrowedReason(), false
 		}
 	case r == killCanceled:
 		exit.State = proto.JobCanceled
@@ -961,6 +972,14 @@ func (s *supervisor) passedOn(sig string) bool {
 // kernel ended (SPEC §6.3): it went first in the kill order, as it should.
 // Such an exit says Evicted: its origin starts it again where its caller
 // allows (SPEC §6.1 step 8).
+// runtimeOOMReason says that the machine or its VM ran out of memory as a
+// whole and its kernel ended the job, not the job's own cap (why: what
+// shows it was not the cap).
+func (s *supervisor) runtimeOOMReason(res stepResult, why string) string {
+	return fmt.Sprintf("the kernel's out-of-memory killer ended the job on %s: %s ran out of memory as a whole and took this job, not the job's own cap (%s); kran starts it again where its caller allows",
+		s.spec.Node, s.memWhere(), why)
+}
+
 func (s *supervisor) borrowedReason() string {
 	return fmt.Sprintf("job ended because %s ran short of memory it had borrowed (jobs there grew back into what they had lent); rerun it, or run the jobs that must not be squeezed with --firm",
 		s.memWhere())

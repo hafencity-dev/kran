@@ -856,3 +856,61 @@ func TestLendStopsWhenTheVMIsShort(t *testing.T) {
 		})
 	}
 }
+
+// The runtime's other containers (SPEC §6.3, mini 2026-11-20): test
+// database servers a job left running in a VM use memory nobody books.
+// Counted at their peak since they started: the VM's ledger is that much
+// smaller, and what they do not use now (their peak less their use) comes
+// off its live memory as memory they may take again. Without them a job
+// fits; with them it waits.
+func TestVMOthersAreBooked(t *testing.T) {
+	noSock := withReq(func(r *proto.Requirements) { r.NoDocker = true })
+	with := func(avail, booked, used int64) func(time.Time) proto.NodeState {
+		return func(now time.Time) proto.NodeState {
+			n := macVM([]string{proto.LendCPUs}, avail)(now)
+			rm := n.Metrics.Runtimes[proto.RuntimeContainer]
+			rm.OthersBooked, rm.OthersUsed = booked, used
+			n.Metrics.Runtimes[proto.RuntimeContainer] = rm
+			return n
+		}
+	}
+	for _, tc := range []struct {
+		name                string
+		avail, booked, used int64
+		first               int64 // a job already there (0: none)
+		mem                 int64 // what the job asks
+		fits                bool
+	}{
+		// The ledger: 40 GiB less 2 GiB overhead = 38, 10 of it booked by a
+		// first job; with 10 GiB of others' peaks 18 are left, under 20.
+		{"ledger, no others", 38 * gib, 0, 0, 10 * gib, 20 * gib, true},
+		{"ledger, others at their peak", 38 * gib, 10 * gib, 10 * gib, 10 * gib, 20 * gib, false},
+		// The live memory: 30 GiB available less 2 overhead = 28; others
+		// at 2 GiB now with a 10 GiB peak may take 8 more: 20, under 25.
+		{"live, others idle", 30 * gib, 10 * gib, 2 * gib, 0, 25 * gib, false},
+		{"live, no others", 30 * gib, 0, 0, 0, 25 * gib, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &fakeClock{t0}
+			node := with(tc.avail, tc.booked, tc.used)
+			s := schedAt(t, clk, "here", smallOrigin(t0), node(t0))
+			if tc.first > 0 {
+				placed(t, s.Submit(newJob("first", "w", 2, tc.first, 3600, onNode("there"), noSock)))
+				clk.Advance(2 * time.Second)
+				s.UpdateJobUsage("first", proto.Resources{CPUs: 1, Mem: tc.first})
+				s.UpdateNode(node(clk.Now()))
+			}
+			tk := s.Submit(newJob("a", "x", 4, tc.mem, 600, onNode("there"), noSock))
+			if !tc.fits {
+				pending(t, tk)
+				if r := reason(s, "a"); !strings.Contains(r, "there's Linux VM") {
+					t.Fatalf("reason %q", r)
+				}
+				return
+			}
+			if pl := placed(t, tk); pl.Runtime != proto.RuntimeContainer {
+				t.Fatalf("a: %+v", pl)
+			}
+		})
+	}
+}

@@ -1,0 +1,118 @@
+package metrics
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The runtime's other containers (SPEC §6.3): in a runtime with memory of
+// its own every container that is not kran's (it carries no kran.ns label:
+// a test database server a job created through kran's Docker proxy and
+// left running for later jobs, a compose service, the owner's own) uses
+// memory nobody books. kran counts each at the most it used since it
+// started, at most its memory limit, so that admission and lending see it.
+// The peak is what kran read (every docker stats, dockerStatsEvery) since
+// the container started or since this daemon started, whichever is later:
+// Docker reports no peak of its own on cgroup v2.
+
+// othersInspectEvery is how often the start time of a known container is
+// read again (a restart begins a new life: its peak starts again).
+const othersInspectEvery = 30 * time.Second
+
+type otherCtr struct {
+	kran      bool   // carries kran.ns: one of kran's own
+	started   string // State.StartedAt
+	limit     int64  // HostConfig.Memory; 0: none
+	peak      int64  // the most read since it started
+	inspected time.Time
+	seen      time.Time
+}
+
+// trackOthers updates the runtime's other containers from one docker stats
+// read and sums them (othersBooked, othersUsed).
+func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []dockerStat, now time.Time) {
+	d.mu.Lock()
+	var ask []string
+	for _, s := range stats {
+		if s.id == "" {
+			continue
+		}
+		o := d.others[s.id]
+		if o == nil || now.Sub(o.inspected) >= othersInspectEvery {
+			ask = append(ask, s.id)
+		}
+	}
+	d.mu.Unlock()
+	var got map[string]otherCtr
+	if len(ask) > 0 {
+		out, err := d.p.run(ctx, 10*time.Second, info.Binary, hostArgs(info.Host, append([]string{"inspect", "--format",
+			`{{.Id}}{{"\t"}}{{index .Config.Labels "kran.ns"}}{{"\t"}}{{.State.StartedAt}}{{"\t"}}{{.HostConfig.Memory}}`}, ask...)...)...)
+		if ctx.Err() != nil {
+			return
+		}
+		// A container that went between the two reads makes inspect fail
+		// for it alone; the others are in its output all the same.
+		_ = err
+		got = parseOthersInspect(string(out))
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.othersBooked, d.othersUsed = sumOthers(d.others, got, stats, now)
+	d.othersAt = now
+}
+
+// sumOthers folds one stats read (and what inspect said, by ID) into the
+// known containers, forgets those no longer listed, and returns Σ min(peak,
+// limit) and Σ use now of the containers that are not kran's.
+func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats []dockerStat, now time.Time) (booked, used int64) {
+	for id, c := range inspected {
+		o := known[id]
+		if o == nil || o.started != c.started {
+			o = &otherCtr{} // new, or started again: a new life
+			known[id] = o
+		}
+		o.kran, o.started, o.limit, o.inspected = c.kran, c.started, c.limit, now
+	}
+	for _, s := range stats {
+		o := known[s.id]
+		if o == nil {
+			continue // not inspected yet: counted from the next read on
+		}
+		o.seen = now
+		o.peak = max(o.peak, s.mem)
+		if o.kran {
+			continue
+		}
+		b := o.peak
+		if lim := o.limit; lim > 0 && b > lim {
+			b = lim
+		} else if lim <= 0 && s.limit > 0 && b > s.limit {
+			b = s.limit
+		}
+		booked += b
+		used += s.mem
+	}
+	for id, o := range known {
+		if !o.seen.Equal(now) && now.Sub(o.seen) > othersInspectEvery {
+			delete(known, id)
+		}
+	}
+	return booked, used
+}
+
+// parseOthersInspect parses docker inspect lines "ID\tkran.ns\tStartedAt\tMemory".
+func parseOthersInspect(s string) map[string]otherCtr {
+	out := map[string]otherCtr{}
+	for _, line := range strings.Split(s, "\n") {
+		f := strings.Split(strings.TrimSpace(line), "\t")
+		if len(f) != 4 || f[0] == "" {
+			continue
+		}
+		lim, _ := strconv.ParseInt(strings.TrimSpace(f[3]), 10, 64)
+		ns := strings.TrimSpace(f[1])
+		out[f[0]] = otherCtr{kran: ns != "" && ns != "<no value>", started: strings.TrimSpace(f[2]), limit: lim}
+	}
+	return out
+}

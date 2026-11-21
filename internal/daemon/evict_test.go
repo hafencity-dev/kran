@@ -251,3 +251,42 @@ func TestRerunMarkStderrOnlyAndAttemptEnv(t *testing.T) {
 		t.Fatalf("local envelope env %v, want KRAN_ATTEMPT=2", env.Env)
 	}
 }
+
+// A job the machine's out-of-memory killer ended below its own cap (no
+// borrower: Exit.RuntimeOOM, SPEC §6.8) starts again like a lending end
+// where its caller allows, and its words say the machine ran out, not that
+// it ran on lent memory; one that may not start again ends as kran's.
+func TestRuntimeOOMJobStartsAgain(t *testing.T) {
+	_, a, b := twoNodes(t)
+	b.exec.mu.Lock()
+	b.exec.runtimeOOM = 1
+	b.exec.mu.Unlock()
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(30 * time.Second)
+	defer cancel()
+	res, err := runCLI(ctx, a.sock(), rerunSpec(ws, `echo "ran $KRAN_JOB_ID"`, true), cliOpts{})
+	if err != nil || res.exit == nil || res.exit.Code != 0 || res.exit.Node != "b" {
+		t.Fatalf("%v %+v", err, res.exit)
+	}
+	ns := rerunNotices(res)
+	if len(ns) != 1 || !strings.Contains(ns[0].Message, "b ran out of memory as a whole and its kernel took this job") ||
+		strings.Contains(ns[0].Message, "lent") || !strings.Contains(ns[0].Message, "attempt 2 starts") {
+		t.Fatalf("rerun notices %+v", ns)
+	}
+	if out := res.out(); !strings.Contains(out, "kran: attempt 1 ended here: b ran out of memory as a whole") || !strings.Contains(out, "ran "+res.jobID+"-r2") {
+		t.Fatalf("output %q", out)
+	}
+	j := waitJobState(t, a, res.jobID, proto.JobSucceeded)
+	if j.Attempt != 2 || !j.Spec.Req.Firm || len(j.Evicted) != 1 || !strings.Contains(j.Evicted[0], "ran out of memory as a whole") {
+		t.Fatalf("job record: attempt %d, firm %v, evicted %q", j.Attempt, j.Spec.Req.Firm, j.Evicted)
+	}
+
+	b.exec.mu.Lock()
+	b.exec.runtimeOOM = 1
+	b.exec.mu.Unlock()
+	res, err = runCLI(ctx, a.sock(), rerunSpec(ws, `echo never`, false), cliOpts{})
+	if err != nil || res.exit == nil || res.exit.Code != proto.ExitInfra || !strings.Contains(res.exit.Reason, "b ran out of memory as a whole") ||
+		strings.Contains(res.exit.Reason, "lent") {
+		t.Fatalf("a job that may not start again: %v %+v", err, res.exit)
+	}
+}

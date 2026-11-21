@@ -3,6 +3,7 @@ package execenv
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -200,13 +201,14 @@ func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 	if b, err := os.ReadFile("runner-init.sh"); err != nil || !regexp.MustCompile(`(?m)^unset .*\bKRAN_INIT_OOM_SCORE\b`).Match(b) {
 		t.Errorf("runner-init.sh does not unset KRAN_INIT_OOM_SCORE before the job starts (%v)", err)
 	}
-	// applyOOMScore sets them; checkCreateKeys only refuses other
-	// spellings of them.
+	// applyOOMScore sets them (applyOOMFloor for a container that outlives
+	// its job); checkCreateKeys only refuses other spellings of them.
 	proxy := filepath.Join("internal", "execenv", "dockerproxy.go") + ":applyOOMScore"
+	floor := filepath.Join("internal", "execenv", "dockerproxy.go") + ":applyOOMFloor"
 	check := filepath.Join("internal", "execenv", "dockerproxy.go") + ":checkCreateKeys"
 	only := len(apiAt) > 0
 	for _, at := range apiAt {
-		only = only && (at == proxy || at == check)
+		only = only && (at == proxy || at == floor || at == check)
 	}
 	if !only {
 		t.Errorf("Docker's OomScoreAdj/OomKillDisable are named at %q, want only in the proxy's create rewrite (%s)", apiAt, proxy)
@@ -230,9 +232,9 @@ func TestVMOutOfMemoryReason(t *testing.T) {
 		where = "devmac's Linux VM"
 	}
 	ex := s.mainExit(stepResult{code: 137, oom: true, peak: 1 << 30, peakSeen: true})
-	want := "the kernel's out-of-memory killer ended the job on devmac: " + where + " ran out of memory and took this job (its highest measured use was 1 GiB of its 8 GiB cap)"
-	if ex.Code != 137 || ex.Signal != "KILL" || ex.Reason != want {
-		t.Errorf("far below its cap: %+v\nwant %q", ex, want)
+	want := "the kernel's out-of-memory killer ended the job on devmac: " + where + " ran out of memory as a whole and took this job, not the job's own cap (its highest measured use was 1 GiB of its 8 GiB cap); kran starts it again where its caller allows"
+	if ex.Code != 137 || ex.Signal != "KILL" || ex.Reason != want || !ex.Evicted || !ex.RuntimeOOM {
+		t.Errorf("far below its cap: %+v\nwant %q, restartable", ex, want)
 	}
 	// At its cap: the cap message.
 	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 7 << 30, peakSeen: true}); ex.Code != 137 || !strings.HasPrefix(ex.Reason, "job hit its 8 GiB memory cap on devmac") {
@@ -264,10 +266,30 @@ func TestBorrowerOutOfMemoryReason(t *testing.T) {
 	if ex := s.mainExit(stepResult{code: 143, oom: true}); ex.Reason != want || !ex.Evicted {
 		t.Errorf("no cap of its own: %+v", ex)
 	}
-	// Not a borrower: as before.
+	// Not a borrower, no cap: the machine ran out as a whole; restartable
+	// like a lending end (SPEC §6.8), and said so.
 	s.spec.Borrower = false
-	if ex := s.mainExit(stepResult{code: 143, oom: true}); strings.Contains(ex.Reason, "borrowed") || ex.Evicted {
+	if ex := s.mainExit(stepResult{code: 143, oom: true}); strings.Contains(ex.Reason, "borrowed") || !ex.Evicted || !ex.RuntimeOOM ||
+		!strings.Contains(ex.Reason, "ran out of memory") {
 		t.Errorf("not a borrower: %+v", ex)
+	}
+}
+
+// TestCapAboveTheRuntimeIsNoCapBreach (mini, 2026-11-20 15:00:06Z): a job
+// with an 8 GiB cap in a 7.7 GiB VM was recorded as "hit its 8 GiB memory
+// cap"; a cap at or above all the memory of the kernel the job runs on can
+// never be reached first. Its end says the VM ran out and is restartable;
+// a cap below it, reached, stays the cap.
+func TestCapAboveTheRuntimeIsNoCapBreach(t *testing.T) {
+	s := &supervisor{spec: superSpec{Node: "mini", MemMax: 8 << 30, RuntimeMem: 7921 << 20, Docker: &dockerStep{CLI: "docker"}}}
+	ex := s.mainExit(stepResult{code: 137, oom: true, peak: 5 << 30, peakSeen: true})
+	if strings.Contains(ex.Reason, "hit its") || !strings.Contains(ex.Reason, "ran out of memory as a whole") ||
+		!strings.Contains(ex.Reason, "its 8 GiB cap is more than the 7.7 GiB") || !ex.Evicted || !ex.RuntimeOOM || ex.Code != 137 {
+		t.Errorf("cap above the VM: %+v", ex)
+	}
+	s.spec.MemMax = 6 << 30
+	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 6 << 30, peakSeen: true}); !strings.HasPrefix(ex.Reason, "job hit its 6 GiB memory cap on mini") || ex.Evicted || ex.RuntimeOOM {
+		t.Errorf("at a cap below the VM: %+v", ex)
 	}
 }
 
@@ -349,6 +371,58 @@ func TestProxyOOMScoreRewriteInvariant(t *testing.T) {
 	for v, want := range map[string]int{"1000": 1000, "500": 500, "": 0, "0": 0, "-500": 0, "1001": 0, "x": 0} {
 		if got := proxyOOMScore(v); got != want {
 			t.Errorf("KRAN_INIT_OOM_SCORE=%q: %d, want %d", v, got, want)
+		}
+	}
+}
+
+// TestProxyOutlivingContainerGetsDockersZero (SPEC §6.8): a container a job
+// creates with a restart policy that outlives the job ("always",
+// "unless-stopped": a test database server, a compose service meant to
+// stay) gets Docker's 0, never the job's score: it serves every later job,
+// and on 2026-11-20 five such servers created by a --mem job at 500 were
+// what a full VM ended first, every time. A higher score asked for is
+// kept, a negative one raised to 0, OomKillDisable dropped. Any other
+// policy ("no", "on-failure", none) keeps the job's score.
+func TestProxyOutlivingContainerGetsDockersZero(t *testing.T) {
+	type tc struct {
+		name, hc string
+		want     map[string]any
+	}
+	for _, score := range []int{ctrOOMScoreBorrower, ctrOOMScoreDefault, ctrOOMScoreExplicit, ctrOOMScoreLender} {
+		for _, policy := range []string{"always", "unless-stopped"} {
+			rp := `"RestartPolicy":{"Name":"` + policy + `"}`
+			rpv := map[string]any{"Name": policy}
+			for _, c := range []tc{
+				{"none asked", `{` + rp + `}`, map[string]any{"RestartPolicy": rpv}},
+				{"negative asked", `{` + rp + `,"OomScoreAdj":-900}`, map[string]any{"RestartPolicy": rpv, "OomScoreAdj": float64(0)}},
+				{"higher asked", `{` + rp + `,"OomScoreAdj":800}`, map[string]any{"RestartPolicy": rpv, "OomScoreAdj": float64(800)}},
+				{"OomKillDisable", `{` + rp + `,"OomKillDisable":true}`, map[string]any{"RestartPolicy": rpv, "OomKillDisable": false}},
+			} {
+				out, _, err := rewriteCreateContainer(nil, score, []byte(`{"Image":"postgres:17","HostConfig":`+c.hc+`}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got struct{ HostConfig map[string]any }
+				if err := json.Unmarshal(out, &got); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got.HostConfig, c.want) {
+					t.Errorf("score %d, %s, %s: HostConfig %v, want %v", score, policy, c.name, got.HostConfig, c.want)
+				}
+			}
+		}
+		for _, hc := range []string{`{"RestartPolicy":{"Name":"no"}}`, `{"RestartPolicy":{"Name":"on-failure","MaximumRetryCount":3}}`, `{"RestartPolicy":{}}`, `{}`} {
+			out, _, err := rewriteCreateContainer(nil, score, []byte(`{"Image":"x","HostConfig":`+hc+`}`))
+			if err != nil || !strings.Contains(string(out), `"OomScoreAdj":`+strconv.Itoa(score)) {
+				t.Errorf("score %d, %s: %s %v, want the job's score", score, hc, out, err)
+			}
+		}
+		// Another spelling of RestartPolicy could read differently to
+		// Docker (it folds case): refused, as for the score's own keys.
+		for _, hc := range []string{`{"restartpolicy":{"Name":"always"}}`, `{"RestartPolicy":{"Name":"no"},"RestartPolicy":{"Name":"always"}}`} {
+			if out, _, err := rewriteCreateContainer(nil, score, []byte(`{"Image":"x","HostConfig":`+hc+`}`)); err == nil {
+				t.Errorf("score %d, %s: passed as %s", score, hc, out)
+			}
 		}
 	}
 }
@@ -438,6 +512,20 @@ func TestProxyOOMScoreRealSibling(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(out)); got != "1000" {
 		t.Errorf("sibling's oom_score_adj %q, want the job's 1000", got)
+	}
+	// A server the job leaves running for later jobs (--restart
+	// unless-stopped) is the machine's: Docker's 0.
+	name := fmt.Sprintf("kran-test-outlives-%d", os.Getpid())
+	t.Cleanup(func() { exec.Command(cli, "rm", "--force", name).Run() })
+	run := exec.Command(cli, "--host", "unix://"+sock, "run", "--detach", "--pull", "never", "--name", name, "--label", "kran.ns=kran-test",
+		"--restart", "unless-stopped", "--oom-score-adj", "-500", image, "sleep", "60")
+	run.Env = cmd.Env
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("server through the proxy: %v: %s", err, out)
+	}
+	got, err := exec.Command(cli, "exec", name, "cat", "/proc/1/oom_score_adj").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(got)) != "0" {
+		t.Errorf("server's oom_score_adj %q (%v), want Docker's 0", got, err)
 	}
 }
 

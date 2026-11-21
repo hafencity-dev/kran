@@ -716,6 +716,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	// The VM pool exists whenever a runtime of the node has memory of its
 	// own, also on the self node (foreign jobs are admitted into it).
 	v.vmGuard = guardUnmeasured
+	var othersVM int64 // what the VM's other containers may still take (othersOf)
 	for _, rt := range info.Runtimes {
 		rv := rtView{rt: rt, vm: rt.OwnMemory(info)}
 		if !rv.vm || !rv.rt.Available || v.vm != nil {
@@ -723,7 +724,14 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		}
 		// The VM keeps some memory for its own kernel and Docker.
 		overhead := max(512*mib, rv.rt.Mem/20)
-		vp := &pool{capCPU: float64(rv.rt.CPUs), capMem: max(0, rv.rt.Mem-overhead), liveMem: unlimited, liveAsk: unlimited,
+		// The runtime's other containers (not kran's: a test database a
+		// job left running, the owner's own) at the most each used since it
+		// started: booked by nobody, so kran's ledger there is that much
+		// smaller, and what they do not use now they may take again (SPEC
+		// §6.3). othersVM keeps it for the host's live figure below.
+		others, othersPending := othersOf(m, rt.Kind)
+		othersVM = othersPending
+		vp := &pool{capCPU: float64(rv.rt.CPUs), capMem: max(0, rv.rt.Mem-overhead-others), liveMem: unlimited, liveAsk: unlimited,
 			allocCPU: vmCPU, allocMem: vmMem, askCPU: vmAskCPU, askMem: vmAskMem,
 			askCapCPU: unboundedAsks, askCapMem: unlimited, press: vmPressure(v.host.press, 0)}
 		if l := st.AskLimit; l != nil && v.host.capCPU > 0 && v.host.capMem > 0 {
@@ -732,7 +740,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			vp.askCapMem = int64(float64(vp.capMem) * float64(l.Mem) / float64(v.host.capMem))
 		}
 		if rm, ok := m.Runtimes[rt.Kind]; ok && !m.Time.IsZero() {
-			pending, pendingAsk := int64(0), int64(0)
+			pending, pendingAsk := othersPending, othersPending
 			visible := 0.0
 			for _, a := range e.allocs {
 				if a.vm {
@@ -785,7 +793,8 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		// Memory admitted jobs have not touched yet still comes off the
 		// host's live figure: in full for jobs on the host, and for jobs in
 		// the VM with what they can newly take from the host (SPEC §6.3).
-		var pending, pendingVM, pendingAsk, pendingVMAsk int64
+		var pending, pendingAsk int64
+		pendingVM, pendingVMAsk := othersVM, othersVM
 		visibleCPU := math.Max(0, foreignCPU)
 		for _, a := range e.allocs {
 			if a.vm && v.vm != nil {
@@ -813,6 +822,18 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		v.class.base = v
 	}
 	return v
+}
+
+// othersOf is what the runtime's other containers (not kran's) count in a
+// runtime with memory of its own (proto.RuntimeMetrics.OthersBooked, SPEC
+// §6.3): booked, the most each used since it started; pending, the part of
+// that they do not use now.
+func othersOf(m proto.NodeMetrics, kind proto.RuntimeKind) (booked, pending int64) {
+	rm, ok := m.Runtimes[kind]
+	if !ok || m.Time.IsZero() || rm.OthersBooked <= 0 {
+		return 0, 0
+	}
+	return rm.OthersBooked, max(0, rm.OthersBooked-max(0, rm.OthersUsed))
 }
 
 // pendingMem is the part of an allocation's booking the node's live

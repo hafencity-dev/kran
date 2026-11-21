@@ -688,6 +688,7 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		return err
 	}
 	dk, _ := m.docker()
+	spec.RuntimeMem = dk.info.MemTotal
 	root := path.Clean(req.Spec.Workspace.Root)
 	if reservedMount(root) {
 		return fmt.Errorf("%w: workspace %s cannot be mounted at the same path in a container", ErrRuntimeUnavailable, root)

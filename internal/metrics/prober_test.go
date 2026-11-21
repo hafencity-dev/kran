@@ -92,8 +92,8 @@ func TestNvidiaAbsentOrFailing(t *testing.T) {
 
 func TestDockerVMRuntimeMetrics(t *testing.T) {
 	fr := &fakeRunner{out: map[string]string{
-		"info --format":         "16 33584394240\n",
-		"stats --no-stream --f": fixtureDockerStats,
+		"info --format":     "16 33584394240\n",
+		"stats --no-stream": fixtureDockerStats,
 	}}
 	p := newProberWith(Options{}, fr.run)
 	now := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
@@ -277,5 +277,70 @@ func TestCgroupUsage(t *testing.T) {
 	}
 	if _, err := CgroupStats(filepath.Join(dir, "missing")); err == nil {
 		t.Fatal("want error for missing group")
+	}
+}
+
+// TestDockerVMOtherContainers (SPEC §6.3): in a runtime with memory of its
+// own, the containers that are not kran's (no kran.ns label) are counted at
+// the most each used since it started, at most its memory limit, and at
+// what they use now; kran's own are not. A restart (a new StartedAt) starts
+// its peak again; a container that went is forgotten.
+func TestDockerVMOtherContainers(t *testing.T) {
+	const pg, job, nolimit = "aaaa1111", "bbbb2222", "cccc3333"
+	fr := &fakeRunner{out: map[string]string{"info --format": "8 8305770496\n"}}
+	set := func(stats, inspect string) {
+		fr.mu.Lock()
+		fr.out["stats --no-stream"], fr.out["inspect --format"] = stats, inspect
+		fr.mu.Unlock()
+	}
+	inspect := func(pgStart string) string {
+		return pg + "\t\t" + pgStart + "\t4294967296\n" + job + "\tkran\t2026-11-20T10:00:00Z\t4294967296\n" + nolimit + "\t<no value>\t2026-11-19T08:00:00Z\t0\n"
+	}
+	p := newProberWith(Options{}, fr.run)
+	now := time.Date(2026, 11, 20, 15, 0, 0, 0, time.UTC)
+	p.now = func() time.Time { return now }
+	d := p.docker
+	d.vm = true
+	d.lookup = func() string { return "/usr/local/bin/docker" }
+	step := func(stats string) proto.RuntimeMetrics {
+		t.Helper()
+		now = now.Add(dockerStatsEvery)
+		set(stats, inspect("2026-11-19T18:16:23Z"))
+		d.refresh(context.Background())
+		rm, ok := d.runtimeMetrics(proto.NodeMetrics{Time: now})
+		if !ok {
+			t.Fatal("no runtime metrics")
+		}
+		return rm
+	}
+	row := func(name, id, use, limit string) string {
+		return name + "\t1.00%\t" + use + " / " + limit + "\t" + id + "\n"
+	}
+	rm := step(row("testpg", pg, "512MiB", "4GiB") + row("kran-job-1", job, "3GiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
+	if rm.OthersBooked != (512+100)<<20 || rm.OthersUsed != (512+100)<<20 {
+		t.Fatalf("idle: %+v", rm)
+	}
+	step(row("testpg", pg, "1.75GiB", "4GiB") + row("kran-job-1", job, "3.5GiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
+	rm = step(row("testpg", pg, "600MiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
+	if rm.OthersBooked != 1792<<20+100<<20 || rm.OthersUsed != (600+100)<<20 {
+		t.Fatalf("after a 1.75 GiB peak: booked %d MiB, used %d MiB; want 1892 and 700", rm.OthersBooked>>20, rm.OthersUsed>>20)
+	}
+	// Restarted (StartedAt changes): a new life, its peak starts again.
+	now = now.Add(othersInspectEvery)
+	set(row("testpg", pg, "300MiB", "4GiB")+row("own", nolimit, "100MiB", "7.735GiB"), inspect("2026-11-20T15:01:00Z"))
+	d.refresh(context.Background())
+	rm, _ = d.runtimeMetrics(proto.NodeMetrics{Time: now})
+	if rm.OthersBooked != (300+100)<<20 {
+		t.Fatalf("after a restart: booked %d MiB, want 400", rm.OthersBooked>>20)
+	}
+	// A container without a limit is bounded by the runtime's memory; a
+	// limit bounds the peak.
+	if b, _ := sumOthers(map[string]*otherCtr{}, map[string]otherCtr{"x": {limit: 1 << 30}, "y": {}},
+		[]dockerStat{{id: "x", mem: 3 << 30, limit: 1 << 30}, {id: "y", mem: 9 << 30, limit: 8 << 30}}, now); b != 9<<30 {
+		t.Fatalf("limits: booked %d GiB, want 1 + 8", b>>30)
+	}
+	// Stale: not reported.
+	if rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: now.Add(time.Minute)}); rm.OthersBooked != 0 {
+		t.Fatalf("stale: %+v", rm)
 	}
 }

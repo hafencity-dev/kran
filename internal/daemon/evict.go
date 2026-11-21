@@ -35,9 +35,19 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	allowed := job.Spec.Req.RerunEvicted && !job.Spec.Stdin
 	// Ends for a node's held class do not use up the restarts for memory
 	// (they are bounded on their own, proto.MaxHoldEvictions).
+	// What ran short: memory other jobs had lent it, or the machine (its
+	// VM) as a whole, whose kernel took this job below its own cap (SPEC
+	// §6.8, Exit.RuntimeOOM).
+	short, whose := fmt.Sprintf("%s ran short of memory other jobs had lent it", where), "kran's lending, not the command"
+	if x.RuntimeOOM {
+		short, whose = fmt.Sprintf("%s ran out of memory as a whole and its kernel took this job", where), "the machine's memory, not the command"
+	}
 	if !allowed || attempt-job.Spec.Req.HoldEvicted > proto.MaxEvictionRestarts {
 		x.State, x.Code, x.Evicted = proto.JobInfraErr, proto.ExitInfra, true
-		x.Reason = fmt.Sprintf("kran ended the job, not the command: %s ran short of memory other jobs had lent it, and they grew back into it", where)
+		x.Reason = "kran ended the job, not the command: " + short
+		if !x.RuntimeOOM {
+			x.Reason += ", and they grew back into it"
+		}
 		if allowed {
 			x.Reason += fmt.Sprintf("; it was started %d times, the most kran does; run it again with --firm", attempt)
 		} else {
@@ -57,7 +67,7 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	// stdout is read by a program asks for the stderr line only
 	// (kran run --rerun-mark stderr).
 	if job.Spec.RerunMark != proto.RerunMarkStderr {
-		mark := fmt.Sprintf("\nkran: attempt %d ended here: %s ran short of memory other jobs had lent it (kran's lending, not the command); attempt %d starts below\n", attempt, where, next)
+		mark := fmt.Sprintf("\nkran: attempt %d ended here: %s (%s); attempt %d starts below\n", attempt, short, whose, next)
 		if err := e.spool.appendData(proto.FrameStdout, []byte(mark)); err != nil {
 			d.logf("job %s: %v", e.id, err)
 		}
@@ -75,12 +85,11 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 		// borrows again (SPEC §6.3), so it cannot be ended twice for this.
 		j.Spec.Req.Firm = true
 		j.State = proto.JobQueued
-		j.Reason = fmt.Sprintf("queued again in front: %s ran short of memory it had lent this job", where)
+		j.Reason = "queued again in front: " + short
 		j.Live, j.Booked, j.Phase = nil, nil, nil
 		j.Node, j.Runtime, j.Local = "", "", false
 	})
-	msg := fmt.Sprintf("%s ran short of memory other jobs had lent this job, and the kernel ended it there (kran's lending, not the command); attempt %d starts, booked at its full ask",
-		where, next)
+	msg := fmt.Sprintf("%s, and the kernel ended it there (%s); attempt %d starts, booked at its full ask", short, whose, next)
 	d.logf("job %s: %s", e.id, msg)
 	e.notice(noticeRerun, msg)
 	j := e.snapshot()

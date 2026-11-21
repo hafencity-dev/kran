@@ -4,6 +4,11 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Fixed: a full VM no longer ends the shared test servers first
+- A container a job creates through kran's Docker proxy with a restart policy of `always` or `unless-stopped` (a test database server, a service meant to stay for later jobs) gets Docker's oom score 0, the machine's own containers' place, never the job's score. Before, servers created by a `--mem` job got 500 and were what a full Linux VM ended first, beside jobs at 100. Containers created before keep their score until they are recreated.
+- In a runtime with memory of its own, the containers that are not kran's are counted at the most each used since it started (at most its limit): the runtime's room is that much smaller, and what they do not use now comes off its live memory. Their memory was booked by nobody, and lending handed it out.
+- A job the machine's (or its VM's) out-of-memory killer ended below its own cap, or whose cap is more than the whole VM, is no longer reported as hitting its cap: its end says the machine ran out, and it is started again like a lending end where its caller allows.
+
 ### Memory is booked by the family's use at the job's age
 - Where a machine lends memory, a job whose curve family has a use curve is booked at what the family's runs still used from the job's age on (p90 × 1.25), at least its own peak so far × 1.25, from its admission: no warm-up at the learned need and no margin of × 1.5 or 1 GiB over its peak. A curve family is the command family in the repository, the shape of its arguments (flag names without values: a whole package and tests by name are two) and its CPU class. A curve speaks only for ages at least 20 of the family's last 24 runs lived to; older, a run that shows more than the curve at its age, and every run of a family for 24 hours after kran's lending ended one of them, are booked by their own peak as before. Targets report each run's memory by age; the rule starts by itself once a family has its 20 runs on machines of this version. Measured before: two laptops booked three to four times what their jobs used, and the peak rule's margin explained 82 to 89 % of what was booked and not used.
 

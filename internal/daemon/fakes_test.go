@@ -511,7 +511,11 @@ type fakeExec struct {
 	// and end as the supervisor reports a borrower the kernel ended
 	// (Exit.Evicted, SPEC §6.3); started lists every started job's ID.
 	evictBorrowers int
-	started        []string
+	// runtimeOOM: the next this many starts of any job print a line and end
+	// as the machine's out-of-memory killer ends a job below its own cap
+	// (Exit.RuntimeOOM).
+	runtimeOOM int
+	started    []string
 	// failKill: the next this many KILLs fail (a docker kill that errs)
 	// and leave the job running; aliveAtStart: per started job, the jobs
 	// still running here when it started.
@@ -673,12 +677,20 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 	if evict {
 		x.evictBorrowers--
 	}
+	oom := !evict && x.runtimeOOM > 0
+	if oom {
+		x.runtimeOOM--
+	}
 	x.mu.Unlock()
-	if evict {
+	if evict || oom {
 		p := &fakeProc{id: req.Spec.ID, notify: make(chan struct{}), doneCh: make(chan struct{}), done: true,
 			frames: []frameRec{{proto.FrameStdout, []byte("partial " + req.Spec.ID + "\n")}},
 			exit: proto.Exit{JobID: req.Spec.ID, Node: x.node, Code: 137, Signal: "KILL", State: proto.JobFailed, Evicted: true,
 				Reason: "job ended because " + x.node + " ran short of memory it had borrowed (jobs there grew back into what they had lent); rerun it, or run the jobs that must not be squeezed with --firm"}}
+		if oom {
+			p.exit.RuntimeOOM = true
+			p.exit.Reason = "the kernel's out-of-memory killer ended the job on " + x.node + ": " + x.node + " ran out of memory as a whole and took this job, not the job's own cap"
+		}
 		close(p.doneCh)
 		x.mu.Lock()
 		x.procs[req.Spec.ID] = p

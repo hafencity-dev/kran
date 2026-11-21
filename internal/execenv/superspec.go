@@ -24,6 +24,10 @@ type superSpec struct {
 	Stdin bool       `json:"stdin"`
 
 	MemMax int64 `json:"mem_max"` // 0 = no cap
+	// RuntimeMem is all the memory of the kernel the job runs on (a
+	// container job: the engine's, the Linux VM's on a Mac); 0 = not known.
+	// A cap at or above it can never be what ended the job.
+	RuntimeMem int64 `json:"runtime_mem,omitempty"`
 	// MemDefault: MemMax is the node's default cap for a job without --mem
 	// (proto.DefaultMemCap), not one asked for.
 	MemDefault bool `json:"mem_default,omitempty"`
