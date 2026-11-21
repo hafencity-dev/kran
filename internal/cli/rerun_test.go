@@ -181,7 +181,7 @@ func TestStatusCountsEvictionsPerMachine(t *testing.T) {
 	var out bytes.Buffer
 	a := &App{Out: &out, Err: &out}
 	a.printStatus(st, time.Now())
-	if got := out.String(); !strings.Contains(got, "2 jobs ended for memory today") || strings.Count(got, "for memory today") != 1 {
+	if got := out.String(); !strings.Contains(got, "2 jobs ended for lent memory today") || strings.Count(got, "memory today") != 1 {
 		t.Fatalf("status:\n%s", got)
 	}
 	b, _ := json.Marshal(st.Nodes[1])
@@ -217,5 +217,44 @@ func TestRerunExclusionWinsOverAnEarlierMatchingRuleGuard(t *testing.T) {
 		if err != nil || spec.Req.RerunEvicted != tc.want {
 			t.Fatalf("%v: %v, restartable %v, want %v", tc.argv, err, spec.Req.RerunEvicted, tc.want)
 		}
+	}
+}
+
+// kran status keeps kran's three kinds of end apart (review, records):
+// lending ends ("for lent memory"), ends because the machine ran out of
+// memory as a whole, and hold ends (holdloan_test); and it lists the
+// containers that are not kran's a machine counts, at their peak, with the
+// job that created one through kran's proxy, so the owner sees why it
+// lends less. --json carries both.
+func TestStatusShowsMachineOOMEndsAndCountedContainers(t *testing.T) {
+	st := &proto.State{Self: "here", Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "here"}, Self: true, Status: proto.NodeOnline},
+		{Info: proto.NodeInfo{Name: "box"}, Status: proto.NodeOnline, EvictedToday: 1, RuntimeOOMToday: 3, OwnCapToday: 2,
+			Metrics: proto.NodeMetrics{Runtimes: map[proto.RuntimeKind]proto.RuntimeMetrics{proto.RuntimeContainer: {
+				OthersBooked: 2560 << 20,
+				Others: []proto.OtherContainer{
+					{Name: "db-dev-twin", Counted: 1792 << 20, CreatedBy: "0hpzz1"},
+					{Name: "db-dev", Counted: 512 << 20, CreatedBy: "0hpzz1"},
+					{Name: "db-gate1", Counted: 128 << 20},
+					{Name: "db-gate2", Counted: 128 << 20},
+				}}}}},
+	}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, time.Now())
+	got := out.String()
+	for _, want := range []string{
+		"1 job ended for lent memory today",
+		"3 jobs ended as the machine ran out of memory today",
+		"2 jobs hit their own memory cap today",
+		"counts 4 containers not kran's at their peak, 2.5 GiB: db-dev-twin 1.8 GiB (made by job 0hpzz1), db-dev 512.0 MiB (made by job 0hpzz1), db-gate1 128.0 MiB, 1 more",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("status lacks %q:\n%s", want, got)
+		}
+	}
+	b, _ := json.Marshal(st.Nodes[1])
+	if !strings.Contains(string(b), `"runtime_oom_today":3`) || !strings.Contains(string(b), `"own_cap_today":2`) || !strings.Contains(string(b), `"created_by":"0hpzz1"`) {
+		t.Fatalf("json %s", b)
 	}
 }

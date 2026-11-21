@@ -256,6 +256,23 @@ type RuntimeMetrics struct {
 	// or not read.
 	OthersBooked int64 `json:"others_booked,omitempty"`
 	OthersUsed   int64 `json:"others_used,omitempty"`
+	// Others are those containers one by one, the largest count first:
+	// what kran status shows, so a machine's owner sees why it lends less.
+	Others []OtherContainer `json:"others,omitempty"`
+}
+
+// OtherContainer is one container of a runtime with memory of its own that
+// is not kran's, as the node counts it (RuntimeMetrics.Others).
+type OtherContainer struct {
+	Name string `json:"name"`
+	// Counted is the most it used since it started (or since the node's
+	// daemon started, whichever is later; what the node read), at most
+	// its memory limit.
+	Counted int64 `json:"counted"`
+	Used    int64 `json:"used,omitempty"` // now; 0 without a fresh read
+	// CreatedBy is the kran job that created it through kran's Docker proxy
+	// (its kran.created_by label); "" for one created otherwise.
+	CreatedBy string `json:"created_by,omitempty"`
 }
 
 // RuntimeInside is what a runtime's own kernel says about its memory
@@ -423,8 +440,17 @@ type NodeState struct {
 	MemByUse bool `json:"mem_by_use,omitempty"`
 	// EvictedToday is how many jobs kran's memory lending ended on this
 	// machine since its local midnight (Exit.Evicted; counted by the
-	// machine, from its daemon's start).
+	// machine, from its daemon's start): ends of kran's memory lending only.
 	EvictedToday int `json:"evicted_today,omitempty"`
+	// RuntimeOOMToday is how many jobs ended there since its local midnight
+	// because the machine (or its VM) ran out of memory as a whole and its
+	// kernel took them below their own caps (Exit.RuntimeOOM; from its
+	// daemon's start): kept apart from EvictedToday and from hold ends
+	// (HoldLoans.EvictedToday).
+	RuntimeOOMToday int `json:"runtime_oom_today,omitempty"`
+	// OwnCapToday is how many jobs ended there at their own memory cap
+	// since its local midnight (Exit.OwnCap; from its daemon's start).
+	OwnCapToday int `json:"own_cap_today,omitempty"`
 	// HoldLoans: the jobs that run on the room this node holds for a
 	// class, lent to them until a job of the class needs it, and whether it
 	// lends now (SPEC §6.12, [accept.hold] lend_to_restartable). nil where
@@ -895,6 +921,12 @@ type Job struct {
 	Attempt       int      `json:"attempt,omitempty"`
 	Evicted       []string `json:"evicted,omitempty"`
 	AttemptOutput int64    `json:"attempt_output,omitempty"`
+	// EvictedBy is, for each entry of Evicted in its order, which of kran's
+	// three kinds of end it was (EndLending, EndHold, EndRuntimeOOM);
+	// EndedBy the kind of the last attempt's end when kran ended it and did
+	// not start it again. An older record has neither.
+	EvictedBy []string `json:"evicted_by,omitempty"`
+	EndedBy   string   `json:"ended_by,omitempty"`
 	// WaitedSeconds is how long a queued job has waited so far, a finished
 	// or placed one in all before it was placed; WaitFor names what it
 	// waits for now, as a closed word (WaitMemory, WaitCPUs, WaitHold, ...;
@@ -1081,6 +1113,21 @@ type JobRef struct {
 	Alloc  Resources  `json:"alloc"`
 	Live   *Resources `json:"live,omitempty"`
 }
+
+// The kinds of end kran itself makes (Job.EvictedBy, EndedBy; SPEC §6.1
+// step 8): its memory lending ended a borrower (EndLending), a node gave
+// the room it holds for a class to a job of the class (EndHold), or the
+// machine or its VM ran out of memory as a whole and its kernel took the
+// job below its own cap (EndRuntimeOOM).
+const (
+	EndLending    = "lending"
+	EndHold       = "hold"
+	EndRuntimeOOM = "runtime_oom"
+	// EndOwnCap is no end of kran's: the job hit its own memory cap
+	// (Exit.OwnCap). It is recorded beside them (Job.EndedBy) so that the
+	// three are never mixed with it.
+	EndOwnCap = "own_cap"
+)
 
 // MemAgeEdges are the ends of the age buckets a job's memory use is kept in
 // (Usage.MemByAge, Estimate.MemCurve): the age is the time since the job's

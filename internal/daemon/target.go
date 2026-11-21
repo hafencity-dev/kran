@@ -677,6 +677,8 @@ func (t *targetSide) status() peerStatus {
 		Lends:           d.cfg.Accept.lends(),
 		MemByUse:        true,
 		EvictedToday:    d.evictions.today(d.now()),
+		RuntimeOOMToday: d.runtimeOOMs.today(d.now()),
+		OwnCapToday:     d.ownCaps.today(d.now()),
 		HoldLoans:       t.holdLoans(snap),
 		KnowsHoldLoans:  true,
 		Booked:          resourcesPtr(snap.Booked[d.self]),
@@ -840,6 +842,10 @@ func (t *targetSide) watch(ctx context.Context, j *tjob) {
 	switch {
 	case held:
 		t.holdEvictions.record(t.d.now())
+	case ex.RuntimeOOM:
+		t.d.runtimeOOMs.record(t.d.now())
+	case ex.OwnCap:
+		t.d.ownCaps.record(t.d.now())
 	case ex.Evicted:
 		t.d.evictions.record(t.d.now())
 	}

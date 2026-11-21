@@ -2,9 +2,12 @@ package metrics
 
 import (
 	"context"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // The runtime's other containers (SPEC §6.3): in a runtime with memory of
@@ -22,6 +25,8 @@ import (
 const othersInspectEvery = 30 * time.Second
 
 type otherCtr struct {
+	name      string
+	createdBy string // its kran.created_by label: the job that created it through kran's proxy
 	kran      bool   // carries kran.ns: one of kran's own
 	started   string // State.StartedAt
 	limit     int64  // HostConfig.Memory; 0: none
@@ -48,7 +53,7 @@ func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []
 	var got map[string]otherCtr
 	if len(ask) > 0 {
 		out, err := d.p.run(ctx, 10*time.Second, info.Binary, hostArgs(info.Host, append([]string{"inspect", "--format",
-			`{{.Id}}{{"\t"}}{{index .Config.Labels "kran.ns"}}{{"\t"}}{{.State.StartedAt}}{{"\t"}}{{.HostConfig.Memory}}`}, ask...)...)...)
+			`{{.Id}}{{"\t"}}{{index .Config.Labels "kran.ns"}}{{"\t"}}{{.State.StartedAt}}{{"\t"}}{{.HostConfig.Memory}}{{"\t"}}{{index .Config.Labels "kran.created_by"}}`}, ask...)...)...)
 		if ctx.Err() != nil {
 			return
 		}
@@ -59,21 +64,21 @@ func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.othersBooked, d.othersUsed = sumOthers(d.others, got, stats, now)
+	d.othersBooked, d.othersUsed, d.othersList = sumOthers(d.others, got, stats, now)
 	d.othersAt = now
 }
 
 // sumOthers folds one stats read (and what inspect said, by ID) into the
 // known containers, forgets those no longer listed, and returns Σ min(peak,
 // limit) and Σ use now of the containers that are not kran's.
-func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats []dockerStat, now time.Time) (booked, used int64) {
+func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats []dockerStat, now time.Time) (booked, used int64, list []proto.OtherContainer) {
 	for id, c := range inspected {
 		o := known[id]
 		if o == nil || o.started != c.started {
 			o = &otherCtr{} // new, or started again: a new life
 			known[id] = o
 		}
-		o.kran, o.started, o.limit, o.inspected = c.kran, c.started, c.limit, now
+		o.kran, o.started, o.limit, o.createdBy, o.inspected = c.kran, c.started, c.limit, c.createdBy, now
 	}
 	for _, s := range stats {
 		o := known[s.id]
@@ -93,26 +98,38 @@ func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats 
 		}
 		booked += b
 		used += s.mem
+		list = append(list, proto.OtherContainer{Name: s.name, Counted: b, Used: s.mem, CreatedBy: o.createdBy})
 	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Counted != list[j].Counted {
+			return list[i].Counted > list[j].Counted
+		}
+		return list[i].Name < list[j].Name
+	})
 	for id, o := range known {
 		if !o.seen.Equal(now) && now.Sub(o.seen) > othersInspectEvery {
 			delete(known, id)
 		}
 	}
-	return booked, used
+	return booked, used, list
 }
 
-// parseOthersInspect parses docker inspect lines "ID\tkran.ns\tStartedAt\tMemory".
+// parseOthersInspect parses docker inspect lines
+// "ID\tkran.ns\tStartedAt\tMemory[\tkran.created_by]".
 func parseOthersInspect(s string) map[string]otherCtr {
 	out := map[string]otherCtr{}
 	for _, line := range strings.Split(s, "\n") {
 		f := strings.Split(strings.TrimSpace(line), "\t")
-		if len(f) != 4 || f[0] == "" {
+		if len(f) < 4 || f[0] == "" {
 			continue
+		}
+		by := ""
+		if len(f) > 4 && strings.TrimSpace(f[4]) != "<no value>" {
+			by = strings.TrimSpace(f[4])
 		}
 		lim, _ := strconv.ParseInt(strings.TrimSpace(f[3]), 10, 64)
 		ns := strings.TrimSpace(f[1])
-		out[f[0]] = otherCtr{kran: ns != "" && ns != "<no value>", started: strings.TrimSpace(f[2]), limit: lim}
+		out[f[0]] = otherCtr{kran: ns != "" && ns != "<no value>", started: strings.TrimSpace(f[2]), limit: lim, createdBy: by}
 	}
 	return out
 }

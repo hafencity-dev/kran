@@ -171,10 +171,13 @@ type Daemon struct {
 	manifests *originManifests
 	stats     *statsTracker
 	// evictions counts the jobs kran's memory lending ended on this
-	// machine today (NodeState.EvictedToday).
-	evictions evictCount
-	history   metricsHistory
-	token     string
+	// machine today (NodeState.EvictedToday); runtimeOOMs those the machine
+	// running out as a whole ended (NodeState.RuntimeOOMToday).
+	evictions   evictCount
+	runtimeOOMs evictCount
+	ownCaps     evictCount // jobs that ended at their own cap (NodeState.OwnCapToday)
+	history     metricsHistory
+	token       string
 
 	draining atomic.Bool
 	// resRec is the reserve `kran reserve` set (nil: the configured one;

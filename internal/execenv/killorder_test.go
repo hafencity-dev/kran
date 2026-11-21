@@ -231,10 +231,12 @@ func TestVMOutOfMemoryReason(t *testing.T) {
 	if s.memWhere() != "devmac" {
 		where = "devmac's Linux VM"
 	}
+	// Without the kernel's counters (a container in a Mac's VM): the
+	// wording and exit as before, and no restart on the guess (review C1).
 	ex := s.mainExit(stepResult{code: 137, oom: true, peak: 1 << 30, peakSeen: true})
-	want := "the kernel's out-of-memory killer ended the job on devmac: " + where + " ran out of memory as a whole and took this job, not the job's own cap (its highest measured use was 1 GiB of its 8 GiB cap); kran starts it again where its caller allows"
-	if ex.Code != 137 || ex.Signal != "KILL" || ex.Reason != want || !ex.Evicted || !ex.RuntimeOOM {
-		t.Errorf("far below its cap: %+v\nwant %q, restartable", ex, want)
+	want := "the kernel's out-of-memory killer ended the job on devmac: " + where + " ran out of memory and took this job (its highest measured use was 1 GiB of its 8 GiB cap)"
+	if ex.Code != 137 || ex.Signal != "KILL" || ex.Reason != want || ex.Evicted || ex.RuntimeOOM {
+		t.Errorf("far below its cap, no counters: %+v\nwant %q, no restart", ex, want)
 	}
 	// At its cap: the cap message.
 	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 7 << 30, peakSeen: true}); ex.Code != 137 || !strings.HasPrefix(ex.Reason, "job hit its 8 GiB memory cap on devmac") {
@@ -275,20 +277,20 @@ func TestBorrowerOutOfMemoryReason(t *testing.T) {
 	}
 }
 
-// TestCapAboveTheRuntimeIsNoCapBreach (mini, 2026-11-20 15:00:06Z): a job
+// TestCapAboveTheRuntimeIsNoCapBreach (2026-11-20): a job
 // with an 8 GiB cap in a 7.7 GiB VM was recorded as "hit its 8 GiB memory
 // cap"; a cap at or above all the memory of the kernel the job runs on can
 // never be reached first. Its end says the VM ran out and is restartable;
 // a cap below it, reached, stays the cap.
 func TestCapAboveTheRuntimeIsNoCapBreach(t *testing.T) {
-	s := &supervisor{spec: superSpec{Node: "mini", MemMax: 8 << 30, RuntimeMem: 7921 << 20, Docker: &dockerStep{CLI: "docker"}}}
+	s := &supervisor{spec: superSpec{Node: "box", MemMax: 8 << 30, RuntimeMem: 7921 << 20, Docker: &dockerStep{CLI: "docker"}}}
 	ex := s.mainExit(stepResult{code: 137, oom: true, peak: 5 << 30, peakSeen: true})
 	if strings.Contains(ex.Reason, "hit its") || !strings.Contains(ex.Reason, "ran out of memory as a whole") ||
 		!strings.Contains(ex.Reason, "its 8 GiB cap is more than the 7.7 GiB") || !ex.Evicted || !ex.RuntimeOOM || ex.Code != 137 {
 		t.Errorf("cap above the VM: %+v", ex)
 	}
 	s.spec.MemMax = 6 << 30
-	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 6 << 30, peakSeen: true}); !strings.HasPrefix(ex.Reason, "job hit its 6 GiB memory cap on mini") || ex.Evicted || ex.RuntimeOOM {
+	if ex := s.mainExit(stepResult{code: 137, oom: true, peak: 6 << 30, peakSeen: true}); !strings.HasPrefix(ex.Reason, "job hit its 6 GiB memory cap on box") || ex.Evicted || ex.RuntimeOOM {
 		t.Errorf("at a cap below the VM: %+v", ex)
 	}
 }
@@ -573,5 +575,127 @@ func TestNativeKillOrder(t *testing.T) {
 	if !(ctrOOMScoreDefault > ctrOOMScoreLender && ctrOOMScoreExplicit > ctrOOMScoreLender && ctrOOMScoreLender > 0) {
 		t.Errorf("containers: kran's ordinary jobs (%d, %d) must rank above a lender (%d), the lender above the owner's own (0)",
 			ctrOOMScoreDefault, ctrOOMScoreExplicit, ctrOOMScoreLender)
+	}
+}
+
+// TestOOMEndByTheKernelsCounters (review C1): where the job cgroup's
+// memory.events can be read, the end follows it, not the sampled peak. A
+// job that jumps from under half its cap to the cap between two samples
+// hit its own cap ("oom" counted): the cap message, no restart. A kill
+// without a hit of its limit ("oom_kill" only) is the machine running out:
+// restartable, whatever the peak.
+func TestOOMEndByTheKernelsCounters(t *testing.T) {
+	s := &supervisor{spec: superSpec{Node: "box", MemMax: 8 << 30, Docker: &dockerStep{CLI: "docker"}}}
+	jump := s.mainExit(stepResult{code: 137, oom: true, peak: 1 << 30, peakSeen: true, oomWhy: oomOwnLimit})
+	if !strings.HasPrefix(jump.Reason, "job hit its 8 GiB memory cap on box") || jump.Evicted || jump.RuntimeOOM || !jump.OwnCap {
+		t.Errorf("a jump to its own cap between samples: %+v", jump)
+	}
+	wide := s.mainExit(stepResult{code: 137, oom: true, peak: 7 << 30, peakSeen: true, oomWhy: oomWider})
+	if !strings.Contains(wide.Reason, "ran out of memory as a whole") || !strings.Contains(wide.Reason, "the kernel's counters show no hit of its 8 GiB cap") ||
+		!wide.Evicted || !wide.RuntimeOOM || wide.OwnCap {
+		t.Errorf("a wider OOM near its cap: %+v", wide)
+	}
+	for in, want := range map[string]oomWhy{
+		"oom 0\noom_kill 0\n":                       oomUnknown,
+		"low 0\nhigh 0\nmax 3\noom 1\noom_kill 1\n": oomOwnLimit,
+		"oom 0\noom_kill 1\noom_group_kill 0\n":     oomWider,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "memory.events"), []byte(in), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := oomWhyOf(memEvents{ok: true}, readMemEvents(dir)); got != want {
+			t.Errorf("%q: %v, want %v", in, got, want)
+		}
+	}
+	if oomWhyOf(memEvents{ok: true}, readMemEvents(t.TempDir())) != oomUnknown {
+		t.Error("no memory.events: not unknown")
+	}
+}
+
+// TestCaplessNativeJobThatFilledTheSliceIsNotRestarted (review G1): a
+// native job without a cap that the machine's OOM killer ended starts again
+// (once, at its origin), unless it used the most memory of the jobs in its
+// slice at its last sample: then it most likely filled the slice itself.
+func TestCaplessNativeJobThatFilledTheSliceIsNotRestarted(t *testing.T) {
+	slice := t.TempDir()
+	scope := filepath.Join(slice, "kran-job-a.scope")
+	other := filepath.Join(slice, "kran-local-b.scope")
+	for _, d := range []string{filepath.Join(scope, "job"), other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put := func(dir string, n int64) {
+		if err := os.WriteFile(filepath.Join(dir, "memory.current"), []byte(strconv.FormatInt(n, 10)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(scope, 6<<30)
+	put(other, 1<<30)
+	if !largestInSlice(scope) {
+		t.Fatal("6 GiB beside 1 GiB is not the largest")
+	}
+	put(other, 7<<30)
+	if largestInSlice(scope) {
+		t.Fatal("6 GiB beside 7 GiB is the largest")
+	}
+	s := &supervisor{spec: superSpec{Node: "box"}, cg: &jobCgroup{dir: filepath.Join(scope, "job")}}
+	s.largest = true
+	if ex := s.mainExit(stepResult{code: 137, oom: true}); ex.Evicted || ex.RuntimeOOM || !strings.Contains(ex.Reason, "used the most memory of kran's jobs there") {
+		t.Errorf("the slice's largest user: %+v", ex)
+	}
+	s.largest = false
+	if ex := s.mainExit(stepResult{code: 137, oom: true}); !ex.Evicted || !ex.RuntimeOOM {
+		t.Errorf("another job's victim: %+v", ex)
+	}
+}
+
+// TestProxyLabelsWhatAJobCreates (review, visibility): every container a
+// job creates through kran's Docker proxy carries kran.created_by=<job>,
+// with or without a score, its own labels kept; the node lists it by that
+// with the containers it counts that are not kran's. Without a job (an
+// older kran-init) nothing is added.
+func TestProxyLabelsWhatAJobCreates(t *testing.T) {
+	for _, score := range []int{0, ctrOOMScoreLender} {
+		out, changed, err := rewriteCreate(nil, score, "0hqjob1", []byte(`{"Image":"postgres:17","Labels":{"app":"db"},"HostConfig":{"RestartPolicy":{"Name":"unless-stopped"}}}`))
+		var got struct{ Labels map[string]string }
+		if err != nil || !changed || json.Unmarshal(out, &got) != nil || got.Labels["kran.created_by"] != "0hqjob1" || got.Labels["app"] != "db" {
+			t.Errorf("score %d: %s %v %v", score, out, changed, err)
+		}
+		out, _, err = rewriteCreate(nil, score, "0hqjob1", []byte(`{"Image":"x"}`))
+		if err != nil || !strings.Contains(string(out), `"Labels":{"kran.created_by":"0hqjob1"}`) {
+			t.Errorf("score %d, no labels of its own: %s %v", score, out, err)
+		}
+	}
+	body := `{"Image":"x"}`
+	if out, changed, _ := rewriteCreate(nil, 0, "", []byte(body)); changed || string(out) != body {
+		t.Errorf("no job: %s", out)
+	}
+
+	dir, err := os.MkdirTemp("", "kdl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	upSock, proxySock := filepath.Join(dir, "up.sock"), filepath.Join(dir, "p.sock")
+	seen := fakeDockerUpstream(t, upSock)
+	ln, err := net.Listen("unix", proxySock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go serveDockerProxyFor(ln, upSock, nil, 0, "0hqjob2")
+	t.Cleanup(func() { ln.Close() })
+	cl := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", proxySock)
+	}}}
+	resp, err := cl.Post("http://docker/v1.47/containers/create?name=pg", "application/json", strings.NewReader(`{"Image":"postgres:17"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if got := <-seen; !strings.Contains(got, `"kran.created_by":"0hqjob2"`) {
+		t.Errorf("through the proxy: upstream saw %s", got)
 	}
 }

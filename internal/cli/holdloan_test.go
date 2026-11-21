@@ -33,7 +33,7 @@ func TestStatusShowsHoldLoans(t *testing.T) {
 		"10 cpus, 16.0 GiB of the held room lent to 2 jobs that may be started again (ended when the class needs it)",
 		"1 of them being ended for the class",
 		"2 jobs ended for the held class today",
-		"1 job ended for memory today",
+		"1 job ended for lent memory today",
 		"held room not lent: a job of the class runs here",
 	} {
 		if !strings.Contains(got, want) {

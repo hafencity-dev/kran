@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -111,7 +112,7 @@ func runClassAndCheckTheLoan(t *testing.T, ctx context.Context, a, b *testNode, 
 		t.Fatalf("output %q", out)
 	}
 	j := waitJobState(t, a, lr.jobID, proto.JobSucceeded)
-	if j.Attempt != 2 || j.Spec.Req.HoldEvicted != 1 || j.Spec.Req.Firm || len(j.Evicted) != 1 {
+	if j.Attempt != 2 || j.Spec.Req.HoldEvicted != 1 || j.Spec.Req.Firm || len(j.Evicted) != 1 || !reflect.DeepEqual(j.EvictedBy, []string{proto.EndHold}) {
 		t.Fatalf("the loan's record: attempt %d, hold evictions %d, firm %v, evicted %q", j.Attempt, j.Spec.Req.HoldEvicted, j.Spec.Req.Firm, j.Evicted)
 	}
 	// An end for the held room is no end for lent memory: the curve stays.

@@ -138,6 +138,7 @@ type dockerProbe struct {
 	others                   map[string]*otherCtr
 	othersAt                 time.Time // the last stats read the sums below come from
 	othersBooked, othersUsed int64
+	othersList               []proto.OtherContainer
 
 	// The reading taken inside the runtime (inside.go).
 	insideGate *probeGate
@@ -376,8 +377,23 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 		in := *d.inside
 		rm.Inside = &in
 	}
-	if !d.othersAt.IsZero() && host.Time.Sub(d.othersAt) <= dockerStatsFresh {
-		rm.OthersBooked, rm.OthersUsed = d.othersBooked, d.othersUsed
+	// The other containers' peaks do not get old: they are reported while
+	// the containers are known, also when the last stats read is stale (a
+	// stressed machine reads every 30 s, up to 2 min after a failed read;
+	// review O1). What they use now does get old: without a fresh read it
+	// is not reported, so all of their peaks count as memory they may take.
+	if !d.othersAt.IsZero() {
+		fresh := host.Time.Sub(d.othersAt) <= dockerStatsFresh
+		rm.OthersBooked = d.othersBooked
+		if fresh {
+			rm.OthersUsed = d.othersUsed
+		}
+		for _, o := range d.othersList {
+			if !fresh {
+				o.Used = 0
+			}
+			rm.Others = append(rm.Others, o)
+		}
 	}
 	return rm, true, d.insidePublished(rm.Inside, host.Time)
 }

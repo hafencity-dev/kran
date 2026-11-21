@@ -604,11 +604,31 @@ echo planted; sleep 300`))
 		}
 	})
 
+	// The killed process is the container's own: the container and its
+	// cgroup go at once, and on a loaded machine the counters may not be
+	// read in time. Then the end keeps its old wording and is never started
+	// again (review C1): what must hold either way.
 	t.Run("oom", func(t *testing.T) {
 		p := te.startCtr(ref, sh("tail /dev/zero"), withAlloc(1<<30))
 		exit := waitExit(t, p, 120*time.Second)
-		if exit.Code != 137 || !strings.Contains(exit.Reason, "memory cap") {
+		if exit.Code != 137 || exit.Evicted || exit.RuntimeOOM ||
+			!strings.Contains(exit.Reason, "memory cap") && !strings.Contains(exit.Reason, "ran out of memory and took this job") {
 			t.Fatalf("oom exit %+v", exit)
+		}
+	})
+
+	// A jump to the cap faster than the samples (review C1): its own cap,
+	// read from the container cgroup's memory.events on a Linux host (the
+	// shell lives on, so the counters are read before the container goes),
+	// not "the machine ran out" from a low sampled peak; not restarted.
+	t.Run("oom-jump", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("a container's cgroup is readable only on a Linux host")
+		}
+		p := te.startCtr(ref, sh("head -c 400m /dev/zero | tail > /dev/null; sleep 10"), withAlloc(1<<30))
+		exit := waitExit(t, p, 120*time.Second)
+		if !strings.Contains(exit.Reason, "memory cap") || exit.Evicted || exit.RuntimeOOM {
+			t.Fatalf("a jump to its own cap: %+v", exit)
 		}
 	})
 

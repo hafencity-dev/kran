@@ -1,12 +1,14 @@
 package execenv
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -82,6 +84,20 @@ type supervisor struct {
 	// covers the whole job, and its age is counted from its first reading.
 	ageStart time.Time
 	memAge   []int64
+	// The kernel's OOM counters of the running container's cgroup on a
+	// Linux host (oomevents.go), read with every sample: ctrCgName is the
+	// container they belong to ("" before the first read), ctrCgDir its
+	// cgroup ("" where it is not on this kernel), ctrEvents the last read.
+	ctrCgName string
+	ctrCgDir  string
+	ctrEvents memEvents
+	ctrStop   chan struct{} // ends the watch of ctrCgDir (oomwatch_linux.go)
+	// ctrTriedName, ctrTries: how often its cgroup was looked for.
+	ctrTriedName string
+	ctrTries     int
+	// largest: at the last sample a native job used the most memory of the
+	// jobs in its slice (oomevents.go largestInSlice).
+	largest  bool
 	treeCPU  float64 // last sampled CPU seconds of the tree (pgid/docker)
 	lastCPU  float64
 	lastTime time.Time
@@ -331,7 +347,10 @@ type stepResult struct {
 	// peakSeen: peak is the job's own measured use (cgroup memory.peak,
 	// docker stats or the process-tree sampler), not only the rusage of
 	// the process kran waited for (the docker CLI for a container job).
-	peakSeen   bool
+	peakSeen bool
+	// oomWhy: what the job cgroup's OOM counters say about an OOM end
+	// (oomevents.go); oomUnknown without a reading.
+	oomWhy     oomWhy
 	notStarted bool   // container never started (docker reports why)
 	detail     string // runtime's own explanation
 }
@@ -482,7 +501,9 @@ func (s *supervisor) runStep(setup bool) stepResult {
 		if u.oomKills > cgBefore.oomKills {
 			res.oom = true
 		}
+		res.oomWhy = oomWhyOf(cgBefore.events, u.events)
 	case name != "":
+		res.oomWhy = s.containerOOMWhy(name)
 		res.peakSeen = s.sampledPeak() > 0
 		res.peak = max(res.peak, s.sampledPeak())
 		res.cpu = max(res.cpu, s.sampledCPU())
@@ -754,6 +775,7 @@ func (s *supervisor) sample() {
 		cache := int64(0) // page cache in mem: peak, not live use
 		switch {
 		case container != "":
+			s.readContainerEvents(container)
 			st, ok := s.dockerStats(container)
 			if !ok {
 				continue
@@ -762,6 +784,10 @@ func (s *supervisor) sample() {
 		case s.cg != nil:
 			u := s.cg.usage()
 			mem, cpu, cache = u.mem, u.cpu, min(u.file, u.mem)
+			largest := largestInSlice(filepath.Dir(s.cg.dir))
+			s.statMu.Lock()
+			s.largest = largest
+			s.statMu.Unlock()
 		default:
 			mem, cpu = treeUsage(jobProcs(pgid, pgid, s.spec.JobID, false))
 			if s.spec.MemMax > 0 && mem > s.spec.MemMax {
@@ -784,6 +810,107 @@ func (s *supervisor) sample() {
 		s.recordAge(now, mem-cache)
 		writeJSONAtomic(filepath.Join(s.dir, fileLive), liveSample{Time: now.UTC(), CPUs: rate, Mem: mem - cache})
 	}
+}
+
+// readContainerEvents reads the OOM counters of the running container's
+// cgroup where it is on this kernel (a Linux host's Docker), once per
+// sample: the cgroup goes with the container, so the last read before its
+// end is what the end is judged by (oomevents.go).
+func (s *supervisor) readContainerEvents(name string) {
+	s.statMu.Lock()
+	known := s.ctrCgName == name
+	dir := s.ctrCgDir
+	s.statMu.Unlock()
+	if !known {
+		if runtime.GOOS != "linux" {
+			return
+		}
+		s.statMu.Lock()
+		if s.ctrTriedName != name {
+			s.ctrTriedName, s.ctrTries = name, 0
+		}
+		given := s.ctrTries >= 5
+		s.statMu.Unlock()
+		if given {
+			return // it exists, but not on this kernel: its counters cannot be read
+		}
+		id := s.containerID(name)
+		if id == "" {
+			return // not created yet: the next sample looks again
+		}
+		dir = containerCgroupDir(cgroupRootDir, id)
+		if dir == "" {
+			s.statMu.Lock()
+			s.ctrTries++
+			s.statMu.Unlock()
+			return
+		}
+		stop := make(chan struct{})
+		s.statMu.Lock()
+		if s.ctrStop != nil {
+			close(s.ctrStop)
+		}
+		s.ctrCgName, s.ctrCgDir, s.ctrEvents, s.ctrStop = name, dir, memEvents{}, stop
+		s.statMu.Unlock()
+		// Read at once when the kernel changes the counters, not only at
+		// the next sample.
+		watchMemEvents(dir, func() { s.storeContainerEvents(name, dir) }, stop)
+	}
+	s.storeContainerEvents(name, dir)
+}
+
+// storeContainerEvents reads dir's counters for container name; a read
+// after the cgroup went keeps the last.
+func (s *supervisor) storeContainerEvents(name, dir string) {
+	ev := readMemEvents(dir)
+	if !ev.ok {
+		return
+	}
+	s.statMu.Lock()
+	if s.ctrCgName == name && (ev.oom >= s.ctrEvents.oom && ev.kill >= s.ctrEvents.kill) {
+		s.ctrEvents = ev
+	}
+	s.statMu.Unlock()
+}
+
+// containerID is the container's full ID, from the Docker API where the
+// supervisor has it (no process to fork on a loaded machine), else the CLI.
+func (s *supervisor) containerID(name string) string {
+	if d := s.spec.Docker; d != nil && d.API != "" {
+		s.statMu.Lock()
+		if s.api == nil {
+			s.api = newDockerAPI(d.API)
+		}
+		api := s.api
+		s.statMu.Unlock()
+		var v struct{ Id string }
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if api.get(ctx, "/containers/"+url.PathEscape(name)+"/json", &v) == nil && v.Id != "" {
+			return v.Id
+		}
+	}
+	if out, err := s.docker("inspect", "--format", "{{.Id}}", name); err == nil {
+		return strings.TrimSpace(string(out))
+	}
+	return ""
+}
+
+func (s *supervisor) wasLargest() bool {
+	s.statMu.Lock()
+	defer s.statMu.Unlock()
+	return s.largest
+}
+
+// containerOOMWhy is what the counters of container name say: its cgroup
+// starts at zero, so a read is compared with zero.
+func (s *supervisor) containerOOMWhy(name string) oomWhy {
+	s.statMu.Lock()
+	defer s.statMu.Unlock()
+	if s.ctrCgName != name {
+		return oomUnknown
+	}
+	return oomWhyOf(memEvents{ok: true}, s.ctrEvents)
 }
 
 // recordAge keeps a live reading in its age bucket (Usage.MemByAge).
@@ -859,6 +986,7 @@ func (s *supervisor) setupExit(res stepResult) proto.Exit {
 			s.spec.Setup.Run, s.spec.Node, s.memWhere(), fmtGiB(s.spec.MemMax), fmtGiB(s.spec.RuntimeMem))
 	case res.oom && s.spec.MemMax > 0:
 		exit.Reason = fmt.Sprintf("setup `%s` hit the job's %s memory cap on %s (%s)", s.spec.Setup.Run, fmtGiB(s.spec.MemMax), s.spec.Node, s.capSource())
+		exit.OwnCap = true
 	case res.oom:
 		exit.Reason = fmt.Sprintf("the kernel's out-of-memory killer ended setup `%s` on %s: %s ran out of memory (the job has no memory cap of its own)",
 			s.spec.Setup.Run, s.spec.Node, s.memWhere())
@@ -896,15 +1024,25 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 			exit.Evicted, exit.RuntimeOOM = true, true
 			break
 		}
-		if r != killOOM && res.peakSeen && res.peak < s.spec.MemMax/2 {
-			// Killed far below its cap: not the cap but the VM or host
-			// ran out of memory, and the kernel picked this job (kran's
-			// jobs rank first in its kill order: ctrOOMScoreDefault).
-			exit.Reason = s.runtimeOOMReason(res, fmt.Sprintf("its highest measured use was %s of its %s cap", fmtGiB(res.peak), fmtGiB(s.spec.MemMax)))
+		if r != killOOM && res.oomWhy == oomWider {
+			// The kernel's own counters: an OOM kill in the job's cgroup
+			// without a hit of its limit. The machine or its VM ran out.
+			exit.Reason = s.runtimeOOMReason(res, "the kernel's counters show no hit of its "+fmtGiB(s.spec.MemMax)+" cap")
 			exit.Evicted, exit.RuntimeOOM = true, true
 			break
 		}
+		if r != killOOM && res.oomWhy == oomUnknown && res.peakSeen && res.peak < s.spec.MemMax/2 {
+			// No counters to read (a container in a Mac's VM): killed far
+			// below its cap, most likely by a full VM or host, though a
+			// jump to the cap between two samples looks the same. The
+			// wording and the exit stay as before; it is not started again
+			// on that guess (review C1).
+			exit.Reason = fmt.Sprintf("the kernel's out-of-memory killer ended the job on %s: %s ran out of memory and took this job (its highest measured use was %s of its %s cap)",
+				s.spec.Node, s.memWhere(), fmtGiB(res.peak), fmtGiB(s.spec.MemMax))
+			break
+		}
 		exit.Reason = fmt.Sprintf("job hit its %s memory cap on %s (%s) — rerun with --mem %s", fmtGiB(s.spec.MemMax), s.spec.Node, s.capSource(), suggestMem(s.spec.MemMax))
+		exit.OwnCap = true
 	case res.oom && r == "":
 		// No cap of its own: the node (or its Linux VM) ran out of memory
 		// and the kernel's OOM killer picked a process of this job. The
@@ -914,8 +1052,17 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 		exit.Reason = fmt.Sprintf("the kernel's out-of-memory killer ended a process of the job on %s: %s ran out of memory (the job has no memory cap of its own); kran starts it again where its caller allows",
 			s.spec.Node, s.memWhere())
 		exit.Evicted, exit.RuntimeOOM = true, true
-		if s.spec.Borrower {
+		switch {
+		case s.spec.Borrower:
 			exit.Reason, exit.RuntimeOOM = s.borrowedReason(), false
+		case s.cg != nil && s.wasLargest():
+			// It used the most memory of the jobs in its slice when it was
+			// last read: most likely it filled the slice or the machine
+			// itself, and a restart would do it again to the others
+			// (review G1).
+			exit.Evicted, exit.RuntimeOOM = false, false
+			exit.Reason = fmt.Sprintf("the kernel's out-of-memory killer ended a process of the job on %s: %s ran out of memory (the job has no memory cap of its own), and this job used the most memory of kran's jobs there, so kran does not start it again; give it a cap with --mem",
+				s.spec.Node, s.memWhere())
 		}
 	case r == killCanceled:
 		exit.State = proto.JobCanceled

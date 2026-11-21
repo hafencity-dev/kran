@@ -186,6 +186,10 @@ type Exit struct {
 	// machine's books, not the command's, and started again like a lending
 	// end (SPEC §6.8). An older node sends it as a plain failure.
 	RuntimeOOM bool `json:"runtime_oom,omitempty"`
+	// OwnCap: the job ended at its own memory cap (the cgroup's limit, or
+	// kran's watchdog where there is none): the command's need, not kran's
+	// doing, counted apart from kran's ends (SPEC §6.8).
+	OwnCap bool `json:"own_cap,omitempty"`
 }
 
 type Reattach struct {

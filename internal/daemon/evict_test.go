@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -89,8 +90,9 @@ func TestEvictedBorrowerStartsAgain(t *testing.T) {
 		t.Fatalf("b counts %d evictions today, want 1", n)
 	}
 	j := waitJobState(t, a, id, proto.JobSucceeded)
-	if j.Attempt != 2 || len(j.Evicted) != 1 || !j.Spec.Req.Firm || !strings.Contains(j.Evicted[0], "borrowed") {
-		t.Fatalf("job record: attempt %d, evicted %q, firm %v", j.Attempt, j.Evicted, j.Spec.Req.Firm)
+	if j.Attempt != 2 || len(j.Evicted) != 1 || !j.Spec.Req.Firm || !strings.Contains(j.Evicted[0], "borrowed") ||
+		!reflect.DeepEqual(j.EvictedBy, []string{proto.EndLending}) || j.EndedBy != "" {
+		t.Fatalf("job record: attempt %d, evicted %q by %q, ended by %q, firm %v", j.Attempt, j.Evicted, j.EvictedBy, j.EndedBy, j.Spec.Req.Firm)
 	}
 	// The origin's estimator is told, once: the job's curve family is
 	// careful for a while (SPEC §6.3, by age).
@@ -277,8 +279,14 @@ func TestRuntimeOOMJobStartsAgain(t *testing.T) {
 		t.Fatalf("output %q", out)
 	}
 	j := waitJobState(t, a, res.jobID, proto.JobSucceeded)
-	if j.Attempt != 2 || !j.Spec.Req.Firm || len(j.Evicted) != 1 || !strings.Contains(j.Evicted[0], "ran out of memory as a whole") {
-		t.Fatalf("job record: attempt %d, firm %v, evicted %q", j.Attempt, j.Spec.Req.Firm, j.Evicted)
+	if j.Attempt != 2 || !j.Spec.Req.Firm || len(j.Evicted) != 1 || !strings.Contains(j.Evicted[0], "ran out of memory as a whole") ||
+		!reflect.DeepEqual(j.EvictedBy, []string{proto.EndRuntimeOOM}) {
+		t.Fatalf("job record: attempt %d, firm %v, evicted %q by %q", j.Attempt, j.Spec.Req.Firm, j.Evicted, j.EvictedBy)
+	}
+	// b counts it as the machine running out, not as a lending end.
+	waitFor(t, 10*time.Second, "b's machine-OOM ends at a", func() bool { return viewOf(a, "b").RuntimeOOMToday == 1 })
+	if v := viewOf(b, "b"); v.EvictedToday != 0 || v.RuntimeOOMToday != 1 {
+		t.Fatalf("b counts %d lending ends and %d machine-OOM ends, want 0 and 1", v.EvictedToday, v.RuntimeOOMToday)
 	}
 
 	b.exec.mu.Lock()
@@ -288,5 +296,48 @@ func TestRuntimeOOMJobStartsAgain(t *testing.T) {
 	if err != nil || res.exit == nil || res.exit.Code != proto.ExitInfra || !strings.Contains(res.exit.Reason, "b ran out of memory as a whole") ||
 		strings.Contains(res.exit.Reason, "lent") {
 		t.Fatalf("a job that may not start again: %v %+v", err, res.exit)
+	}
+
+	// A native job without a cap is started again once, not twice (review
+	// G1): the second such end is kran's, and says to give it a cap.
+	b.exec.mu.Lock()
+	b.exec.runtimeOOM = 2
+	b.exec.mu.Unlock()
+	res, err = runCLI(ctx, a.sock(), rerunSpec(ws, `echo third`, true), cliOpts{})
+	if err != nil || res.exit == nil || res.exit.Code != proto.ExitInfra || !strings.Contains(res.exit.Reason, "it was started 2 times, the most kran does for a job without a cap of its own; give it one with --mem") {
+		t.Fatalf("a cap-less native job ended twice: %v %+v", err, res.exit)
+	}
+	if ns := rerunNotices(res); len(ns) != 1 {
+		t.Fatalf("restarts %+v, want one", ns)
+	}
+	if j := waitJobState(t, a, res.jobID, proto.JobInfraErr); j.EndedBy != proto.EndRuntimeOOM || !reflect.DeepEqual(j.EvictedBy, []string{proto.EndRuntimeOOM}) {
+		t.Fatalf("job record: ended by %q, evicted by %q", j.EndedBy, j.EvictedBy)
+	}
+}
+
+// A job that hit its own memory cap is the command's need, not kran's end:
+// it is not started again, its record says own_cap, and its machine counts
+// it apart from lending and machine-OOM ends (review, records).
+func TestOwnCapEndIsCountedApart(t *testing.T) {
+	_, a, b := twoNodes(t)
+	b.exec.mu.Lock()
+	b.exec.ownCap = 1
+	b.exec.mu.Unlock()
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(30 * time.Second)
+	defer cancel()
+	res, err := runCLI(ctx, a.sock(), rerunSpec(ws, `echo never`, true), cliOpts{})
+	if err != nil || res.exit == nil || res.exit.Code != 137 || !strings.Contains(res.exit.Reason, "hit its 4 GiB memory cap") {
+		t.Fatalf("%v %+v", err, res.exit)
+	}
+	if ns := rerunNotices(res); len(ns) != 0 {
+		t.Fatalf("restarted at its own cap: %+v", ns)
+	}
+	if j := waitJobState(t, a, res.jobID, proto.JobFailed); j.EndedBy != proto.EndOwnCap || len(j.EvictedBy) != 0 {
+		t.Fatalf("job record: ended by %q, evicted by %q", j.EndedBy, j.EvictedBy)
+	}
+	waitFor(t, 10*time.Second, "b's own-cap ends at a", func() bool { return viewOf(a, "b").OwnCapToday == 1 })
+	if v := viewOf(b, "b"); v.EvictedToday != 0 || v.RuntimeOOMToday != 0 || v.OwnCapToday != 1 {
+		t.Fatalf("b counts lending %d, machine-OOM %d, own cap %d; want 0, 0, 1", v.EvictedToday, v.RuntimeOOMToday, v.OwnCapToday)
 	}
 }

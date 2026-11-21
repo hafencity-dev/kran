@@ -857,7 +857,7 @@ func TestLendStopsWhenTheVMIsShort(t *testing.T) {
 	}
 }
 
-// The runtime's other containers (SPEC §6.3, mini 2026-11-20): test
+// The runtime's other containers (SPEC §6.3, 2026-11-20): test
 // database servers a job left running in a VM use memory nobody books.
 // Counted at their peak since they started: the VM's ledger is that much
 // smaller, and what they do not use now (their peak less their use) comes

@@ -17,6 +17,7 @@ type cgUsage struct {
 	mem, peak, file int64
 	cpu             float64
 	oomKills        int64
+	events          memEvents
 }
 
 func setupJobCgroup(string, int64) (*jobCgroup, error) {

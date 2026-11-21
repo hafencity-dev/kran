@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -294,7 +295,7 @@ func TestDockerVMOtherContainers(t *testing.T) {
 		fr.mu.Unlock()
 	}
 	inspect := func(pgStart string) string {
-		return pg + "\t\t" + pgStart + "\t4294967296\n" + job + "\tkran\t2026-11-20T10:00:00Z\t4294967296\n" + nolimit + "\t<no value>\t2026-11-19T08:00:00Z\t0\n"
+		return pg + "\t\t" + pgStart + "\t4294967296\t0hqjobpg01\n" + job + "\tkran\t2026-11-20T10:00:00Z\t4294967296\t<no value>\n" + nolimit + "\t<no value>\t2026-11-19T08:00:00Z\t0\t<no value>\n"
 	}
 	p := newProberWith(Options{}, fr.run)
 	now := time.Date(2026, 11, 20, 15, 0, 0, 0, time.UTC)
@@ -316,18 +317,24 @@ func TestDockerVMOtherContainers(t *testing.T) {
 	row := func(name, id, use, limit string) string {
 		return name + "\t1.00%\t" + use + " / " + limit + "\t" + id + "\n"
 	}
-	rm := step(row("testpg", pg, "512MiB", "4GiB") + row("kran-job-1", job, "3GiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
+	rm := step(row("dbserver", pg, "512MiB", "4GiB") + row("kran-job-1", job, "3GiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
 	if rm.OthersBooked != (512+100)<<20 || rm.OthersUsed != (512+100)<<20 {
 		t.Fatalf("idle: %+v", rm)
 	}
-	step(row("testpg", pg, "1.75GiB", "4GiB") + row("kran-job-1", job, "3.5GiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
-	rm = step(row("testpg", pg, "600MiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
+	step(row("dbserver", pg, "1.75GiB", "4GiB") + row("kran-job-1", job, "3.5GiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
+	rm = step(row("dbserver", pg, "600MiB", "4GiB") + row("own", nolimit, "100MiB", "7.735GiB"))
 	if rm.OthersBooked != 1792<<20+100<<20 || rm.OthersUsed != (600+100)<<20 {
 		t.Fatalf("after a 1.75 GiB peak: booked %d MiB, used %d MiB; want 1892 and 700", rm.OthersBooked>>20, rm.OthersUsed>>20)
 	}
+	// One by one, the largest first, with the job that created it through
+	// kran's proxy: what kran status shows.
+	want := []proto.OtherContainer{{Name: "dbserver", Counted: 1792 << 20, Used: 600 << 20, CreatedBy: "0hqjobpg01"}, {Name: "own", Counted: 100 << 20, Used: 100 << 20}}
+	if !reflect.DeepEqual(rm.Others, want) {
+		t.Fatalf("others %+v, want %+v", rm.Others, want)
+	}
 	// Restarted (StartedAt changes): a new life, its peak starts again.
 	now = now.Add(othersInspectEvery)
-	set(row("testpg", pg, "300MiB", "4GiB")+row("own", nolimit, "100MiB", "7.735GiB"), inspect("2026-11-20T15:01:00Z"))
+	set(row("dbserver", pg, "300MiB", "4GiB")+row("own", nolimit, "100MiB", "7.735GiB"), inspect("2026-11-20T15:01:00Z"))
 	d.refresh(context.Background())
 	rm, _ = d.runtimeMetrics(proto.NodeMetrics{Time: now})
 	if rm.OthersBooked != (300+100)<<20 {
@@ -335,12 +342,47 @@ func TestDockerVMOtherContainers(t *testing.T) {
 	}
 	// A container without a limit is bounded by the runtime's memory; a
 	// limit bounds the peak.
-	if b, _ := sumOthers(map[string]*otherCtr{}, map[string]otherCtr{"x": {limit: 1 << 30}, "y": {}},
+	if b, _, _ := sumOthers(map[string]*otherCtr{}, map[string]otherCtr{"x": {limit: 1 << 30}, "y": {}},
 		[]dockerStat{{id: "x", mem: 3 << 30, limit: 1 << 30}, {id: "y", mem: 9 << 30, limit: 8 << 30}}, now); b != 9<<30 {
 		t.Fatalf("limits: booked %d GiB, want 1 + 8", b>>30)
 	}
-	// Stale: not reported.
-	if rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: now.Add(time.Minute)}); rm.OthersBooked != 0 {
+	// Stale: the peaks stay, what they use now does not (review O1).
+	if rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: now.Add(time.Minute)}); rm.OthersBooked != (300+100)<<20 || rm.OthersUsed != 0 {
 		t.Fatalf("stale: %+v", rm)
+	}
+}
+
+// TestOthersUnderStress (the reviewer's probe, review O1): on a stressed
+// machine docker stats runs every 30 s; between two reads the test server's
+// 1.75 GiB peak stays counted, 5, 10, 20 and 25 s after a read alike.
+func TestOthersUnderStress(t *testing.T) {
+	const pg = "aaaa1111"
+	fr := &fakeRunner{out: map[string]string{"info --format": "8 8305770496\n"}}
+	fr.out["stats --no-stream"] = "dbserver\t1.00%\t1.75GiB / 4GiB\t" + pg + "\n"
+	fr.out["inspect --format"] = pg + "\t\t2026-11-19T18:16:23Z\t4294967296\n"
+	p := newProberWith(Options{}, fr.run)
+	now := time.Date(2026, 11, 20, 15, 0, 0, 0, time.UTC)
+	p.now = func() time.Time { return now }
+	d := p.docker
+	d.vm = true
+	d.lookup = func() string { return "/usr/local/bin/docker" }
+	d.refresh(context.Background())
+	if rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: now}); rm.OthersBooked != 1792<<20 {
+		t.Fatalf("at the read: %d MiB", rm.OthersBooked>>20)
+	}
+	p.stressed.Store(true)
+	reads := fr.count("stats --no-stream")
+	for _, s := range []int{5, 10, 20, 25} {
+		now = now.Add(5 * time.Second)
+		if s == 20 {
+			now = now.Add(5 * time.Second)
+		}
+		d.refresh(context.Background())
+		if rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: now}); rm.OthersBooked != 1792<<20 {
+			t.Fatalf("%d s after a read under stress: others booked %d MiB, want 1792", s, rm.OthersBooked>>20)
+		}
+	}
+	if fr.count("stats --no-stream") != reads {
+		t.Fatal("stats read again within 25 s under stress: the probe does not test the stale case")
 	}
 }

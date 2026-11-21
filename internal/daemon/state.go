@@ -147,6 +147,8 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Lends:           d.cfg.Accept.lends(),
 		MemByUse:        true,
 		EvictedToday:    d.evictions.today(d.now()),
+		RuntimeOOMToday: d.runtimeOOMs.today(d.now()),
+		OwnCapToday:     d.ownCaps.today(d.now()),
 		HoldLoans:       d.target.holdLoans(snap),
 		KnowsHoldLoans:  true,
 		Booked:          resourcesPtr(snap.Booked[d.self]),

@@ -152,6 +152,19 @@ const maxRewriteBody = 16 << 20
 // folding alike. Values kran does not rewrite stay raw JSON, so large
 // integers and null are passed on as written.
 func rewriteCreateContainer(maps []dockerMap, score int, body []byte) ([]byte, bool, error) {
+	return rewriteCreate(maps, score, "", body)
+}
+
+// createdByLabel names, on a container a job creates through kran's Docker
+// proxy, the job that created it: the node lists it with the containers it
+// counts that are not kran's (proto.OtherContainer.CreatedBy), so a
+// machine's owner sees which job left a server running. kran removes
+// nothing by it: such a server is often meant to outlive its job.
+const createdByLabel = "kran.created_by"
+
+// rewriteCreate is rewriteCreateContainer for job (its ID, "" for none):
+// the container is also labelled createdByLabel=job.
+func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte, bool, error) {
 	if score > 0 {
 		if err := checkCreateKeys(body); err != nil {
 			return nil, false, err
@@ -167,6 +180,19 @@ func rewriteCreateContainer(maps []dockerMap, score int, body []byte) ([]byte, b
 		}
 		return body, false, nil
 	}
+	labelled := false
+	if job != "" {
+		var labels map[string]string
+		if raw, ok := top["Labels"]; ok {
+			json.Unmarshal(raw, &labels)
+		}
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[createdByLabel] = job
+		top["Labels"], _ = json.Marshal(labels)
+		labelled = true
+	}
 	var hc map[string]json.RawMessage
 	if raw, ok := top["HostConfig"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		if err := json.Unmarshal(raw, &hc); err != nil {
@@ -178,6 +204,10 @@ func rewriteCreateContainer(maps []dockerMap, score int, body []byte) ([]byte, b
 	}
 	if hc == nil {
 		if score <= 0 {
+			if labelled {
+				out, err := json.Marshal(top)
+				return out, err == nil, err
+			}
 			return body, false, nil
 		}
 		hc = map[string]json.RawMessage{}
@@ -216,7 +246,7 @@ func rewriteCreateContainer(maps []dockerMap, score int, body []byte) ([]byte, b
 			hc["Mounts"], _ = json.Marshal(mounts)
 		}
 	}
-	if !changed && score <= 0 {
+	if !changed && score <= 0 && !labelled {
 		return body, false, nil
 	}
 	top["HostConfig"], _ = json.Marshal(hc)
@@ -396,14 +426,14 @@ func rewriteCreateVolume(maps []dockerMap, body []byte) ([]byte, bool, error) {
 // create it cannot read is refused when the job has a score; anything else
 // it cannot parse goes to Docker unchanged (and Docker reports the error,
 // as without kran).
-func rewriteRequest(maps []dockerMap, score int, req *http.Request) error {
-	if req.Method != http.MethodPost || (len(maps) == 0 && score <= 0) {
+func rewriteRequest(maps []dockerMap, score int, job string, req *http.Request) error {
+	if req.Method != http.MethodPost || (len(maps) == 0 && score <= 0 && job == "") {
 		return nil
 	}
 	var fn func([]dockerMap, []byte) ([]byte, bool, error)
 	switch p := req.URL.Path; {
 	case createContainerRe.MatchString(p):
-		fn = func(m []dockerMap, b []byte) ([]byte, bool, error) { return rewriteCreateContainer(m, score, b) }
+		fn = func(m []dockerMap, b []byte) ([]byte, bool, error) { return rewriteCreate(m, score, job, b) }
 	case createVolumeRe.MatchString(p):
 		fn = rewriteCreateVolume
 	default:
@@ -465,12 +495,18 @@ func DockerProxy(args []string) int {
 		return 1
 	}
 	os.Chmod(*listen, 0o660)
-	serveDockerProxy(ln, *upstream, maps, score)
+	serveDockerProxyFor(ln, *upstream, maps, score, os.Getenv("KRAN_JOB_ID"))
 	return 1
 }
 
 // serveDockerProxy accepts until ln fails.
 func serveDockerProxy(ln net.Listener, upstream string, maps []dockerMap, score int) {
+	serveDockerProxyFor(ln, upstream, maps, score, "")
+}
+
+// serveDockerProxyFor is serveDockerProxy for job (its ID): what it creates
+// is labelled kran.created_by=job (createdByLabel).
+func serveDockerProxyFor(ln net.Listener, upstream string, maps []dockerMap, score int, job string) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -481,7 +517,7 @@ func serveDockerProxy(ln net.Listener, upstream string, maps []dockerMap, score 
 			}
 			return
 		}
-		go proxyDockerConn(c, upstream, maps, score)
+		go proxyDockerConn(c, upstream, maps, score, job)
 	}
 }
 
@@ -491,7 +527,7 @@ func serveDockerProxy(ln net.Listener, upstream string, maps []dockerMap, score 
 // connection is sent with "Connection: close", so a client that has more
 // to ask opens a new connection, whose first request is parsed again.
 // Upgraded connections (attach, exec) carry no further requests.
-func proxyDockerConn(c net.Conn, upstream string, maps []dockerMap, score int) {
+func proxyDockerConn(c net.Conn, upstream string, maps []dockerMap, score int, job string) {
 	defer c.Close()
 	// A request kran cannot handle must not end the job's proxy (and with
 	// it the job's Docker): it ends this connection only.
@@ -507,7 +543,7 @@ func proxyDockerConn(c net.Conn, upstream string, maps []dockerMap, score int) {
 		return
 	}
 	defer up.Close()
-	if err := rewriteRequest(maps, score, req); err != nil {
+	if err := rewriteRequest(maps, score, job, req); err != nil {
 		proxyError(c, http.StatusBadRequest, "kran: "+err.Error())
 		return
 	}

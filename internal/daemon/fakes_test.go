@@ -515,7 +515,10 @@ type fakeExec struct {
 	// as the machine's out-of-memory killer ends a job below its own cap
 	// (Exit.RuntimeOOM).
 	runtimeOOM int
-	started    []string
+	// ownCap: the next this many starts end at the job's own memory cap
+	// (Exit.OwnCap).
+	ownCap  int
+	started []string
 	// failKill: the next this many KILLs fail (a docker kill that errs)
 	// and leave the job running; aliveAtStart: per started job, the jobs
 	// still running here when it started.
@@ -681,7 +684,21 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 	if oom {
 		x.runtimeOOM--
 	}
+	capped := !evict && !oom && x.ownCap > 0
+	if capped {
+		x.ownCap--
+	}
 	x.mu.Unlock()
+	if capped {
+		p := &fakeProc{id: req.Spec.ID, notify: make(chan struct{}), doneCh: make(chan struct{}), done: true,
+			exit: proto.Exit{JobID: req.Spec.ID, Node: x.node, Code: 137, Signal: "KILL", State: proto.JobFailed, OwnCap: true,
+				Reason: "job hit its 4 GiB memory cap on " + x.node + " (from --mem) — rerun with --mem 8G"}}
+		close(p.doneCh)
+		x.mu.Lock()
+		x.procs[req.Spec.ID] = p
+		x.mu.Unlock()
+		return p, nil
+	}
 	if evict || oom {
 		p := &fakeProc{id: req.Spec.ID, notify: make(chan struct{}), doneCh: make(chan struct{}), done: true,
 			frames: []frameRec{{proto.FrameStdout, []byte("partial " + req.Spec.ID + "\n")}},

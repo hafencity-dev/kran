@@ -253,8 +253,10 @@ type peerStatus struct {
 	// MemByUse: proto.NodeState.MemByUse (SPEC §6.3); absent from an
 	// older node, whose memory lending no scheduler of this version uses.
 	MemByUse bool `json:"mem_by_use,omitempty"`
-	// EvictedToday: proto.NodeState.EvictedToday.
-	EvictedToday int `json:"evicted_today,omitempty"`
+	// EvictedToday, RuntimeOOMToday: proto.NodeState's.
+	EvictedToday    int `json:"evicted_today,omitempty"`
+	RuntimeOOMToday int `json:"runtime_oom_today,omitempty"`
+	OwnCapToday     int `json:"own_cap_today,omitempty"`
 	// HoldLoans, KnowsHoldLoans: proto.NodeState's (SPEC §6.12).
 	HoldLoans      *proto.HoldLoans `json:"hold_loans,omitempty"`
 	KnowsHoldLoans bool             `json:"knows_hold_loans,omitempty"`

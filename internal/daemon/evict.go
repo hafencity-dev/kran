@@ -38,21 +38,35 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	// What ran short: memory other jobs had lent it, or the machine (its
 	// VM) as a whole, whose kernel took this job below its own cap (SPEC
 	// §6.8, Exit.RuntimeOOM).
-	short, whose := fmt.Sprintf("%s ran short of memory other jobs had lent it", where), "kran's lending, not the command"
+	short, whose, kind := fmt.Sprintf("%s ran short of memory other jobs had lent it", where), "kran's lending, not the command", proto.EndLending
 	if x.RuntimeOOM {
-		short, whose = fmt.Sprintf("%s ran out of memory as a whole and its kernel took this job", where), "the machine's memory, not the command"
+		short, whose, kind = fmt.Sprintf("%s ran out of memory as a whole and its kernel took this job", where), "the machine's memory, not the command", proto.EndRuntimeOOM
 	}
-	if !allowed || attempt-job.Spec.Req.HoldEvicted > proto.MaxEvictionRestarts {
+	// A native job without a cap that the machine's OOM killer ended runs
+	// in the machine's own memory, inside kran.slice on Linux: it is
+	// started again once, not twice, so that a job that filled the slice
+	// does not run three times (review G1; the node does not mark the
+	// slice's largest user for a restart at all).
+	limit := proto.MaxEvictionRestarts
+	caplessNative := x.RuntimeOOM && job.Runtime != proto.RuntimeContainer && job.Spec.Req.Mem <= 0
+	if caplessNative {
+		limit = 1
+	}
+	if !allowed || attempt-job.Spec.Req.HoldEvicted > limit {
 		x.State, x.Code, x.Evicted = proto.JobInfraErr, proto.ExitInfra, true
 		x.Reason = "kran ended the job, not the command: " + short
 		if !x.RuntimeOOM {
 			x.Reason += ", and they grew back into it"
 		}
-		if allowed {
+		switch {
+		case allowed && caplessNative:
+			x.Reason += fmt.Sprintf("; it was started %d times, the most kran does for a job without a cap of its own; give it one with --mem", attempt)
+		case allowed:
 			x.Reason += fmt.Sprintf("; it was started %d times, the most kran does; run it again with --firm", attempt)
-		} else {
+		default:
 			x.Reason += "; run it again (kran run --rerun-evicted lets kran do that by itself)"
 		}
+		e.update(func(j *proto.Job) { j.EndedBy = kind })
 		e.finish(x)
 		return nil, false
 	}
@@ -81,6 +95,7 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	e.update(func(j *proto.Job) {
 		j.Attempt, j.AttemptOutput = next, out
 		j.Evicted = append(j.Evicted, firstNonEmpty(x.Reason, "ended on "+x.Node+" for memory it had borrowed"))
+		j.EvictedBy = append(j.EvictedBy, kind)
 		// Booked at its full ask from now on: it lends nothing and never
 		// borrows again (SPEC §6.3), so it cannot be ended twice for this.
 		j.Spec.Req.Firm = true
@@ -89,7 +104,11 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 		j.Live, j.Booked, j.Phase = nil, nil, nil
 		j.Node, j.Runtime, j.Local = "", "", false
 	})
-	msg := fmt.Sprintf("%s, and the kernel ended it there (%s); attempt %d starts, booked at its full ask", short, whose, next)
+	ended := ", and the kernel ended it there"
+	if x.RuntimeOOM {
+		ended = "" // short already says the kernel took it
+	}
+	msg := fmt.Sprintf("%s%s (%s); attempt %d starts, booked at its full ask", short, ended, whose, next)
 	d.logf("job %s: %s", e.id, msg)
 	e.notice(noticeRerun, msg)
 	j := e.snapshot()
@@ -113,6 +132,7 @@ func (d *Daemon) rerunHoldEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, 
 		// says so anyway is recorded as kran's, not as the command's.
 		x.State, x.Code = proto.JobInfraErr, proto.ExitInfra
 		x.Reason = firstNonEmpty(x.Reason, "kran ended the job for the class its node holds room for") + "; run it again"
+		e.update(func(j *proto.Job) { j.EndedBy = proto.EndHold })
 		e.finish(x)
 		return nil, false
 	}
@@ -135,6 +155,7 @@ func (d *Daemon) rerunHoldEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, 
 	e.update(func(j *proto.Job) {
 		j.Attempt, j.AttemptOutput = next, out
 		j.Evicted = append(j.Evicted, why)
+		j.EvictedBy = append(j.EvictedBy, proto.EndHold)
 		j.Spec.Req.HoldEvicted++
 		j.State = proto.JobQueued
 		j.Reason = "queued again in front: " + why

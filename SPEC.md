@@ -962,7 +962,15 @@ applies to it. A runtime with memory of its own has a pool of its own:
   up from another container than its own. The node counts each at the
   most it used since it started, at most its memory limit (the runtime's
   memory without one), and reports the sum with the sum of what they use
-  now (`runtime.others_booked`, `others_used`; the peak is what the node
+  now (`runtime.others_booked`, `others_used`, and each one in
+  `runtime.others`: its name, the figure counted, its use now and the job
+  that created it through kran's proxy, `kran.created_by`; `kran status`
+  lists the largest three, so the machine's owner sees why it lends
+  less). The peaks are reported while the containers are known, also when
+  the last `docker stats` read is old (a stressed machine reads every 30 s,
+  up to 2 minutes after a failed read): a peak does not get old; what they
+  use now does, and without a fresh read it is not reported, so all of
+  their peaks count as memory they may take (the peak is what the node
   read in its `docker stats` since the container started or since the
   daemon started, whichever is later: Docker reports no peak on cgroup
   v2; a restart, a new `StartedAt`, begins a new life). The runtime's
@@ -1873,8 +1881,11 @@ pass, anything that holds the memory is stopped).
   afterwards inherits it); the kernel's memory-cgroup OOM inside
   kran.slice orders by the same score. kran's helpers
   (the sync helper, the cache trim) stay at 0 and so come after every job.
-  A container a job creates through kran's Docker proxy that *outlives
-  the job* gets Docker's 0, never the job's score: the proxy sees only
+  Every container a job creates through kran's Docker proxy is labelled
+  `kran.created_by=<job id>` (nothing is removed by it: such a server is
+  often meant to outlive the job; the node shows it with the containers it
+  counts, §6.3). A container that *outlives the job* gets Docker's 0,
+  never the job's score: the proxy sees only
   the create, so it decides by the restart policy there, `always` or
   `unless-stopped` (Docker starts it again after it ends, after the
   engine's and the VM's restart: a test database server, a compose
@@ -1915,22 +1926,54 @@ pass, anything that holds the memory is stopped).
   (`/services/create`) are not rewritten. A fence would need the real
   socket kept out of jobs (§9).
 
-  A container the OOM killer ended while its cap is at or above all the
-  memory of the kernel it runs on (the VM's on a Mac: a `--mem 8G` job in
-  a 7.7 GiB VM keeps its ask as its cap, which can never be reached
-  first), or while its measured peak was below half its cap, is reported
-  as `the kernel's out-of-memory killer ended the job on mac: mac's Linux
-  VM ran out of memory as a whole and took this job, not the job's own cap
-  (its highest measured use was 1 GiB of its 8 GiB cap); kran starts it
-  again where its caller allows`, exit 137, not as a cap breach; the same
-  for a job without a cap of its own. Such an end is the machine's books
-  (`Exit.runtime_oom`, with `evicted`), not the command's: its origin
+  Whether an OOM end was the job's own cap or the machine (its VM, its
+  kran.slice) running out as a whole is read, not guessed: the job
+  cgroup's `memory.events` counts in `oom` the hits of the cgroup's own
+  limit and in `oom_kill` every kill, a wider OOM's included, so a kill
+  without a hit of its limit is a wider OOM. The supervisor reads them for
+  a native job from its own job cgroup at the step's end, and for a
+  container on a Linux host from the container's cgroup as the kernel
+  changes them (an inotify watch: cgroup v2 notifies the file) and with
+  every sample, since the cgroup goes with the container; a loaded machine
+  that samples late still reads the kill as it happens. The machine ran out, exactly, when
+  the counters say so, when the job's cap is at or above all the memory of
+  the kernel it runs on (the VM's on a Mac: a `--mem 8G` job in a 7.7 GiB
+  VM keeps its ask as its cap, which can never be reached first), or when
+  the job has no cap of its own. Such an end is reported as `the kernel's
+  out-of-memory killer ended the job on mac: mac's Linux VM ran out of
+  memory as a whole and took this job, not the job's own cap (…); kran
+  starts it again where its caller allows`, exit 137, and is the machine's
+  books (`Exit.runtime_oom`, with `evicted`), not the command's: its origin
   starts it again like a lending end (§6.1 step 8: where the caller allows
-  it, at most twice, booked at its full ask), with a restart mark and a
+  it, booked at its full ask, at most twice), with a restart mark and a
   notice that say the machine ran out (`… ran out of memory as a whole
   and its kernel took this job`), and a job that may not start again ends
   as kran's (125) saying so. Its curve family is careful as after a
-  lending end (§6.3). Local and native jobs on Linux keep the score they inherit (a
+  lending end (§6.3). A native job without a cap is started again at most
+  once, and not at all when it used the most memory of the jobs in its
+  slice at its last sample (it read its siblings' `memory.current` with
+  each sample): it most likely filled the slice itself, and a restart would
+  do that again to the others; it ends as a failure saying so and asking
+  for a cap. Without the counters (a container in a Mac's VM, whose cgroup
+  kran cannot read; a container whose last read came before the kill) a
+  container the OOM killer ended while its measured peak was below half
+  its cap is reported as before, `… ran out of memory and took this job
+  (its highest measured use was 1 GiB of its 8 GiB cap)`, exit 137, and is
+  not started again: a job that jumps from under half its cap to the cap
+  between two samples reads the same.
+
+  kran keeps its three kinds of end apart, and apart from a job's own cap,
+  in each job's record (`evicted_by`, one entry per earlier attempt;
+  `ended_by` for a last attempt kran ended and did not start again:
+  `lending`, `hold`, `runtime_oom`, and `own_cap` for a job that hit its
+  own memory cap, `Exit.own_cap`, which is the command's need and never
+  started again) and in what each machine counts since its local midnight
+  (`evicted_today`: lending ends only; `runtime_oom_today`: the machine
+  ran out; `own_cap_today`: own caps; `hold_loans.evicted_today`: hold
+  ends), and `kran status` says them apart (`… ended for lent memory
+  today`, `… ended as the machine ran out of memory today`, `… hit their
+  own memory cap today`, `… ended for the held class today`): a watch of
+  lending counts only lending ends. Local and native jobs on Linux keep the score they inherit (a
   systemd scope takes no `OOMScoreAdjust`).
 * Why a job ended: a job whose scope, job cgroup or container saw the
   kernel's OOM killer end a process (systemd's `Result=oom-kill` of a local

@@ -148,6 +148,7 @@ type cgUsage struct {
 	file     int64
 	cpu      float64 // seconds
 	oomKills int64
+	events   memEvents // memory.events: own limit hit vs any kill (oomevents.go)
 }
 
 func (c *jobCgroup) usage() cgUsage {
@@ -156,6 +157,7 @@ func (c *jobCgroup) usage() cgUsage {
 	u.file = c.keyed("memory.stat", "active_file") + c.keyed("memory.stat", "inactive_file")
 	u.peak, _ = strconv.ParseInt(c.read("memory.peak"), 10, 64)
 	u.oomKills = c.keyed("memory.events", "oom_kill") + c.keyed("memory.events", "oom_group_kill")
+	u.events = readMemEvents(c.dir)
 	return u
 }
 

@@ -584,7 +584,12 @@ func (d *Daemon) waitLocal(ctx context.Context, e *jobEntry) *proto.Exit {
 					x.State = proto.JobCanceled
 					x.Reason = reason
 				}
-				if x.Evicted {
+				switch {
+				case x.RuntimeOOM:
+					d.runtimeOOMs.record(d.now())
+				case x.OwnCap:
+					d.ownCaps.record(d.now())
+				case x.Evicted:
 					d.evictions.record(d.now())
 				}
 				if x.Evicted && !c {

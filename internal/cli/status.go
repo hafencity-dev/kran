@@ -96,7 +96,20 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			// (SPEC §6.3, §6.13).
 			if n.EvictedToday > 0 {
 				// Jobs kran's memory lending ended there today (SPEC §6.3).
-				detail += fmt.Sprintf(" · %d %s for memory today", n.EvictedToday, plural(n.EvictedToday, "job ended", "jobs ended"))
+				detail += fmt.Sprintf(" · %d %s for lent memory today", n.EvictedToday, plural(n.EvictedToday, "job ended", "jobs ended"))
+			}
+			if n.RuntimeOOMToday > 0 {
+				// Jobs the machine (its VM) running out as a whole ended
+				// there today (SPEC §6.8): kept apart from lending ends.
+				detail += fmt.Sprintf(" · %d %s as the machine ran out of memory today", n.RuntimeOOMToday, plural(n.RuntimeOOMToday, "job ended", "jobs ended"))
+			}
+			if n.OwnCapToday > 0 {
+				// Jobs that hit their own memory cap there today: the
+				// command's need, not kran's doing (SPEC §6.8).
+				detail += fmt.Sprintf(" · %d %s their own memory cap today", n.OwnCapToday, plural(n.OwnCapToday, "job hit", "jobs hit"))
+			}
+			if w := othersWords(n); w != "" {
+				detail += " · " + w
 			}
 			if b := n.BookingSummary(); b != "" {
 				detail += " · " + b
@@ -658,4 +671,33 @@ func memoryWaitLine(st proto.State) string {
 		l += " (" + strings.Join(parts, ", ") + ")"
 	}
 	return l
+}
+
+// othersWords says which containers that are not kran's a machine counts in
+// its runtime with memory of its own, at what (SPEC §6.3): the largest
+// three by name, with the job that created one through kran's proxy, so
+// its owner sees why the machine lends less. "" when it counts none.
+func othersWords(n proto.NodeState) string {
+	var all []proto.OtherContainer
+	var sum int64
+	for _, rm := range n.Metrics.Runtimes {
+		all = append(all, rm.Others...)
+		sum += rm.OthersBooked
+	}
+	if len(all) == 0 {
+		return ""
+	}
+	var parts []string
+	for i, o := range all {
+		if i == 3 {
+			parts = append(parts, fmt.Sprintf("%d more", len(all)-3))
+			break
+		}
+		p := o.Name + " " + humanBytes(o.Counted)
+		if o.CreatedBy != "" {
+			p += " (made by job " + o.CreatedBy + ")"
+		}
+		parts = append(parts, p)
+	}
+	return fmt.Sprintf("counts %s not kran's at their peak, %s: %s", plural(len(all), "1 container", fmt.Sprintf("%d containers", len(all))), humanBytes(sum), strings.Join(parts, ", "))
 }

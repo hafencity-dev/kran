@@ -310,8 +310,11 @@ func (p *localProc) wait() {
 		// with TERM, and the job's own exit says nothing of why.
 		result = scopeResult(p.scope)
 	}
+	reason := ex.Reason
 	ex.Reason = p.endReason(ex, result)
 	ex.Evicted = p.evicted(ex, result)
+	// At its own cap: counted apart from kran's ends (SPEC §6.8).
+	ex.OwnCap = reason == "" && result == "oom-kill" && p.memMax > 0 && !p.borrower
 	if p.fgTTY != nil {
 		reclaimTerminal(p.fgTTY)
 	}
