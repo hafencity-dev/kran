@@ -793,14 +793,22 @@ that does not say (older) never has a booking lent, by any scheduler.
   avg10, `NodeMetrics.io_pressure`) has stayed above `accept.io_pressure_max`
   (percent; default 50, 0 = off) for `accept.io_pressure_window` (default
   60 s). The node judges it itself from its own samples (every metrics
-  interval; the window restarts at any reading at or below the limit, so a
-  short spike admits) and publishes `NodeState.io_gate` (`max`,
+  interval; any reading at or below the limit restarts the run, so a short
+  spike admits). The gate then reopens only after a whole window of
+  readings at or below the limit less 10 points (at least half of it), so
+  a pressure that hovers at the limit does not flap it and the backlog does
+  not flood the node at once; a sample older than three metrics intervals
+  is no reading and opens it. It publishes `NodeState.io_gate` (`max`,
   `window_seconds`, `pressure`, `above`), so every origin sees one answer.
-  Schedulers skip a node whose gate is `above` ("waiting: mariuspc: I/O
-  pressure 72% above its 50% limit for 60 s"), a job pinned to or confined
-  to the origin's own machine is not held by its own gate, and the node's
-  admission refuses a start request with `busy`, which an origin treats as
-  "wait", not a failure. Jobs already running are never touched: no
+  Schedulers skip a node whose gate is `above` (the wait reason reads
+  "mariuspc: I/O pressure 72% above its 50% limit for 60 s"; a start that
+  the node refuses is shown as "waiting: ..."). The origin's own machine
+  never holds its own jobs back with its gate (they run there anyway), nor
+  does a node refuse the jobs of its `[accept.hold]` class (they cause the
+  pressure and hold their room regardless); the gate guards a node against
+  other origins' jobs. The node's admission refuses a start request with
+  `busy`, which an origin treats as "wait", not a failure. Only Linux nodes
+  measure `io_pressure` (PSI); a Mac never closes. Jobs already running are never touched: no
   eviction, no slowing. A node that publishes no gate (older, or off) has no
   limit. The scheduler's slowdown estimate from I/O pressure ("slowed ~Nx
   by I/O pressure N%") is unchanged and still orders the nodes that are open.

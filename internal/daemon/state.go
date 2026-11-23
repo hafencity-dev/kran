@@ -215,7 +215,7 @@ func (d *Daemon) selfLoop(ctx context.Context) {
 	for {
 		d.refreshInfo(false)
 		d.target.sampleLive()
-		d.ioGate.observe(d.now(), d.deps.Prober.Sample().IOPressure)
+		d.ioGate.observeSample(d.now(), d.deps.Prober.Sample(), 3*d.t.MetricsEvery)
 		ns := d.selfNodeState(d.deps.Sched.Snapshot())
 		d.deps.Sched.UpdateNode(ns)
 		d.history.add(d.self, ns.Metrics)

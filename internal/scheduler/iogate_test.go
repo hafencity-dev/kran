@@ -77,3 +77,32 @@ func TestIOGateAdmitRefusesBusyAndKeepsRunningJobs(t *testing.T) {
 		t.Fatalf("below the limit again: %v", err)
 	}
 }
+
+// The gate does not refuse the node's hold class (its own jobs cause the
+// pressure and hold the room anyway), at admission or in placement; and the
+// origin's own machine never leaves its own job waiting on its own gate.
+func TestIOGateExemptions(t *testing.T) {
+	holdClassNode := func(n proto.NodeState) proto.NodeState { return holdOn(n, 4, 4*gib) }
+	t.Run("hold class at admission", func(t *testing.T) {
+		clk := &fakeClock{t0}
+		me := self(holdClassNode(ioGated(devmac(t0), true)))
+		me.Info.Name = "there"
+		s := schedAt(t, clk, "there", me)
+		if _, err := s.Admit(newJob("c1", "x", 1, gib, 600, classJob()), proto.RuntimeNative); err != nil {
+			t.Fatalf("a job of the hold class was refused by the gate: %v", err)
+		}
+		if _, err := s.Admit(newJob("o1", "x", 1, gib, 600), proto.RuntimeNative); err == nil {
+			t.Fatal("a job outside the class was admitted past the gate")
+		}
+	})
+	t.Run("hold class in placement", func(t *testing.T) {
+		clk := &fakeClock{t0}
+		s := newTestSched(t, clk, self(gx10(t0)), holdClassNode(ioGated(devmac(t0), true)))
+		placed(t, s.Submit(newJob("c1", "a", 1, gib, 60, classJob(), withReq(func(r *proto.Requirements) { r.Node = "devmac" }))))
+	})
+	t.Run("the origin's own machine", func(t *testing.T) {
+		clk := &fakeClock{t0}
+		s := newTestSched(t, clk, ioGated(self(gx10(t0)), true))
+		placed(t, s.Submit(newJob("j", "a", 1, gib, 60)))
+	})
+}

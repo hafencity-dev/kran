@@ -151,8 +151,13 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 			return no(whyUnknown, "resources not known yet")
 		}
 	}
-	if w := ioGateWords(st.IOGate); w != "" && !(v.self && (j.originOnly() || fallback || j.req.Node == name)) {
-		// Running jobs are never touched; only a new one waits.
+	if w := ioGateWords(st.IOGate); w != "" && !v.self && !inHoldClass(st, j.accept) {
+		// Running jobs are never touched; only a new one waits. The
+		// origin's own machine is where its own jobs run anyway, and so
+		// never leaves one waiting forever on its own gate (the gate
+		// guards a node against other origins' jobs, at Admit); the
+		// node's hold class is what keeps the pressure up and holds its
+		// room regardless.
 		return no(whyIO, "%s", w)
 	}
 	if x := j.excluded[name]; x != nil && x.active(now) {
