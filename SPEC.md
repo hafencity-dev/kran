@@ -683,8 +683,12 @@ another directory and goes only with `--print-spec`.
   reserve lacks.
   Entries used within the last hour stay unless the disk is below the
   floor; when what it may not delete (the home's other files, installed
-  binaries) alone exceeds the target, it deletes nothing and says so. Entries are kinds known to be caches: GOCACHE files, extracted
-  modules and download files of GOMODCACHE, a pnpm store version, npm's
+  binaries) alone exceeds the target, it deletes nothing and says so. Entries are kinds known to be caches: GOCACHE files, Go module versions of GOMODCACHE (each as one unit: the extracted directory
+  and every `cache/download/<module>/@v/<version>.{info,mod,zip,ziphash,lock}`
+  file, aged by the newest use of any part, renamed out together; a version
+  with a part missing fails offline with "module lookup disabled by
+  GOPROXY=off", as the 2026-11-23 trim that removed only rarely read `.info`
+  files did on mariuspc, which turned every census wall red there), a pnpm store version, npm's
   cache and npx dir, the uv and pip caches as a whole, mise's download
   cache, cargo's registry and git checkouts (never `cargo/bin`), the
   persistent home's `.cache/*` and `.npm/_cacache` (never anything else in

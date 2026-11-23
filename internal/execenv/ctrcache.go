@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,6 +61,49 @@ type cacheUnit struct {
 	last time.Time // latest access or change of a file in it
 	mise bool      // a mise install: its version symlinks go with it
 	gone bool      // removed in this trim
+	// members: the paths that go together when the unit does, for a Go
+	// module version (its extracted directory and its cache/download
+	// files); empty: just path.
+	members []string
+}
+
+// goModDownloadExts are the files of a module version in
+// GOMODCACHE/cache/download/<module>/@v/, each named <version><ext>.
+var goModDownloadExts = []string{".info", ".mod", ".zip", ".ziphash", ".lock"}
+
+// goModVersionKey says which Go module version the file or directory at
+// parts (relative to the cache root) belongs to: its extracted directory
+// (gomod/<module>@<version>[/...]) or one of its download files
+// (gomod/cache/download/<module>/@v/<version>.<ext>). The key is the path
+// of the extracted directory, which is where both name the version. The
+// two halves are only useful together: `go list -m` offline reads the
+// .info, a build the extracted directory, `go mod download` re-fetches the
+// .zip, and a version with a part missing fails with "module lookup
+// disabled by GOPROXY=off" (SPEC §6.2).
+func goModVersionKey(parts []string) (key string, extracted bool, ok bool) {
+	n := len(parts)
+	if n < 2 || parts[0] != "gomod" {
+		return "", false, false
+	}
+	if parts[1] == "cache" {
+		if n < 6 || parts[2] != "download" || parts[n-2] != "@v" {
+			return "", false, false
+		}
+		name := parts[n-1]
+		for _, ext := range goModDownloadExts {
+			if ver := strings.TrimSuffix(name, ext); ver != name && ver != "" {
+				mod := strings.Join(parts[3:n-2], "/")
+				return "gomod/" + mod + "@" + ver, false, true
+			}
+		}
+		return "", false, false
+	}
+	for i := 1; i < n; i++ {
+		if strings.Contains(parts[i], "@") {
+			return strings.Join(parts[:i+1], "/"), true, true
+		}
+	}
+	return "", false, false
 }
 
 // miseIncomplete is the file mise leaves in its cache directory
@@ -203,6 +247,38 @@ func cacheScan(root string, tools bool, seen map[[2]uint64]bool) (int64, map[str
 			return nil
 		}
 		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if !tools {
+			if gk, extracted, ok := goModVersionKey(parts); ok {
+				if !extracted && d.IsDir() {
+					return nil
+				}
+				key := filepath.Join(root, filepath.FromSlash(gk))
+				u := units[key]
+				if u == nil {
+					u = &cacheUnit{path: key, root: root}
+					units[key] = u
+				}
+				u.size += size
+				if extracted {
+					if len(parts) == len(strings.Split(gk, "/")) {
+						u.members = append(u.members, key)
+					}
+				} else {
+					u.members = append(u.members, p)
+				}
+				if d.IsDir() {
+					return nil
+				}
+				t := time.Unix(st.Atim.Unix())
+				if mt := time.Unix(st.Mtim.Unix()); mt.After(t) {
+					t = mt
+				}
+				if t.After(u.last) {
+					u.last = t
+				}
+				return nil
+			}
+		}
 		depth := cacheUnitDepth(tools, parts)
 		if depth == 0 {
 			return nil
@@ -390,6 +466,26 @@ func removeCacheUnit(u *cacheUnit) error {
 	trash := filepath.Join(u.root, cacheTrashDir)
 	if err := os.MkdirAll(trash, 0o700); err != nil {
 		return err
+	}
+	if len(u.members) > 0 {
+		// A Go module version: every part is renamed out first (quick), so
+		// the window in which a tool finds it half there is as short as a
+		// few renames; then they are deleted in the trash.
+		bin := filepath.Join(trash, randHex(8))
+		if err := os.Mkdir(bin, 0o700); err != nil {
+			return err
+		}
+		var failed error
+		for i, m := range u.members {
+			if fi, err := os.Lstat(m); err == nil && fi.IsDir() && fi.Mode().Perm()&0o200 == 0 {
+				os.Chmod(m, fi.Mode().Perm()|0o700)
+			}
+			if err := os.Rename(m, filepath.Join(bin, strconv.Itoa(i))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				failed = err
+			}
+		}
+		removeAllForce(bin)
+		return failed
 	}
 	// Go's module cache is read-only; a directory needs write permission
 	// to move to another parent.

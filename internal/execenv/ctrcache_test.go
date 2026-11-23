@@ -468,3 +468,70 @@ func TestTrimNeverKeepsACutMiseInstallWithoutItsMarker(t *testing.T) {
 		t.Fatalf("report %+v", rep)
 	}
 }
+
+// A trim never leaves a Go module version half there: measured on
+// 2026-11-23, a trim removed cache/download/<module>/@v/<version>.info
+// (read least) and left the .mod, .zip and extracted source, after which
+// `go list -m -json all` with GOPROXY=off failed ("module lookup disabled
+// by GOPROXY=off") for every module it had touched. Each version is
+// wholly there (extracted directory and every download file) or wholly
+// gone, aged by the newest use of any of its parts.
+func TestTrimNeverLeavesAGoModuleVersionHalfThere(t *testing.T) {
+	now := time.Date(2026, 11, 23, 16, 31, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	base := t.TempDir()
+	t.Cleanup(func() { removeAllForce(base) })
+	cache := filepath.Join(base, "cache")
+	cacheFixture(t, cache, cacheLockFile, 0, now)
+	cacheFixture(t, cache, "home/.gitconfig", 1<<10, now.Add(-30*day))
+	type ver struct {
+		mod, ver string
+		age      time.Duration // of the parts but .info
+	}
+	vers := []ver{
+		{"example.com/!big/m", "v1.0.0", 8 * day},                 // old
+		{"example.com/new/m", "v2.0.0+incompatible", time.Minute}, // used just now
+	}
+	var wholes [][]string
+	for _, v := range vers {
+		dl := "gomod/cache/download/" + v.mod + "/@v/" + v.ver
+		dir := "gomod/" + v.mod + "@" + v.ver
+		files := []string{dl + ".info", dl + ".mod", dl + ".zip", dl + ".ziphash", dl + ".lock", dir + "/go.mod", dir + "/x.go"}
+		for _, f := range files {
+			size, age := 1<<10, v.age
+			if strings.HasSuffix(f, ".zip") || strings.HasSuffix(f, "/x.go") {
+				size = 1 << 20
+			}
+			if strings.HasSuffix(f, ".info") && v.age > time.Hour {
+				age = 40 * day // the least recently read file of all
+			}
+			cacheFixture(t, cache, f, size, now.Add(-age))
+		}
+		wholes = append(wholes, append(files, dir))
+		os.Chmod(filepath.Join(cache, dir), 0o555) // Go's module cache is read-only
+	}
+	rep, err := trimCaches(context.Background(), cacheTrimOpts{Cache: cache, Budget: 4 << 20, Floor: 10 * gib, Recent: time.Hour,
+		Now: func() time.Time { return now }, DiskSpace: func(string) (int64, int64, error) { return 50 * gib, 100 * gib, nil }})
+	if err != nil || rep.Removed == 0 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	for i, files := range wholes {
+		n := 0
+		for _, f := range files {
+			if exists(filepath.Join(cache, f)) {
+				n++
+			}
+		}
+		switch {
+		case n != 0 && n != len(files):
+			t.Errorf("%s@%s is half there: %d of %d parts left", vers[i].mod, vers[i].ver, n, len(files))
+		case i == 0 && n != 0:
+			t.Errorf("the old version stayed, so nothing was trimmed")
+		case i == 1 && n == 0:
+			t.Errorf("the version used just now was removed")
+		}
+	}
+	if !exists(filepath.Join(cache, "home/.gitconfig")) {
+		t.Error("home file removed")
+	}
+}
