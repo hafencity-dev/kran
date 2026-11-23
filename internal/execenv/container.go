@@ -193,9 +193,14 @@ func (m *manager) containerRuntime(ctx context.Context, dk *dockerEnv, reason st
 	}
 	m.reportLinuxRuntime(prob)
 	if dk == nil {
-		// Worth showing on macOS (that is where Linux jobs need it) or when
-		// the user enabled it explicitly; noise elsewhere.
-		if runtime.GOOS == "darwin" || m.containerSetting() == "on" {
+		// Worth showing on macOS (that is where Linux jobs need it), when
+		// the user enabled it explicitly, or on a node that has used it
+		// (it built or ran a runner image): Docker there is away for a
+		// while (a restart; it came up after the daemon), and the runtime
+		// must show unavailable with the reason, so status and doctor say
+		// it and the node's info is read again every 30 s until it is
+		// back. Noise elsewhere.
+		if runtime.GOOS == "darwin" || m.containerSetting() == "on" || len(m.imageUses()) > 0 {
 			rt.Reason = reason
 			if prob != nil {
 				rt.Reason += "; and " + LinuxRuntimeCause(prob)

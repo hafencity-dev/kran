@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Fixed: a Linux node whose Docker is away says so
+- With `runtime.container.enabled = "auto"`, a Linux node that has used its container runtime (it built or ran a runner image) and cannot reach Docker lists the runtime as unavailable with the reason instead of leaving it out, so status, doctor and wait reasons name it and the node is read again every 30 s until Docker answers. Before, a Docker that came up a second after kran's daemon kept the node from container jobs for ten minutes, unseen.
+
 ### Linux nodes with rootless Docker run container jobs
 - On a rootless Docker daemon on Linux, container slots live in kran's slots volume and the sync helper writes them, as on macOS: the daemon's user namespace maps the job's uid to another uid on the host, so a host directory of the node's account was not the job's to write, and every job failed in its first step that wrote into its workspace. The job gets that daemon's own socket (its `DOCKER_HOST`), never the `/var/run/docker.sock` of another daemon on the host.
 - Before the first container job, and in each runtime refresh once the runner image is built, kran runs a short container exactly as a job gets its workspace and Docker socket. When the job's user cannot write there or open the socket, the container runtime is unavailable with that reason (no job is placed there; `kran status` and `kran doctor` say it), and a failed check runs again every 5 minutes. Before, such a node reported its runtime as fine.

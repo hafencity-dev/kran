@@ -1542,6 +1542,16 @@ pass, anything that holds the memory is stopped).
   exact version from `go.mod`; Node/Python/others — the version on PATH if it
   satisfies the workspace's pin, else `mise exec tool@ver --` if mise exists,
   else ineligible with reason.
+* **A Docker that is away.** On Linux with `runtime.container.enabled =
+  "auto"`, a node whose Docker cannot be reached lists its container runtime
+  as unavailable with the reason (`Docker is not reachable on <node> …`) once
+  it has used it (it built or ran a runner image: `runner-images.json` in
+  its state dir), so `kran status`, `kran doctor` and the wait reasons name
+  it, and its info is read again every 30 s until Docker answers; a node
+  that never used it lists nothing. Before, the runtime was left out: the
+  node looked healthy, no wait reason named it, and it was read again only
+  after 10 minutes (a Docker that came up a second after the daemon kept a
+  node from container jobs that long).
 * **Docker's socket and the access check.** The socket a job gets (and
   the volume setup reads the group of) is `/var/run/docker.sock` inside the
   Docker host (the VM, or the host of a rootful daemon); a rootless daemon
