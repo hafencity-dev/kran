@@ -208,6 +208,39 @@ if [ -n "${KRAN_INIT_HOME_FRESH:-}" ] && [ "$kr_home" != / ] && [ -d "$kr_home" 
 	[ "$kr_home" = "${KRAN_ORIGIN_ROOT:-}" ] || chown "$kr_uid:$kr_gid" "$kr_home" || kr_warn "could not give the job's home to its user"
 fi
 
+# --- the job's tools where a machine keeps its own: a program that looks a
+# tool up only in fixed system directories (never on PATH, as a hardened
+# tool runner does) finds the job's toolchain in /usr/local/bin, as on the
+# origin. Each is a small wrapper that gives mise kran's settings when the
+# caller cleared its environment (they live only in the environment), then
+# runs the tool's shim. A binary of the image is never shadowed. This runs
+# after every other step as root, so no command run as root here can be
+# one of these wrappers.
+kr_menv=
+for kr_n in MISE_DATA_DIR MISE_CACHE_DIR MISE_STATE_DIR MISE_GLOBAL_CONFIG_FILE MISE_TRUSTED_CONFIG_PATHS MISE_YES; do
+	eval "kr_v=\${$kr_n:-}"
+	case $kr_v in '' | *[!A-Za-z0-9._/:+-]*) continue ;; esac
+	kr_menv="$kr_menv: \"\${$kr_n:=$kr_v}\"; export $kr_n
+"
+done
+for kr_b in ${KRAN_INIT_SHIMS:-}; do
+	case $kr_b in '' | .* | *[!A-Za-z0-9._+-]*) continue ;; esac
+	[ -L "$kr_lib/shims/$kr_b" ] || continue
+	kr_have=
+	for kr_d in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+		if [ -e "$kr_d/$kr_b" ] || [ -L "$kr_d/$kr_b" ]; then
+			kr_have=1
+			break
+		fi
+	done
+	[ -z "$kr_have" ] || continue
+	{
+		printf '#!/bin/sh\n# kran: the job toolchain'"'"'s %s (runner-init)\n%s' "$kr_b" "$kr_menv"
+		printf 'exec %s "$@"\n' "$kr_lib/shims/$kr_b"
+	} >"/usr/local/bin/$kr_b" && chmod 0755 "/usr/local/bin/$kr_b" ||
+		kr_warn "could not place $kr_b in /usr/local/bin"
+done
+
 unset KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_HOME_FRESH
 PATH=$kr_job_path
 export PATH
