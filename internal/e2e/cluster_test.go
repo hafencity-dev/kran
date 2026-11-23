@@ -899,8 +899,11 @@ func (p *faultProxy) Close() {
 // the kran CLI
 
 type runOpts struct {
-	dir   string
-	env   []string // added to the node env
+	dir string
+	env []string // added to the node env
+	// clean: the client starts from a minimal environment (PATH, HOME,
+	// TMPDIR, USER) instead of the test process's, plus env.
+	clean bool
 	stdin io.Reader
 	// owner sets KRAN_OWNER (default human:e2e).
 	owner   string
@@ -969,6 +972,16 @@ func (n *knode) command(o runOpts, args ...string) *exec.Cmd {
 		owner = "human:e2e"
 	}
 	cmd.Env = n.env(append([]string{"KRAN_OWNER=" + owner}, o.env...)...)
+	if o.clean {
+		var env []string
+		for _, kv := range cmd.Env {
+			k, _, _ := strings.Cut(kv, "=")
+			if strings.HasPrefix(k, "KRAN_") || k == "GORACE" || k == "PATH" || k == "HOME" || k == "TMPDIR" || k == "USER" {
+				env = append(env, kv)
+			}
+		}
+		cmd.Env = append(env, o.env...)
+	}
 	cmd.Dir = o.dir
 	if cmd.Dir == "" {
 		cmd.Dir = n.dir

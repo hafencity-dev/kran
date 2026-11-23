@@ -54,6 +54,12 @@ type dockerEnv struct {
 	syncAt  time.Time         // when the sync helper was last seen running with syncBin
 	volDirs map[string]string // volume name → its directory on the Docker host
 	volBorn map[string]string // volume name → CreatedAt when prepareVolumes set it up
+	// The access check (checkAccessLocked): its key, its verdict ("" =
+	// a job can write its workspace and use the Docker socket) and when it
+	// ran.
+	accessKey string
+	accessWhy string
+	accessAt  time.Time
 }
 
 // syncRecheck: how long a verified sync helper is trusted without asking
@@ -79,9 +85,11 @@ func (dk *dockerEnv) inherit(old *dockerEnv) {
 	}
 	old.mu.Lock()
 	ready, gid, bin, at, dirs := old.ready, old.sockGID, old.syncBin, old.syncAt, old.volDirs
+	akey, awhy, aat := old.accessKey, old.accessWhy, old.accessAt
 	old.mu.Unlock()
 	dk.mu.Lock()
 	dk.ready, dk.sockGID, dk.syncBin, dk.syncAt, dk.volDirs = ready, gid, bin, at, dirs
+	dk.accessKey, dk.accessWhy, dk.accessAt = akey, awhy, aat
 	dk.mu.Unlock()
 }
 
@@ -149,8 +157,31 @@ func normArch(a string) string {
 	return a
 }
 
+// vmLayout: Docker runs in a VM of its own (macOS), or a test stands in
+// for one (forceVolume).
+func (m *manager) vmLayout() bool { return runtime.GOOS != "linux" || m.tun.forceVolume }
+
+// useVolume: container slots live in the kran-slots volume and the sync
+// helper writes them, where Docker runs in a VM, and on Linux where the
+// Docker daemon is rootless: its user namespace maps the job's uid to
+// another uid on the host, so a bind-mounted host directory of the node's
+// account is not the job's to write, while the volume is (SPEC §6.8).
+func (m *manager) useVolume() bool { return m.vmLayout() || m.rootless.Load() }
+
+// hostSocket is the Docker socket as the daemon resolves a bind mount's
+// source: /var/run/docker.sock inside the Docker host (a VM, or the host of
+// a rootful daemon). A rootless daemon on Linux listens on a socket of its
+// own (its DOCKER_HOST, usually $XDG_RUNTIME_DIR/docker.sock); the
+// /var/run/docker.sock it sees is another daemon's (the host's rootful
+// one) or none.
+func (dk *dockerEnv) hostSocket() string {
+	if runtime.GOOS == "linux" && dk.info.rootless() && dk.sock != "" {
+		return dk.sock
+	}
+	return "/var/run/docker.sock"
+}
+
 // containerRuntime describes the container runtime for Runtimes().
-func (m *manager) useVolume() bool { return runtime.GOOS != "linux" || m.tun.forceVolume }
 
 func (m *manager) containerRuntime(ctx context.Context, dk *dockerEnv, reason string) (proto.Runtime, bool) {
 	rt := proto.Runtime{Kind: proto.RuntimeContainer, OS: "linux", Arch: runtime.GOARCH}
@@ -183,7 +214,7 @@ func (m *manager) containerRuntime(ctx context.Context, dk *dockerEnv, reason st
 		rt.Reason = "Docker runs " + dk.info.OSType + " containers; kran needs Linux containers"
 	case m.useVolume() && !apiVersionAtLeast(dk.ver.APIVersion, 1, 45):
 		rt.Reason = fmt.Sprintf("Docker %s is too old: same-path workspace mounts need Docker 26 or newer", dk.ver.Version)
-	case m.useVolume() && m.opts.LinuxBinary == "":
+	case m.useVolume() && m.runnerBinary() == "":
 		rt.Reason = "no Linux kran binary for the sync helper; run `kran upgrade` to fetch it"
 	case prob != nil:
 		rt.Reason = LinuxRuntimeCause(prob)
@@ -311,6 +342,9 @@ func (m *manager) ensureContainerReady(ctx context.Context, onPhase func(proto.P
 			return err
 		}
 	}
+	if why := m.checkAccessLocked(ctx, dk); why != "" {
+		return fmt.Errorf("%w: %s", ErrRuntimeUnavailable, why)
+	}
 	return nil
 }
 
@@ -340,7 +374,7 @@ func (m *manager) prepareVolumes(ctx context.Context, dk *dockerEnv) error {
 		vols = append(vols, "slots")
 	}
 	args := []string{"run", "--rm", "--user", "0", "--label", "kran.ns=" + m.ns,
-		"-v", "/var/run/docker.sock:/var/run/docker.sock"}
+		"-v", dk.hostSocket() + ":/var/run/docker.sock"}
 	var dirs []string
 	for _, v := range vols {
 		if _, err := dk.run(ctx, nil, "volume", "create", "--label", "kran.ns="+m.ns, m.volume(v)); err != nil {
@@ -833,7 +867,7 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		// project can opt out. kran-init puts the bind-mount proxy in
 		// front of it (dockerproxy.go).
 		if !req.Spec.Req.NoDocker {
-			a = append(a, "-v", "/var/run/docker.sock:"+ctrDockerHost)
+			a = append(a, "-v", dk.hostSocket()+":"+ctrDockerHost)
 		}
 		a = append(a, ctrLimitArgs(spec, dk.info.rootless())...)
 		return append(a, envArgs...)

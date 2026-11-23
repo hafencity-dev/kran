@@ -4,6 +4,16 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Linux nodes with rootless Docker run container jobs
+- On a rootless Docker daemon on Linux, container slots live in kran's slots volume and the sync helper writes them, as on macOS: the daemon's user namespace maps the job's uid to another uid on the host, so a host directory of the node's account was not the job's to write, and every job failed in its first step that wrote into its workspace. The job gets that daemon's own socket (its `DOCKER_HOST`), never the `/var/run/docker.sock` of another daemon on the host.
+- Before the first container job, and in each runtime refresh once the runner image is built, kran runs a short container exactly as a job gets its workspace and Docker socket. When the job's user cannot write there or open the socket, the container runtime is unavailable with that reason (no job is placed there; `kran status` and `kran doctor` say it), and a failed check runs again every 5 minutes. Before, such a node reported its runtime as fine.
+
+### Fixed: a job started again on the same machine no longer collides with its earlier attempt
+- When the origin starts a job again on a machine where an earlier attempt of it has ended (its setup failed there, say), that machine removes the earlier attempt's record, job directory and containers by the job's exact ID and starts it; one that may still run is never replaced. Before, the second start failed with "job … already exists".
+
+### A machine can let in only allow-listed forwarded variables
+- `accept.env_allow = ["GOFLAGS", "LK_*"]`: other machines' jobs get only the forwarded variables that list names (names, or prefixes ending in `*`), plus kran's own (`KRAN_*`) and the always-forwarded ones (`TERM`, `LANG`, `LC_*`, `TZ`, `CI`, …). Every other name is dropped on that machine before the job starts; its log names them, and `kran run` says which ones the job runs without there (names only, at most 12). An older origin gets the same drop, without the line. Absent: unchanged.
+
 ### Fixed: a full VM no longer ends the shared test servers first
 - A container a job creates through kran's Docker proxy with a restart policy of `always` or `unless-stopped` (a test database server, a service meant to stay for later jobs) gets Docker's oom score 0, the machine's own containers' place, never the job's score. Before, servers created by a `--mem` job got 500 and were what a full Linux VM ended first, beside jobs at 100. Containers created before keep their score until they are recreated.
 - In a runtime with memory of its own, the containers kran jobs created and left running (labelled `kran.created_by`) are counted at the most each used since it started (at most its limit): the runtime's room is that much smaller, and what they do not use now comes off its live memory. Their memory was booked by nobody, and lending handed it out. The machine's own containers are counted, as before, by what they use now, so that their peaks never take the room a machine holds for a class. A wait reason names the counted containers.

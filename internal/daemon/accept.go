@@ -36,7 +36,7 @@ func holdInUse(snap scheduler.Snapshot, node string) *proto.Resources {
 
 // acceptRule is this node's accept rule for status (nil: takes everything).
 func (d *Daemon) acceptRule() *proto.AcceptRule {
-	if d.cfg.Accept.Rule.Empty() {
+	if d.cfg.Accept.Rule.Empty() && len(d.cfg.Accept.Rule.EnvAllow) == 0 {
 		return nil
 	}
 	r := d.cfg.Accept.Rule

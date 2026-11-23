@@ -174,6 +174,9 @@ func TestContainerRuntime(t *testing.T) {
 
 func testContainerRuntime(t *testing.T, volume bool) {
 	te := newContainerEnv(t, volume, withMemMax(64<<20), func(_ *Options, tun *tunables) { tun.leaseTTL = 5 * time.Second })
+	// A rootless Docker daemon keeps container slots in the volume
+	// whatever the variant asks (useVolume): test the layout it uses.
+	volume = volume || te.m.useVolume()
 	files := map[string]string{"sub/f.txt": "inside the container\n", "lock": "v1"}
 	ref, err := te.m.AcquireSlot(context.Background(), testRepo, "wt", proto.RuntimeContainer)
 	if err != nil {

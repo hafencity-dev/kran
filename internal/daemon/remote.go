@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -220,6 +221,9 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		pc.stdinWindow = info.StdinWindow
 	}
 	cancel()
+	if err == nil && len(info.EnvDropped) > 0 {
+		e.notice("warn", envAllowNotice(node, info.EnvDropped))
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil // the daemon stops; a restarted one settles it
@@ -669,4 +673,19 @@ func admitLabels(d *Daemon, l map[string]string) map[string]string {
 		return nil
 	}
 	return l
+}
+
+// envAllowNoticeMax: names the notice of a target's accept.env_allow lists
+// at most, as the client's own line of names kept home (SPEC §6.5).
+const envAllowNoticeMax = 12
+
+// envAllowNotice is the client's line for the forwarded variables node
+// dropped by its accept.env_allow: names only, at most envAllowNoticeMax.
+func envAllowNotice(node string, names []string) string {
+	more := ""
+	if len(names) > envAllowNoticeMax {
+		more = fmt.Sprintf(" and %d more (%s's log names them all)", len(names)-envAllowNoticeMax, node)
+		names = names[:envAllowNoticeMax]
+	}
+	return fmt.Sprintf("%s lets in only the forwarded variables its accept.env_allow lists; the job runs there without %s%s", node, strings.Join(names, ", "), more)
 }

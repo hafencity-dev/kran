@@ -198,6 +198,7 @@ pause_from = []               # who may drain, resume or set the reserve of this
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>) (§6.11)
 refuse = []                   # never take a job that matches one of these: "key", "key=value" (labels), "owner:<kind|id>"
 take = []                     # when set, take only jobs that match one of these (same terms)
+env_allow = []                # when set, other machines' jobs get only these forwarded variables (names or "PREFIX*"), plus kran's own (§6.5)
 [accept.hold]                 # room kept back for a class of jobs (§6.12); absent: none
 cpus = 0                      # CPUs every other job must leave free
 mem = ""                      # memory every other job must leave free, e.g. "10GiB"
@@ -339,7 +340,13 @@ another directory and goes only with `--print-spec`.
    failed start. `kran status` and the wait reasons name the cause, the tree,
    and the time it is tried again in UTC with how long until then (`trying
    again at 07:54:48Z (in 34s)`). A job that may run nowhere else
-   (`--remote`, `--no-fallback`) still fails at once. After `running` starts, an
+   (`--remote`, `--no-fallback`) still fails at once. When a job is started
+   again on a machine where an earlier attempt of it has ended (its setup
+   failed there, say), that machine removes the earlier attempt's record,
+   job directory and containers (`<ns>-job-<id>`, `<ns>-job-<id>-setup`),
+   by the job's exact ID, and starts it; an attempt that may still run (not
+   ended, no status, or a live supervisor) is never replaced, and the start
+   fails with `job <id> already exists on <node>`. After `running` starts, an
    infrastructure failure ends the job with exit 125 and a clear message;
    no automatic re-run (the one exception is kran's own memory lending, step 8).
 7. Ctrl-C in the CLI → `signal{INT}` forwarded; a second Ctrl-C within 2 s
@@ -1263,6 +1270,25 @@ origin's home path, §6.8), `USER`/`LOGNAME`, `TMPDIR` (per job),
 The origin daemon adds `origin_env` to every job it submits: its user name,
 home directory, time zone (IANA name) and native toolchain versions.
 
+**The target's allow-list (`accept.env_allow`).** A machine may name the
+forwarded variables it lets into other machines' jobs: exact names, or
+prefixes ending in `*` (`["GOFLAGS", "LK_*"]`). Every other forwarded name
+is dropped on that machine at `job.start`, before anything of the job is
+written there, whatever the origin's filter let through (`.kran.toml
+env.forward`, `--env` and `env.set` included). Always kept: kran's own
+(`KRAN_*`, such as `KRAN_OWNER` and `KRAN_ATTEMPT`) and the names every
+client forwards (`TERM`, `COLORTERM`, `NO_COLOR`, `FORCE_COLOR`, `CI`,
+`LANG`, `LC_*`, `TZ`); the variables the target sets itself (above) are
+not forwarded ones. The machine's log names the dropped names, its answer
+to `job.start` carries them (`env_dropped`, names only), and the origin
+tells the client on one stderr line: `kran: <node> lets in only the
+forwarded variables its accept.env_allow lists; the job runs there without
+A, B`. An older origin ignores the field: the names are dropped all the
+same, without the line. An empty list (the default) keeps every forwarded
+name. `kran status` shows the machine as `… lets in only allow-listed
+forwarded variables (accept.env_allow)`. It is not a placement rule: it
+refuses no job.
+
 ### 6.6 Estimates (`internal/estimate`)
 
 Fingerprint = sha256(repo ID + normalized argv) where normalization drops
@@ -1490,9 +1516,14 @@ pass, anything that holds the memory is stopped).
   its SHA-256 names it), and once the target holds the manifest this
   origin last synced from the same worktree, only as a delta against it,
   or not at all when unchanged (§8.3).
-* Container runtime: slots live in Docker volume `kran-slots` and are
-  mounted into the job container **at the origin's absolute path** (volume
-  subpath mount), so absolute paths in tests behave identically. Native
+* Container runtime: the slot is mounted into the job container **at the
+  origin's absolute path**, so absolute paths in tests behave identically.
+  It lives in Docker volume `kran-slots` (volume subpath mount, written by
+  the sync helper) where Docker runs in a VM (macOS) and where the Docker
+  daemon is rootless (Linux): a rootless daemon's user namespace maps the
+  job's uid to a subordinate uid of the host, so a host directory of the
+  node's account is not the job's to write. With a rootful daemon on Linux
+  it is a host directory (bind mount). Native
   runtime uses the slot path and exports `KRAN_ORIGIN_ROOT`.
 * Setup: key = sha256 of setup key files (default auto-detected:
   `pnpm-lock.yaml` → `pnpm install --frozen-lockfile --prefer-offline`,
@@ -1511,6 +1542,27 @@ pass, anything that holds the memory is stopped).
   exact version from `go.mod`; Node/Python/others — the version on PATH if it
   satisfies the workspace's pin, else `mise exec tool@ver --` if mise exists,
   else ineligible with reason.
+* **Docker's socket and the access check.** The socket a job gets (and
+  the volume setup reads the group of) is `/var/run/docker.sock` inside the
+  Docker host (the VM, or the host of a rootful daemon); a rootless daemon
+  on Linux gives its own socket (its `DOCKER_HOST`, usually
+  `$XDG_RUNTIME_DIR/docker.sock`), since the `/var/run/docker.sock` it sees
+  is another daemon's or none. Before the first container job, and in every
+  runtime refresh once the runner image is built, kran runs a short
+  container exactly as a job gets its workspace and socket (the job's
+  `<uid>:<gid>` plus the socket's group, the workspace's mount, the socket's
+  mount, no capabilities, no network) that makes and removes a file where
+  the job's workspace lives and opens the socket. When it cannot, the
+  container runtime is unavailable with the reason (`container jobs cannot
+  write their workspace here: a container running as the job's user (uid N)
+  could not create a file in … (…)`, `container jobs cannot use Docker
+  here: the job's user cannot open the Docker socket mounted from …`), so no
+  job is placed there, a start there fails before the job as "runtime
+  unavailable" (and falls back as any failed start), and `kran status` and
+  `kran doctor` show it. A passed check holds while the Docker daemon, the
+  image, the socket, the slot layout and the uid stay the same; a failed one
+  runs again every 5 minutes, so a fixed host takes jobs again by itself. A
+  check that could not run (Docker itself failed) gives no verdict.
 * `container`: image `kran-runner:<kran version>` built on the node from an
   embedded Dockerfile, `kran-init` and the node's Linux kran binary (the
   one `kran link` placed for the Docker VM on macOS, the running binary on
@@ -1697,7 +1749,7 @@ pass, anything that holds the memory is stopped).
   store, npm cache, uv cache, mise), trimmed to a budget (§6.2). Job = `docker run --rm --init --network
   host --name kran-job-<id> --label kran.job=<id> [--memory <cap>] --cpus <n>
   --shm-size <cap/2, 2 GiB uncapped> --ulimit nofile=65536:524288 (not on
-  rootless Docker) -v /var/run/docker.sock:/run/kran/docker-host.sock -e …
+  rootless Docker) -v <Docker's socket>:/run/kran/docker-host.sock -e …
   -w <origin cwd> --user 0:0
   --entrypoint kran-init --cap-drop ALL --cap-add SETUID,SETGID,KILL
   --security-opt no-new-privileges`. **kran-init** runs as root only to
@@ -2163,7 +2215,8 @@ mesh already run each other's commands (a link is that trust; §9, "What a link 
 ### 6.11 What a machine takes (`accept.pinned_only`, `refuse`, `take`)
 
 A machine may say which jobs of OTHER machines it takes; its own jobs
-(submitted on it) are never judged. The rule has three parts, all
+(submitted on it) are never judged. (What forwarded variables those jobs
+get there is `accept.env_allow`, §6.5; it refuses no job.) The rule has three parts, all
 optional; an empty rule takes everything, as before:
 
 * `pinned_only = true`: only jobs that name it (`kran run -n <it>`).

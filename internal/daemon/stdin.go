@@ -39,6 +39,10 @@ type stdinReport struct {
 // flow control).
 type jobStreamInfo struct {
 	StdinWindow int64 `json:"stdin_window,omitempty"`
+	// EnvDropped (job.start): the forwarded variable names this machine
+	// dropped by its accept.env_allow, sorted; never their values. An
+	// older origin ignores it (the names are dropped all the same).
+	EnvDropped []string `json:"env_dropped,omitempty"`
 }
 
 // --- origin side ---

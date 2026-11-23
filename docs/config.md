@@ -22,6 +22,7 @@ pause_from = []               # who may pause, resume or set the reserve of this
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>)
 refuse = []                   # e.g. ["class=ci"]: never take a job with that label
 take = []                     # when set, take only jobs that match one of these
+env_allow = []                # when set, other machines' jobs get only these forwarded variables, e.g. ["GOFLAGS", "LK_*"] (kran's own always)
 [accept.hold]                 # optional: keep room for one class of jobs
 cpus = 12                     # e.g.: every other job leaves 12 CPUs ...
 mem = "10GiB"                 # ... and 10 GiB free
@@ -94,6 +95,8 @@ Flags on `kran run` override rules.
 ## Environment forwarding
 
 Forwarded: everything except host-specific variables (`PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `TMPDIR`, `XDG_*`, `SSH_*`, `DISPLAY`, `GOPATH`, `GOCACHE`, `NVM_*`, `*_SOCK`, `LD_*`, `DYLD_*`, `KRAN_*` except `KRAN_OWNER`, ...) and secrets (names containing TOKEN, SECRET, PASSWORD, PRIVATE, CREDENTIAL, API_KEY, ACCESS_KEY; names with KEY, KEK, P12, PEM or CERT as a whole word between underscores or at an end, such as `SIGNING_KEY_B64` or `CLIENT_CERT` but not `MONKEY`; git's `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`; `AWS_*`, `GH_*`, `GITHUB_*`, `ANTHROPIC_*`, `OPENAI_*`; a URL value with a password). When a job runs on another machine, `kran run` names the variables it kept home as secrets in one stderr line, names only (`kran: not forwarded to mac, names that look like secrets: …`; `-q` silences it, `--json-events` gives an `env_dropped` event). kran's own lines on stderr always start with `kran: `, so a script that counts a job's output lines can leave them out. Always forwarded: `TERM`, `COLORTERM`, `NO_COLOR`, `FORCE_COLOR`, `CI`, `LANG`, `LC_*`, `TZ`. Opt in with `env.forward` or `kran run --env NAME`.
+
+A machine can be stricter for the jobs it takes: with `accept.env_allow` set it lets in only the forwarded variables that list names (exact names or prefixes ending in `*`), plus kran's own (`KRAN_*`) and the always-forwarded ones above. It drops every other name before the job starts, logs the names, and `kran run` says on stderr which ones the job runs without there (names only, never values).
 
 ## Locations
 

@@ -15,6 +15,10 @@ type AcceptRule struct {
 	// Hold keeps room back for a class of jobs (config accept.hold, SPEC
 	// §6.12); nil: none. It refuses nothing.
 	Hold *AcceptHold `json:"hold,omitempty"`
+	// EnvAllow is accept.env_allow (envallow.go): the forwarded variable
+	// names the machine lets into other machines' jobs; empty: all. It
+	// refuses no job (Empty ignores it), it is shown in the summary.
+	EnvAllow []string `json:"env_allow,omitempty"`
 }
 
 // AcceptHold is room a machine keeps for the jobs that match For: a job
@@ -157,7 +161,7 @@ func ValidAcceptTerm(t string) bool {
 
 // Summary is the rule in a few words ("" for a rule that takes everything).
 func (r *AcceptRule) Summary() string {
-	if r.Empty() {
+	if r == nil {
 		return ""
 	}
 	var parts []string
@@ -172,6 +176,9 @@ func (r *AcceptRule) Summary() string {
 	}
 	if r.Hold != nil {
 		parts = append(parts, r.Hold.Text())
+	}
+	if len(r.EnvAllow) > 0 {
+		parts = append(parts, "lets in only allow-listed forwarded variables (accept.env_allow)")
 	}
 	return strings.Join(parts, "; ")
 }

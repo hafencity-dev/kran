@@ -306,3 +306,15 @@ func TestFreshHomeForTerms(t *testing.T) {
 		t.Fatalf("a bad term: %v", err)
 	}
 }
+
+func TestAcceptEnvAllowIsValidated(t *testing.T) {
+	c := Defaults()
+	c.Accept.EnvAllow = []string{"GOFLAGS", "MYAPP_*"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid accept.env_allow: %v", err)
+	}
+	c.Accept.EnvAllow = []string{"GOFLAGS", "BAD-NAME"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), `accept.env_allow: "BAD-NAME"`) {
+		t.Fatalf("invalid accept.env_allow: %v", err)
+	}
+}

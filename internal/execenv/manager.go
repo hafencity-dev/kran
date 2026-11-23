@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -48,6 +49,9 @@ type tunables struct {
 	// prepare builds the runner image when the daemon starts on a node
 	// that ran container jobs before (image.go); tests build on demand.
 	prepare bool
+	// accessAtRefresh runs the access check (access.go) in Refresh once
+	// the runner image is built; the job path runs it anyway.
+	accessAtRefresh bool
 }
 
 func defaultTunables() tunables {
@@ -67,6 +71,8 @@ func defaultTunables() tunables {
 		slotHoldIdle:   30 * time.Minute,
 		probe:          true,
 		probeDocker:    true,
+
+		accessAtRefresh: true,
 	}
 }
 
@@ -92,6 +98,11 @@ type manager struct {
 	runtimes []proto.Runtime
 	dk       *dockerEnv // nil when Docker is not usable
 	dkReason string     // why not
+	// rootless: the last Docker daemon seen on this Linux node runs
+	// rootless, so container slots live in the volume (useVolume). It
+	// keeps its value while Docker is away, so slots do not move back and
+	// forth with an outage.
+	rootless atomic.Bool
 
 	img runnerImage
 	ct  cacheTrim
@@ -250,7 +261,7 @@ func (m *manager) Runtimes(ctx context.Context) []proto.Runtime {
 		rts[i].SlotLoc = string(m.slotLocFor(rts[i].Kind))
 		if rts[i].OS == "linux" {
 			rts[i].PipeUserPagesSoft = host // the host's kernel (Linux)
-			if m.useVolume() && rts[i].Kind == proto.RuntimeContainer {
+			if m.vmLayout() && rts[i].Kind == proto.RuntimeContainer {
 				rts[i].PipeUserPagesSoft = vmPipes // the Docker VM's kernel
 			}
 		}
@@ -286,6 +297,7 @@ func (m *manager) Refresh(ctx context.Context) error {
 	if dk != nil {
 		old, _ := m.docker()
 		dk.inherit(old)
+		m.rootless.Store(runtime.GOOS == "linux" && dk.info.rootless())
 	}
 	native.Docker = dk != nil
 	rts := []proto.Runtime{native}
@@ -293,6 +305,11 @@ func (m *manager) Refresh(ctx context.Context) error {
 		if crt.Available {
 			crt.FirstUse = !m.imageBuilt(ctx, dk)
 			if why := m.prepare(ctx, dk); why != "" {
+				crt.Available, crt.Reason = false, why
+			}
+		}
+		if crt.Available && !crt.FirstUse && m.tun.accessAtRefresh {
+			if why := m.refreshAccess(ctx, dk); why != "" {
 				crt.Available, crt.Reason = false, why
 			}
 		}
@@ -327,8 +344,9 @@ func (m *manager) docker() (*dockerEnv, string) {
 	return m.dk, m.dkReason
 }
 
-// slotLocFor maps a runtime to where its slots live: container slots on a
-// macOS node live in the Docker VM's volume; everywhere else on the host.
+// slotLocFor maps a runtime to where its slots live: container slots live
+// in kran's slots volume where Docker runs in a VM (macOS) or rootless
+// (Linux; useVolume); everywhere else on the host.
 // startLimits is what a started job's limits (its container's --cpus, its
 // memory cap) derive from: its booking, or what its caller asked for where
 // that is more (SPEC §6.6: a job booked below its flag keeps the limits the
@@ -336,7 +354,7 @@ func (m *manager) docker() (*dockerEnv, string) {
 func startLimits(req StartRequest) proto.Resources { return req.Spec.Req.LimitsFor(req.Alloc) }
 
 func (m *manager) slotLocFor(rt proto.RuntimeKind) slotLoc {
-	if rt == proto.RuntimeContainer && (runtime.GOOS != "linux" || m.tun.forceVolume) {
+	if rt == proto.RuntimeContainer && m.useVolume() {
 		return locVolume
 	}
 	return locHost
@@ -555,11 +573,16 @@ func (m *manager) Start(ctx context.Context, req StartRequest) (Process, error) 
 		return nil, fmt.Errorf("slot %s/%d is in use by job %s", short(s.repo), s.index, job)
 	}
 	m.jobsMu.Lock()
-	_, dup := m.jobs[id]
+	prev, dup := m.jobs[id]
 	m.jobsMu.Unlock()
 	dir := m.l.job(id)
-	if dup {
-		return nil, fmt.Errorf("job %s already exists on %s", id, m.opts.NodeName)
+	if _, err := os.Lstat(dir); dup || err == nil {
+		// The origin starts the job again here (after a failed start it
+		// tried elsewhere, or a backoff): an earlier attempt that has
+		// ended gives way, one that still runs does not.
+		if !m.retireEnded(ctx, id, prev) {
+			return nil, fmt.Errorf("job %s already exists on %s", id, m.opts.NodeName)
+		}
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -800,4 +823,47 @@ func (m *manager) Run(ctx context.Context) error {
 func hashString(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+// retireEnded removes what an earlier attempt of job id left on this node,
+// when that attempt has ended: its record, its job directory and its
+// containers, each by the job's exact id. It reports false (nothing
+// removed) while the attempt may still run: tracked and not done, or its
+// directory without a status or with a live supervisor. A start that
+// failed (its setup, say) keeps its directory for the origin to read, and
+// the next start of the same job on this node collided with it ("job …
+// already exists").
+func (m *manager) retireEnded(ctx context.Context, id string, prev *jobState) bool {
+	if prev != nil && !prev.isDone() {
+		return false
+	}
+	dir := m.l.job(id)
+	var spec superSpec
+	if _, err := os.Lstat(dir); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, fileStatus)); err != nil || supervisorAlive(dir) {
+			return false
+		}
+		readJSON(filepath.Join(dir, fileSpec), &spec)
+	}
+	m.jobsMu.Lock()
+	if cur, ok := m.jobs[id]; ok && cur == prev {
+		delete(m.jobs, id)
+	}
+	m.jobsMu.Unlock()
+	if spec.Runtime == proto.RuntimeContainer {
+		if dk, _ := m.docker(); dk != nil {
+			name := m.ns + "-job-" + id
+			// Only these two names: the job's container and its setup's.
+			dk.run(ctx, nil, "rm", "--force", "--volumes", name, name+"-setup")
+		}
+	}
+	if spec.CtlPath != "" && !strings.HasPrefix(spec.CtlPath, dir) {
+		os.Remove(spec.CtlPath)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		m.logf("job %s: could not remove the earlier attempt's directory: %v", id, err)
+		return false
+	}
+	m.logf("job %s: started again here; the earlier attempt had ended, its record and directory are removed", id)
+	return true
 }

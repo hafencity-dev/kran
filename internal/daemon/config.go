@@ -122,7 +122,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			Nice:        c.Accept.Nice,
 
 			StartDrained:    c.Accept.StartDrained,
-			Rule:            proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take},
+			Rule:            proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take, EnvAllow: c.Accept.EnvAllow},
 			PauseFrom:       c.Accept.PauseFrom,
 			MeasuredBooking: c.Accept.MeasuredBooking,
 			Lend:            c.Accept.Lend,

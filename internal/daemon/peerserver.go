@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -620,6 +621,14 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 	})
 	defer startDone()
 	b.Spec.ID = j.ID
+	// This machine's accept.env_allow (SPEC §6.5): forwarded names it does
+	// not list stay out of the job, whatever the origin's filter let
+	// through; the names go back to the origin, the values nowhere.
+	var envDropped []string
+	b.Spec.Env, envDropped = proto.FilterEnvAllow(b.Spec.Env, t.d.cfg.Accept.Rule.EnvAllow)
+	if len(envDropped) > 0 {
+		t.d.logf("accept: job %s of %s runs without %d forwarded variable(s) not in accept.env_allow: %s", j.ID, ps.name(), len(envDropped), strings.Join(envDropped, ", "))
+	}
 	// A job of the class starts once the loans it ended are gone; what
 	// those still alive hold is not available to its memory cap (review
 	// R4, R5).
@@ -676,7 +685,7 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 	}
 	t.d.logf("target: started job %s from %s", j.ID, j.Origin)
 	t.d.publishSelf()
-	if err := pc.respond(jobStreamInfo{StdinWindow: t.d.t.StdinQueue}); err != nil {
+	if err := pc.respond(jobStreamInfo{StdinWindow: t.d.t.StdinQueue, EnvDropped: envDropped}); err != nil {
 		return // the origin reattaches
 	}
 	t.streamJob(pc, j, proc, 0)

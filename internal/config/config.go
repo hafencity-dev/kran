@@ -62,6 +62,11 @@ type AcceptConfig struct {
 	PinnedOnly bool     `toml:"pinned_only"`
 	Refuse     []string `toml:"refuse"`
 	Take       []string `toml:"take"`
+	// EnvAllow: the forwarded variable names other machines' jobs get
+	// here (names, or prefixes ending in "*"); every other forwarded name
+	// is dropped on this machine, kran's own are always kept
+	// (proto.KeptEnv). Empty: all (SPEC §6.5).
+	EnvAllow []string `toml:"env_allow"`
 	// PauseFrom names the linked machines that may drain or resume this
 	// one or set its reserve (SPEC §6.9, §6.13); empty: every linked
 	// machine. Its own user always may.
@@ -228,6 +233,11 @@ func (c *Config) Validate() error {
 			if !proto.ValidAcceptTerm(t) {
 				errs = append(errs, fmt.Errorf("%s: %q is not a term; use \"key\", \"key=value\" (a job label) or \"owner:<kind or id>\"", l.key, t))
 			}
+		}
+	}
+	for _, p := range c.Accept.EnvAllow {
+		if !proto.ValidEnvPattern(p) {
+			errs = append(errs, fmt.Errorf("accept.env_allow: %q is not a variable name or a prefix ending in \"*\" (letters, digits and _, e.g. \"GOFLAGS\" or \"LK_*\")", p))
 		}
 	}
 	for _, n := range c.Accept.PauseFrom {
