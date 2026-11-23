@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -533,5 +535,87 @@ func TestTrimNeverLeavesAGoModuleVersionHalfThere(t *testing.T) {
 	}
 	if !exists(filepath.Join(cache, "home/.gitconfig")) {
 		t.Error("home file removed")
+	}
+}
+
+// Cutting the removal of a module version at any rename (the trim stops by
+// SIGKILL) leaves it whole, or in a state Go repairs offline: .info and .mod
+// still there. A failed rename puts everything back. The .partial file of a
+// download goes with its unit.
+func TestTrimCutAtAnyStepLeavesAGoModuleVersionRepairable(t *testing.T) {
+	now := time.Date(2026, 11, 23, 16, 31, 0, 0, time.UTC)
+	exts := []string{".info", ".mod", ".zip", ".ziphash", ".lock", ".partial"}
+	for fail := 0; fail < 7; fail++ { // the rename that fails; 7: none
+		t.Run(strconv.Itoa(fail), func(t *testing.T) {
+			base := t.TempDir()
+			t.Cleanup(func() { removeAllForce(base) })
+			cache := filepath.Join(base, "cache")
+			cacheFixture(t, cache, cacheLockFile, 0, now)
+			dl := "gomod/cache/download/example.com/m/@v/v1.0.0"
+			dir := "gomod/example.com/m@v1.0.0"
+			files := []string{dir + "/go.mod"}
+			for _, e := range exts {
+				files = append(files, dl+e)
+			}
+			for _, f := range files {
+				cacheFixture(t, cache, f, 1<<10, now.Add(-30*24*time.Hour))
+			}
+			units, err := func() (map[string]*cacheUnit, error) {
+				_, u, err := scanCaches(cacheTrimOpts{Cache: cache})
+				return u, err
+			}()
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := units[filepath.Join(cache, dir)]
+			if u == nil || len(u.members) != 7 {
+				t.Fatalf("unit %+v", u)
+			}
+			n := 0
+			cacheRename = func(a, b string) error {
+				if n++; n-1 == fail {
+					return errors.New("injected")
+				}
+				if n-1 > fail {
+					t.Fatalf("rename %d after the cut", n-1)
+				}
+				return os.Rename(a, b)
+			}
+			t.Cleanup(func() { cacheRename = os.Rename })
+			rerr := removeCacheUnit(u)
+			cacheRename = os.Rename
+			has := func(f string) bool { return exists(filepath.Join(cache, f)) }
+			if fail == 7 {
+				if rerr != nil || has(dir) || has(dl+".info") {
+					t.Fatalf("whole removal: %v", rerr)
+				}
+				return
+			}
+			if rerr == nil {
+				t.Fatal("injected failure not reported")
+			}
+			for _, f := range append(files, dir) {
+				if !has(f) {
+					t.Errorf("%s not put back after a failure at rename %d", f, fail)
+				}
+			}
+		})
+	}
+	// A kill (no rollback) after k renames leaves a suffix of the order:
+	// every state of it keeps .info and .mod until the last two renames.
+	order := []string{"/m@v1.0.0", "/v.partial", "/v.lock", "/v.zip", "/v.ziphash", "/v.mod", "/v.info"}
+	ranks := make([]int, len(order))
+	for i, m := range order {
+		ranks[i] = goModMemberRank(m)
+	}
+	if !sort.IntsAreSorted(ranks) || ranks[0] != 0 || ranks[5] != 2 || ranks[6] != 3 {
+		t.Fatalf("removal order %v: the extracted directory first, .mod then .info last", ranks)
+	}
+}
+
+func TestGoModPartialBelongsToItsUnit(t *testing.T) {
+	key, ex, ok := goModVersionKey(strings.Split("gomod/cache/download/example.com/m/@v/v1.0.0.partial", "/"))
+	if !ok || ex || key != "gomod/example.com/m@v1.0.0" {
+		t.Fatalf("%q %v %v", key, ex, ok)
 	}
 }

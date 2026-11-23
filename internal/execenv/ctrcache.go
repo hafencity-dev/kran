@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,7 +70,28 @@ type cacheUnit struct {
 
 // goModDownloadExts are the files of a module version in
 // GOMODCACHE/cache/download/<module>/@v/, each named <version><ext>.
-var goModDownloadExts = []string{".info", ".mod", ".zip", ".ziphash", ".lock"}
+var goModDownloadExts = []string{".info", ".mod", ".zip", ".ziphash", ".lock", ".partial"}
+
+// cacheRename is os.Rename; a test replaces it to cut a unit's removal at
+// any step.
+var cacheRename = os.Rename
+
+// goModMemberRank orders the parts of a module version for removal, so that
+// every state a kill leaves is one Go repairs offline: the extracted
+// directory first, then the zip, its hash, the lock and a partial download,
+// then .mod, and .info last. `go list -m` offline needs .info and .mod, and
+// a build or `go mod download` re-fetches whatever else is missing.
+func goModMemberRank(m string) int {
+	switch {
+	case strings.HasSuffix(m, ".info"):
+		return 3
+	case strings.HasSuffix(m, ".mod"):
+		return 2
+	case strings.HasSuffix(m, ".zip"), strings.HasSuffix(m, ".ziphash"), strings.HasSuffix(m, ".lock"), strings.HasSuffix(m, ".partial"):
+		return 1
+	}
+	return 0 // the extracted directory
+}
 
 // goModVersionKey says which Go module version the file or directory at
 // parts (relative to the cache root) belongs to: its extracted directory
@@ -475,17 +497,32 @@ func removeCacheUnit(u *cacheUnit) error {
 		if err := os.Mkdir(bin, 0o700); err != nil {
 			return err
 		}
-		var failed error
-		for i, m := range u.members {
+		// The order is the repair order (goModMemberRank): a kill between
+		// renames leaves .info and .mod, which Go repairs offline. A failure
+		// puts every moved part back and deletes nothing.
+		members := slices.Clone(u.members)
+		sort.SliceStable(members, func(i, j int) bool { return goModMemberRank(members[i]) < goModMemberRank(members[j]) })
+		type moved struct{ from, to string }
+		var done []moved
+		for i, m := range members {
 			if fi, err := os.Lstat(m); err == nil && fi.IsDir() && fi.Mode().Perm()&0o200 == 0 {
 				os.Chmod(m, fi.Mode().Perm()|0o700)
 			}
-			if err := os.Rename(m, filepath.Join(bin, strconv.Itoa(i))); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				failed = err
+			to := filepath.Join(bin, strconv.Itoa(i))
+			if err := cacheRename(m, to); err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				for k := len(done) - 1; k >= 0; k-- {
+					os.Rename(done[k].to, done[k].from)
+				}
+				os.Remove(bin)
+				return err
 			}
+			done = append(done, moved{m, to})
 		}
 		removeAllForce(bin)
-		return failed
+		return nil
 	}
 	// Go's module cache is read-only; a directory needs write permission
 	// to move to another parent.
