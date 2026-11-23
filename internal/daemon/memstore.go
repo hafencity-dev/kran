@@ -54,7 +54,7 @@ func (m *memStore) ListJobs(ctx context.Context, q store.JobQuery) ([]proto.Job,
 		if q.Owner != "" && j.Spec.Owner.ID != q.Owner && j.Spec.Owner.Name != q.Owner {
 			continue
 		}
-		if q.Node != "" && j.Node != q.Node {
+		if q.Node != "" && j.Node != q.Node && !(j.Node == "" && j.Origin == q.Node) {
 			continue
 		}
 		if !q.Since.IsZero() && j.QueuedAt.Before(q.Since) {
@@ -65,7 +65,12 @@ func (m *memStore) ListJobs(ctx context.Context, q store.JobQuery) ([]proto.Job,
 		}
 		out = append(out, cloneJob(j))
 	}
-	sort.Slice(out, func(a, b int) bool { return out[a].Spec.ID > out[b].Spec.ID })
+	sort.Slice(out, func(a, b int) bool {
+		if !out[a].QueuedAt.Equal(out[b].QueuedAt) {
+			return out[a].QueuedAt.After(out[b].QueuedAt)
+		}
+		return out[a].Spec.ID > out[b].Spec.ID
+	})
 	if q.Limit > 0 && len(out) > q.Limit {
 		out = out[:q.Limit]
 	}

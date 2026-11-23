@@ -2664,7 +2664,7 @@ kran run [flags] -- cmd    run a job where it fits (alias: kran r)
 kran status [--json]       mesh at a glance
 kran top                   live terminal view
 kran ui [--print-url]      open the web dashboard
-kran jobs [--json] [-a] [--why]   recent jobs (--why: the scheduler's reason); kran logs <id> [-f]; kran cancel <id>
+kran jobs [--json] [-a] [--why]   recent jobs (--why: the scheduler's reason); a job that has not ended is always listed, whatever the limit, and the limit cuts only the finished history (`GET /api/v1/jobs` the same; the filters owner, node, state still apply); kran logs <id> [-f]; kran cancel <id>
 kran drain [--here] <node> / kran resume [--here] <node>   pause / resume a machine for every linked machine (§6.9)
 kran reserve <node> --cpus N --mem SIZE | --clear   room a machine keeps free from kran's jobs (§6.13)
 kran doctor [--fix] [node]

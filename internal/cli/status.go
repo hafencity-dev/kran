@@ -348,8 +348,8 @@ func (a *App) jobsCommand() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
 	cmd.Flags().BoolVar(&why, "why", false, "add a column with the scheduler's reason for where each job ran")
-	cmd.Flags().BoolVarP(&all, "all", "a", false, "show up to 1000 jobs instead of the most recent")
-	cmd.Flags().IntVar(&limit, "limit", 20, "number of jobs to show")
+	cmd.Flags().BoolVarP(&all, "all", "a", false, "show up to 1000 finished jobs instead of the most recent (jobs that have not ended are always listed)")
+	cmd.Flags().IntVar(&limit, "limit", 20, "number of finished jobs to show (jobs that have not ended are always listed)")
 	return cmd
 }
 

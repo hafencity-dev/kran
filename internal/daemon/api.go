@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -266,6 +267,14 @@ func (d *Daemon) handleJobs(w http.ResponseWriter, r *http.Request) {
 			jobs[i] = e.snapshot()
 		}
 	}
+	// The limit cuts the finished history only: a job that has not ended is
+	// always listed (2026-11-23: a job running for hours fell out of the
+	// newest N while kran status still showed it).
+	jobs, err = d.withActiveJobs(ctx, jobs, q)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "list jobs: "+err.Error(), "check kran doctor")
+		return
+	}
 	if jobs == nil {
 		jobs = []proto.Job{}
 	}
@@ -278,6 +287,59 @@ func (d *Daemon) handleJobs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, jobs)
+}
+
+// withActiveJobs adds every non-terminal job matching q (from the store and
+// from the live table) that jobs lacks, and returns the list newest queued
+// first without duplicates.
+func (d *Daemon) withActiveJobs(ctx context.Context, jobs []proto.Job, q store.JobQuery) ([]proto.Job, error) {
+	have := make(map[string]bool, len(jobs))
+	for _, j := range jobs {
+		have[j.Spec.ID] = true
+	}
+	add := func(j proto.Job) {
+		if j.State.Terminal() || have[j.Spec.ID] || !jobMatches(j, q) {
+			return
+		}
+		have[j.Spec.ID] = true
+		jobs = append(jobs, j)
+	}
+	stored, err := d.deps.Store.ActiveJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range stored {
+		if e := d.jobs.get(j.Spec.ID); e != nil {
+			j = e.snapshot()
+		}
+		add(j)
+	}
+	for _, e := range d.jobs.list() {
+		add(e.snapshot())
+	}
+	// A live job whose persisted copy said otherwise (or was stale) must not
+	// be dropped or doubled: the live state decided above.
+	sort.SliceStable(jobs, func(a, b int) bool {
+		if !jobs[a].QueuedAt.Equal(jobs[b].QueuedAt) {
+			return jobs[a].QueuedAt.After(jobs[b].QueuedAt)
+		}
+		return jobs[a].Spec.ID > jobs[b].Spec.ID
+	})
+	return jobs, nil
+}
+
+// jobMatches applies a job query's filters the way the store does.
+func jobMatches(j proto.Job, q store.JobQuery) bool {
+	if q.Owner != "" && j.Spec.Owner.ID != q.Owner && j.Spec.Owner.Name != q.Owner {
+		return false
+	}
+	if q.Node != "" && j.Node != q.Node && !(j.Node == "" && j.Origin == q.Node) {
+		return false
+	}
+	if !q.Since.IsZero() && j.QueuedAt.Before(q.Since) {
+		return false
+	}
+	return q.State == "" || j.State == q.State
 }
 
 func (d *Daemon) handleJob(w http.ResponseWriter, r *http.Request) {
