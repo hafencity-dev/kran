@@ -78,23 +78,67 @@ func localAddresses() []string {
 	return dedupe(out)
 }
 
-// sshdPort reads Port from /etc/ssh/sshd_config (default 22).
-func sshdPort() int {
-	f, err := os.Open("/etc/ssh/sshd_config")
+// sshdPort is the port this machine's sshd listens on, as its
+// configuration says (default 22): sshdPortFrom of /etc/ssh/sshd_config.
+// `sshd -T` would say it too, but needs root (it reads the host keys).
+func sshdPort() int { return sshdPortFrom("/etc/ssh/sshd_config") }
+
+// sshdPortFrom reads the first Port of an sshd configuration the way sshd
+// does: an Include (Ubuntu and Debian put `Include
+// /etc/ssh/sshd_config.d/*.conf` at the top) is read where it stands, its
+// globs in sorted order, a relative path under the main file's directory,
+// and the first value wins; nothing after the first Match counts (Port is
+// not allowed there). Before, only the main file was read, and a port set
+// in a drop-in was never advertised.
+func sshdPortFrom(path string) int {
+	if n := sshdPortIn(path, filepath.Dir(path), 0, map[string]bool{}); n > 0 {
+		return n
+	}
+	return 22
+}
+
+// sshdPortIn returns the first Port in path and what it includes, 0 for
+// none and -1 at a Match (which ends the search).
+func sshdPortIn(path, base string, depth int, seen map[string]bool) int {
+	if depth > 8 || seen[path] {
+		return 0
+	}
+	seen[path] = true
+	f, err := os.Open(path)
 	if err != nil {
-		return 22
+		return 0
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		fl := strings.Fields(sc.Text())
-		if len(fl) == 2 && strings.EqualFold(fl[0], "port") {
-			if n, err := strconv.Atoi(fl[1]); err == nil && n > 0 && n < 65536 {
-				return n
+		if len(fl) == 0 || strings.HasPrefix(fl[0], "#") {
+			continue
+		}
+		switch strings.ToLower(fl[0]) {
+		case "match":
+			return -1
+		case "port":
+			if len(fl) >= 2 {
+				if n, err := strconv.Atoi(fl[1]); err == nil && n > 0 && n < 65536 {
+					return n
+				}
+			}
+		case "include":
+			for _, pat := range fl[1:] {
+				if !filepath.IsAbs(pat) {
+					pat = filepath.Join(base, pat)
+				}
+				files, _ := filepath.Glob(pat) // sorted
+				for _, inc := range files {
+					if n := sshdPortIn(inc, base, depth+1, seen); n != 0 {
+						return n
+					}
+				}
 			}
 		}
 	}
-	return 22
+	return 0
 }
 
 func dedupe(in []string) []string {

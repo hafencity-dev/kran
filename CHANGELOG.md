@@ -11,6 +11,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 ### Fixed: a job started again on the same machine no longer collides with its earlier attempt
 - When the origin starts a job again on a machine where an earlier attempt of it has ended (its setup failed there, say), that machine removes the earlier attempt's record, job directory and containers by the job's exact ID and starts it; one that may still run is never replaced. Before, the second start failed with "job … already exists".
 
+### Fixed: `kran link` advertises the sshd port a drop-in sets
+- The port a machine tells its peers to reach it on is read as sshd reads it: an `Include` (Ubuntu and Debian include `/etc/ssh/sshd_config.d/*.conf` at the top of `sshd_config`) is followed where it stands, its files in sorted order, and the first `Port` wins; nothing after the first `Match` counts. Before, only the main file was read, and a port set in a drop-in was advertised as 22.
+
 ### A machine can let in only allow-listed forwarded variables
 - `accept.env_allow = ["GOFLAGS", "LK_*"]`: other machines' jobs get only the forwarded variables that list names (names, or prefixes ending in `*`), plus kran's own (`KRAN_*`) and the always-forwarded ones (`TERM`, `LANG`, `LC_*`, `TZ`, `CI`, …). Every other name is dropped on that machine before the job starts; its log names them, and `kran run` says which ones the job runs without there (names only, at most 12). An older origin gets the same drop, without the line. Absent: unchanged.
 
