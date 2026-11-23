@@ -698,6 +698,7 @@ func (t *targetSide) status() peerStatus {
 	}
 	st.ReserveBy, st.ReserveAt = d.reserveSetBy()
 	st.AskLimit = d.cfg.Accept.askLimit(st.Capacity)
+	st.IOGate = d.ioGate.state(d.now())
 	st.AcceptRule = d.acceptRule()
 	t.mu.Lock()
 	for _, j := range t.jobs {

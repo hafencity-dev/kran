@@ -474,6 +474,10 @@ type NodeState struct {
 	// (accept.cpu_asks and mem_asks × Capacity, SPEC §6.3). nil: no such
 	// bound (older; it lends nothing).
 	AskLimit *Resources `json:"ask_limit,omitempty"`
+	// IOGate is the node's own I/O-pressure gate (accept.io_pressure_max
+	// and io_pressure_window, SPEC §6.3): while Above, the node takes no
+	// new job. nil: no gate (off, or an older node: no limit).
+	IOGate *IOGate `json:"io_gate,omitempty"`
 	// InUse is what the kran jobs admitted here use now, as measured
 	// (beside Allocated, what they were admitted with). nil from a node
 	// that does not say (older).
@@ -1169,4 +1173,15 @@ func MemCurveAt(curve []int64, age time.Duration) (int64, bool) {
 		return curve[b], true
 	}
 	return 0, false
+}
+
+// IOGate says whether a node's I/O pressure (PSI some avg10) has stayed
+// above its limit for the whole window, as the node itself judged from its
+// own samples, so every origin sees one answer. Jobs already running are
+// never touched by it; it only stops new ones (SPEC §6.3).
+type IOGate struct {
+	Max           float64 `json:"max"`            // percent; the node's accept.io_pressure_max
+	WindowSeconds int     `json:"window_seconds"` // how long it must stay above Max
+	Pressure      float64 `json:"pressure"`       // the latest reading
+	Above         bool    `json:"above"`          // above Max for the whole window: no new job
 }

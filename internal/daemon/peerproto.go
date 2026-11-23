@@ -284,6 +284,9 @@ type peerStatus struct {
 	Lends    []string         `json:"lends,omitempty"`
 	Booked   *proto.Resources `json:"booked,omitempty"`
 	AskLimit *proto.Resources `json:"ask_limit,omitempty"`
+	// IOGate: proto.NodeState.IOGate (SPEC §6.3); absent from an older
+	// node or one with the gate off: no limit.
+	IOGate *proto.IOGate `json:"io_gate,omitempty"`
 	// MemByUse: proto.NodeState.MemByUse (SPEC §6.3); absent from an
 	// older node, whose memory lending no scheduler of this version uses.
 	MemByUse bool `json:"mem_by_use,omitempty"`

@@ -4,6 +4,10 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A machine whose I/O is saturated takes no new job
+- Measured on 2026-11-23: mariuspc (WSL2, ext4 on a vhdx) was booked with 9 jobs (17.4 CPUs, 47 GiB) while its I/O pressure was 61-86 % and its CPUs 7 % busy (load 50 on 24 threads); jobs failed on timeouts that had nothing to do with their code (vitest "Timeout waiting for worker to respond", a workspace sync's `slot.commit` deadline), and the only lever was a CPU reserve that idles cores.
+- `accept.io_pressure_max` (percent, default 50, 0 = off) and `accept.io_pressure_window` (default 60s): a node whose I/O pressure stayed above the limit for the whole window takes no new job, jobs already running are never touched. The node judges it from its own samples and publishes `io_gate` in its state, so every origin applies the same answer: the wait reason says "waiting: mariuspc: I/O pressure 72% above its 50% limit for 60 s", and the node's own admission refuses with `busy` (wait, not failure). An older node publishes nothing and has no limit; a short spike admits.
+
 ### Fixed: the cache trim never leaves a Go module version half there
 - Measured on 2026-11-23: mariuspc's trim ("removed 31090 least recently used entries, reclaimed 13 GiB") took Go modules apart by file: it removed rarely read `cache/download/<module>/@v/<version>.info` files while the `.mod`, `.zip` and extracted source stayed, so `go mod download` and `go list -m all` online were fine but an offline `go list -m -json all` (GOPROXY=off) failed with "module lookup disabled by GOPROXY=off" and every wall that loads types went red on mariuspc and devmac.
 - A module version is now one unit: its extracted directory and its `.info`, `.mod`, `.zip`, `.ziphash` and `.lock` files, aged by the newest use of any of them, moved out together and then deleted. pnpm store versions and mise tool versions were already whole units. Cargo's registry `cache` (.crate) and `src` entries are still trimmed separately (follow-up).

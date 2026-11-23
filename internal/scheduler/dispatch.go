@@ -626,7 +626,7 @@ func otherReasons(whys []*ineligible) string {
 	var parts []string
 	for _, w := range whys {
 		switch w.kind {
-		case whyStatus, whyBreaker, whyDisk, whyFailed:
+		case whyStatus, whyBreaker, whyDisk, whyFailed, whyIO:
 			if len(parts) < 2 {
 				parts = append(parts, w.reason)
 			}

@@ -191,6 +191,8 @@ lend = ["cpus"]               # what running jobs book and do not use, lent to o
 cpu_asks = 2.0                # the CPUs jobs here asked for stay at most this × the CPUs kran may use
 mem_asks = 1.25               # the memory jobs here asked for stays at most this × kran's memory (matters with "mem")
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
+io_pressure_max = 50          # no new job while I/O pressure (PSI some avg10, %) stays above this for the window; 0 = off (§6.3)
+io_pressure_window = "60s"    # how long it must stay above
 measured_booking = true       # false: book a job's --cpus/--mem flag here, not its measured need (§6.6)
 nice = 10                     # remote jobs run niced
 start_drained = false         # true: join drained until `kran resume` (§6.9)
@@ -781,6 +783,27 @@ that does not say (older) never has a booking lent, by any scheduler.
   the CPUs kran may use there: when every lender wakes at once, the
   machine runs at most twice loaded, which slows jobs by at most what the
   score already expects of a busy machine, instead of without limit.
+* *I/O pressure gate.* Booking by CPUs and memory cannot see a disk that
+  is the bottleneck: on 2026-11-23 mariuspc (WSL2, ext4 on a vhdx) was
+  booked with 9 jobs (17.4 CPUs, 47 GiB) while its I/O pressure was
+  61-86 % and its CPUs 7 % busy (load 50 on 24 threads), and jobs failed
+  on timeouts that had nothing to do with their code (vitest "Timeout
+  waiting for worker to respond", a workspace sync's `slot.commit`
+  deadline). A node takes no *new* job while its I/O pressure (PSI some
+  avg10, `NodeMetrics.io_pressure`) has stayed above `accept.io_pressure_max`
+  (percent; default 50, 0 = off) for `accept.io_pressure_window` (default
+  60 s). The node judges it itself from its own samples (every metrics
+  interval; the window restarts at any reading at or below the limit, so a
+  short spike admits) and publishes `NodeState.io_gate` (`max`,
+  `window_seconds`, `pressure`, `above`), so every origin sees one answer.
+  Schedulers skip a node whose gate is `above` ("waiting: mariuspc: I/O
+  pressure 72% above its 50% limit for 60 s"), a job pinned to or confined
+  to the origin's own machine is not held by its own gate, and the node's
+  admission refuses a start request with `busy`, which an origin treats as
+  "wait", not a failure. Jobs already running are never touched: no
+  eviction, no slowing. A node that publishes no gate (older, or off) has no
+  limit. The scheduler's slowdown estimate from I/O pressure ("slowed ~Nx
+  by I/O pressure N%") is unchanged and still orders the nodes that are open.
 * *Memory* (off by default; a machine turns it on with
   `lend = ["cpus", "mem"]`). Every job that is not firm, not of the
   node's hold class and not a native job on macOS (no kill order to rank

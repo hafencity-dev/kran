@@ -179,6 +179,7 @@ type Daemon struct {
 	runtimeOOMs evictCount
 	ownCaps     evictCount // jobs that ended at their own cap (NodeState.OwnCapToday)
 	history     metricsHistory
+	ioGate      *ioGate // accept.io_pressure_max (SPEC §6.3)
 	token       string
 
 	draining atomic.Bool
@@ -261,6 +262,7 @@ func New(deps Deps) (*Daemon, error) {
 	d.bus = newBus(d.now)
 	d.jobs = newJobTable(d)
 	d.stats = newStatsTracker(d.now)
+	d.ioGate = newIOGate(d.cfg.Accept.IOPressureMax, d.cfg.Accept.IOPressureWindow)
 	d.target = newTargetSide(d)
 	d.manifests = newOriginManifests()
 	d.peers = newPeerManager(d)

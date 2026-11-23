@@ -154,6 +154,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Booked:          resourcesPtr(snap.Booked[d.self]),
 	}
 	ns.AskLimit = d.cfg.Accept.askLimit(ns.Capacity)
+	ns.IOGate = d.ioGate.state(d.now())
 	ns.AcceptRule = d.acceptRule()
 	ns.ReserveBy, ns.ReserveAt = d.reserveSetBy()
 	withHoldFree(&ns)
@@ -214,6 +215,7 @@ func (d *Daemon) selfLoop(ctx context.Context) {
 	for {
 		d.refreshInfo(false)
 		d.target.sampleLive()
+		d.ioGate.observe(d.now(), d.deps.Prober.Sample().IOPressure)
 		ns := d.selfNodeState(d.deps.Sched.Snapshot())
 		d.deps.Sched.UpdateNode(ns)
 		d.history.add(d.self, ns.Metrics)

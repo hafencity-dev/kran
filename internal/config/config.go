@@ -42,7 +42,15 @@ type AcceptConfig struct {
 	// (this machine's, and the Docker disk) by trimming its caches and
 	// idle slots, e.g. "30GiB"; "" = max(25 GiB, 20%), at most 50 GiB.
 	DiskReserve string `toml:"disk_reserve"`
-	MaxJobs     int    `toml:"max_jobs"`
+	// IOPressureMax: this machine takes no new job while its I/O pressure
+	// (PSI some avg10, percent) has stayed above this for IOPressureWindow;
+	// jobs already running are never touched. 0 = off; default 50. Measured
+	// 2026-11-23 on mariuspc (WSL2 on a vhdx): 9 jobs booked at 61-86 % I/O
+	// pressure and 7 % CPU failed on timeouts of their own.
+	IOPressureMax int `toml:"io_pressure_max"`
+	// IOPressureWindow is how long it must stay above (a duration; "" = 60s).
+	IOPressureWindow string `toml:"io_pressure_window"`
+	MaxJobs          int    `toml:"max_jobs"`
 	// SlotsPerRepo is how many workspace slots one repository may have
 	// here per location (SPEC §6.7); 0 = one per two CPUs, at least 4.
 	SlotsPerRepo int `toml:"slots_per_repo"`
@@ -155,11 +163,26 @@ type RuntimeConfig struct {
 	} `toml:"container"`
 }
 
+// The I/O-pressure gate defaults (SPEC §6.3): percent and window.
+const (
+	DefaultIOPressureMax    = 50
+	DefaultIOPressureWindow = "60s"
+)
+
+// IOPressureWindowDuration is accept.io_pressure_window (60 s when unset or invalid).
+func (c *Config) IOPressureWindowDuration() time.Duration {
+	if d, err := time.ParseDuration(c.Accept.IOPressureWindow); err == nil && d > 0 {
+		return d
+	}
+	d, _ := time.ParseDuration(DefaultIOPressureWindow)
+	return d
+}
+
 // Defaults returns the configuration used when no file exists.
 func Defaults() Config {
 	c := Config{
 		Name:   DefaultName(),
-		Accept: AcceptConfig{Enabled: true, ReserveCPUs: 2, ReserveMem: "8GiB", Nice: 10},
+		Accept: AcceptConfig{Enabled: true, ReserveCPUs: 2, ReserveMem: "8GiB", Nice: 10, IOPressureMax: DefaultIOPressureMax, IOPressureWindow: DefaultIOPressureWindow},
 		Submit: SubmitConfig{Prefer: "auto"},
 		UI:     UIConfig{Listen: "127.0.0.1:7270"},
 	}
@@ -218,6 +241,14 @@ func (c *Config) Validate() error {
 	}
 	if c.Accept.SlotsPerRepo < 0 {
 		errs = append(errs, errors.New("accept.slots_per_repo must be 0 (one per two CPUs, at least 4) or more"))
+	}
+	if c.Accept.IOPressureMax < 0 || c.Accept.IOPressureMax > 100 {
+		errs = append(errs, errors.New("accept.io_pressure_max must be 0 (off) to 100 (percent of time stalled on I/O)"))
+	}
+	if w := c.Accept.IOPressureWindow; w != "" {
+		if d, err := time.ParseDuration(w); err != nil || d <= 0 {
+			errs = append(errs, fmt.Errorf("accept.io_pressure_window = %q: use a duration such as \"60s\"", w))
+		}
 	}
 	if c.Accept.MaxJobs < 0 {
 		errs = append(errs, errors.New("accept.max_jobs must be 0 (unlimited) or more"))

@@ -37,6 +37,11 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	if m := st.Metrics; !m.Time.IsZero() && m.DiskFree > 0 && m.DiskFree < floor {
 		return Placement{}, &AdmitError{Code: "disk_floor", Reason: fmt.Sprintf("%s: disk almost full (%s free)", self, fmtBytes(m.DiskFree))}
 	}
+	if w := ioGateWords(st.IOGate); w != "" {
+		// Busy, not a failure: the origin waits and asks again. Jobs here
+		// already are never touched (SPEC §6.3).
+		return Placement{}, &AdmitError{Code: "busy", Reason: self + ": " + w}
+	}
 	v := s.view(self, now)
 	// A job of the hold class counts the loans as gone, the job count too
 	// (accept.max_jobs): judged once its victims are chosen, below.

@@ -318,3 +318,24 @@ func TestAcceptEnvAllowIsValidated(t *testing.T) {
 		t.Fatalf("invalid accept.env_allow: %v", err)
 	}
 }
+
+// accept.io_pressure_max defaults to 50 % over 60 s, 0 turns it off, and
+// values outside 0..100 or a bad window are refused (SPEC §6.3).
+func TestIOPressureGateConfig(t *testing.T) {
+	c := Defaults()
+	if c.Accept.IOPressureMax != 50 || c.IOPressureWindowDuration() != 60*time.Second {
+		t.Fatalf("defaults: %d, %s", c.Accept.IOPressureMax, c.IOPressureWindowDuration())
+	}
+	p := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(p, []byte("[accept]\nio_pressure_max = 0\nio_pressure_window = \"2m\"\n"), 0o600)
+	got, err := Load(p)
+	if err != nil || got.Accept.IOPressureMax != 0 || got.IOPressureWindowDuration() != 2*time.Minute {
+		t.Fatalf("explicit: %+v %v", got.Accept, err)
+	}
+	for _, bad := range []string{"io_pressure_max = 101", "io_pressure_max = -1", "io_pressure_window = \"soon\""} {
+		os.WriteFile(p, []byte("[accept]\n"+bad+"\n"), 0o600)
+		if _, err := Load(p); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

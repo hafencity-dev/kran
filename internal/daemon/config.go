@@ -40,6 +40,10 @@ type AcceptConfig struct {
 	ReserveMem  int64
 	MaxJobs     int
 	Nice        int
+	// IOPressureMax and IOPressureWindow: accept.io_pressure_max (percent,
+	// 0 = off) and io_pressure_window (0 = 60 s); SPEC §6.3.
+	IOPressureMax    float64
+	IOPressureWindow time.Duration
 	// StartDrained is accept.start_drained (config.AcceptConfig).
 	StartDrained bool
 	// Rule is accept.pinned_only, refuse and take (SPEC §6.11).
@@ -96,7 +100,7 @@ const DefaultUIListen = "127.0.0.1:7270"
 func defaultNodeConfig() NodeConfig {
 	return NodeConfig{
 		Name:             defaultNodeName(),
-		Accept:           AcceptConfig{Enabled: true, ReserveCPUs: 2, ReserveMem: 8 << 30, Nice: 10},
+		Accept:           AcceptConfig{Enabled: true, ReserveCPUs: 2, ReserveMem: 8 << 30, Nice: 10, IOPressureMax: config.DefaultIOPressureMax, IOPressureWindow: 60 * time.Second},
 		Prefer:           "auto",
 		UIListen:         DefaultUIListen,
 		ContainerEnabled: "auto",
@@ -120,6 +124,9 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			ReserveMem:  c.ReserveMemBytes(),
 			MaxJobs:     c.Accept.MaxJobs,
 			Nice:        c.Accept.Nice,
+
+			IOPressureMax:    float64(c.Accept.IOPressureMax),
+			IOPressureWindow: c.IOPressureWindowDuration(),
 
 			StartDrained:    c.Accept.StartDrained,
 			Rule:            proto.AcceptRule{PinnedOnly: c.Accept.PinnedOnly, Refuse: c.Accept.Refuse, Take: c.Accept.Take, EnvAllow: c.Accept.EnvAllow},

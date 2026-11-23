@@ -23,6 +23,7 @@ const (
 	whyRuntime                  // no runtime for the job's OS
 	whyToolchain                // missing toolchain
 	whyDisk                     // disk floor
+	whyIO                       // sustained I/O pressure above the node's limit
 	whyUnknown                  // node state not known yet
 )
 
@@ -85,6 +86,16 @@ func (s *sched) gpuMatch(e *nodeEntry) bool {
 	return false
 }
 
+// ioGateWords says why a node's own gate keeps new jobs off it ("" when it
+// does not): its I/O pressure stayed above its limit for the whole window
+// (SPEC §6.3). A node that publishes no gate has no limit.
+func ioGateWords(g *proto.IOGate) string {
+	if g == nil || !g.Above {
+		return ""
+	}
+	return fmt.Sprintf("I/O pressure %s%% above its %s%% limit for %d s", fmtNum(g.Pressure), fmtNum(g.Max), g.WindowSeconds)
+}
+
 func (s *sched) breakerReason(e *nodeEntry, now time.Time) string {
 	b := e.brk
 	if b.fails < breakerThreshold || !now.Before(b.openUntil) {
@@ -139,6 +150,10 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 		if st.Info.CPUs == 0 && st.Info.MemTotal == 0 {
 			return no(whyUnknown, "resources not known yet")
 		}
+	}
+	if w := ioGateWords(st.IOGate); w != "" && !(v.self && (j.originOnly() || fallback || j.req.Node == name)) {
+		// Running jobs are never touched; only a new one waits.
+		return no(whyIO, "%s", w)
 	}
 	if x := j.excluded[name]; x != nil && x.active(now) {
 		return no(whyFailed, "failed to start this job (%s); backed off for %s, tried again in %s",
