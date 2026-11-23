@@ -197,6 +197,7 @@ func (d *Daemon) handleHello(ps *peerSession, pc *peerConn, req rawPeerRequest) 
 	}
 	if first && ps.inbound {
 		d.logf("peer: %s connected", name)
+		d.peers.setHelloLease(name, h.Node.LeaseTTLSeconds)
 		d.peers.attachInbound(name, ps.s, h.Node.StartedAt)
 	}
 }
@@ -213,9 +214,10 @@ func (d *Daemon) handleNodeRestarting(ps *peerSession, pc *peerConn, req rawPeer
 		return
 	}
 	name := ps.name()
-	hold := time.Duration(b.HoldMillis) * time.Millisecond
+	// A peer cannot hold us for longer than a hand-over lasts.
+	hold := min(time.Duration(b.HoldMillis)*time.Millisecond, 2*d.t.HandoverTTL)
 	d.peers.markAway(name, ps.s, d.now().Add(hold))
-	n := d.target.handOverFor(name)
+	n := d.target.handOverFor(name, ps.s)
 	d.logf("peer: %s stops on purpose and is back within %s; holding the leases of its %d jobs here", name, hold.Round(time.Second), n)
 	pc.respond(nil)
 }
@@ -661,6 +663,7 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		memAvail = max(0, memAvail-stillHeld)
 	}
 	ctx, cancel := context.WithTimeout(t.d.lifetime(), t.d.t.PrestartTimeout)
+	leaseTTL, oldOrigin := t.d.peers.originLease(ps.name())
 	proc, err := t.d.deps.Exec.Start(ctx, execenv.StartRequest{
 		Spec:    b.Spec,
 		Slot:    *slot,
@@ -677,6 +680,8 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		LendsMem:     j.LendsMem,
 		Kept:         j.Kept,
 		NodeLendsMem: proto.LendsWhat(t.d.cfg.Accept.lends(), proto.LendMem),
+		LeaseTTL:     leaseTTL,
+		NoHandover:   oldOrigin,
 	})
 	cancel()
 	if err != nil {
@@ -750,9 +755,23 @@ func (t *targetSide) handleJobAttach(ps *peerSession, pc *peerConn, req rawPeerR
 	proc, err := t.ensureProc(ctx, j)
 	cancel()
 	if err != nil {
-		pc.fail(codeUnknownJob, "%s does not know job %s (it may have restarted and lost it): %v", t.d.self, req.JobID, err)
+		if errors.Is(err, execenv.ErrUnknownJob) {
+			pc.fail(codeUnknownJob, "%s does not know job %s (it may have restarted and lost it): %v", t.d.self, req.JobID, err)
+		} else {
+			// Not an answer about the job: the origin must not take it for gone.
+			pc.fail(codeInternal, "%s could not attach to job %s: %v", t.d.self, req.JobID, err)
+		}
 		return
 	}
+	// A stream from the origin is the origin back: the lease is the short
+	// one again, unless the stream is on the very session the origin said it
+	// stops on.
+	j.leaseMu.Lock()
+	if j.heldSess != ps.s {
+		j.heldOver.Store(false)
+		j.heldSess = nil
+	}
+	j.leaseMu.Unlock()
 	t.mu.Lock()
 	if t.jobs[j.ID] == nil {
 		t.jobs[j.ID] = j
@@ -868,9 +887,7 @@ func (t *targetSide) handleJobControl(ps *peerSession, pc *peerConn, req rawPeer
 	}
 	switch req.Method {
 	case proto.PeerJobHeartbeat:
-		if !j.heldOver.Load() {
-			err = proc.Renew()
-		}
+		err = t.renewUnlessHeld(j, proc)
 	case proto.PeerJobSignal:
 		var b jobSignalBody
 		json.Unmarshal(req.Body, &b)
@@ -885,6 +902,17 @@ func (t *targetSide) handleJobControl(ps *peerSession, pc *peerConn, req rawPeer
 		return
 	}
 	pc.respond(nil)
+}
+
+// renewUnlessHeld renews the job's lease unless its origin said it stops on
+// purpose (a late heartbeat of its old streams must not undo the hold).
+func (t *targetSide) renewUnlessHeld(j *tjob, proc execenv.Process) error {
+	j.leaseMu.RLock()
+	defer j.leaseMu.RUnlock()
+	if j.heldOver.Load() {
+		return nil
+	}
+	return proc.Renew()
 }
 
 // cancelProc sends TERM and, if the job is still there after the grace
@@ -912,10 +940,7 @@ func (t *targetSide) cancelProc(j *tjob, proc execenv.Process) error {
 // resizes and signals come back.
 func (t *targetSide) streamJob(pc *peerConn, j *tjob, proc execenv.Process, offset int64) {
 	d := t.d
-	// A stream from the origin is the origin back: the lease is the
-	// short one again.
-	j.heldOver.Store(false)
-	proc.Renew()
+	t.renewUnlessHeld(j, proc)
 	ctx, cancel := context.WithCancel(d.lifetime())
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { pc.Close() })
@@ -1040,10 +1065,7 @@ func (t *targetSide) streamJob(pc *peerConn, j *tjob, proc execenv.Process, offs
 		}
 		switch ft {
 		case proto.FrameHeartbeat:
-			if j.heldOver.Load() {
-				continue // a late heartbeat of a stream whose origin said it stops
-			}
-			if err := proc.Renew(); err != nil {
+			if err := t.renewUnlessHeld(j, proc); err != nil {
 				d.logf("target: renew lease of %s: %v", j.ID, err)
 			}
 		case proto.FrameStdin:

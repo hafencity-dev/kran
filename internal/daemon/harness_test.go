@@ -130,6 +130,8 @@ type testNode struct {
 	methodsOff map[string]bool
 	// admitHidesLabels: this node's admit leaves the job's labels out.
 	admitHidesLabels bool
+	// omitLeaseInfo: this node publishes no lease, as a kran older than it.
+	omitLeaseInfo bool
 
 	mu     sync.Mutex
 	d      *Daemon
@@ -240,6 +242,7 @@ func (n *testNode) start() *Daemon {
 	}
 	d.peerMethodsOff = n.methodsOff
 	d.admitHidesLabels = n.admitHidesLabels
+	d.omitLeaseInfo = n.omitLeaseInfo
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- d.Run(ctx) }()

@@ -106,7 +106,7 @@ type NodeInfo struct {
 	// LeaseTTLSeconds: how long this node's supervisors keep a job without
 	// a heartbeat (execenv.LeaseTTL); an origin never gives a job there up
 	// before that (0: an older kran, 15 s then).
-	LeaseTTLSeconds int       `json:"lease_ttl_s,omitempty"`
+	LeaseTTLSeconds float64   `json:"lease_ttl_s,omitempty"`
 	CPUModel        string    `json:"cpu_model"`
 	CPUs            int       `json:"cpus"`      // logical CPUs
 	PerfCPUs        int       `json:"perf_cpus"` // performance cores where known (big.LITTLE / Apple P-cores), else CPUs

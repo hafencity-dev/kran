@@ -482,6 +482,10 @@ type fakeExec struct {
 	handoverTTL time.Duration
 	handedOver  atomic.Bool
 	handovers   atomic.Int64 // how many jobs HandOver and HandOverAll marked
+	// startLease, startNoHandover: StartRequest.LeaseTTL and NoHandover of
+	// the last Start.
+	startLease      time.Duration
+	startNoHandover bool
 
 	mu          sync.Mutex
 	blobs       map[string][]byte
@@ -751,7 +755,14 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 	p.exec = x
 	p.mu.Lock()
 	p.handoverTTL = x.handoverTTL
+	p.noHandover = req.NoHandover
+	if req.LeaseTTL > 0 {
+		p.leaseTTL = req.LeaseTTL
+	}
 	p.mu.Unlock()
+	x.mu.Lock()
+	x.startLease, x.startNoHandover = req.LeaseTTL, req.NoHandover
+	x.mu.Unlock()
 	x.handedOver.Store(false)
 	x.mu.Lock()
 	x.procs[req.Spec.ID] = p
@@ -794,7 +805,7 @@ func (x *fakeExec) Attach(ctx context.Context, id string) (execenv.Process, erro
 	defer x.mu.Unlock()
 	p, ok := x.procs[id]
 	if !ok {
-		return nil, fmt.Errorf("no job %s", id)
+		return nil, fmt.Errorf("%w %s", execenv.ErrUnknownJob, id)
 	}
 	return p, nil
 }
@@ -847,6 +858,7 @@ type fakeProc struct {
 	// to handoverTTL from then.
 	handoverAt  time.Time
 	handoverTTL time.Duration
+	noHandover  bool
 	lost        bool
 	doneCh      chan struct{}
 
@@ -1024,6 +1036,10 @@ func (p *fakeProc) leaseExpiredLocked() bool {
 
 func (p *fakeProc) handover() {
 	p.mu.Lock()
+	if p.noHandover {
+		p.mu.Unlock()
+		return
+	}
 	p.handoverAt = time.Now()
 	p.mu.Unlock()
 }

@@ -74,3 +74,38 @@ func TestHandOverAllIgnoresLaterRenewals(t *testing.T) {
 		t.Fatal("a late renewal of the stopping daemon ended the hand-over")
 	}
 }
+
+// A job whose origin is an older kran (which gives up after 15 s and tells
+// its caller to rerun) must not be held: its start opts out of the
+// hand-over and carries the origin's own lease.
+func TestHandoverMarkIsIgnoredByAJobThatOptedOut(t *testing.T) {
+	te := newTestEnv(t, withHandoverTTL(30*time.Second))
+	ref := te.slot(testRepo, nil, proto.RuntimeNative)
+	p := te.start(ref, sh("sleep 60"), func(r *StartRequest) { r.NoHandover = true; r.LeaseTTL = 2 * time.Second })
+	te.m.HandOver([]string{p.JobID()})
+	t0 := time.Now()
+	exit := waitExit(t, p, 20*time.Second)
+	if el := time.Since(t0); exit.State != proto.JobLost || el > 10*time.Second {
+		t.Fatalf("exit %+v after %s: the mark must not hold a job that opted out, and its lease is the request's 2 s", exit, el)
+	}
+}
+
+// Renew and HandOverAll exclude each other: after HandOverAll returned, no
+// renewal that began before it touches the lease.
+func TestHandOverAllWaitsForRenewalsInFlight(t *testing.T) {
+	te := newTestEnv(t)
+	ref := te.slot(testRepo, nil, proto.RuntimeNative)
+	p := te.start(ref, sh("sleep 60"))
+	m := te.m
+	m.leaseMu.RLock() // a renewal in flight
+	done := make(chan struct{})
+	go func() { m.HandOverAll(); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("HandOverAll returned while a renewal was in flight")
+	case <-time.After(200 * time.Millisecond):
+	}
+	m.leaseMu.RUnlock()
+	<-done
+	_ = p
+}

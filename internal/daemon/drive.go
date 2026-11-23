@@ -4,12 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -202,6 +199,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket) {
 	var lastFail *prestartError
 	var transportSince time.Time // first transport failure of a start on a node the job may only run on
+	transportFails := 0
 	for {
 		p, err := d.awaitPlacement(ctx, e, ticket)
 		if err != nil {
@@ -331,7 +329,8 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 				e.unplace()
 				e.setState(proto.JobQueued, "waiting: "+why)
 				e.notice("queued", "waiting: "+why)
-				if !d.awaitNode(ctx, e, p.Node) {
+				transportFails++
+				if !d.awaitNode(ctx, e, p.Node, transportFails) {
 					return
 				}
 				j := e.snapshot()
@@ -380,28 +379,11 @@ func (d *Daemon) cancelOnTarget(node, id string) {
 	}
 }
 
-// transportFailure reports a failure of the connection to a node, not an
-// answer of the node: the stream or session ended or was reset under a call.
-func transportFailure(err error) bool {
-	if err == nil || peerCode(err) != "" {
-		return false
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) {
-		return true
-	}
-	s := err.Error()
-	for _, w := range []string{"session closed", "is not connected", "connection reset", "broken pipe", "open stream", "EOF"} {
-		if strings.Contains(s, w) {
-			return true
-		}
-	}
-	return false
-}
-
 // awaitNode waits for a session to node, bounded by HandoverTTL; false when
 // the job was canceled meanwhile (it is then finished) or the daemon stops.
-func (d *Daemon) awaitNode(ctx context.Context, e *jobEntry, node string) bool {
+// It backs off between tries (BackoffMin doubling to BackoffMax) so that a
+// node that connects and cuts again at once is not hammered.
+func (d *Daemon) awaitNode(ctx context.Context, e *jobEntry, node string, tries int) bool {
 	wctx, cancel := context.WithTimeout(ctx, d.t.HandoverTTL)
 	defer cancel()
 	go func() {
@@ -412,6 +394,14 @@ func (d *Daemon) awaitNode(ctx context.Context, e *jobEntry, node string) bool {
 		}
 	}()
 	d.peers.waitSession(wctx, node) // returns when it is back, or at the bound: placement judges
+	pause := d.t.BackoffMin
+	for i := 1; i < tries && pause < d.t.BackoffMax; i++ {
+		pause *= 2
+	}
+	select {
+	case <-time.After(min(pause, d.t.BackoffMax)):
+	case <-wctx.Done():
+	}
 	if c, _, _ := e.canceled(); c {
 		d.finishCanceledBeforeStart(e)
 		return false

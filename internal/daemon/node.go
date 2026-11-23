@@ -190,7 +190,9 @@ type Daemon struct {
 
 	startedAt time.Time
 	stopOnce  sync.Once
-	stopReq   chan struct{} // closed when asked to stop (handover to a managed daemon)
+	// omitLeaseInfo: tests: publish no lease, as a kran older than it.
+	omitLeaseInfo bool
+	stopReq       chan struct{} // closed when asked to stop (handover to a managed daemon)
 
 	ctx      context.Context // daemon lifetime
 	cancel   context.CancelFunc
@@ -517,7 +519,9 @@ func (d *Daemon) refreshInfo(force bool) proto.NodeInfo {
 	ni.ID = d.cfg.ID
 	ni.Name = d.self
 	ni.Version = version.Version
-	ni.LeaseTTLSeconds = int(d.t.LeaseTTL / time.Second)
+	if !d.omitLeaseInfo {
+		ni.LeaseTTLSeconds = d.t.LeaseTTL.Seconds()
+	}
 	if d.deps.Exec != nil {
 		if !force {
 			if err := d.deps.Exec.Refresh(ctx); err != nil {

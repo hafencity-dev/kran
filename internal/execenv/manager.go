@@ -92,6 +92,10 @@ type manager struct {
 	jobs   map[string]*jobState
 	// handedOver: HandOverAll ran (the daemon is stopping); no renewals.
 	handedOver atomic.Bool
+	// leaseMu: a renewal holds it shared from checking handedOver to
+	// touching the lease; HandOverAll takes it to set the flag, so no
+	// renewal that began before the flag touches the lease after it.
+	leaseMu sync.RWMutex
 
 	env        *hostEnv // guarded by rtMu after construction (Refresh replaces it)
 	refreshed  bool
@@ -604,9 +608,12 @@ func (m *manager) Start(ctx context.Context, req StartRequest) (Process, error) 
 	spec := superSpec{
 		JobID: id, Node: m.opts.NodeName, Namespace: m.ns, Runtime: req.Runtime,
 		TTY: req.Spec.TTY, Stdin: req.Spec.Stdin, Nice: req.Nice,
-		LeaseTTL: m.tun.leaseTTL, HandoverTTL: m.tun.handoverTTL, KillGrace: m.tun.killGrace, SampleEvery: m.tun.sampleEvery,
+		LeaseTTL: m.tun.leaseTTL, HandoverTTL: m.tun.handoverTTL, NoHandover: req.NoHandover, KillGrace: m.tun.killGrace, SampleEvery: m.tun.sampleEvery,
 		CPUs: startLimits(req).CPUs, CtlPath: ctlPath(dir, id), Slot: req.Slot,
 		Borrower: req.Borrower, LendsMem: req.LendsMem, Kept: req.Kept, NodeLendsMem: req.NodeLendsMem,
+	}
+	if req.LeaseTTL > 0 {
+		spec.LeaseTTL = req.LeaseTTL
 	}
 	// A native job goes into its own scope under kran.slice when systemd
 	// user scopes work here (below); a container job never does.
@@ -822,7 +829,9 @@ func (m *manager) HandOver(ids []string) int {
 // HandOverAll marks every active job, and keeps this manager from renewing
 // leases from now on: it is the daemon's last act before it stops.
 func (m *manager) HandOverAll() int {
+	m.leaseMu.Lock()
 	m.handedOver.Store(true)
+	m.leaseMu.Unlock()
 	return m.HandOver(m.Active())
 }
 

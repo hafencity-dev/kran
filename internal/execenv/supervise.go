@@ -752,7 +752,7 @@ func (s *supervisor) watchLease() {
 		}
 		// The mark is read after the lease: seen in the same pass as a
 		// renewal, it is taken to be the later (never the shorter lease).
-		if mi, merr := os.Stat(mark); merr == nil && !mi.ModTime().Equal(markSeen) {
+		if mi, merr := os.Stat(mark); !s.spec.NoHandover && merr == nil && !mi.ModTime().Equal(markSeen) {
 			markSeen, held = mi.ModTime(), time.Now()
 		}
 		ttl, since := s.spec.LeaseTTL, renewed

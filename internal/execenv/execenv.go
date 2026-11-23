@@ -80,7 +80,17 @@ type StartRequest struct {
 	NodeLendsMem bool
 	// OnPhase is called on setup/running transitions.
 	OnPhase func(proto.Phase)
+	// LeaseTTL is the lease of this job (0: LeaseTTL): the one its origin
+	// publishes, 15 s for an origin that publishes none. NoHandover: the
+	// supervisor ignores hand-over marks (that origin gives a job up after
+	// its own lease and never says it is coming back).
+	LeaseTTL   time.Duration
+	NoHandover bool
 }
+
+// LegacyLeaseTTL is the lease kran had before it published one (SPEC §6.2):
+// what a job of an origin that publishes none gets.
+const LegacyLeaseTTL = 15 * time.Second
 
 // Process is a supervised job. Output is a single ordered stream of frames
 // (stdout/stderr) addressed by byte offset so a reattaching reader resumes.

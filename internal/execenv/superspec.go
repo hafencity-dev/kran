@@ -47,6 +47,8 @@ type superSpec struct {
 	// HandoverTTL: how long the supervisor waits for a heartbeat after the
 	// daemon marked the job handed over (0: HandoverTTL).
 	HandoverTTL time.Duration `json:"handover_ttl,omitempty"`
+	// NoHandover: hand-over marks are ignored (StartRequest.NoHandover).
+	NoHandover  bool          `json:"no_handover,omitempty"`
 	SampleEvery time.Duration `json:"sample_every"`
 
 	Setup *setupStep `json:"setup,omitempty"`

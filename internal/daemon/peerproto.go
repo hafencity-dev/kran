@@ -31,11 +31,14 @@ package daemon
 // FrameStdinEOF, FrameResize, FrameSignal.
 
 import (
+	"syscall"
+
 	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hashicorp/yamux"
 	"io"
 	"net"
 	"strconv"
@@ -100,6 +103,37 @@ func (e *peerError) Error() string {
 		return e.Method + ": " + e.Code
 	}
 	return e.Msg
+}
+
+// transportError marks a failure of the connection under a call: the
+// stream could not be opened, or the request or its answer could not be
+// written or read (EOF, reset, session closed). The peer did not answer;
+// it says nothing of the job. A deadline or a canceled context is not one.
+type transportError struct{ err error }
+
+func (e *transportError) Error() string { return e.err.Error() }
+func (e *transportError) Unwrap() error { return e.err }
+
+// transportFailure reports a failure of the connection to a node, never an
+// answer of the node and never a job's own failure (a setup that failed, a
+// tree that could not be sent): those carry no transportError, however their
+// text reads.
+func transportFailure(err error) bool {
+	if err == nil || peerCode(err) != "" {
+		return false
+	}
+	var tf *treeFailure
+	if errors.As(err, &tf) {
+		return false
+	}
+	var te *transportError
+	if errors.As(err, &te) {
+		return true
+	}
+	// A raw failure of a stream we wrote or read ourselves (a blob upload).
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, yamux.ErrSessionShutdown) || errors.Is(err, yamux.ErrStreamClosed) || errors.Is(err, yamux.ErrConnectionReset)
 }
 
 func peerCode(err error) string {
@@ -368,6 +402,9 @@ func (c *peerConn) fail(code string, format string, args ...any) error {
 func peerCall(ctx context.Context, s transport.Session, method, jobID string, body any, out any) (*peerConn, error) {
 	c, err := s.Open(ctx)
 	if err != nil {
+		if ctx.Err() == nil {
+			err = &transportError{err}
+		}
 		return nil, fmt.Errorf("%s: open stream: %w", method, err)
 	}
 	pc := newPeerConn(c)
@@ -389,9 +426,9 @@ func peerCall(ctx context.Context, s transport.Session, method, jobID string, bo
 	go func() {
 		var a answer
 		if err := pc.writeJSON(proto.PeerRequest{Method: method, JobID: jobID, Body: body}); err != nil {
-			a.err = fmt.Errorf("%s: send: %w", method, err)
+			a.err = fmt.Errorf("%s: send: %w", method, &transportError{err})
 		} else if err := pc.readJSON(&a.resp); err != nil {
-			a.err = fmt.Errorf("%s: read answer: %w", method, err)
+			a.err = fmt.Errorf("%s: read answer: %w", method, &transportError{err})
 		}
 		ch <- a
 	}()

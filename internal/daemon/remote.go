@@ -333,7 +333,7 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 	for {
 		if pc == nil {
 			var err error
-			pc, err = d.reattachRemote(ctx, e, node, func() time.Time { return d.giveUpAt(node, lastContact) })
+			pc, err = d.reattachRemote(ctx, e, node, lastContact)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil
@@ -370,9 +370,20 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 					e.finish(proto.Exit{Code: proto.ExitInfra, State: state, Node: node, Reason: err.Error()})
 					return nil
 				}
-				// Started, and lost for good: the target stopped it (its
-				// lease or hand-over ran out) or no longer has it.
-				return &evictedError{lost: true, exit: proto.Exit{Code: proto.ExitInfra, State: state, Node: node, Reason: err.Error()}}
+				if peerCode(err) == codeUnknownJob {
+					// The target answers that it has no such job: the old
+					// attempt is gone there, which is the confirmation a
+					// rerun needs (never a mere timeout).
+					return &evictedError{lost: true, exit: proto.Exit{Code: proto.ExitInfra, State: state, Node: node, Reason: err.Error()}}
+				}
+				// No answer from the target before the give-up point: it
+				// may still run the job (a hand-over, a lease that was
+				// renewed). kran does not run it again; it asks the node
+				// to stop it, and the end is kran's (125).
+				go d.cancelOnTarget(node, e.rid())
+				e.finish(proto.Exit{Code: proto.ExitInfra, State: state, Node: node,
+					Reason: err.Error() + "; the node did not confirm that it stopped the job, so kran did not start it again (it was asked to stop it)"})
+				return nil
 			}
 			e.update(func(j *proto.Job) { j.Reason = j.PlaceReason }) // reconnected
 		}
@@ -482,20 +493,22 @@ func firstNonEmpty(s ...string) string {
 	return ""
 }
 
-// giveUpAt is when the origin stops waiting for a node it lost contact with:
-// never before the target has surely stopped the job, which is the target's
-// kill point (the lease after the last contact, or the hand-over the node
-// announced) plus KillGrace, and a little more (LeaseGrace, at least one
-// heartbeat: the last renewal may be newer than the last frame seen).
-func (d *Daemon) giveUpAt(node string, lastContact time.Time) time.Time {
+// giveUpAt is when the origin stops asking a node it lost contact with: not
+// before the target has surely stopped the job, which is the target's kill
+// point (its lease counted from the last time the origin may have renewed
+// it, that is the last frame seen or the last attach sent, or the hand-over
+// the node announced, kept until an attach succeeds) plus KillGrace, and a
+// little more (LeaseGrace, at least one heartbeat). Even then the job is
+// not started again unless the target says it is gone (rerunLost).
+func (d *Daemon) giveUpAt(node string, last time.Time) time.Time {
 	margin := d.t.KillGrace + max(d.t.LeaseGrace, d.t.Heartbeat)
 	ttl := d.t.LeaseTTL
 	if p := d.peers.get(node); p != nil {
 		// A target with a longer lease than ours (a newer kran) is waited
 		// for as long as its own supervisors wait.
-		ttl = max(ttl, time.Duration(p.nodeState().Info.LeaseTTLSeconds)*time.Second)
+		ttl = max(ttl, time.Duration(p.nodeState().Info.LeaseTTLSeconds*float64(time.Second)))
 	}
-	at := lastContact.Add(ttl + margin)
+	at := last.Add(ttl + margin)
 	if away := d.peers.awayUntil(node); !away.IsZero() {
 		if h := away.Add(margin); h.After(at) {
 			at = h
@@ -505,16 +518,17 @@ func (d *Daemon) giveUpAt(node string, lastContact time.Time) time.Time {
 }
 
 // reattachRemote reopens the job stream at the current output offset,
-// retrying until the deadline (after which the target's lease has expired
-// and the job is gone). The deadline is asked again on every try: a node
-// that announces a restart moves it.
-func (d *Daemon) reattachRemote(ctx context.Context, e *jobEntry, node string, deadlineAt func() time.Time) (*peerConn, error) {
+// retrying until the give-up point (giveUpAt). The point is asked again on
+// every try: a node that announces a restart moves it, and so does an attach
+// sent, which may have renewed the lease although its answer was lost.
+func (d *Daemon) reattachRemote(ctx context.Context, e *jobEntry, node string, lastContact time.Time) (*peerConn, error) {
 	var lastErr error
 	started := d.now()
+	sent := lastContact
 	for {
-		deadline := deadlineAt()
+		deadline := d.giveUpAt(node, sent)
 		if !d.now().Before(deadline) {
-			msg := fmt.Sprintf("lost contact with %s for %s; the job was stopped there (its lease expired)", node, d.now().Sub(started).Round(time.Second))
+			msg := fmt.Sprintf("lost contact with %s for %s; the job may have been stopped there (its lease expired)", node, d.now().Sub(started).Round(time.Second))
 			if lastErr != nil {
 				msg += fmt.Sprintf(" (last error: %v)", lastErr)
 			}
@@ -532,13 +546,19 @@ func (d *Daemon) reattachRemote(ctx context.Context, e *jobEntry, node string, d
 		}
 		cctx, c2 := context.WithTimeout(actx, 10*time.Second)
 		var info jobStreamInfo
+		prevSent := sent
+		sent = d.now() // the attach may reach the target and renew its lease
 		pc, err := peerCall(cctx, sess, proto.PeerJobAttach, e.rid(), jobAttachBody{Offset: e.targetOffset()}, &info)
 		c2()
 		cancel()
 		if err == nil {
 			pc.stdinWindow = info.StdinWindow
+			d.peers.clearAway(node)
 			d.logf("job %s: reattached to %s at offset %d", e.id, node, e.targetOffset())
 			return pc, nil
+		}
+		if peerCode(err) != "" {
+			sent = prevSent // the node answered an error: it renewed nothing
 		}
 		if peerCode(err) == codeUnknownJob {
 			return nil, &peerError{Code: codeUnknownJob, Msg: fmt.Sprintf("%s no longer knows the job; it probably restarted and lost it: %v", node, err)}

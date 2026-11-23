@@ -68,7 +68,12 @@ type tjob struct {
 
 	// heldOver: its origin said it stops on purpose; heartbeats of its old
 	// streams do not renew the lease until a stream opens again.
+	// heldSess is the session its origin said it stops on; a stream that
+	// opens on that very session does not end the hold. leaseMu makes the
+	// check of heldOver and the renewal one step against handOverFor.
 	heldOver atomic.Bool
+	heldSess transport.Session
+	leaseMu  sync.RWMutex
 
 	attachMu sync.Mutex // serializes attaching through execenv
 	procMu   sync.Mutex // guards proc and phase
@@ -915,7 +920,7 @@ func (t *targetSide) inputPump(j *tjob, proc execenv.Process) *stdinPump {
 
 // handOverFor marks the running jobs run for origin as handed over (their
 // supervisors wait HandoverTTL for the next heartbeat) and returns how many.
-func (t *targetSide) handOverFor(origin string) int {
+func (t *targetSide) handOverFor(origin string, s transport.Session) int {
 	if t.d.deps.Exec == nil {
 		return 0
 	}
@@ -923,7 +928,10 @@ func (t *targetSide) handOverFor(origin string) int {
 	t.mu.Lock()
 	for id, j := range t.jobs {
 		if j.Origin == origin && j.started && !j.ended {
+			j.leaseMu.Lock() // no heartbeat is between its check and its renewal
 			j.heldOver.Store(true)
+			j.heldSess = s
+			j.leaseMu.Unlock()
 			ids = append(ids, id)
 		}
 	}

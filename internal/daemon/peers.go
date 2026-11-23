@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hafencity-dev/kran/internal/execenv"
 	"github.com/hafencity-dev/kran/internal/metrics"
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/transport"
@@ -64,6 +65,9 @@ type peer struct {
 	// it on. It counts while no newer session exists and until the hold
 	// is over.
 	away awayNote
+	// helloLease: the lease (seconds) the peer's hello published; 0 for a
+	// kran that publishes none.
+	helloLease float64
 }
 
 type awayNote struct {
@@ -270,7 +274,7 @@ func (m *peerManager) session(name string) (transport.Session, error) {
 	p.mu.Lock()
 	reason := p.lastErr
 	p.mu.Unlock()
-	return nil, fmt.Errorf("%s is not connected (%s)", name, reason)
+	return nil, &transportError{fmt.Errorf("%s is not connected (%s)", name, reason)}
 }
 
 // waitSession waits for a live session to name, asking the connector to
@@ -301,6 +305,35 @@ func (m *peerManager) waitSession(ctx context.Context, name string) (transport.S
 	}
 }
 
+func (m *peerManager) setHelloLease(name string, secs float64) {
+	if p := m.get(name); p != nil {
+		p.mu.Lock()
+		p.helloLease = secs
+		p.mu.Unlock()
+	}
+}
+
+// originLease is the lease the jobs we run for origin get: the one it
+// publishes, and the legacy 15 s with no hand-over for an origin that
+// publishes none (an older kran gives a job up after its own lease and never
+// says it is coming back).
+func (m *peerManager) originLease(name string) (ttl time.Duration, old bool) {
+	p := m.get(name)
+	if p == nil {
+		return execenv.LegacyLeaseTTL, true
+	}
+	p.mu.Lock()
+	secs := p.helloLease
+	if secs == 0 {
+		secs = p.st.Info.LeaseTTLSeconds
+	}
+	p.mu.Unlock()
+	if secs <= 0 {
+		return execenv.LegacyLeaseTTL, true
+	}
+	return time.Duration(secs * float64(time.Second)), false
+}
+
 // markAway records that name's daemon stops on purpose and is back by
 // until (it said so on session s).
 func (m *peerManager) markAway(name string, s transport.Session, until time.Time) {
@@ -324,10 +357,18 @@ func (m *peerManager) awayUntil(name string) time.Time {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if s := p.activeLocked(); s != nil && s != p.away.sess {
-		return time.Time{} // it is back (a newer session): nothing to wait for
-	}
 	return p.away.until
+}
+
+// clearAway ends the hold a node announced: an attach to it succeeded, so
+// it is back and its supervisors renewed the lease. A session alone does
+// not: the node may be up and still not know the job yet.
+func (m *peerManager) clearAway(name string) {
+	if p := m.get(name); p != nil {
+		p.mu.Lock()
+		p.away = awayNote{}
+		p.mu.Unlock()
+	}
 }
 
 // attachInbound registers a session a peer opened to us (after its hello);
@@ -629,6 +670,7 @@ func (p *peer) connectLoop() {
 		untrack := d.trackSession(sess)
 		p.mu.Lock()
 		p.out, p.outRun = sess, hello.Node.StartedAt
+		p.helloLease = hello.Node.LeaseTTLSeconds
 		p.lastErr = ""
 		p.incompatible = ""
 		p.notifyLocked()

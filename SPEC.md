@@ -469,15 +469,27 @@ another directory and goes only with `--print-spec`.
   origin's `job.attach` renews the lease. A kill -9 or a crash sends no
   hand-over: the lease applies. Jobs started by a kran older than this
   feature have supervisors that do not know the mark.
-* **Lost after start.** A job that had started and is lost for good (the
-  reattach deadline passed, the target reports `lost`, or `unknown_job`
-  after a restart) is handled like an eviction: where the caller allows
-  (`rerun_evicted`, no stdin) it starts again on any node it may run on as
-  a new attempt, with the same mark in the output and `ended_by` "lost",
-  at most `MaxLostRestarts` (2) times; else it ends `infra_error` with the
-  hint `kran run --rerun-evicted lets kran do that by itself`. The origin
-  never gives up before the target's kill point (lease or hand-over) plus
-  the kill grace, so the old attempt is surely stopped.
+* **Lost after start.** `--rerun-evicted` (`rerun_evicted`) now also
+  covers a job that is lost after it started, and only after the target
+  confirms the loss: its exit frame says `lost` (the supervisor stopped it
+  for want of a heartbeat, or was gone after a restart), or it answers
+  `unknown_job` for that attempt's ID. Then, where the caller allows (no
+  stdin), the job starts again on any node it may run on as a new attempt,
+  with the same mark in the output and `ended_by` "lost", at most
+  `MaxLostRestarts` (2) times; else it ends `infra_error` with the hint
+  `kran run --rerun-evicted lets kran do that by itself`. A target that
+  never answers before the origin's give-up point (the last frame seen or
+  the last attach sent, plus the longer of both leases or the announced
+  hold, plus the kill grace) is not a confirmation: the job ends
+  `infra_error`, the origin asks the node to stop it, and kran never runs
+  it a second time. An announced hold lasts until an attach to the node
+  succeeds.
+* **Leases of an older origin.** A target takes a job's lease from its
+  origin's published `lease_ttl_s` (seconds, from its hello); an origin that
+  publishes none is older: its jobs get the former 15 s and ignore
+  hand-over marks, since that origin gives up after 15 s and never says it
+  is coming back. `node.restarting` holds are clamped to twice
+  `HandoverTTL`.
 * A job pinned (`--node`), `--remote` or `--no-fallback` whose start fails
   on the transport before its command ran (EOF, reset, session gone) waits
   for the node, at most `HandoverTTL`, and is placed again; a failure that
