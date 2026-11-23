@@ -94,6 +94,20 @@ kr_mise=$(command -v mise || echo /usr/local/bin/mise)
 for kr_b in ${KRAN_INIT_SHIMS:-}; do
 	case $kr_b in '' | .* | *[!A-Za-z0-9._+-]*) continue ;; esac
 	ln -sf "$kr_mise" "$kr_lib/shims/$kr_b"
+	# A tool the image has nowhere else is also found where a machine keeps
+	# its own tools: a program that looks a tool up only in fixed system
+	# directories (never on PATH, as a hardened tool runner does) finds the
+	# job's toolchain there as it does on the origin. A binary of the image
+	# is never shadowed.
+	kr_have=
+	for kr_d in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+		if [ -e "$kr_d/$kr_b" ] || [ -L "$kr_d/$kr_b" ]; then
+			kr_have=1
+			break
+		fi
+	done
+	[ -n "$kr_have" ] || ln -s "$kr_lib/shims/$kr_b" "/usr/local/bin/$kr_b" ||
+		kr_warn "could not link $kr_b into /usr/local/bin"
 done
 
 # --- time zone: the origin's, like a local run ($TZ itself stays as is).
