@@ -46,6 +46,7 @@ type Timing struct {
 	StreamSilence    time.Duration // a job stream silent this long is dead (10 s)
 	LeaseTTL         time.Duration // target lease (execenv.LeaseTTL)
 	LeaseGrace       time.Duration // extra time before giving up a reattach (5 s)
+	HandoverTTL      time.Duration // lease of a job whose daemon stopped on purpose (execenv.HandoverTTL, 10 min)
 	ReservationTTL   time.Duration // admit without job.start expires (30 s)
 	BreakerThreshold int           // consecutive pre-start failures (3)
 	BreakerCooldown  time.Duration // degraded period (60 s)
@@ -78,6 +79,7 @@ func DefaultTiming() Timing {
 		StreamSilence:    10 * time.Second,
 		LeaseTTL:         execenv.LeaseTTL,
 		LeaseGrace:       5 * time.Second,
+		HandoverTTL:      execenv.HandoverTTL,
 		ReservationTTL:   30 * time.Second,
 		BreakerThreshold: 3,
 		BreakerCooldown:  60 * time.Second,
@@ -357,6 +359,7 @@ func (d *Daemon) shutdown(listeners []func()) {
 		stop()
 	}
 	d.jobs.persistAll()
+	d.announceStop()
 	d.cancel()
 	d.bus.closeAll()
 	d.connMu.Lock()
@@ -379,6 +382,43 @@ func (d *Daemon) shutdown(listeners []func()) {
 	}
 	d.jobs.closeSpools()
 	d.logf("stopped")
+}
+
+// announceStop is the daemon's last act before it closes its sessions
+// (SPEC §6.2): it marks every job whose supervisor outlives it as handed
+// over (the supervisors then wait HandoverTTL for a heartbeat, not
+// LeaseTTL), and tells each connected peer that it stops on purpose and is
+// back within HandoverTTL: the peer keeps the leases of the jobs it runs
+// for this node and does not give up the jobs it runs here. A peer older
+// than the message answers bad_request, which does not matter.
+func (d *Daemon) announceStop() {
+	hold := d.t.HandoverTTL
+	if hold <= 0 {
+		return
+	}
+	if d.deps.Exec != nil {
+		if n := d.deps.Exec.HandOverAll(); n > 0 {
+			d.logf("shutdown: %d running jobs handed over (their supervisors wait %s for the next daemon)", n, hold.Round(time.Second))
+		}
+	}
+	if d.peers == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), max(time.Second, d.t.ShutdownTimeout/3))
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, p := range d.peers.list() {
+		s := p.active()
+		if s == nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			peerOneShot(ctx, s, proto.PeerNodeRestarting, "", proto.NodeRestarting{HoldMillis: hold.Milliseconds()}, nil)
+		}()
+	}
+	wg.Wait()
 }
 
 func (d *Daemon) trackConn(c net.Conn) func() {
@@ -477,6 +517,7 @@ func (d *Daemon) refreshInfo(force bool) proto.NodeInfo {
 	ni.ID = d.cfg.ID
 	ni.Name = d.self
 	ni.Version = version.Version
+	ni.LeaseTTLSeconds = int(d.t.LeaseTTL / time.Second)
 	if d.deps.Exec != nil {
 		if !force {
 			if err := d.deps.Exec.Refresh(ctx); err != nil {

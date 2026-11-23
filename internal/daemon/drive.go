@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -124,7 +127,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			}
 			var ev *evictedError
 			if errors.As(err, &ev) {
-				if ticket, ok := d.rerunEvicted(e, ev.exit); ok {
+				if ticket, ok := d.rerunEnded(e, ev); ok {
 					d.place(ctx, e, ticket)
 				}
 				return
@@ -162,7 +165,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			if err == nil || !errors.As(err, &pe) {
 				var ev *evictedError
 				if errors.As(err, &ev) {
-					if ticket, ok := d.rerunEvicted(e, ev.exit); ok {
+					if ticket, ok := d.rerunEnded(e, ev); ok {
 						d.place(ctx, e, ticket)
 					}
 					return
@@ -198,6 +201,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 // where kran's lending ended it (SPEC §6.1 step 8).
 func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket) {
 	var lastFail *prestartError
+	var transportSince time.Time // first transport failure of a start on a node the job may only run on
 	for {
 		p, err := d.awaitPlacement(ctx, e, ticket)
 		if err != nil {
@@ -251,7 +255,7 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 		}
 		var ev *evictedError
 		if errors.As(err, &ev) {
-			t, ok := d.rerunEvicted(e, ev.exit)
+			t, ok := d.rerunEnded(e, ev)
 			if !ok {
 				return
 			}
@@ -312,6 +316,30 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			ticket = d.deps.Sched.Reject(e.id, p.Node, &scheduler.AdmitError{Code: codeRefused, Reason: why})
 			continue
 		}
+		if onlyHere := spec.Req.Node == p.Node || spec.NoFallback || spec.Req.Prefer == proto.PreferRemote; onlyHere && transportFailure(pe.err) {
+			// The node's connection was cut before the command ran (it
+			// restarts): the job may run nowhere else, so it waits for the
+			// node, bounded, instead of ending "and no other node can run
+			// it". A failure of the job's own is not this.
+			if transportSince.IsZero() {
+				transportSince = d.now()
+			}
+			if d.now().Sub(transportSince) < d.t.HandoverTTL {
+				why := fmt.Sprintf("%s was cut off before the job started (%v); waiting for it to come back", p.Node, pe.err)
+				d.logf("job %s: %s", e.id, why)
+				d.deps.Sched.Release(e.id, nil)
+				e.unplace()
+				e.setState(proto.JobQueued, "waiting: "+why)
+				e.notice("queued", "waiting: "+why)
+				if !d.awaitNode(ctx, e, p.Node) {
+					return
+				}
+				j := e.snapshot()
+				ticket = d.deps.Sched.Submit(&j)
+				d.publishQueue()
+				continue
+			}
+		}
 		d.notable("warn", p.Node, e.id, "job %s: %s failed before the job started: %v", e.id, p.Node, pe.err)
 		var rejectErr error = pe.err
 		var tf *treeFailure
@@ -350,6 +378,45 @@ func (d *Daemon) cancelOnTarget(node, id string) {
 	if s, err := d.peers.waitSession(ctx, node); err == nil {
 		peerOneShot(ctx, s, proto.PeerJobCancel, id, nil, nil)
 	}
+}
+
+// transportFailure reports a failure of the connection to a node, not an
+// answer of the node: the stream or session ended or was reset under a call.
+func transportFailure(err error) bool {
+	if err == nil || peerCode(err) != "" {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) {
+		return true
+	}
+	s := err.Error()
+	for _, w := range []string{"session closed", "is not connected", "connection reset", "broken pipe", "open stream", "EOF"} {
+		if strings.Contains(s, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// awaitNode waits for a session to node, bounded by HandoverTTL; false when
+// the job was canceled meanwhile (it is then finished) or the daemon stops.
+func (d *Daemon) awaitNode(ctx context.Context, e *jobEntry, node string) bool {
+	wctx, cancel := context.WithTimeout(ctx, d.t.HandoverTTL)
+	defer cancel()
+	go func() {
+		select {
+		case <-e.cancelCh:
+			cancel()
+		case <-wctx.Done():
+		}
+	}()
+	d.peers.waitSession(wctx, node) // returns when it is back, or at the bound: placement judges
+	if c, _, _ := e.canceled(); c {
+		d.finishCanceledBeforeStart(e)
+		return false
+	}
+	return ctx.Err() == nil
 }
 
 // pauseBeforeRequeue gives a full target one metrics interval to report

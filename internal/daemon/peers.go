@@ -59,6 +59,16 @@ type peer struct {
 	clockAt       time.Time
 	clockBusy     bool
 	resetBackoff  bool // the next kick retries with a fresh backoff
+	// away: the peer's daemon said it stops on purpose and is back by
+	// away.until (proto.PeerNodeRestarting); sess is the session it said
+	// it on. It counts while no newer session exists and until the hold
+	// is over.
+	away awayNote
+}
+
+type awayNote struct {
+	until time.Time
+	sess  transport.Session
 }
 
 var errIncompatible = errors.New("incompatible kran version")
@@ -289,6 +299,35 @@ func (m *peerManager) waitSession(ctx context.Context, name string) (transport.S
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+}
+
+// markAway records that name's daemon stops on purpose and is back by
+// until (it said so on session s).
+func (m *peerManager) markAway(name string, s transport.Session, until time.Time) {
+	p := m.get(name)
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.away = awayNote{until: until, sess: s}
+	p.notifyLocked()
+	p.mu.Unlock()
+	p.push(true)
+}
+
+// awayUntil is when name's daemon said it would be back by, if that is
+// still to come; zero otherwise.
+func (m *peerManager) awayUntil(name string) time.Time {
+	p := m.get(name)
+	if p == nil {
+		return time.Time{}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s := p.activeLocked(); s != nil && s != p.away.sess {
+		return time.Time{} // it is back (a newer session): nothing to wait for
+	}
+	return p.away.until
 }
 
 // attachInbound registers a session a peer opened to us (after its hello);
@@ -761,6 +800,8 @@ func (p *peer) nodeState() proto.NodeState {
 	switch {
 	case p.incompatible != "":
 		ns.Status, ns.Reason = proto.NodeOffline, p.incompatible
+	case !p.away.until.IsZero() && now.Before(p.away.until) && (s == nil || s == p.away.sess):
+		ns.Status, ns.Reason = proto.NodeOffline, fmt.Sprintf("restarting: it said it is back by %s", p.away.until.UTC().Format("15:04:05Z"))
 	case s == nil:
 		ns.Status, ns.Reason = proto.NodeOffline, p.lastErr
 	case !p.hasStatus:

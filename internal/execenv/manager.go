@@ -26,6 +26,7 @@ import (
 // tunables are the manager's timing and policy knobs; tests shrink them.
 type tunables struct {
 	leaseTTL       time.Duration
+	handoverTTL    time.Duration
 	killGrace      time.Duration
 	sampleEvery    time.Duration
 	watchEvery     time.Duration // job watcher poll
@@ -57,6 +58,7 @@ type tunables struct {
 func defaultTunables() tunables {
 	return tunables{
 		leaseTTL:       LeaseTTL,
+		handoverTTL:    HandoverTTL,
 		killGrace:      5 * time.Second,
 		sampleEvery:    time.Second,
 		watchEvery:     50 * time.Millisecond,
@@ -88,6 +90,8 @@ type manager struct {
 
 	jobsMu sync.Mutex
 	jobs   map[string]*jobState
+	// handedOver: HandOverAll ran (the daemon is stopping); no renewals.
+	handedOver atomic.Bool
 
 	env        *hostEnv // guarded by rtMu after construction (Refresh replaces it)
 	refreshed  bool
@@ -600,7 +604,7 @@ func (m *manager) Start(ctx context.Context, req StartRequest) (Process, error) 
 	spec := superSpec{
 		JobID: id, Node: m.opts.NodeName, Namespace: m.ns, Runtime: req.Runtime,
 		TTY: req.Spec.TTY, Stdin: req.Spec.Stdin, Nice: req.Nice,
-		LeaseTTL: m.tun.leaseTTL, KillGrace: m.tun.killGrace, SampleEvery: m.tun.sampleEvery,
+		LeaseTTL: m.tun.leaseTTL, HandoverTTL: m.tun.handoverTTL, KillGrace: m.tun.killGrace, SampleEvery: m.tun.sampleEvery,
 		CPUs: startLimits(req).CPUs, CtlPath: ctlPath(dir, id), Slot: req.Slot,
 		Borrower: req.Borrower, LendsMem: req.LendsMem, Kept: req.Kept, NodeLendsMem: req.NodeLendsMem,
 	}
@@ -791,6 +795,46 @@ func (m *manager) Active() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// HandOver marks the listed active jobs handed over: the supervisor of a
+// marked job that sees no heartbeat after the mark waits HandoverTTL for
+// one (watchLease). A job that ended, or that this manager does not know,
+// is skipped.
+func (m *manager) HandOver(ids []string) int {
+	n := 0
+	for _, id := range ids {
+		m.jobsMu.Lock()
+		js := m.jobs[id]
+		m.jobsMu.Unlock()
+		if js == nil || js.isDone() {
+			continue
+		}
+		if err := touchFile(filepath.Join(js.dir, fileHandover)); err != nil {
+			m.logf("hand over %s: %v", id, err)
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+// HandOverAll marks every active job, and keeps this manager from renewing
+// leases from now on: it is the daemon's last act before it stops.
+func (m *manager) HandOverAll() int {
+	m.handedOver.Store(true)
+	return m.HandOver(m.Active())
+}
+
+// touchFile creates the file or sets its mtime to now.
+func touchFile(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	f.Close()
+	now := time.Now()
+	return os.Chtimes(path, now, now)
 }
 
 func (m *manager) Run(ctx context.Context) error {

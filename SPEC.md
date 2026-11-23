@@ -102,8 +102,8 @@ targets linux/darwin × arm64/amd64.
   memorystatus ≥ 90), or the link is slow (20 × RTT), up to 2 minutes. A
   keepalive tick that comes late because this process was not scheduled
   counts as one interval at most. Job-level timers stay shorter on
-  purpose: heartbeats 2 s < stream silence 10 s < lease 15 s (+5 s grace)
-  < link tolerance; a stalled link costs a running job its lease, but not
+  purpose: heartbeats 2 s < stream silence 10 s < lease 120 s (+ kill and
+  reattach grace) > link tolerance; a stalled link costs a running job its lease, but not
   the link itself nor sync and setup in flight (each prestart RPC is
   bounded by its own 2 min timeout). `KRAN_KEEPALIVE=<interval>,<dead
   after>,<max dead after>` overrides the timings.
@@ -443,8 +443,45 @@ another directory and goes only with `--print-spec`.
   container: `docker run --name kran-job-<id> --label kran.job=<id>`), writes
   output to `jobs/<id>/out` (append-only, framed: stream byte + length +
   data), writes `jobs/<id>/status.json` on exit, and watches
-  `jobs/<id>/lease` (mtime). Lease not renewed for **15 s** → SIGTERM the
-  tree, SIGKILL after 5 s, status `lost`.
+  `jobs/<id>/lease` (mtime). Lease not renewed for **120 s**
+  (`execenv.LeaseTTL`; a 15 s lease lost two jobs of 93 and 22 minutes to a
+  48 s outage of mariuspc's link on 2026-11-23, and its link flapped 13 to
+  48 s several more times that day) → SIGTERM the tree, SIGKILL after 5 s,
+  status `lost`. Cancels (`job.cancel`, a gone `kran run`) never wait for
+  the lease. A node publishes its lease in its node info
+  (`lease_ttl_s`); an origin gives a job up no earlier than the longer of
+  its own and the target's.
+* **Hand-over.** A daemon that stops on purpose (SIGTERM, service restart,
+  upgrade) first marks every job whose supervisor outlives it with a
+  `handover` file in the job directory; a supervisor that sees the mark
+  after the last renewal waits `execenv.HandoverTTL` (10 minutes, on its
+  own monotonic clock from when it saw the mark) instead of the lease, and
+  any later renewal returns it to the lease. Then it sends each connected
+  peer `node.restarting {hold_ms}` (an older peer answers `bad_request`,
+  which is ignored). The peer shows the node offline ("restarting") and
+  places nothing there, the origin's reattach deadline for jobs there
+  becomes at least the announced hold end plus the kill grace, and a
+  target holds the leases of the jobs it runs for the stopping origin
+  (same mark; late heartbeats of the old streams do not renew) until a new
+  stream for the job opens. Supervisors survive a daemon stop on Linux
+  (`KillMode=process`, jobs in their own scopes) and macOS
+  (`AbandonProcessGroup`); the restarted daemon re-indexes them and the
+  origin's `job.attach` renews the lease. A kill -9 or a crash sends no
+  hand-over: the lease applies. Jobs started by a kran older than this
+  feature have supervisors that do not know the mark.
+* **Lost after start.** A job that had started and is lost for good (the
+  reattach deadline passed, the target reports `lost`, or `unknown_job`
+  after a restart) is handled like an eviction: where the caller allows
+  (`rerun_evicted`, no stdin) it starts again on any node it may run on as
+  a new attempt, with the same mark in the output and `ended_by` "lost",
+  at most `MaxLostRestarts` (2) times; else it ends `infra_error` with the
+  hint `kran run --rerun-evicted lets kran do that by itself`. The origin
+  never gives up before the target's kill point (lease or hand-over) plus
+  the kill grace, so the old attempt is surely stopped.
+* A job pinned (`--node`), `--remote` or `--no-fallback` whose start fails
+  on the transport before its command ran (EOF, reset, session gone) waits
+  for the node, at most `HandoverTTL`, and is placed again; a failure that
+  is the job's own keeps ending it.
 * The target daemon renews the lease whenever it receives an origin
   heartbeat. If the target daemon restarts, supervisors keep running; the new
   daemon re-indexes `jobs/*/` and the origin reattaches (`reattach{job,
@@ -2503,7 +2540,7 @@ target side delegates to `execenv.Manager` (§10). Methods: `hello`,
 `metrics.subscribe`, `slot.acquire`, `slot.diff`, `blob.put`, `slot.commit`,
 `job.start`, `job.attach`, `job.heartbeat`, `job.signal`, `job.resize`,
 `job.cancel`, `slot.release`, `mesh.peers`, `node.drain` (§6.9),
-`mesh.nodes`, `mesh.drain`, `mesh.jobs` (§6.10). Version negotiation in `hello`
+`mesh.nodes`, `mesh.drain`, `mesh.jobs` (§6.10), `node.restarting` (§6.2). Version negotiation in `hello`
 (major must match; minor may differ).
 
 Workspace sync (protocol 1.1, `internal/daemon/syncproto.go`): a 1.1

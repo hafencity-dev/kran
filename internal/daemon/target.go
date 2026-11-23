@@ -14,6 +14,7 @@ import (
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/scheduler"
 	"github.com/hafencity-dev/kran/internal/transport"
+	"sync/atomic"
 )
 
 // targetSide serves jobs that other nodes send here. Two-phase admission:
@@ -64,6 +65,10 @@ type tjob struct {
 	ended    bool
 	endedAt  time.Time
 	watching bool
+
+	// heldOver: its origin said it stops on purpose; heartbeats of its old
+	// streams do not renew the lease until a stream opens again.
+	heldOver atomic.Bool
 
 	attachMu sync.Mutex // serializes attaching through execenv
 	procMu   sync.Mutex // guards proc and phase
@@ -906,6 +911,24 @@ func (t *targetSide) inputPump(j *tjob, proc execenv.Process) *stdinPump {
 		q.run(ctx, w)
 	})
 	return q
+}
+
+// handOverFor marks the running jobs run for origin as handed over (their
+// supervisors wait HandoverTTL for the next heartbeat) and returns how many.
+func (t *targetSide) handOverFor(origin string) int {
+	if t.d.deps.Exec == nil {
+		return 0
+	}
+	var ids []string
+	t.mu.Lock()
+	for id, j := range t.jobs {
+		if j.Origin == origin && j.started && !j.ended {
+			j.heldOver.Store(true)
+			ids = append(ids, id)
+		}
+	}
+	t.mu.Unlock()
+	return t.d.deps.Exec.HandOver(ids)
 }
 
 // reservations counts admitted jobs that have not started yet (they would

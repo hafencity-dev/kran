@@ -135,6 +135,8 @@ func (d *Daemon) servePeerStream(ps *peerSession, c net.Conn) {
 		d.handleMeshReserve(ps, pc, req)
 	case proto.PeerClock:
 		pc.respond(clockBody{Time: time.Now()})
+	case proto.PeerNodeRestarting:
+		d.handleNodeRestarting(ps, pc, req)
 	case proto.PeerAdmit:
 		t.handleAdmit(ps, pc, req)
 	case proto.PeerSlotAcquire:
@@ -197,6 +199,25 @@ func (d *Daemon) handleHello(ps *peerSession, pc *peerConn, req rawPeerRequest) 
 		d.logf("peer: %s connected", name)
 		d.peers.attachInbound(name, ps.s, h.Node.StartedAt)
 	}
+}
+
+// handleNodeRestarting: the peer's daemon stops on purpose and is back
+// within the hold (SPEC §6.2). Its node is not counted lost for that long
+// (the reattach deadline of the jobs we run there, placement), and the
+// leases of the jobs we run for it are held (the supervisors wait
+// HandoverTTL, not LeaseTTL).
+func (d *Daemon) handleNodeRestarting(ps *peerSession, pc *peerConn, req rawPeerRequest) {
+	var b proto.NodeRestarting
+	if json.Unmarshal(req.Body, &b) != nil || b.HoldMillis <= 0 {
+		pc.fail(codeBadRequest, "malformed node.restarting")
+		return
+	}
+	name := ps.name()
+	hold := time.Duration(b.HoldMillis) * time.Millisecond
+	d.peers.markAway(name, ps.s, d.now().Add(hold))
+	n := d.target.handOverFor(name)
+	d.logf("peer: %s stops on purpose and is back within %s; holding the leases of its %d jobs here", name, hold.Round(time.Second), n)
+	pc.respond(nil)
 }
 
 func (d *Daemon) handleSubscribe(pc *peerConn) {
@@ -847,7 +868,9 @@ func (t *targetSide) handleJobControl(ps *peerSession, pc *peerConn, req rawPeer
 	}
 	switch req.Method {
 	case proto.PeerJobHeartbeat:
-		err = proc.Renew()
+		if !j.heldOver.Load() {
+			err = proc.Renew()
+		}
 	case proto.PeerJobSignal:
 		var b jobSignalBody
 		json.Unmarshal(req.Body, &b)
@@ -889,6 +912,9 @@ func (t *targetSide) cancelProc(j *tjob, proc execenv.Process) error {
 // resizes and signals come back.
 func (t *targetSide) streamJob(pc *peerConn, j *tjob, proc execenv.Process, offset int64) {
 	d := t.d
+	// A stream from the origin is the origin back: the lease is the
+	// short one again.
+	j.heldOver.Store(false)
 	proc.Renew()
 	ctx, cancel := context.WithCancel(d.lifetime())
 	defer cancel()
@@ -1014,6 +1040,9 @@ func (t *targetSide) streamJob(pc *peerConn, j *tjob, proc execenv.Process, offs
 		}
 		switch ft {
 		case proto.FrameHeartbeat:
+			if j.heldOver.Load() {
+				continue // a late heartbeat of a stream whose origin said it stops
+			}
 			if err := proc.Renew(); err != nil {
 				d.logf("target: renew lease of %s: %v", j.ID, err)
 			}

@@ -174,6 +174,91 @@ func (d *Daemon) rerunHoldEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, 
 	return t, true
 }
 
+// rerunEnded handles a job that kran ended or lost (evictedError): an
+// eviction (rerunEvicted) or a loss after start (rerunLost).
+func (d *Daemon) rerunEnded(e *jobEntry, ev *evictedError) (scheduler.Ticket, bool) {
+	if ev.lost {
+		return d.rerunLost(e, ev.exit)
+	}
+	return d.rerunEvicted(e, ev.exit)
+}
+
+// rerunLost handles a job that had started and was lost for good: its node
+// did not come back within the lease or the hand-over it announced, or no
+// longer knew the job (SPEC §6.1 step 8, §6.2). The target has stopped the
+// old attempt by then (the origin gives up only after the target's kill
+// point, giveUpAt), so starting it again never runs it twice.
+//
+// Where its caller allows a restart (Req.RerunEvicted, no stdin) and kran
+// started it again after a loss fewer than proto.MaxLostRestarts times, it
+// is queued again in front on any node it may run on, as a new attempt,
+// with the same mark in its output and one notice; EndedBy says "lost".
+// Otherwise the exit is recorded as kran's (exit 125, never a failure of
+// the command), with the hint that --rerun-evicted lets kran do this by
+// itself.
+func (d *Daemon) rerunLost(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool) {
+	job := e.snapshot()
+	attempt := max(1, job.Attempt)
+	lostBefore := 0
+	for _, k := range job.EvictedBy {
+		if k == proto.EndLost {
+			lostBefore++
+		}
+	}
+	allowed := job.Spec.Req.RerunEvicted && !job.Spec.Stdin
+	if !allowed || lostBefore >= proto.MaxLostRestarts {
+		x.State, x.Code = firstState(x.State, proto.JobInfraErr), proto.ExitInfra
+		switch {
+		case allowed:
+			x.Reason += fmt.Sprintf("; it was lost %d times, the most kran starts it again for that", lostBefore+1)
+		default:
+			x.Reason += "; run it again (kran run --rerun-evicted lets kran do that by itself)"
+		}
+		e.update(func(j *proto.Job) { j.EndedBy = proto.EndLost })
+		e.finish(x)
+		return nil, false
+	}
+	d.deps.Sched.Release(e.id, nil)
+	e.unplace()
+	next := attempt + 1
+	why := firstNonEmpty(x.Reason, "lost contact with "+x.Node)
+	if job.Spec.RerunMark != proto.RerunMarkStderr {
+		mark := fmt.Sprintf("\nkran: attempt %d ended here: %s (kran's doing, not the command's); attempt %d starts below\n", attempt, why, next)
+		if err := e.spool.appendData(proto.FrameStdout, []byte(mark)); err != nil {
+			d.logf("job %s: %v", e.id, err)
+		}
+	}
+	out := e.spool.outputBytes()
+	e.mu.Lock()
+	e.started, e.streaming, e.exitReported = false, false, false
+	e.pid, e.pgid, e.scope, e.cgroup = 0, 0, "", ""
+	e.mu.Unlock()
+	e.outbox.dropInput()
+	e.update(func(j *proto.Job) {
+		j.Attempt, j.AttemptOutput = next, out
+		j.Evicted = append(j.Evicted, why)
+		j.EvictedBy = append(j.EvictedBy, proto.EndLost)
+		j.State = proto.JobQueued
+		j.Reason = "queued again in front: " + why
+		j.Live, j.Booked, j.Phase = nil, nil, nil
+		j.Node, j.Runtime, j.Local = "", "", false
+	})
+	msg := fmt.Sprintf("%s; attempt %d starts (kran's doing, not the command's)", why, next)
+	d.logf("job %s: %s", e.id, msg)
+	e.notice(noticeRerun, msg)
+	j := e.snapshot()
+	t := d.deps.Sched.Submit(&j)
+	d.publishQueue()
+	return t, true
+}
+
+func firstState(s, def proto.JobState) proto.JobState {
+	if s != "" {
+		return s
+	}
+	return def
+}
+
 // noticeRerun is the notice kind of a job kran starts again after its
 // lending ended it: kran run prints it even with --quiet, and stays
 // attached (an older kran run prints it as an info line).

@@ -96,20 +96,24 @@ const (
 // NodeInfo is the static description of a node (refreshed on daemon start and
 // every 10 minutes).
 type NodeInfo struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Hostname  string    `json:"hostname"`
-	OS        string    `json:"os"`   // GOOS
-	Arch      string    `json:"arch"` // GOARCH
-	OSVersion string    `json:"os_version"`
-	Version   string    `json:"version"` // kran version
-	CPUModel  string    `json:"cpu_model"`
-	CPUs      int       `json:"cpus"`      // logical CPUs
-	PerfCPUs  int       `json:"perf_cpus"` // performance cores where known (big.LITTLE / Apple P-cores), else CPUs
-	MemTotal  int64     `json:"mem_total"`
-	DiskTotal int64     `json:"disk_total"` // volume holding the state dir
-	GPUs      []GPU     `json:"gpus,omitempty"`
-	Runtimes  []Runtime `json:"runtimes"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Hostname  string `json:"hostname"`
+	OS        string `json:"os"`   // GOOS
+	Arch      string `json:"arch"` // GOARCH
+	OSVersion string `json:"os_version"`
+	Version   string `json:"version"` // kran version
+	// LeaseTTLSeconds: how long this node's supervisors keep a job without
+	// a heartbeat (execenv.LeaseTTL); an origin never gives a job there up
+	// before that (0: an older kran, 15 s then).
+	LeaseTTLSeconds int       `json:"lease_ttl_s,omitempty"`
+	CPUModel        string    `json:"cpu_model"`
+	CPUs            int       `json:"cpus"`      // logical CPUs
+	PerfCPUs        int       `json:"perf_cpus"` // performance cores where known (big.LITTLE / Apple P-cores), else CPUs
+	MemTotal        int64     `json:"mem_total"`
+	DiskTotal       int64     `json:"disk_total"` // volume holding the state dir
+	GPUs            []GPU     `json:"gpus,omitempty"`
+	Runtimes        []Runtime `json:"runtimes"`
 	// SingleCoreScore is a relative CPU speed score from a short built-in
 	// benchmark (higher is faster); used as the initial speed prior.
 	SingleCoreScore float64           `json:"single_core_score"`
@@ -953,6 +957,10 @@ const (
 // memory lending ended (SPEC §6.1 step 8).
 const MaxEvictionRestarts = 2
 
+// MaxLostRestarts is how often kran starts a job again that was lost after
+// it had started (EndLost), on top of the starts after evictions.
+const MaxLostRestarts = 2
+
 // AttemptJobID is the ID a job's attempt n has on its target: the job's own
 // for the first, "<id>-r<n>" for a restart, so a restart never meets the
 // files, scope or container of an earlier attempt there.
@@ -1125,6 +1133,11 @@ const (
 	EndLending    = "lending"
 	EndHold       = "hold"
 	EndRuntimeOOM = "runtime_oom"
+	// EndLost: a job that had started was lost for good (its node did not
+	// come back within the lease or hand-over, or no longer knew it), and
+	// kran started it again or, where its caller did not allow that, ended
+	// it (SPEC §6.1 step 8).
+	EndLost = "lost"
 	// EndOwnCap is no end of kran's: the job hit its own memory cap
 	// (Exit.OwnCap). It is recorded beside them (Job.EndedBy) so that the
 	// three are never mixed with it.

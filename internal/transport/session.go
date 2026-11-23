@@ -35,9 +35,9 @@ type KeepaliveConfig struct {
 }
 
 // DefaultKeepalive pings every 5 s; a calm peer silent for 45 s is dead, a
-// loaded one gets up to 2 minutes. Job leases (15 s, SPEC §6.2) are
-// shorter on purpose: a running job needs its heartbeats, while sync and
-// setup in flight, and the link itself, survive a starved peer.
+// loaded one gets up to 2 minutes. Job leases (120 s, SPEC §6.2) outlast a
+// link that comes back after a long outage; a calm peer's death is still
+// noticed after 45 s, and the origin reattaches within the lease.
 var DefaultKeepalive = KeepaliveConfig{Interval: 5 * time.Second, DeadAfter: 45 * time.Second, MaxDeadAfter: 2 * time.Minute}
 
 // SessionConfig configures a yamux session.

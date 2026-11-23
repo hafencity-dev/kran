@@ -41,6 +41,13 @@ type Manager interface {
 	Attach(ctx context.Context, jobID string) (Process, error)
 	// Active lists job IDs with live supervisors.
 	Active() []string
+	// HandOver marks the listed active jobs handed over (their supervisors
+	// wait HandoverTTL for the next heartbeat) and returns how many it
+	// marked; HandOverAll marks every active job and, as the daemon stops,
+	// makes this manager's Renew a no-op, so a heartbeat still in flight
+	// cannot undo the mark.
+	HandOver(ids []string) int
+	HandOverAll() int
 
 	// Reap runs one reaper pass (also runs periodically once Run is called).
 	Reap(ctx context.Context) error
@@ -96,8 +103,18 @@ type Process interface {
 	Wait(ctx context.Context) (proto.Exit, error)
 }
 
-// LeaseTTL is how long a job survives without a heartbeat.
-const LeaseTTL = 15 * time.Second
+// LeaseTTL is how long a job survives without a heartbeat. It outlasts a
+// link that flaps: on 2026-11-23 mariuspc's connection dropped for 48 s (and
+// on other occasions for 13 to 48 s), which a lease of 15 s turned into two
+// lost jobs of 93 and 22 minutes. Cancels do not wait for it: job.cancel
+// and a gone kran run stop the job at once.
+const LeaseTTL = 120 * time.Second
+
+// HandoverTTL is how long a job survives without a heartbeat once its
+// daemon (the target's, or its origin's) said it stops on purpose and will
+// be back: a restart or an upgrade, however slow, never costs a running job
+// (SPEC §6.2). A heartbeat ends it: the lease is LeaseTTL again.
+const HandoverTTL = 10 * time.Minute
 
 // Options configure a Manager.
 type Options struct {

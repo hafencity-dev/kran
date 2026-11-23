@@ -55,13 +55,16 @@ type supervisor struct {
 	spec superSpec
 	// enospc: the job's output said a disk was full (diskshort.go).
 	enospc atomic.Bool
-	logf   func(string, ...any)
-	lockF  *os.File
-	spool  *spoolWriter
-	evMu   sync.Mutex
-	evF    *os.File
-	ln     net.Listener
-	cg     *jobCgroup
+	// lostAfter: the lease in force when it expired (LeaseTTL, or
+	// HandoverTTL after a hand-over mark), for the reason.
+	lostAfter atomic.Int64
+	logf      func(string, ...any)
+	lockF     *os.File
+	spool     *spoolWriter
+	evMu      sync.Mutex
+	evF       *os.File
+	ln        net.Listener
+	cg        *jobCgroup
 
 	mu         sync.Mutex
 	cmd        *exec.Cmd     // running step, nil between steps
@@ -122,6 +125,9 @@ func newSupervisor(dir string) (*supervisor, error) {
 	}
 	if s.spec.LeaseTTL <= 0 {
 		s.spec.LeaseTTL = LeaseTTL
+	}
+	if s.spec.HandoverTTL <= 0 {
+		s.spec.HandoverTTL = HandoverTTL
 	}
 	if s.spec.KillGrace <= 0 {
 		s.spec.KillGrace = 5 * time.Second
@@ -720,23 +726,42 @@ func (s *supervisor) awaitRenewal(after time.Time) bool {
 
 // watchLease ends the job when the daemon stopped renewing the lease
 // (origin gone, network cut, daemon dead and not restarted).
+//
+// A daemon that stops on purpose marks the job (fileHandover): a mark this
+// supervisor sees after the last renewal extends the lease to HandoverTTL
+// from when it saw the mark, so a restart that takes longer than LeaseTTL
+// does not kill the job. A renewal after the mark returns the lease to
+// LeaseTTL: the origin is back.
 func (s *supervisor) watchLease() {
 	every := min(time.Second, s.spec.LeaseTTL/5)
 	path := filepath.Join(s.dir, fileLease)
+	mark := filepath.Join(s.dir, fileHandover)
 	// A renewal is a change of the mtime, timed with this process's
 	// monotonic clock: the wall-clock age of the file means nothing once
 	// the clock is stepped (forward: every job looks expired; back: an
-	// abandoned job lives until the clock catches up).
-	var seen time.Time
+	// abandoned job lives until the clock catches up). The same goes for
+	// the mark.
+	var seen, markSeen time.Time
 	renewed := time.Now()
+	var held time.Time // when this supervisor saw the mark in force; zero: none
 	for {
 		time.Sleep(every)
 		fi, err := os.Stat(path)
 		if err == nil && !fi.ModTime().Equal(seen) {
 			seen, renewed = fi.ModTime(), time.Now()
 		}
-		if err != nil || time.Since(renewed) > s.spec.LeaseTTL {
-			s.logf("lease expired (no heartbeat for %s); stopping the job", s.spec.LeaseTTL)
+		// The mark is read after the lease: seen in the same pass as a
+		// renewal, it is taken to be the later (never the shorter lease).
+		if mi, merr := os.Stat(mark); merr == nil && !mi.ModTime().Equal(markSeen) {
+			markSeen, held = mi.ModTime(), time.Now()
+		}
+		ttl, since := s.spec.LeaseTTL, renewed
+		if !held.IsZero() && !held.Before(renewed) {
+			ttl, since = s.spec.HandoverTTL, held
+		}
+		if err != nil || time.Since(since) > ttl {
+			s.lostAfter.Store(int64(ttl))
+			s.logf("lease expired (no heartbeat for %s); stopping the job", ttl)
 			s.terminate(killLost, s.spec.KillGrace)
 			return
 		}
@@ -1142,7 +1167,11 @@ func (s *supervisor) memWhere() string {
 }
 
 func (s *supervisor) lostReason() string {
-	return fmt.Sprintf("lost contact with the origin; %s stopped the job after %s without a heartbeat", s.spec.Node, s.spec.LeaseTTL.Round(time.Second))
+	after := time.Duration(s.lostAfter.Load())
+	if after <= 0 {
+		after = s.spec.LeaseTTL
+	}
+	return fmt.Sprintf("lost contact with the origin; %s stopped the job after %s without a heartbeat", s.spec.Node, after.Round(time.Second))
 }
 
 func (s *supervisor) commandName() string {

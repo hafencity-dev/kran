@@ -70,7 +70,20 @@ const (
 	// the peer's current time (body {"time"}), to measure the
 	// clock offset over the live session.
 	PeerClock = "clock"
+	// PeerNodeRestarting: a daemon that stops on purpose (a restart, an
+	// upgrade) tells each connected peer, before it closes the session,
+	// that it will be back (body NodeRestarting). The peer does not count
+	// it lost for the hold, and holds the leases of the jobs it runs for
+	// it (SPEC §6.2). An older peer answers code bad_request (unknown
+	// method), which the sender ignores.
+	PeerNodeRestarting = "node.restarting"
 )
+
+// NodeRestarting is the body of PeerNodeRestarting: the daemon is back
+// within HoldMillis, or its jobs are given up.
+type NodeRestarting struct {
+	HoldMillis int64 `json:"hold_ms"`
+}
 
 // MeshJobsMax bounds the jobs one mesh.jobs answer carries: the placed
 // ones first, then the waiting ones in their queue order.

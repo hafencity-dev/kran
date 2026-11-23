@@ -352,7 +352,7 @@ func (p *process) Signal(name string) error {
 }
 
 func (p *process) Renew() error {
-	if p.js.isDone() {
+	if p.js.isDone() || p.js.m.handedOver.Load() {
 		return nil
 	}
 	now := time.Now()

@@ -78,16 +78,17 @@ func (l layout) job(id string) string         { return filepath.Join(l.state, "j
 // (written once by the manager before launch) and lease (touched by the
 // manager on every heartbeat).
 const (
-	fileSpec    = "spec.json"   // supervisor input
-	fileLock    = "lock"        // flock held by the supervisor for its lifetime
-	fileLease   = "lease"       // mtime = last heartbeat
-	fileOut     = "out"         // framed output spool
-	fileEvents  = "events"      // JSON lines: ready, phase changes
-	fileStatus  = "status.json" // proto.Exit, written once at the end
-	fileLive    = "live.json"   // latest usage sample
-	fileLog     = "supervisor.log"
-	fileCtlSock = "ctl.sock"
-	dirTmp      = "tmp" // per-job TMPDIR (native)
+	fileSpec     = "spec.json"   // supervisor input
+	fileLock     = "lock"        // flock held by the supervisor for its lifetime
+	fileLease    = "lease"       // mtime = last heartbeat
+	fileHandover = "handover"    // mtime = the daemon stopped on purpose: wait HandoverTTL, not LeaseTTL
+	fileOut      = "out"         // framed output spool
+	fileEvents   = "events"      // JSON lines: ready, phase changes
+	fileStatus   = "status.json" // proto.Exit, written once at the end
+	fileLive     = "live.json"   // latest usage sample
+	fileLog      = "supervisor.log"
+	fileCtlSock  = "ctl.sock"
+	dirTmp       = "tmp" // per-job TMPDIR (native)
 )
 
 func randHex(n int) string {

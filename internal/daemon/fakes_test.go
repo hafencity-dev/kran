@@ -476,6 +476,12 @@ type fakeExec struct {
 	node     string
 	dir      string
 	leaseTTL time.Duration
+	// handoverTTL: how long a job marked handed over waits for a heartbeat
+	// (0: execenv.HandoverTTL). handedOver: HandOverAll ran and no renewal
+	// counts until the next Start or Attach, which is a new daemon.
+	handoverTTL time.Duration
+	handedOver  atomic.Bool
+	handovers   atomic.Int64 // how many jobs HandOver and HandOverAll marked
 
 	mu          sync.Mutex
 	blobs       map[string][]byte
@@ -743,13 +749,47 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 		return nil, err
 	}
 	p.exec = x
+	p.mu.Lock()
+	p.handoverTTL = x.handoverTTL
+	p.mu.Unlock()
+	x.handedOver.Store(false)
 	x.mu.Lock()
 	x.procs[req.Spec.ID] = p
 	x.mu.Unlock()
 	return p, nil
 }
 
+// HandOver and HandOverAll mark jobs as the supervisors' hand-over mark
+// does: the lease then lasts handoverTTL from now, until a renewal.
+func (x *fakeExec) HandOver(ids []string) int {
+	n := 0
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, id := range ids {
+		if p := x.procs[id]; p != nil && !p.isDone() {
+			p.handover()
+			n++
+		}
+	}
+	x.handovers.Add(int64(n))
+	return n
+}
+
+func (x *fakeExec) HandOverAll() int {
+	x.handedOver.Store(true)
+	x.mu.Lock()
+	var ids []string
+	for id, p := range x.procs {
+		if !p.isDone() {
+			ids = append(ids, id)
+		}
+	}
+	x.mu.Unlock()
+	return x.HandOver(ids)
+}
+
 func (x *fakeExec) Attach(ctx context.Context, id string) (execenv.Process, error) {
+	x.handedOver.Store(false)
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	p, ok := x.procs[id]
@@ -803,8 +843,12 @@ type fakeProc struct {
 	done      bool
 	exit      proto.Exit
 	lastRenew time.Time
-	lost      bool
-	doneCh    chan struct{}
+	// handoverAt: a hand-over mark newer than lastRenew extends the lease
+	// to handoverTTL from then.
+	handoverAt  time.Time
+	handoverTTL time.Duration
+	lost        bool
+	doneCh      chan struct{}
 
 	setupCancel chan struct{}
 	cancelOnce  sync.Once
@@ -955,7 +999,7 @@ func (p *fakeProc) watchLease() {
 		case <-t.C:
 		}
 		p.mu.Lock()
-		expired := time.Since(p.lastRenew) > p.leaseTTL
+		expired := p.leaseExpiredLocked()
 		if expired {
 			p.lost = true
 		}
@@ -965,6 +1009,23 @@ func (p *fakeProc) watchLease() {
 			return
 		}
 	}
+}
+
+func (p *fakeProc) leaseExpiredLocked() bool {
+	if !p.handoverAt.IsZero() && !p.handoverAt.Before(p.lastRenew) {
+		ttl := p.handoverTTL
+		if ttl <= 0 {
+			ttl = execenv.HandoverTTL
+		}
+		return time.Since(p.handoverAt) > ttl
+	}
+	return time.Since(p.lastRenew) > p.leaseTTL
+}
+
+func (p *fakeProc) handover() {
+	p.mu.Lock()
+	p.handoverAt = time.Now()
+	p.mu.Unlock()
 }
 
 func (p *fakeProc) isDone() bool {
@@ -1051,6 +1112,9 @@ func (p *fakeProc) Signal(name string) error {
 	return syscall.Kill(-cmd.Process.Pid, sig)
 }
 func (p *fakeProc) Renew() error {
+	if p.exec != nil && p.exec.handedOver.Load() {
+		return nil
+	}
 	p.mu.Lock()
 	p.lastRenew = time.Now()
 	p.mu.Unlock()

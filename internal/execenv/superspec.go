@@ -42,8 +42,11 @@ type superSpec struct {
 	CPUs         float64 `json:"cpus"`
 	Nice         int     `json:"nice"`
 
-	LeaseTTL    time.Duration `json:"lease_ttl"`
-	KillGrace   time.Duration `json:"kill_grace"`
+	LeaseTTL  time.Duration `json:"lease_ttl"`
+	KillGrace time.Duration `json:"kill_grace"`
+	// HandoverTTL: how long the supervisor waits for a heartbeat after the
+	// daemon marked the job handed over (0: HandoverTTL).
+	HandoverTTL time.Duration `json:"handover_ttl,omitempty"`
 	SampleEvery time.Duration `json:"sample_every"`
 
 	Setup *setupStep `json:"setup,omitempty"`

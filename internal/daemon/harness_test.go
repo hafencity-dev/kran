@@ -40,6 +40,7 @@ func testTiming() Timing {
 	t.StreamSilence = 700 * time.Millisecond
 	t.LeaseTTL = 1500 * time.Millisecond
 	t.LeaseGrace = 300 * time.Millisecond
+	t.HandoverTTL = 20 * time.Second
 	// Long enough that a sync on a loaded machine never outlives its
 	// reservation; TestReservationExpires shortens it.
 	t.ReservationTTL = 15 * time.Second
@@ -168,6 +169,7 @@ func newCluster(t *testing.T, names ...string) *cluster {
 				Prefer: "auto"},
 		}
 		n.exec = newFakeExec(name, filepath.Join(dir, "x"), n.timing.LeaseTTL)
+		n.exec.handoverTTL = n.timing.HandoverTTL
 		c.nodes[name] = n
 	}
 	for _, n := range c.nodes {
