@@ -31,6 +31,8 @@ func TestMain(m *testing.M) {
 			os.Exit(CacheTrim(os.Args[3:]))
 		case "nofsync":
 			os.Exit(NoFsync(os.Args[3:]))
+		case "tmpfswatch":
+			os.Exit(TmpfsWatch(os.Args[3:]))
 		}
 		os.Exit(2)
 	}

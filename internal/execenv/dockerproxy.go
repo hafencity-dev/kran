@@ -96,6 +96,21 @@ func containerMountSource(sock, name, dst string) string {
 	return ""
 }
 
+// errTmpfsBind: a nested container asked to bind a path under the job's own
+// tmpfs. Docker runs on the Docker host, where /kran/tmp is not the job's
+// tmpfs but an empty directory of the host: the bind would silently show
+// the wrong data, so the proxy refuses it.
+var errTmpfsBind = errors.New("it binds a path under " + ctrTmpfs + ", the job's own tmpfs, which the Docker host cannot see (a bind there would be an empty directory of the host's); put what the container needs in the workspace or /tmp, or leave TMPDIR unset")
+
+// underTmpfs reports whether src (a bind source) is the job's tmpfs or in it.
+func underTmpfs(src string) bool {
+	if !path.IsAbs(src) {
+		return false
+	}
+	p := path.Clean(src)
+	return p == ctrTmpfs || strings.HasPrefix(p, ctrTmpfs+"/")
+}
+
 func cleanAbs(p string) bool { return p != "" && path.IsAbs(p) && path.Clean(p) == p }
 
 // mapHostPath translates a bind source; ok is false when no map applies.
@@ -226,6 +241,9 @@ func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte
 		var binds []string
 		if json.Unmarshal(raw, &binds) == nil {
 			for i, b := range binds {
+				if src, _, _ := strings.Cut(b, ":"); underTmpfs(src) {
+					return nil, false, errTmpfsBind
+				}
 				if nb := rewriteBind(maps, b); nb != b {
 					binds[i], changed = nb, true
 				}
@@ -241,6 +259,9 @@ func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte
 				json.Unmarshal(mt["Type"], &typ)
 				if typ != "bind" || json.Unmarshal(mt["Source"], &src) != nil {
 					continue
+				}
+				if underTmpfs(src) {
+					return nil, false, errTmpfsBind
 				}
 				if h, ok := mapHostPath(maps, src); ok {
 					mt["Source"], _ = json.Marshal(h)
@@ -416,6 +437,9 @@ func rewriteCreateVolume(maps []dockerMap, body []byte) ([]byte, bool, error) {
 	for _, o := range strings.Split(opts["o"], ",") {
 		isBind = isBind || o == "bind" || o == "rbind"
 	}
+	if isBind && underTmpfs(opts["device"]) {
+		return nil, false, errTmpfsBind
+	}
 	h, ok := mapHostPath(maps, opts["device"])
 	if !isBind || !ok {
 		return body, false, nil
@@ -453,6 +477,9 @@ func rewriteRequest(maps []dockerMap, score int, job string, req *http.Request) 
 		return errors.New("request body too large")
 	}
 	nb, changed, err := fn(maps, body)
+	if errors.Is(err, errTmpfsBind) {
+		return fmt.Errorf("the Docker proxy refused this request: %w", err)
+	}
 	if err != nil && (score > 0 || job != "") && createContainerRe.MatchString(req.URL.Path) {
 		// Passed on unread it could reach Docker with any score it asks.
 		return fmt.Errorf("the Docker proxy refused this container create (%v); kran gives the containers a job creates the job's place in the kernel's kill order and passes on only a create it can read", err)

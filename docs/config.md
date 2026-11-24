@@ -90,6 +90,7 @@ match = "go test*"
 cpus = 8
 mem = "6GiB"
 # firm = true                  # book cpus/mem for the whole run: never lend what it does not use
+# tmpfs = "512MiB"            # size (or integer bytes, 0 = none) of a container job's own exec tmpfs at $KRAN_TMPFS; default: the lesser of 2 GiB and a quarter of the memory it books; kran run --tmpfs overrides. The setup step has its own; opting in with TMPDIR=$KRAN_TMPFS breaks binds of temp files into nested containers (refused). A kran from before this setting stops on it: write it once every kran that reads the file is newer
 # rerun_evicted = true         # matching commands may be started again when kran's memory lending ended one (top-level: every command of the repository); the origin's [submit] rerun_evicted must allow it too
 # local = true                 # keep matching commands on this machine
 # gpu = true                   # also: os = "any", priority = "low"

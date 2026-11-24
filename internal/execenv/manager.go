@@ -698,6 +698,9 @@ func (m *manager) nativeSpec(spec *superSpec, req *StartRequest, s *slot, dir st
 		return err
 	}
 	spec.ToolchainNote = tp.note
+	if t := req.Spec.Req.Tmpfs; t != nil && *t > 0 {
+		m.logf("job %s: --tmpfs is ignored: a native job has no tmpfs (only container jobs do)", req.Spec.ID)
+	}
 	tmp := filepath.Join(dir, dirTmp)
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		return fmt.Errorf("job tmp: %w", err)

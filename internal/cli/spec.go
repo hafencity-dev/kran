@@ -28,8 +28,11 @@ type RunFlags struct {
 	PrintSpec               bool
 	Dir                     string
 	Node, Mem, Priority, Sh string
-	CPUs                    float64
-	Labels, ExtraEnv        []string
+	// Tmpfs is --tmpfs: the size of the job's own exec tmpfs ("" default,
+	// "0" none).
+	Tmpfs            string
+	CPUs             float64
+	Labels, ExtraEnv []string
 }
 
 // SpecInput is everything BuildSpec needs, injectable for tests.
@@ -147,7 +150,13 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 		req.OS = proto.OSAny
 	}
 	var memStr string
+	var tmpfsAsk *int64
 	if rule != nil {
+		if n, set, err := rule.TmpfsBytes(); err != nil {
+			return spec, usagef(".kran.toml rule: %v", err)
+		} else if set {
+			tmpfsAsk = &n
+		}
 		if rule.OS != "" {
 			req.OS = rule.OS
 		}
@@ -181,6 +190,27 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 			return spec, usagef("--mem: %v", err)
 		}
 		req.Mem = n
+	}
+	if f.Tmpfs != "" {
+		n, err := config.ParseSize(f.Tmpfs)
+		if err != nil {
+			return spec, usagef("--tmpfs: %v", err)
+		}
+		tmpfsAsk = &n
+	}
+	req.Tmpfs = tmpfsAsk
+	if in.Notice != nil {
+		for _, w := range pc.Warnings {
+			in.Notice(w)
+		}
+		if n := tmpfsAsk; n != nil && *n > 0 {
+			switch {
+			case f.Local:
+				in.Notice("--tmpfs does nothing for a job run with --local: it is not a container")
+			case req.Mem > 0 && *n > req.Mem:
+				in.Notice("--tmpfs " + config.FormatSize(*n) + " is more than --mem " + config.FormatSize(req.Mem) + ": tmpfs pages count in the job's memory, so the job is ended before it is full")
+			}
+		}
 	}
 	switch {
 	case f.Local && f.Remote:

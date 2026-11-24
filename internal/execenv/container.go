@@ -772,6 +772,10 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		groups = append(groups, strconv.Itoa(dk.sockGID))
 	}
 
+	spec.Tmpfs = ctrTmpfsSize(startLimits(*req).Mem, req.Spec.Req.Tmpfs)
+	if spec.MemMax > 0 && spec.Tmpfs > spec.MemMax {
+		m.logf("job %s: --tmpfs %s is more than the job's %s memory cap: its pages count in the cap, so the job is ended before the tmpfs is full", req.Spec.ID, fmtGiB(spec.Tmpfs), fmtGiB(spec.MemMax))
+	}
 	fixed := map[string]string{
 		"HOME": home, "USER": user, "LOGNAME": user, "SHELL": "/bin/bash", "PATH": ctrPathFor(home, fresh), "TMPDIR": ctrTmp,
 		"GOCACHE": ctrCache + "/go-build", "GOMODCACHE": ctrCache + "/gomod",
@@ -784,6 +788,9 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		"KRAN_INIT_UID": strconv.Itoa(os.Getuid()), "KRAN_INIT_GID": strconv.Itoa(os.Getgid()),
 		"KRAN_INIT_GROUPS": strings.Join(groups, ","), "KRAN_INIT_USER": user, "KRAN_INIT_GROUP": nodeGroupName(),
 		"KRAN_INIT_TOOLS": initTools, "KRAN_INIT_SHIMS": initShims, "KRAN_INIT_TZ": oe.TZ,
+	}
+	if spec.Tmpfs > 0 {
+		fixed["KRAN_TMPFS"] = ctrTmpfs
 	}
 	if !req.Spec.Req.NoDocker {
 		fixed["KRAN_INIT_DOCKER_MAP"] = encodeDockerMaps(m.dockerMaps(ctx, dk, s, root, home, homeMount))
@@ -881,6 +888,9 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 			a = append(a, "--mount", freshHomeMount(home, m.ns), "--cap-add", "CHOWN")
 		}
 		a = append(a, "--mount", slotMount)
+		if spec.Tmpfs > 0 {
+			a = append(a, "--tmpfs", ctrTmpfsArg(spec.Tmpfs))
+		}
 		// The Docker socket lets testcontainers and docker compose work in
 		// jobs; it is root-equivalent on rootful Docker (SPEC §9), so a
 		// project can opt out. kran-init puts the bind-mount proxy in
