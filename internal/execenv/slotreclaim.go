@@ -215,12 +215,17 @@ func slotOwnedError(err error) bool {
 	if errors.Is(err, errSlotInUse) {
 		return true
 	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "docker daemon socket") || strings.Contains(msg, "docker.sock") || strings.Contains(msg, "cannot connect to the docker") {
-		return false // the engine's socket refused kran: not the slot's content
-	}
 	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EBUSY) {
 		return true
+	}
+	msg := strings.ToLower(err.Error())
+	// The Docker CLI's own wording when the engine refuses or is away; a
+	// path in rm's message (a slot holding a file named docker.sock) is not
+	// this.
+	for _, w := range []string{"to connect to the docker daemon socket", "cannot connect to the docker daemon", "is the docker daemon running", "error during connect"} {
+		if strings.Contains(msg, w) {
+			return false
+		}
 	}
 	for _, w := range []string{"permission denied", "operation not permitted", "directory not empty", "resource busy", "mount point", "is a symlink", "does not resolve"} {
 		if strings.Contains(msg, w) {

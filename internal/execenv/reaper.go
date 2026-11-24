@@ -45,6 +45,7 @@ func (m *manager) Reap(ctx context.Context) error {
 	if !m.trashSwept.Load() && m.sweepTrash(ctx) {
 		m.trashSwept.Store(true) // once per daemon start: before any slot is removed again
 	}
+	m.retryParked(ctx)
 	if err := m.gcSlots(ctx); err != nil {
 		errs = append(errs, err)
 	}
@@ -303,6 +304,10 @@ func (m *manager) removeSlot(ctx context.Context, s *slot) (err error) {
 			os.Remove(m.pool.setupKeyPath(s))
 		}
 	}()
+	// The setup key goes before anything is renamed or deleted: a crash
+	// between the rename and the forget must not leave a key that says the
+	// setup of a slot that is gone (or half gone) is done.
+	os.Remove(m.pool.setupKeyPath(s))
 	if h := m.tun.removeSlotErr; h != nil {
 		if err := h(s); err != nil {
 			return err
@@ -336,11 +341,17 @@ func uncertainEnd(ctx context.Context, err error) bool {
 		strings.Contains(err.Error(), "signal: ")
 }
 
-// giveBackSlot makes a slot whose removal failed available again, unless
-// the removal was cut short.
+// giveBackSlot makes a slot whose removal failed available again. Only when
+// the rename step itself was cut short is it parked (the next pass looks
+// whether it moved: retryParked); every other failure leaves the slot as it
+// was.
 func (m *manager) giveBackSlot(ctx context.Context, s *slot, err error) {
-	if uncertainEnd(ctx, err) {
-		m.logf("slot %s/%d: the removal was cut short (%v); the slot stays out of use until the daemon restarts", short(s.repo), s.index, err)
+	var cut *cutShortError
+	if errors.As(err, &cut) {
+		m.logf("slot %s/%d: the removal was cut short (%v); the next pass looks whether it moved", short(s.repo), s.index, err)
+		m.stuckMu.Lock()
+		m.parked = append(m.parked, s)
+		m.stuckMu.Unlock()
 		return
 	}
 	m.pool.unremove(s)

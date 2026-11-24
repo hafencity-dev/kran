@@ -33,7 +33,8 @@ exec)
   case "$*" in
   *"exec --user 0 sha256:abc sh -c"*)
     case "$*" in
-    *"mv -T"*) shift 8; echo "$1/$2" >> "$d/rms"; rm -rf "$d/vol/$1/$2"; exit 0 ;;
+    *"mv -T"*) shift 8; echo "$1/$2" >> "$d/rms"; rm -rf "$d/vol/$1/$2"; echo moved; exit 0 ;;
+    *"echo present"*) shift 8; if [ -e "$d/vol/$1/$2" ]; then echo present; else echo absent; fi; exit 0 ;;
     *) exit 0 ;;
     esac ;;
   *" df "*)
@@ -504,8 +505,9 @@ func TestStaleSlotBackoffAndCutShortRemoval(t *testing.T) {
 		t.Errorf("logged %d times:\n%s", n, te.log.String())
 	}
 
-	// Cut short: not handed back; the setup key is gone.
-	m.tun.removeSlotErr = func(*slot) error { return context.DeadlineExceeded }
+	// Cut short in the rename step: parked, not handed back; the setup key
+	// is gone.
+	m.tun.removeSlotErr = func(*slot) error { return &cutShortError{context.DeadlineExceeded} }
 	clock = clock.Add(5 * time.Hour)
 	s := m.pool.evictLRU(locHost, time.Time{})
 	if s == nil {
@@ -522,6 +524,9 @@ func TestStaleSlotBackoffAndCutShortRemoval(t *testing.T) {
 	}
 	if m.pool.evictLRU(locHost, time.Time{}) != nil {
 		t.Error("a slot whose removal was cut short was handed back")
+	}
+	if len(m.parked) != 1 {
+		t.Errorf("parked %d slots, want 1", len(m.parked))
 	}
 }
 
@@ -640,6 +645,25 @@ func TestSlotRemovalSafetyInARealHelper(t *testing.T) {
 			t.Fatal("a slot a container mounts was removed")
 		}
 	})
+	t.Run("planted-trash-symlink", func(t *testing.T) {
+		s, p := mk(906, map[string]string{"f": "x"})
+		if err := root("sh", "-c", "rm -rf /kran/slots/.trash && ln -s "+filepath.Dir(np)+" /kran/slots/.trash"); err != nil {
+			t.Fatal(err)
+		}
+		defer root("rm", "-f", "/kran/slots/.trash")
+		if _, err := m.removeVolumeSlot(ctx, s); err == nil || slotOwnedError(err) {
+			t.Fatalf("got %v, want a refusal that is not the slot's (.trash is the trouble)", err)
+		}
+		if !exists(p+"/f") || !exists(np+"/keep") {
+			t.Fatal("a slot was moved through the planted .trash, or the neighbour lost a file")
+		}
+		if m.deleteTrash(ctx, "test") {
+			t.Fatal("the sweep ran through the planted .trash")
+		}
+		if !exists(np + "/keep") {
+			t.Fatal("the sweep deleted the neighbour through the planted .trash")
+		}
+	})
 	t.Run("trash-is-swept", func(t *testing.T) {
 		s, p := mk(905, map[string]string{"f": "x"})
 		if err := m.removeSlot(ctx, s); err != nil {
@@ -663,4 +687,168 @@ func TestSlotRemovalSafetyInARealHelper(t *testing.T) {
 			t.Fatal("the leftover trash was not swept")
 		}
 	})
+}
+
+// The setup key is deleted before the removal starts, so a crash between
+// the rename and the forget cannot leave a key for a slot that is gone.
+func TestSetupKeyGoesBeforeTheRemoval(t *testing.T) {
+	te := newTestEnv(t)
+	m := te.m
+	ctx := context.Background()
+	ref, err := m.AcquireSlot(ctx, testRepo, "wta", proto.RuntimeNative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	te.commit(ref, testRepo, map[string]string{"f": "x"})
+	m.ReleaseSlot(ref)
+	s := m.pool.evictLRU(locHost, time.Time{})
+	os.WriteFile(m.pool.setupKeyPath(s), []byte("k"), 0o600)
+	seen := true
+	m.tun.removeSlotErr = func(s *slot) error { _, e := os.Stat(m.pool.setupKeyPath(s)); seen = e == nil; return nil }
+	if err := m.removeSlot(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if seen {
+		t.Error("the setup key still existed when the removal began")
+	}
+}
+
+// A slot holding a file named docker.sock is the slot's own trouble, an
+// engine refusal is not; and what cannot be inspected is not "nobody uses it".
+func TestDockerSockInASlotIsStillSlotOwned(t *testing.T) {
+	rm := errors.New("docker exec: exit status 1: rm: cannot remove '/kran/slots/r/0/run/docker.sock': Permission denied")
+	if !slotOwnedError(rm) {
+		t.Error("a docker.sock inside the slot made its permission error the runtime's")
+	}
+	eng := errors.New("docker exec: exit status 1: permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock")
+	if slotOwnedError(eng) {
+		t.Error("the engine's refusal counted as the slot's")
+	}
+}
+
+func TestSlotUsersFailsClosed(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, tun *tunables) { tun.forceVolume = true })
+	m := te.m
+	dir := t.TempDir()
+	run := func(body string) *dockerEnv {
+		cli := filepath.Join(dir, "docker")
+		os.WriteFile(cli, []byte("#!/bin/sh\n"+body), 0o755)
+		return &dockerEnv{cli: cli, cliEnv: []string{"PATH=/usr/bin:/bin"}}
+	}
+	ctx := context.Background()
+	if _, err := m.slotUsers(ctx, run(`echo "daemon down" >&2; exit 1`), "r/0"); err == nil {
+		t.Error("a failed ps was taken for no users")
+	}
+	if _, err := m.slotUsers(ctx, run(`case "$1" in ps) echo abc; exit 0;; inspect) echo "not json"; exit 0;; esac`), "r/0"); err == nil {
+		t.Error("unreadable inspect output was taken for no users")
+	}
+	if _, err := m.slotUsers(ctx, run(`case "$1" in ps) echo abc; exit 0;; inspect) echo "boom" >&2; exit 1;; esac`), "r/0"); err == nil {
+		t.Error("a failed inspect was taken for no users")
+	}
+	// A vanished container is skipped.
+	us, err := m.slotUsers(ctx, run(`case "$1" in ps) echo abc; exit 0;; inspect) echo "Error: No such object: abc" >&2; exit 1;; esac`), "r/0")
+	if err != nil || len(us) != 0 {
+		t.Errorf("vanished container: %v %v", us, err)
+	}
+	// A bind mount whose place on the host is unknown cannot be compared.
+	bind := `case "$1" in ps) echo abc; exit 0;; inspect) echo '[{"Id":"abc","Name":"/c","State":{"Running":true},"Config":{"Labels":{}},"HostConfig":{"RestartPolicy":{"Name":""},"Mounts":[]},"Mounts":[{"Type":"bind","Source":"/x"}]}]'; exit 0;; esac`
+	if _, err := m.slotUsers(ctx, run(bind), "r/0"); err == nil {
+		t.Error("a bind mount with an unknown volume place was taken for no users")
+	}
+	// -v kran-slots:/x counts; a stopped job container with a restart policy counts; a stopped one without does not.
+	vol := m.volume("slots")
+	js := func(name string, running bool, restart, label string) string {
+		return fmt.Sprintf(`{"Id":"%s","Name":"/%s","State":{"Running":%v},"Config":{"Labels":{%s}},"HostConfig":{"RestartPolicy":{"Name":"%s"},"Mounts":[]},"Mounts":[{"Type":"volume","Name":"%s"}]}`, name, name, running, label, restart, vol)
+	}
+	all := "[" + js("run1", true, "", "") + "," + js("stopped-restart", false, "always", `"kran.job":"j"`) + "," + js("stopped", false, "", `"kran.job":"j"`) + "]"
+	us, err = m.slotUsers(ctx, run(`case "$1" in ps) echo abc; exit 0;; inspect) echo '`+all+`'; exit 0;; esac`), "r/0")
+	if err != nil || strings.Join(us, ",") != "run1,stopped-restart" {
+		t.Errorf("users %v, %v", us, err)
+	}
+}
+
+// The helper's mounts are compared entry by entry, not as a substring.
+func TestHelperMountIsComparedExactly(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, tun *tunables) { tun.forceVolume = true })
+	m := te.m
+	dk, _ := volumeReclaimDocker(t, m, 5*gib)
+	b, _ := os.ReadFile(dk.cli)
+	os.WriteFile(dk.cli, []byte(strings.Replace(string(b), m.volume("slots")+">/kran/slots;", m.volume("slots")+">/kran/slots/sub;", 1)), 0o755)
+	if _, err := m.slotsRoute(context.Background(), dk); err == nil {
+		t.Error("a volume mounted at a path that only starts with /kran/slots was accepted")
+	}
+}
+
+// A slot that is not there is "already gone", with no trash entry to delete.
+func TestAlreadyGoneIsSaidAndSweepIsOnlySetOnSuccess(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, tun *tunables) { tun.forceVolume = true })
+	m := te.m
+	dk, dir := volumeReclaimDocker(t, m, 5*gib)
+	b, _ := os.ReadFile(dk.cli)
+	// the step answers "gone"
+	os.WriteFile(dk.cli, []byte(strings.Replace(string(b), `echo moved; exit 0`, `echo gone; exit 0`, 1)), 0o755)
+	m.rtMu.Lock()
+	m.dk = dk
+	m.rtMu.Unlock()
+	s, err := m.pool.acquire(context.Background(), testRepo, "", locVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.pool.release(s)
+	trash, err := m.removeVolumeSlot(context.Background(), s)
+	if err != nil || trash != "" {
+		t.Fatalf("got %q %v", trash, err)
+	}
+	if !strings.Contains(te.log.String(), "was already gone") || strings.Contains(te.log.String(), "moved to") {
+		t.Errorf("log:\n%s", te.log.String())
+	}
+	_ = dir
+	// A sweep that fails is not a done sweep.
+	os.WriteFile(dk.cli, []byte(strings.Replace(string(b), `*) exit 0 ;;
+    esac ;;`, `*) echo "sweep failed" >&2; exit 1 ;;
+    esac ;;`, 1)), 0o755)
+	if m.sweepTrash(context.Background()) {
+		t.Error("a failed sweep reported success")
+	}
+}
+
+// A slot parked after a cut-short rename is looked at again: gone it is
+// forgotten, still there it is handed back.
+func TestParkedSlotsAreRetried(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, tun *tunables) { tun.forceVolume = true })
+	m := te.m
+	dk, dir := volumeReclaimDocker(t, m, 5*gib)
+	m.rtMu.Lock()
+	m.dk = dk
+	m.rtMu.Unlock()
+	ctx := context.Background()
+	a, _ := m.pool.acquire(ctx, testRepo, "", locVolume)
+	m.pool.release(a)
+	b, _ := m.pool.acquire(ctx, fmt.Sprintf("%064x", 7), "", locVolume)
+	m.pool.release(b)
+	for _, s := range []*slot{a, b} {
+		m.pool.mu.Lock()
+		s.removing = true
+		m.pool.mu.Unlock()
+		m.giveBackSlot(ctx, s, &cutShortError{context.DeadlineExceeded})
+	}
+	os.MkdirAll(filepath.Join(dir, "vol", a.repo, "0"), 0o755) // a is still there; b is not
+	m.retryParked(ctx)
+	if len(m.parked) != 0 {
+		t.Fatalf("still parked: %d", len(m.parked))
+	}
+	m.pool.mu.Lock()
+	aRemoving := a.removing
+	var kept int
+	for _, s := range m.pool.repos[poolKey(b.repo, locVolume)] {
+		kept++
+		_ = s
+	}
+	m.pool.mu.Unlock()
+	if aRemoving {
+		t.Error("the slot that is still there was not handed back")
+	}
+	if kept != 0 {
+		t.Error("the slot that is gone was not forgotten")
+	}
 }

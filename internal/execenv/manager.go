@@ -105,7 +105,9 @@ type manager struct {
 	stuckMu sync.Mutex
 	// trashSwept: .trash of the slots volume was swept since this start.
 	trashSwept atomic.Bool
-	stuck      map[*slot]stuckSlot
+	// parked: slots whose removal was cut in the rename step (stuckMu).
+	parked []*slot
+	stuck  map[*slot]stuckSlot
 
 	jobsMu sync.Mutex
 	jobs   map[string]*jobState
