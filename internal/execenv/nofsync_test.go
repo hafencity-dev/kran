@@ -150,6 +150,14 @@ func fsyncProbe(mode string, args []string) int {
 			last = c
 		}
 		fmt.Println(strings.Join(per, ","))
+	case "listen-then":
+		// an outer layer's listener: a filter that allows everything but
+		// has a notification listener, then argv runs under it
+		if err := installAllowAllListener(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 3
+		}
+		return execArgv(args)
 	case "child":
 		self, _ := os.Executable()
 		o, err := exec.Command(self, "helper", "fsync", args[0]).CombinedOutput()
@@ -162,6 +170,27 @@ func fsyncProbe(mode string, args []string) int {
 	return 0
 }
 
+// installAllowAllListener installs, on this thread and so for this process
+// and what it execs, a filter that allows every call and has a listener
+// nobody reads: what the host's init or an enclosing supervisor leaves in a
+// process tree.
+func installAllowAllListener() error {
+	runtime.LockOSThread() // first: no_new_privs and the filter are per thread
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		return err
+	}
+	prog := []unix.SockFilter{{Code: 0x06, K: 0x7fff0000}} // BPF_RET|BPF_K, SECCOMP_RET_ALLOW
+	fprog := unix.SockFprog{Len: 1, Filter: &prog[0]}
+	fd, _, e := unix.Syscall(unix.SYS_SECCOMP, seccompSetModeFilter, filterFlagNewListener, uintptr(unsafe.Pointer(&fprog)))
+	if e != 0 {
+		return e
+	}
+	// The kernel drops a listener with its last fd (the check for a
+	// second one then passes): keep this one open across the exec.
+	_, err := unix.FcntlInt(fd, unix.F_SETFD, 0)
+	return err
+}
+
 func unsafe_ptr(b []byte) uintptr { return uintptr(unsafe.Pointer(&b[0])) }
 
 func nofsyncTestKernel(t *testing.T) {
@@ -169,6 +198,22 @@ func nofsyncTestKernel(t *testing.T) {
 	if rel, ok := kernelOK(); !ok {
 		t.Skipf("kernel %s cannot continue notified calls", rel)
 	}
+	if outerListener(t) {
+		t.Skip("an outer layer already holds this process tree's one seccomp listener (a kran job under a supervisor, or a host whose init holds it, as WSL2's does): kran cannot install its own here, see TestNoFsyncOuterListener")
+	}
+}
+
+// outerListener reports whether a new listener cannot be installed here.
+func outerListener(t *testing.T) bool {
+	t.Helper()
+	out, err := exec.Command(testBinary(t), "helper", "listen-then", testBinary(t), "helper", "pipe").CombinedOutput()
+	if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 3 {
+		if strings.Contains(string(out), unix.EBUSY.Error()) {
+			return true
+		}
+		t.Fatalf("installing a listener failed for a reason other than an outer listener: %s", out)
+	}
+	return false
 }
 
 // runNofsync runs `helper <mode> <args>` under the supervisor with the
@@ -441,5 +486,62 @@ func TestNoFsyncForwardsSIGINTWithAPtyForeground(t *testing.T) {
 func TestNoFsyncProbe(t *testing.T) {
 	if err := exec.Command(testBinary(t), "internal", "nofsync", "--probe").Run(); err != nil {
 		t.Fatalf("--probe: %v", err)
+	}
+}
+
+// Where a layer above kran already holds a listener (an enclosing kran job's
+// supervisor, the host's init: on a WSL2 node its init-systemd holds one for
+// the whole distro, measured on 2026-11-24, so fsync = "off" never worked
+// there and every job said "seccomp: device or resource busy"), kran cannot
+// install its own: the job runs, with fsync on, and the one line says why in
+// words that name the cause. The test plays that layer itself.
+func TestNoFsyncOuterListener(t *testing.T) {
+	if rel, ok := kernelOK(); !ok {
+		t.Skipf("kernel %s cannot continue notified calls", rel)
+	}
+	if outerListener(t) {
+		t.Skip("this tree already has an outer listener, so the test cannot place its own")
+	}
+	self := testBinary(t)
+	// the real call reaches the kernel (EINVAL on a /proc file) and the job's exit code is its own
+	cmd := exec.Command(self, "helper", "listen-then", self, "internal", "nofsync", "--rules", "-/",
+		"--", self, "helper", "fsync", "/proc/self/status")
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("the job must run: %v\n%s", err, errb.String())
+	}
+	if got := strings.TrimSpace(out.String()); got != einval {
+		t.Errorf("fsync under an outer listener = %q, want the kernel's %q (fsync stays on)", got, einval)
+	}
+	e := errb.String()
+	if strings.Count(e, "kran adds no fsync filter of its own in this job") != 1 || strings.Contains(e, "fsync stays on") || !strings.Contains(e, "already installed in this process tree by a layer above kran") {
+		t.Errorf("want one line naming the outer listener, got %q", e)
+	}
+	if strings.Contains(e, "device or resource busy") {
+		t.Errorf("the line must not call it busy: %q", e)
+	}
+}
+
+// Two supervisors nested (a kran job that itself starts a job with fsync
+// off): the outer one's filter and listener serve the whole tree, so the
+// inner one finds its listener busy, says why once and runs the job, which
+// stays under the outer filter (its fsync is still answered 0).
+func TestNoFsyncNestedSupervisors(t *testing.T) {
+	nofsyncTestKernel(t)
+	self := testBinary(t)
+	cmd := exec.Command(self, "internal", "nofsync", "--rules", "-/", "--quiet", "--",
+		self, "internal", "nofsync", "--rules", "-/", "--",
+		self, "helper", "fsync", "/proc/self/status")
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("%v\n%s", err, errb.String())
+	}
+	if got := strings.TrimSpace(out.String()); got != "0" {
+		t.Errorf("fsync of the nested job = %q, want 0 (the outer filter still serves it)", got)
+	}
+	if !strings.Contains(errb.String(), "already installed in this process tree") {
+		t.Errorf("the inner supervisor must say why it installs nothing: %q", errb.String())
 	}
 }
