@@ -670,12 +670,29 @@ another directory and goes only with `--print-spec`.
   operation not permitted, directory not empty, busy) marks a slot; an
   error of the runtime or the disk ends the pass and marks nothing.
   Deletion copes with what jobs leave in a slot (the slot is kran's): a
-  volume slot is removed as root in the running sync helper's container
-  (`docker exec --user 0 ... rm -rf --one-file-system`; nested containers
-  of a job write files as uid 0, which the helper's own uid cannot remove),
-  with no image and no helper binary needed; where no helper runs, a
-  throwaway root container of the newest earlier runner image
-  (`--pull=never`) mounts the volume. Host slots are removed through
+  volume slot is removed as uid 0 (nested containers of a job write files
+  as uid 0, which the helper's own uid cannot remove), in two steps. First
+  the slot is renamed, atomically, to `/kran/slots/.trash/<repo>-<idx>-<nonce>`
+  (a dot-name cannot be a repo id) by a shell step that refuses a symlinked
+  repo directory or slot, a repo directory that does not resolve inside the
+  volume, and any mount point in or at the slot (a bind mount on the same
+  device would let `rm --one-file-system` empty its source); then the slot
+  is forgotten, and only then is the trash entry deleted
+  (`rm -rf --one-file-system --preserve-root=all`). A restart or timeout
+  mid-delete leaves a trash entry, never a half-deleted slot; the first
+  reaper pass of a daemon sweeps `.trash`. A slot is never handed back after
+  a removal cut short by a context or signal, and any failed removal drops
+  the slot's setup key. The step runs in the running sync helper, inspected
+  first (labels `kran.ns`, `kran.role=sync`, the slots volume at
+  `/kran/slots`) and used by id; where none runs, in a throwaway container
+  of the current runner image (else the previous one; its `kran.ns` label
+  checked) with `--pull=never`, `--cap-drop ALL` plus DAC_OVERRIDE and
+  FOWNER, `no-new-privileges`, `--read-only`, 1 CPU, 512 MiB. A slot that a
+  running container still mounts (a volume mount of its subpath or a bind
+  mount in it, found by `docker inspect`) is skipped and marked stuck. Each
+  removal logs one line naming the full path, uid 0 and the route. Stale
+  (TTL) slots obey the same back-off. A permission error from the Docker
+  socket is not the slot's. Host slots are removed through
   descriptors, each component opened with O_NOFOLLOW below the one before,
   making unreadable directories usable first; no link is followed. The sync
   apply makes a directory writable before it removes or replaces a file in

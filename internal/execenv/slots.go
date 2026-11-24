@@ -522,7 +522,7 @@ func (p *slotPool) abandoned(idle time.Duration) []*slot {
 // proto.BaseSlotsPerRepo of a repository (slot GC); the caller deletes
 // their files, then forget drops them from the pool (unremove when that
 // failed). Until then nobody is handed the slot or its index.
-func (p *slotPool) stale(idle time.Duration) []*slot {
+func (p *slotPool) stale(idle time.Duration, skip func(*slot) bool) []*slot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// Make sure repos never touched by this daemon are considered too.
@@ -542,7 +542,7 @@ func (p *slotPool) stale(idle time.Duration) []*slot {
 			if s.index >= proto.BaseSlotsPerRepo {
 				c = extraCut
 			}
-			if !s.busy && !s.removing && p.lastUsed(s).Before(c) {
+			if !s.busy && !s.removing && !(skip != nil && skip(s)) && p.lastUsed(s).Before(c) {
 				s.removing = true
 				out = append(out, s)
 			}

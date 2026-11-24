@@ -172,7 +172,7 @@ func (m *manager) reclaimSlotsTo(ctx context.Context, loc slotLoc, disk string, 
 		m.logf("disk: removing idle slot %s/%d (last used %s): %s has %s free, kran keeps %s free",
 			short(s.repo), s.index, m.slotLastUsed(s).Format(time.DateTime), disk, fmtGiB(free), fmtGiB(reserve))
 		if err := m.removeSlot(ctx, s); err != nil {
-			m.pool.unremove(s)
+			m.giveBackSlot(ctx, s, err)
 			if !slotOwnedError(err) {
 				// The runtime or the disk is the trouble, not this slot:
 				// the pass ends, nothing is marked.
@@ -209,14 +209,20 @@ type stuckSlot struct {
 // that even root's removal met, a directory that stays non-empty, a mount):
 // only these mark a slot stuck.
 func slotOwnedError(err error) bool {
-	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EBUSY) {
-		return true
-	}
 	if errors.Is(err, ErrRuntimeUnavailable) || errors.Is(err, ErrDiskFloor) {
 		return false
 	}
+	if errors.Is(err, errSlotInUse) {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
-	for _, w := range []string{"permission denied", "operation not permitted", "directory not empty", "resource busy"} {
+	if strings.Contains(msg, "docker daemon socket") || strings.Contains(msg, "docker.sock") || strings.Contains(msg, "cannot connect to the docker") {
+		return false // the engine's socket refused kran: not the slot's content
+	}
+	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EBUSY) {
+		return true
+	}
+	for _, w := range []string{"permission denied", "operation not permitted", "directory not empty", "resource busy", "mount point", "is a symlink", "does not resolve"} {
 		if strings.Contains(msg, w) {
 			return true
 		}
