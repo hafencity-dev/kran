@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -294,20 +295,15 @@ func (m *manager) removeSlot(ctx context.Context, s *slot) error {
 		}
 	}
 	if s.loc == locHost {
-		if err := removeAllForce(m.pool.hostPath(s)); err != nil {
+		if err := removeSlotTree(m.l.slotsDir(), filepath.Join(s.repo, strconv.Itoa(s.index))); err != nil {
 			return err
 		}
-	} else if _, err := m.volumeApply(ctx, applyReq{Op: "remove", Slot: m.pool.ref(s).Path}, nil); err != nil {
-		// A file of another uid in the slot (a job that ran as root, or a
-		// container's own user) blocks the helper's uid: the same removal
-		// as root in the helper's container, which holds the volume.
-		if errors.Is(err, errNoReply) || ctx.Err() != nil {
-			return err
-		}
-		m.logf("slot %s/%d: removal failed (%v); retrying as root in the sync helper", short(s.repo), s.index, err)
-		if _, rerr := m.volumeApply(ctx, applyReq{Op: "remove", Slot: m.pool.ref(s).Path, asRoot: true}, nil); rerr != nil {
-			return rerr
-		}
+	} else if err := m.removeVolumeSlot(ctx, s); err != nil {
+		return err
 	}
-	return m.pool.forget(s)
+	if err := m.pool.forget(s); err != nil {
+		return err
+	}
+	m.clearStuck(s)
+	return nil
 }

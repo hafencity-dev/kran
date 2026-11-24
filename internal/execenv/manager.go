@@ -103,7 +103,7 @@ type manager struct {
 	// stuck: slots whose deletion failed, skipped by the reclaim until
 	// their back-off ends (slotreclaim.go).
 	stuckMu sync.Mutex
-	stuck   map[string]stuckSlot
+	stuck   map[*slot]stuckSlot
 
 	jobsMu sync.Mutex
 	jobs   map[string]*jobState

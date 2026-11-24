@@ -27,10 +27,6 @@ const imageSizeFile = "runner-image-size"
 
 type imageGuard struct{ mu sync.Mutex }
 
-type guardKey struct{}
-
-func inImageGuard(ctx context.Context) bool { return ctx.Value(guardKey{}) != nil }
-
 func (m *manager) lastImageSize() int64 {
 	b, err := os.ReadFile(filepath.Join(m.l.state, imageSizeFile))
 	if err != nil {
@@ -61,7 +57,8 @@ func (m *manager) recordImageSize(ctx context.Context, dk *dockerEnv, tag string
 
 // dockerDiskNow measures the Docker disk: through the running sync helper
 // (the volume layout), else the Docker root of a Linux node, else the last
-// measurement. An error when none is known.
+// measurement when it is not older than 2*cacheTrimEvery (as
+// checkDockerDiskFloor reads it). An error when none is known.
 func (m *manager) dockerDiskNow(ctx context.Context, dk *dockerEnv) (free, total int64, err error) {
 	if h := m.tun.dockerDisk; h != nil {
 		return h()
@@ -77,27 +74,27 @@ func (m *manager) dockerDiskNow(ctx context.Context, dk *dockerEnv) (free, total
 	}
 	m.ct.mu.Lock()
 	defer m.ct.mu.Unlock()
-	if m.ct.diskTotal > 0 {
+	if m.ct.diskTotal > 0 && m.now().Sub(m.ct.diskAt) <= 2*cacheTrimEvery {
 		return m.ct.diskFree, m.ct.diskTotal, nil
 	}
 	return 0, 0, fmt.Errorf("the Docker disk is not measured")
 }
 
-// imageRoom: the need of a build (floor plus expected size), what is free,
-// and whether it fits. ok is true when the disk is unknown (nothing to
-// judge by).
-func (m *manager) imageRoom(ctx context.Context, dk *dockerEnv) (free, total, floor, size int64, ok bool) {
+// imageRoom: what is free, the floor, the expected image size and whether
+// the image fits above the floor. known is false when the disk cannot be
+// measured.
+func (m *manager) imageRoom(ctx context.Context, dk *dockerEnv) (free, total, floor, size int64, fits, known bool) {
 	var err error
 	free, total, err = m.dockerDiskNow(ctx, dk)
 	if err != nil || total <= 0 {
-		return 0, 0, 0, 0, true
+		return 0, 0, 0, 0, true, false
 	}
 	floor = m.opts.DiskFloor
 	if floor <= 0 {
 		floor = diskFloor(total)
 	}
 	size = m.lastImageSize()
-	return free, total, floor, size, free-size >= floor
+	return free, total, floor, size, free-size >= floor, true
 }
 
 func (m *manager) imageRoomError(free, floor, size int64) error {
@@ -105,11 +102,19 @@ func (m *manager) imageRoomError(free, floor, size int64) error {
 		ErrDiskFloor, m.imageTag(), m.opts.NodeName, fmtGiB(free), fmtGiB(floor), fmtGiB(size))
 }
 
+// warnUnmeasured says, loudly and once per start of a build, that the
+// Docker disk could not be measured: the image is then built without a
+// judgement (kran judges only what it measures; on a fresh node there is
+// no helper and no trim to measure with).
+func (m *manager) warnUnmeasured() {
+	m.logf("container runtime: WARNING: the Docker disk of %s could not be measured; the runner image %s is built without checking the disk floor", m.opts.NodeName, m.imageTag())
+}
+
 // checkImageRoom refuses a build that does not fit (no trimming here: the
 // callers did that before, outside the locks the build runs under).
 func (m *manager) checkImageRoom(ctx context.Context, dk *dockerEnv) error {
-	free, _, floor, size, ok := m.imageRoom(ctx, dk)
-	if ok {
+	free, _, floor, size, fits, known := m.imageRoom(ctx, dk)
+	if !known || fits {
 		return nil
 	}
 	return m.imageRoomError(free, floor, size)
@@ -117,10 +122,13 @@ func (m *manager) checkImageRoom(ctx context.Context, dk *dockerEnv) error {
 
 // makeRoomForImage runs before a runner image is built (a job's first use,
 // or the preparation after an upgrade): when the disk would cross its floor,
-// the cache trim runs, then the slot reclaim; the build is refused when it
-// would still cross. It does nothing when the image is built or building.
+// the cache trim runs, then the slot reclaim up to max(reserve, floor +
+// image size); the build is refused when it would still cross. It does
+// nothing when the image is built or building. Slot removal goes through
+// the running sync helper as root (removeVolumeSlot), never through
+// ensureContainerReady, so it does not wait for the image it makes room for.
 func (m *manager) makeRoomForImage(ctx context.Context, dk *dockerEnv) error {
-	if dk == nil || inImageGuard(ctx) || m.imageBuilt(ctx, dk) {
+	if dk == nil || m.imageBuilt(ctx, dk) {
 		return nil
 	}
 	m.img.mu.Lock()
@@ -131,28 +139,23 @@ func (m *manager) makeRoomForImage(ctx context.Context, dk *dockerEnv) error {
 	}
 	m.img.guard.mu.Lock()
 	defer m.img.guard.mu.Unlock()
-	free, total, floor, size, ok := m.imageRoom(ctx, dk)
-	if ok {
+	free, total, floor, size, fits, known := m.imageRoom(ctx, dk)
+	if !known {
+		m.warnUnmeasured()
+		return nil
+	}
+	if fits {
 		return nil
 	}
 	m.logf("container runtime: the Docker disk has %s free; the runner image (about %s) and kran's floor of %s need more: trimming the caches and idle slots first", fmtGiB(free), fmtGiB(size), fmtGiB(floor))
-	gctx := context.WithValue(ctx, guardKey{}, true)
-	if prev := m.previousRunnerImage(); prev != "" && dk.api != nil {
-		tctx, cancel := context.WithTimeout(gctx, 10*time.Minute)
-		if rep, err := m.runCacheTrimIn(tctx, dk, prev); err != nil {
-			m.logf("container runtime: cache trim before the image build: %v", err)
-		} else if rep.Removed > 0 {
-			m.logf("container caches: removed %d least recently used entries, reclaimed %s, before the image build", rep.Removed, fmtGiB(rep.Reclaimed))
-		}
-		cancel()
-	}
+	m.trimBeforeBuild(ctx, dk)
+	want := max(m.reserveFor(total), floor+size)
 	if m.useVolume() {
-		m.reclaimVolumeSlots(gctx, true)
+		m.reclaimVolumeSlotsTo(ctx, true, want)
 	}
-	m.reclaimHostSlots(gctx)
-	free, total, floor, size, ok = m.imageRoom(ctx, dk)
-	_ = total
-	if ok {
+	m.reclaimHostSlotsTo(ctx, want)
+	free, _, floor, size, fits, known = m.imageRoom(ctx, dk)
+	if !known || fits {
 		return nil
 	}
 	err := m.imageRoomError(free, floor, size)
@@ -160,9 +163,42 @@ func (m *manager) makeRoomForImage(ctx context.Context, dk *dockerEnv) error {
 	return err
 }
 
+// trimBeforeBuild runs the cache trim in the runner image of an earlier
+// version (this version's is not built). It needs that image to exist
+// (checked, never pulled) and uses only the flags every kran with a cache
+// trim knows; where it cannot run it is skipped, and said so once.
+func (m *manager) trimBeforeBuild(ctx context.Context, dk *dockerEnv) {
+	prev := m.previousRunnerImage()
+	skip := func(why string) {
+		if m.img.trimSkipSaid.CompareAndSwap(false, true) {
+			m.logf("container runtime: the cache trim before the image build is skipped: %s; idle slots are reclaimed without it", why)
+		}
+	}
+	if prev == "" || dk.api == nil {
+		skip("no earlier runner image to run it in")
+		return
+	}
+	ictx, icancel := context.WithTimeout(ctx, 20*time.Second)
+	_, err := dk.run(ictx, nil, "image", "inspect", "--format", "{{.Id}}", prev)
+	icancel()
+	if err != nil {
+		skip("the earlier runner image " + prev + " is gone")
+		return
+	}
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	rep, err := m.runCacheTrimIn(tctx, dk, prev)
+	if err != nil {
+		skip("the older kran in " + prev + " could not run it: " + err.Error())
+		return
+	}
+	if rep.Removed > 0 {
+		m.logf("container caches: removed %d least recently used entries, reclaimed %s, before the image build", rep.Removed, fmtGiB(rep.Reclaimed))
+	}
+}
+
 // previousRunnerImage is the runner image of another version this node used
-// most recently ("" when none): the cache trim runs in it while this
-// version's image is not built.
+// most recently ("" when none).
 func (m *manager) previousRunnerImage() string {
 	cur := m.imageTag()
 	best, bestAt := "", time.Time{}
@@ -172,4 +208,55 @@ func (m *manager) previousRunnerImage() string {
 		}
 	}
 	return best
+}
+
+// removeVolumeSlot deletes a slot of the kran-slots volume as root, in the
+// running sync helper's container (`rm -rf --one-file-system`), the way
+// nothing a job left in it (a directory without permissions, a file of
+// another uid) can stop it. It waits for no image: the helper that runs is
+// used as it is. Where no helper runs (Docker restarted), a throwaway
+// container of the newest earlier runner image does the same with the
+// volume mounted, never pulling. The path comes only from the pool's slot
+// reference, validated by slotSubpath.
+func (m *manager) removeVolumeSlot(ctx context.Context, s *slot) error {
+	sub, err := slotSubpath(m.pool.ref(s).Path)
+	if err != nil {
+		return err
+	}
+	dk, why := m.docker()
+	if dk == nil {
+		return fmt.Errorf("%w: %s", ErrRuntimeUnavailable, why)
+	}
+	target := ctrSlots + "/" + sub
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	_, err = dk.run(rctx, nil, "exec", "--user", "0", m.syncName(), "rm", "-rf", "--one-file-system", "--", target)
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "No such container") && !strings.Contains(msg, "is not running") && !strings.Contains(msg, "is restarting") {
+		return slotRemovalError(err)
+	}
+	prev := m.previousRunnerImage()
+	if prev == "" {
+		return fmt.Errorf("%w: no sync helper runs and there is no earlier runner image to remove the slot with", ErrRuntimeUnavailable)
+	}
+	_, err = dk.run(rctx, nil, "run", "--rm", "--pull=never", "--user", "0", "--network", "none",
+		"--label", "kran.ns="+m.ns, "--label", "kran.role=trim",
+		"--mount", "type=volume,src="+m.volume("slots")+",dst="+ctrSlots,
+		"--entrypoint", "rm", prev, "-rf", "--one-file-system", "--", target)
+	if err != nil {
+		return slotRemovalError(err)
+	}
+	return nil
+}
+
+// slotRemovalError keeps what rm said; slotOwnedError reads it. An error
+// that is not about the slot's content is the runtime's.
+func slotRemovalError(err error) error {
+	if slotOwnedError(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", ErrRuntimeUnavailable, err)
 }

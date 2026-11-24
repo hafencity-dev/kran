@@ -301,7 +301,7 @@ func TestReclaimFailuresStayBounded(t *testing.T) {
 		m.ReleaseSlot(r)
 	}
 	calls := 0
-	m.tun.removeSlotErr = func(*slot) error { calls++; return errors.New("denied") }
+	m.tun.removeSlotErr = func(*slot) error { calls++; return errors.New("rm: cannot remove: Permission denied") }
 	m.reclaimSlots(ctx, locHost, "the disk", func() (int64, int64, error) { return 5, 1000, nil })
 	if calls != 3 || m.pool.evictLRUSkipping(locHost, time.Time{}, m.slotStuck) != nil {
 		t.Errorf("tried %d slots; every failed slot must be skipped afterwards", calls)

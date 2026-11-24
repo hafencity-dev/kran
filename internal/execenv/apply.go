@@ -438,6 +438,15 @@ func planSlot(root string, m *proto.Manifest, caseInsensitive bool, q quickCheck
 type slotFS struct {
 	root   string
 	rootfd int
+
+	// loosened: directories whose owner permissions openDir or remove
+	// widened to rwx so a file below them could be opened, written or
+	// removed, with the mode they had; restoreLoosened puts them back at the
+	// end of the apply (a manifest directory keeps its manifest mode, set by
+	// ensureDir; set records those).
+	lmu       sync.Mutex
+	loosened  map[string]uint32
+	modeFinal map[string]bool
 }
 
 func openSlotFS(root string) (*slotFS, error) {
@@ -463,13 +472,23 @@ func (s *slotFS) openDir(rel string, create bool) (int, error) {
 	}
 	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 	fd := s.rootfd
+	soFar := ""
 	for _, comp := range strings.Split(rel, "/") {
+		if soFar != "" {
+			soFar += "/"
+		}
+		soFar += comp
 		next, err := unix.Openat(fd, comp, dirFlags, 0)
 		if errors.Is(err, unix.EACCES) {
 			// A job left a directory without its read or search bit: the
 			// slot is kran's, so it is made usable (SPEC 6.2).
-			if chmodAt(fd, comp, 0o700) == nil {
-				next, err = unix.Openat(fd, comp, dirFlags, 0)
+			var st unix.Stat_t
+			if unix.Fstatat(fd, comp, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR {
+				old := uint32(st.Mode) & 0o7777
+				if chmodAt(fd, comp, old|0o700) == nil {
+					s.noteLoosened(soFar, old)
+					next, err = unix.Openat(fd, comp, dirFlags, 0)
+				}
 			}
 		}
 		if err != nil && create {
@@ -494,7 +513,7 @@ func (s *slotFS) openDir(rel string, create bool) (int, error) {
 			return -1, fmt.Errorf("open %s in slot: %w", rel, err)
 		}
 		if create {
-			makeWritable(next)
+			s.loosen(next, soFar)
 		}
 		fd = next
 	}
@@ -502,13 +521,70 @@ func (s *slotFS) openDir(rel string, create bool) (int, error) {
 }
 
 // makeWritable gives the owner of the directory fd read, write and search
-// permission when it lacks one (a job's 0500 directory): files are written
-// into it next, and the manifest's own mode is set afterwards (ensureDir).
-func makeWritable(fd int) {
+// permission when it lacks one (a job's 0500 directory) and says the mode it
+// had (ok: it changed something).
+func makeWritable(fd int) (old uint32, ok bool) {
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) == nil && st.Mode&0o700 != 0o700 {
-		unix.Fchmod(fd, uint32(st.Mode)&0o7777|0o700)
+	if unix.Fstat(fd, &st) != nil || st.Mode&0o700 == 0o700 {
+		return 0, false
 	}
+	old = uint32(st.Mode) & 0o7777
+	return old, unix.Fchmod(fd, old|0o700) == nil
+}
+
+// loosen widens the directory fd (path rel in the slot) and records what it
+// was.
+func (s *slotFS) loosen(fd int, rel string) {
+	old, ok := makeWritable(fd)
+	if !ok {
+		return
+	}
+	s.lmu.Lock()
+	if s.loosened == nil {
+		s.loosened = map[string]uint32{}
+	}
+	if _, seen := s.loosened[rel]; !seen {
+		s.loosened[rel] = old
+	}
+	s.lmu.Unlock()
+}
+
+// restoreLoosened puts back the modes loosen changed, deepest first, except
+// where ensureDir set the manifest's own mode. A failure is not an error of
+// the apply (the directory stays usable by kran, which owns the slot).
+func (s *slotFS) restoreLoosened() {
+	s.lmu.Lock()
+	rels := make([]string, 0, len(s.loosened))
+	for r := range s.loosened {
+		rels = append(rels, r)
+	}
+	loosened, final := s.loosened, s.modeFinal
+	s.loosened = nil
+	s.lmu.Unlock()
+	sort.Slice(rels, func(i, j int) bool { return len(rels[i]) > len(rels[j]) })
+	for _, rel := range rels {
+		if final[rel] {
+			continue
+		}
+		dir, name := splitRel(rel)
+		fd, err := s.openDir(dir, false)
+		if err != nil {
+			continue
+		}
+		chmodAt(fd, name, loosened[rel])
+		s.closeDir(fd)
+	}
+}
+
+func (s *slotFS) noteLoosened(rel string, old uint32) {
+	s.lmu.Lock()
+	if s.loosened == nil {
+		s.loosened = map[string]uint32{}
+	}
+	if _, seen := s.loosened[rel]; !seen {
+		s.loosened[rel] = old
+	}
+	s.lmu.Unlock()
 }
 
 func (s *slotFS) closeDir(fd int) {
@@ -536,7 +612,7 @@ func (s *slotFS) remove(rel string) error {
 	defer s.closeDir(fd)
 	err = unlinkOrRmdir(fd, name)
 	if errors.Is(err, unix.EACCES) {
-		makeWritable(fd) // the parent has no write bit (a job's 0500 directory)
+		s.loosen(fd, dir) // the parent has no write bit (a job's 0500 directory)
 		err = unlinkOrRmdir(fd, name)
 	}
 	if err == nil || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST) {
@@ -582,9 +658,12 @@ func (s *slotFS) removeTree(rel string) error {
 // permission denied", macbook-main 2026-11-24). A directory of another uid
 // stays an error here (the caller retries as root).
 func removeAllAt(dirfd int, name string) error {
+	if removeAllAtHook != nil {
+		removeAllAtHook(name)
+	}
 	err := unix.Unlinkat(dirfd, name, 0)
 	if errors.Is(err, unix.EACCES) {
-		makeWritable(dirfd) // the parent has no write bit
+		makeWritable(dirfd) // the parent has no write bit (it is being removed with its content)
 		err = unix.Unlinkat(dirfd, name, 0)
 	}
 	if err == nil || errors.Is(err, unix.ENOENT) {
@@ -622,18 +701,41 @@ func removeAllAt(dirfd int, name string) error {
 	return nil
 }
 
-// removeTreeForce removes the file or directory tree at path with
-// removeAllAt (its parent must open).
-func removeTreeForce(path string) error {
-	fd, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+// removeAllAtHook lets a test swap what removeAllAt is about to remove.
+var removeAllAtHook func(name string)
+
+// removeSlotTree removes the tree at rel below base. base is opened by its
+// name (kran's own directory); every component of rel is then opened with
+// O_NOFOLLOW below the one before, so no parent is reached through a symlink
+// a job could have put in its place, and nothing outside base is touched.
+func removeSlotTree(base, rel string) error {
+	fd, err := unix.Open(base, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return nil
 		}
 		return err
 	}
+	comps := strings.Split(filepath.ToSlash(rel), "/")
+	for _, c := range comps[:len(comps)-1] {
+		next, err := unix.Openat(fd, c, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		unix.Close(fd)
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("open %s below %s: %w", c, base, err)
+		}
+		fd = next
+	}
 	defer unix.Close(fd)
-	return removeAllAt(fd, filepath.Base(path))
+	return removeAllAt(fd, comps[len(comps)-1])
+}
+
+// removeTreeForce removes the file or directory tree at path (its parent
+// is opened by name: for kran's own directories, not for slot content).
+func removeTreeForce(path string) error {
+	return removeSlotTree(filepath.Dir(path), filepath.Base(path))
 }
 
 // finish sets mode and mtime on a freshly written temp file and renames it
@@ -691,6 +793,12 @@ func (s *slotFS) ensureDir(e *proto.ManifestEntry) error {
 	if err := unix.Fchmod(fd, e.Mode&0o777); err != nil {
 		return fmt.Errorf("chmod %s: %w", e.Path, err)
 	}
+	s.lmu.Lock()
+	if s.modeFinal == nil {
+		s.modeFinal = map[string]bool{}
+	}
+	s.modeFinal[e.Path] = true
+	s.lmu.Unlock()
 	return nil
 }
 
@@ -797,7 +905,11 @@ func (s *slotFS) applyLocal(p *plan, blobPath func(hash string) string, workers 
 	if len(errs) > 0 {
 		return errs[0]
 	}
-	return s.finishMeta(p)
+	if err := s.finishMeta(p); err != nil {
+		return err
+	}
+	s.restoreLoosened()
+	return nil
 }
 
 func (s *slotFS) writeGroup(p *plan, dir string, idx []int, blobPath func(string) string) error {
@@ -874,10 +986,9 @@ func diffLocal(root string, m *proto.Manifest, caseInsensitive bool) (*plan, err
 // chmodAt sets the mode of name below dirfd without following a symlink
 // (a process left from an earlier job could swap the file for one).
 // fchmodat2's AT_SYMLINK_NOFOLLOW (Linux 6.6+, macOS) does it in one call;
-// otherwise the file is opened O_NOFOLLOW and fchmod'ed. Residual: on older
-// Linux kernels a file its owner cannot read or write is checked with
-// fstatat and then chmod'ed by name, a window only a racing process of the
-// same user can use.
+// otherwise the file is opened O_NOFOLLOW and fchmod'ed; one its owner can
+// neither read nor write is opened O_PATH and chmod'ed through
+// /proc/self/fd (Linux without fchmodat2), never by name.
 func chmodAt(dirfd int, name string, mode uint32) error {
 	err := unix.Fchmodat(dirfd, name, mode, unix.AT_SYMLINK_NOFOLLOW)
 	if err == nil || !errors.Is(err, unix.EOPNOTSUPP) && !errors.Is(err, unix.ENOTSUP) {
@@ -894,12 +1005,5 @@ func chmodAt(dirfd int, name string, mode uint32) error {
 			return err // ELOOP: a symlink
 		}
 	}
-	var st unix.Stat_t
-	if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return err
-	}
-	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
-		return unix.ELOOP
-	}
-	return unix.Fchmodat(dirfd, name, mode, 0)
+	return chmodNoFollowFallback(dirfd, name, mode)
 }

@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -62,6 +63,8 @@ type runnerImage struct {
 	noCacheAt time.Time
 	useMu     sync.Mutex // serializes writes of the image-use record
 	guard     imageGuard // one room-making before a build at a time (imageroom.go)
+	// trimSkipSaid: the skipped cache trim before a build was logged.
+	trimSkipSaid atomic.Bool
 }
 
 // prepareBackoff spaces out the builds that start without a job after one

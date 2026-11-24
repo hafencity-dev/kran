@@ -666,12 +666,21 @@ another directory and goes only with `--print-spec`.
   it is marked in memory and skipped for 10 minutes (doubling per failure,
   at most 4 hours; logged once per back-off, not every pass) and the pass
   takes the next least recently used idle slot; the 8 still bound the
-  attempts. Deletion copes with what jobs leave in a slot (the slot is
-  kran's): directories without the read, write or search bit are made
-  usable first, and files of another uid are removed by the same helper run
-  as root (`docker exec --user 0` in the sync helper's container, which
-  holds the volume). The sync apply does the same before it removes or
-  replaces a file below such a directory. (macbook-main, 2026-11-24: one
+  attempts. Only an error of the slot's own content (permission denied,
+  operation not permitted, directory not empty, busy) marks a slot; an
+  error of the runtime or the disk ends the pass and marks nothing.
+  Deletion copes with what jobs leave in a slot (the slot is kran's): a
+  volume slot is removed as root in the running sync helper's container
+  (`docker exec --user 0 ... rm -rf --one-file-system`; nested containers
+  of a job write files as uid 0, which the helper's own uid cannot remove),
+  with no image and no helper binary needed; where no helper runs, a
+  throwaway root container of the newest earlier runner image
+  (`--pull=never`) mounts the volume. Host slots are removed through
+  descriptors, each component opened with O_NOFOLLOW below the one before,
+  making unreadable directories usable first; no link is followed. The sync
+  apply makes a directory writable before it removes or replaces a file in
+  it and puts the mode back when it ends (a manifest directory keeps the
+  manifest's mode). (macbook-main, 2026-11-24: one
   slot of 49.5 GB in all held a directory `os.RemoveAll` could not open;
   the pass failed on it every 5 minutes and never reached the others.) Above the floor a slot used within the last 30
   minutes stays: slots are small next to the caches, and on a busy node
@@ -2042,7 +2051,14 @@ pass, anything that holds the memory is stopped).
   (in the newest earlier image) and the slot reclaim run first; if it still
   would not, the build is refused with `disk` and an error naming the disk,
   its free space, the floor and the image size. A node is never pushed under
-  its floor by its own image. A disk that cannot be measured is not judged.
+  its floor by its own image. A disk that cannot be measured (no helper yet on a fresh node, no
+  reading younger than twice the cache-trim period) does not hold the build
+  back: it is built and a WARNING line says the floor was not checked. The
+  room aims at max(reserve, floor + image size), taking recently used
+  slots too; slots are removed through the running helper as root, so the
+  room does not wait for the image it makes. The trim runs in the newest
+  earlier image only when that image exists (never pulled); otherwise it is
+  skipped and said so once.
   **Toolchains** via mise into volume `kran-tools`, lazily: the job's mise
   global config lists the origin's native version of every tool kran knows
   (go, node, python — same minor, as distribution pythons are patch

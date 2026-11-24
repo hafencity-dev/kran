@@ -261,7 +261,7 @@ func (m *manager) runCacheTrim(ctx context.Context, dk *dockerEnv) (cacheReport,
 func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image string) (cacheReport, error) {
 	name := m.trimName()
 	dk.run(ctx, nil, "rm", "--force", name)
-	args := []string{"run", "--rm", "--name", name, "--label", "kran.ns=" + m.ns, "--label", "kran.role=trim",
+	args := []string{"run", "--rm", "--pull=never", "--name", name, "--label", "kran.ns=" + m.ns, "--label", "kran.role=trim",
 		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--network", "none",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--cpus", "1", "--cpu-shares", "256", "--memory", "1g",

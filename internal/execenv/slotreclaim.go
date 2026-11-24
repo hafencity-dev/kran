@@ -2,9 +2,12 @@ package execenv
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Slots under disk pressure (SPEC §6.2): idle slots are kran's to delete
@@ -46,14 +49,24 @@ func (m *manager) reserveFor(total int64) int64 {
 
 // reclaimHostSlots: slots on this machine's disk (native slots, and
 // container slots on Linux).
-func (m *manager) reclaimHostSlots(ctx context.Context) {
-	m.reclaimSlots(ctx, locHost, "the disk", func() (int64, int64, error) { return diskSpace(m.l.slotsDir()) })
+func (m *manager) reclaimHostSlots(ctx context.Context) { m.reclaimHostSlotsTo(ctx, 0) }
+
+// reclaimHostSlotsTo is reclaimHostSlots that reaches at least want free
+// (0: the reserve), taking recently used slots too.
+func (m *manager) reclaimHostSlotsTo(ctx context.Context, want int64) {
+	m.reclaimSlotsTo(ctx, locHost, "the disk", func() (int64, int64, error) { return diskSpace(m.l.slotsDir()) }, want)
 }
 
 // reclaimVolumeSlots: slots in the kran-slots volume, on the Docker disk
 // (macOS). It measures that disk through the sync helper, at most every
 // volumeDiskEvery unless now.
 func (m *manager) reclaimVolumeSlots(ctx context.Context, now bool) {
+	m.reclaimVolumeSlotsTo(ctx, now, 0)
+}
+
+// reclaimVolumeSlotsTo: reclaimVolumeSlots that reaches at least want free
+// (0: the reserve).
+func (m *manager) reclaimVolumeSlotsTo(ctx context.Context, now bool, want int64) {
 	if !m.useVolume() {
 		return
 	}
@@ -70,13 +83,13 @@ func (m *manager) reclaimVolumeSlots(ctx context.Context, now bool) {
 	if !due {
 		return
 	}
-	m.reclaimSlots(ctx, locVolume, "the Docker disk", func() (int64, int64, error) {
+	m.reclaimSlotsTo(ctx, locVolume, "the Docker disk", func() (int64, int64, error) {
 		free, total, err := m.volumeDiskSpace(ctx, dk)
 		if err == nil {
 			m.setDockerDisk(free, total)
 		}
 		return free, total, err
-	})
+	}, want)
 	m.readVMPipePages(ctx, dk)
 }
 
@@ -128,18 +141,25 @@ func parseDF(out string) (free, total int64, err error) {
 }
 
 func (m *manager) reclaimSlots(ctx context.Context, loc slotLoc, disk string, space func() (int64, int64, error)) {
+	m.reclaimSlotsTo(ctx, loc, disk, space, 0)
+}
+
+// reclaimSlotsTo deletes idle slots until the disk keeps its reserve, or
+// want when that is more (the room a runner image needs, imageroom.go); a
+// want above zero is urgent: slots used within slotReclaimMinIdle go too.
+func (m *manager) reclaimSlotsTo(ctx context.Context, loc slotLoc, disk string, space func() (int64, int64, error), want int64) {
 	free, total, err := space()
 	if err != nil || total <= 0 {
 		return
 	}
-	reserve := m.reserveFor(total)
+	reserve := max(m.reserveFor(total), want)
 	floor := m.opts.DiskFloor
 	if floor <= 0 {
 		floor = diskFloor(total)
 	}
 	for i := 0; i < slotReclaimMax && free < reserve && ctx.Err() == nil; i++ {
 		var before time.Time
-		if free >= floor {
+		if free >= floor && want <= 0 {
 			before = m.pool.now().Add(-slotReclaimMinIdle) // the clock lastUsed is kept on
 		}
 		s := m.pool.evictLRUSkipping(loc, before, m.slotStuck)
@@ -153,6 +173,12 @@ func (m *manager) reclaimSlots(ctx context.Context, loc slotLoc, disk string, sp
 			short(s.repo), s.index, m.slotLastUsed(s).Format(time.DateTime), disk, fmtGiB(free), fmtGiB(reserve))
 		if err := m.removeSlot(ctx, s); err != nil {
 			m.pool.unremove(s)
+			if !slotOwnedError(err) {
+				// The runtime or the disk is the trouble, not this slot:
+				// the pass ends, nothing is marked.
+				m.logf("disk: removing slot %s/%d: %v", short(s.repo), s.index, err)
+				return
+			}
 			m.markStuck(s, err)
 			continue // the next least recently used idle slot; the pass stays bounded by slotReclaimMax
 		}
@@ -179,23 +205,40 @@ type stuckSlot struct {
 	wait  time.Duration
 }
 
-func stuckKey(s *slot) string { return poolKey(s.repo, s.loc) + "/" + strconv.Itoa(s.index) }
+// slotOwnedError: the error comes from the slot's own content (a permission
+// that even root's removal met, a directory that stays non-empty, a mount):
+// only these mark a slot stuck.
+func slotOwnedError(err error) bool {
+	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EBUSY) {
+		return true
+	}
+	if errors.Is(err, ErrRuntimeUnavailable) || errors.Is(err, ErrDiskFloor) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, w := range []string{"permission denied", "operation not permitted", "directory not empty", "resource busy"} {
+		if strings.Contains(msg, w) {
+			return true
+		}
+	}
+	return false
+}
 
 // slotStuck reports whether s is in its back-off (called with the pool lock
 // held: it takes only stuckMu).
 func (m *manager) slotStuck(s *slot) bool {
 	m.stuckMu.Lock()
 	defer m.stuckMu.Unlock()
-	st, ok := m.stuck[stuckKey(s)]
+	st, ok := m.stuck[s]
 	return ok && m.pool.now().Before(st.until)
 }
 
 func (m *manager) markStuck(s *slot, err error) {
 	m.stuckMu.Lock()
 	if m.stuck == nil {
-		m.stuck = map[string]stuckSlot{}
+		m.stuck = map[*slot]stuckSlot{}
 	}
-	k := stuckKey(s)
+	k := s
 	wait := slotStuckBackoff
 	if prev, ok := m.stuck[k]; ok {
 		wait = min(prev.wait*2, slotStuckBackoffMax)
@@ -207,7 +250,7 @@ func (m *manager) markStuck(s *slot, err error) {
 
 func (m *manager) clearStuck(s *slot) {
 	m.stuckMu.Lock()
-	delete(m.stuck, stuckKey(s))
+	delete(m.stuck, s)
 	m.stuckMu.Unlock()
 }
 

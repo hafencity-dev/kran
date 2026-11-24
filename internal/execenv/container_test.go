@@ -497,9 +497,9 @@ echo "tmp=$(stat -c %a /tmp) tmpdir=$TMPDIR"; d=$(mktemp -d) && echo x > "$d/f" 
 
 	// A /tmp volume whose container was removed without it: the reaper
 	// removes it, and nothing else.
-	// After upgrades the reaper keeps the two runner images of other
-	// versions this node used most recently (the way back, and one prepared for a next
-	// version) and removes older ones once nothing works on them: their
+	// After upgrades the reaper keeps the runner image of the other
+	// version this node used most recently (the way back) and removes
+	// older ones once nothing works on them: their
 	// sync helper and stopped containers are removed first.
 	t.Run("old-runner-image", func(t *testing.T) {
 		dk, _ := te.m.docker()
@@ -531,12 +531,14 @@ echo "tmp=$(stat -c %a /tmp) tmpdir=$TMPDIR"; d=$(mktemp -d) && echo x > "$d/f" 
 		if err := te.m.pruneImages(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := dk.run(ctx, nil, "image", "inspect", old); err == nil {
-			t.Errorf("the oldest of three other versions' runner images was kept:\n%s", te.log.String())
+		for _, gone := range olds[:2] {
+			if _, err := dk.run(ctx, nil, "image", "inspect", gone); err == nil {
+				t.Errorf("%s, older than the one before the current, was kept:\n%s", gone, te.log.String())
+			}
 		}
 		assertNoContainer(t, te, syncName)
 		assertNoContainer(t, te, stopped)
-		for _, kept := range append([]string{te.m.imageTag()}, olds[1:]...) {
+		for _, kept := range []string{te.m.imageTag(), olds[2]} {
 			if _, err := dk.run(ctx, nil, "image", "inspect", kept); err != nil {
 				t.Errorf("%s removed: %v\n%s", kept, err, te.log.String())
 			}
