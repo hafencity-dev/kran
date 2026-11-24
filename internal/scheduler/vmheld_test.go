@@ -43,6 +43,14 @@ func smallMac(now time.Time, avail, free, touched, compressed int64, why string)
 	return n
 }
 
+// freshVM is a node whose VM has only just started: nothing cached, so what
+// a job can get inside is what is free, all of it never touched.
+func freshVM(n proto.NodeState) proto.NodeState {
+	in := n.Metrics.Runtimes[proto.RuntimeContainer].Inside
+	in.MemAvailable = in.MemFree
+	return n
+}
+
 // grown is the small Mac with its VM fully grown (touched 6410902992 bytes,
 // as read on such a VM) and its last job ended: 5.4 GiB free inside, the
 // host 5.8 GiB available, so 3.8 GiB above its reserve.
@@ -79,7 +87,7 @@ func TestVMHeldGrownVMTakesJobs(t *testing.T) {
 // all of its size, as before.
 func TestVMHeldFreshVMIsChargedInFull(t *testing.T) {
 	clk := &fakeClock{t0}
-	s := schedAt(t, clk, "here", origin(t0), smallMac(t0, fgib(5.8), fgib(5.0), 1399900968, 0, ""))
+	s := schedAt(t, clk, "here", origin(t0), freshVM(smallMac(t0, fgib(5.8), fgib(5.0), 1399900968, 0, "")))
 	pending(t, s.Submit(newJob("j", "a", 4, 4*gib, 600, onNode("there"))))
 	if r := reason(s, "j"); !strings.HasSuffix(r, "and its Linux VM would take 4.0 GiB more of it") {
 		t.Errorf("reason %q", r)
@@ -96,7 +104,9 @@ func TestVMHeldCompressedPagesAreCharged(t *testing.T) {
 	// 3.5 GiB compressed: 4 GiB to take, more than the host has above it.
 	s = schedAt(t, clk, "here", origin(t0), grown(t0, fgib(3.5)))
 	pending(t, s.Submit(newJob("waits", "a", 4, 4*gib, 600, onNode("there"))))
-	if r := reason(s, "waits"); !strings.HasSuffix(r, "and its Linux VM would take 4.0 GiB more of it") {
+	// 3.5 GiB compressed in full, and the job's share of the 0.5 GiB never
+	// touched inside the VM's 5.65 GiB it can get: 0.35 GiB.
+	if r := reason(s, "waits"); !strings.HasSuffix(r, "and its Linux VM would take 3.9 GiB more of it") {
 		t.Errorf("reason %q", r)
 	}
 	// The room is the host's 3.8 GiB above its reserve, less the
@@ -110,7 +120,7 @@ func TestVMHeldCompressedPagesAreCharged(t *testing.T) {
 // that a freshly started VM serves with new pages is charged with it.
 func TestVMHeldNewPagesCarryTheHypervisorsShare(t *testing.T) {
 	clk := &fakeClock{t0}
-	n := smallMac(t0, fgib(5.8), fgib(5.0), 1399900968, 0, "")
+	n := freshVM(smallMac(t0, fgib(5.8), fgib(5.0), 1399900968, 0, ""))
 	n.Reserve.Mem = fgib(1.8) // 4 GiB above it: exactly the job, not its share
 	s := schedAt(t, clk, "here", origin(t0), n)
 	pending(t, s.Submit(newJob("j", "a", 4, 4*gib, 600, onNode("there"))))
@@ -190,7 +200,9 @@ func TestVMHeldNoVMUnchanged(t *testing.T) {
 // pass until its pages show, not only in the pass that placed it.
 func TestVMHeldShareChargedInEveryPass(t *testing.T) {
 	clk := &fakeClock{t0}
-	fresh := func(now time.Time) proto.NodeState { return smallMac(now, 8*gib, fgib(5.0), 1399900968, 0, "") }
+	fresh := func(now time.Time) proto.NodeState {
+		return freshVM(smallMac(now, 8*gib, fgib(4.9), 1399900968, 0, ""))
+	}
 	s := schedAt(t, clk, "here", origin(t0), fresh(t0))
 	placed(t, s.Submit(newJob("j", "a", 2, 2*gib, 600, onNode("there"))))
 	want := 8*gib - 2*gib - (2*gib + 2*gib/128) // available, reserve, the job and its share

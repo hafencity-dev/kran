@@ -252,6 +252,10 @@ type nodeView struct {
 	vmWhy string
 	// vmMeasured: vmGrow comes from the node's reading of what the VM holds.
 	vmMeasured bool
+	// vmShare is, where vmMeasured, how vmGrow splits into the pages the VM
+	// never touched (charged as a share of a job's memory) and the
+	// compressed ones (charged in full): see vmShare.
+	vmShare vmShare
 	// classUse is what the jobs of the node's hold class booked there
 	// (SPEC §6.12): the hold is held only beyond it (heldFrom).
 	classUse proto.Resources
@@ -316,7 +320,60 @@ func (v *nodeView) hostLive(rt rtView, mem int64, ignoreHolds bool) int64 {
 	if ignoreHolds {
 		grow += v.vmHeldGrow
 	}
-	return withVMMOverhead(min(mem, max(0, grow)), v.vmMeasured)
+	return withVMMOverhead(v.vmShare.claim(mem, grow), v.vmMeasured)
+}
+
+// vmShare is how a job in a VM whose touched pages the node reads is
+// charged the host's memory (SPEC §6.3): the VM's free and cached memory is
+// mostly resident on the host already, and Linux does not hand out the
+// never-touched pages first, so a job takes from them only their share of
+// what the VM can serve it. untouched is the free memory inside the VM it
+// never touched, avail what a job there can get (the VM's MemAvailable, at
+// least untouched), compressed what the host holds of the VM compressed or
+// swapped out. The zero value (avail 0: not read) charges all that can be
+// new, as the rule before did.
+type vmShare struct {
+	untouched, avail, compressed int64
+}
+
+// claim is what x bytes of jobs in the VM take newly from the host, of the
+// grow that is left (untouched + compressed, less what jobs claimed):
+// x * untouched / avail, never more than x, plus the compressed pages,
+// never more than grow.
+func (sh vmShare) claim(x, grow int64) int64 {
+	x, grow = max(0, x), max(0, grow)
+	if x == 0 || grow == 0 {
+		return 0
+	}
+	if sh.avail <= 0 {
+		return min(x, grow)
+	}
+	// Rounded up, in floats: x * untouched overflows 64 bits.
+	part := int64(math.Ceil(float64(x) * float64(min(sh.untouched, sh.avail)) / float64(sh.avail)))
+	return min(x, part+sh.compressed, grow)
+}
+
+// fits is the largest x with claim(x, grow) <= limit: the largest job the
+// host's live memory limit lets through.
+func (sh vmShare) fits(limit, grow int64) int64 {
+	if limit >= max(0, grow) {
+		return math.MaxInt64
+	}
+	limit = max(0, limit)
+	if sh.avail <= 0 || sh.untouched <= 0 {
+		if sh.avail <= 0 || sh.compressed >= limit {
+			return limit
+		}
+		return math.MaxInt64 // nothing untouched to charge, the compressed part is below the limit
+	}
+	if sh.compressed >= limit {
+		return limit
+	}
+	x := int64(float64(limit-sh.compressed) * float64(sh.avail) / float64(min(sh.untouched, sh.avail)))
+	for x > limit && sh.claim(x, grow) > limit { // float rounding
+		x--
+	}
+	return max(limit, x)
 }
 
 // vmmOverhead is the hypervisor's own memory for each page a VM newly
@@ -579,7 +636,11 @@ func (v *nodeView) room(rt rtView) proto.Resources {
 				// A job of m takes m and the hypervisor's share for it.
 				live -= (live + vmmOverhead) / (vmmOverhead + 1)
 			}
-			mem = min(mem, live)
+			if v.vmGuard == guardNone && v.vmMeasured {
+				mem = min(mem, v.vmShare.fits(live, v.vmGrow))
+			} else {
+				mem = min(mem, live)
+			}
 		}
 	}
 	return proto.Resources{CPUs: nonNeg(cpu), Mem: max(0, mem)}
@@ -788,8 +849,9 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 					// Where the node reads what the VM holds, only the pages
 					// it never touched and those the host compressed of it
 					// can be new to the host (SPEC §6.3).
-					if g, ok := in.VMNewToHost(overhead); ok {
-						v.vmGrow, v.vmMeasured = g, true
+					if u, c, ok := in.VMNewToHostParts(overhead); ok {
+						v.vmGrow, v.vmMeasured = u+c, true
+						v.vmShare = vmShare{untouched: u, avail: max(in.MemAvailable, u), compressed: c}
 					}
 				}
 				if _, ok := in.VMNewToHost(overhead); !ok {
@@ -826,7 +888,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			visibleCPU += visibleCPUOf(a, m.Time)
 		}
 		v.liveIn = liveInputs{ok: true, mt: m.Time, avail: m.MemAvailable, reserve: st.Reserve.Mem, pending: pending, pendingVM: pendingVM,
-			pendingAsk: pendingAsk, pendingVMAsk: pendingVMAsk, grow: v.vmGrow, guard: v.vmGuard, measured: v.vmMeasured}
+			pendingAsk: pendingAsk, pendingVMAsk: pendingVMAsk, grow: v.vmGrow, guard: v.vmGuard, measured: v.vmMeasured, share: v.vmShare}
 		lo := v.liveIn.compute()
 		v.vmGuard, v.vmGrow = lo.guard, lo.grow
 		v.host.liveMem, v.host.liveAsk = lo.live, lo.liveAsk
@@ -1138,6 +1200,7 @@ type liveInputs struct {
 	grow                     int64 // the VM's growth before the bookings claim their part of it
 	guard                    string
 	measured                 bool
+	share                    vmShare // how the VM's jobs claim that growth
 }
 
 type liveOut struct {
@@ -1149,7 +1212,7 @@ type liveOut struct {
 func (in liveInputs) compute() liveOut {
 	o := liveOut{guard: in.guard, grow: in.grow}
 	pendingVM, pendingVMAsk := in.pendingVM, in.pendingVMAsk
-	if o.guard == guardNone && in.avail-in.pending-withVMMOverhead(min(pendingVM, o.grow), in.measured) < in.reserve {
+	if o.guard == guardNone && in.avail-in.pending-withVMMOverhead(in.share.claim(pendingVM, o.grow), in.measured) < in.reserve {
 		// What admitted jobs have not used yet will come off the host's
 		// available memory: jobs on the host with all of it, jobs in the
 		// VM with what they claimed of the host. With that the host is
@@ -1159,13 +1222,13 @@ func (in liveInputs) compute() liveOut {
 		o.guard, o.grow = guardPlaced, 0
 	}
 	if o.guard == guardNone {
-		claimed := min(pendingVM, o.grow)
+		claimed := in.share.claim(pendingVM, o.grow)
 		o.grow -= claimed
 		// The hypervisor's share for those pages, as in the pass that
 		// placed them.
 		pendingVM = withVMMOverhead(claimed, in.measured)
 		// The same with every placed job at its ask (pool.liveAsk).
-		pendingVMAsk = withVMMOverhead(min(pendingVMAsk, in.grow), in.measured)
+		pendingVMAsk = withVMMOverhead(in.share.claim(pendingVMAsk, in.grow), in.measured)
 	}
 	o.live = in.avail - in.reserve - in.pending - pendingVM
 	o.liveAsk = in.avail - in.reserve - in.pendingAsk - pendingVMAsk

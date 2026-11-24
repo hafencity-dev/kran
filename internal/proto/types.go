@@ -315,11 +315,20 @@ type RuntimeInside struct {
 // and what the host holds of the VM compressed or swapped out. ok is false
 // without that reading.
 func (in *RuntimeInside) VMNewToHost(margin int64) (grow int64, ok bool) {
+	untouched, compressed, ok := in.VMNewToHostParts(margin)
+	return untouched + compressed, ok
+}
+
+// VMNewToHostParts is VMNewToHost in its two kinds of page: the free memory
+// inside the VM that it never touched, and what the host holds of the VM
+// compressed or swapped out. The scheduler charges the first as a share of a
+// job's memory (SPEC §6.3), the second in full.
+func (in *RuntimeInside) VMNewToHostParts(margin int64) (untouched, compressed int64, ok bool) {
 	if in == nil || in.VMTouched <= 0 {
-		return 0, false
+		return 0, 0, false
 	}
-	untouched := max(0, in.MemTotal-in.VMTouched) + max(0, margin)
-	return min(untouched, max(0, in.MemFree)) + max(0, in.VMCompressed), true
+	untouched = min(max(0, in.MemTotal-in.VMTouched)+max(0, margin), max(0, in.MemFree))
+	return untouched, max(0, in.VMCompressed), true
 }
 
 // The age rule of a RuntimeInside (SPEC §6.2). It is combined with the

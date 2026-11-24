@@ -1103,9 +1103,28 @@ applies to it. A runtime with memory of its own has a pool of its own:
   own share, which `mem_total` leaves out, and the hypervisor's
   bookkeeping in the figure), at most `inside.mem_free`; and what the host
   compressed or swapped out of the VM, `inside.vm_compressed`. Their sum
-  replaces `inside.mem_free + swap_used + mem_compressed` below. A fully
+  is the most the jobs in the VM can newly take, and replaces
+  `inside.mem_free + swap_used + mem_compressed` below. A fully
   grown VM is then charged only that headroom and its compressed pages,
-  however much is free inside it. Every page charged so also carries the
+  however much is free inside it. The never-touched pages are charged as a
+  share, not first: Linux does not hand out never-touched pages first, so
+  of the memory a job gets inside (`inside.mem_available`, A) only the
+  fraction U / A is such pages, U being the never-touched free memory
+  above. A job of `m` is charged `m * U / A` (at most `m`, rounded up)
+  plus the compressed pages, at most `m` and at most what jobs have not yet
+  claimed of U + compressed; the sum of the pending claims of the jobs in
+  the VM (memory they have not used yet, and the VM's other containers'
+  share) is charged the same way, so together they never claim more than
+  U + compressed. An untouched VM (U = A) is charged in full, as before.
+  Measured on 2026-11-24 on a Mac Studio (96 GiB, Colima VZ VM of 43 GiB,
+  owner's reserve 8 GiB) after two hours: the VM had touched 40.2 GiB;
+  inside it `MemFree` was 13.6 GiB, `Cached` 23 GiB, `MemAvailable` 38.7
+  GiB; the host had 11.2 GiB available, 3.2 GiB above the reserve (a
+  figure that stays as it is). The rule before charged a 10 GiB job with
+  about 5 GiB (all the never-touched free memory) and nothing fitted; with
+  U about 4.95 GiB (2.8 GiB untouched plus the 2.15 GiB headroom) the job
+  is charged about 1.3 GiB, because most of what the VM serves it from is
+  resident on the host already. Every page charged so also carries the
   hypervisor's own memory for it, one part in 128 (its page tables). What
   the calibration showed: on the first step into a freshly started VM the
   host lost 0.3 % less than the VM newly touched on a quiet 16 GiB Mac, and
