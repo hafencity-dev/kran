@@ -329,10 +329,11 @@ func nofsyncSupervise(argv []string, rules fsyncRules, quiet bool, trace string)
 	} else if !quiet {
 		fmt.Fprintln(os.Stderr, "kran: fsync is off on this node (runtime.container.fsync): fsync, fdatasync, sync_file_range, msync, syncfs and sync return 0 for the job's own files without reaching the disk, so a test that depends on durability can fail here and nowhere else; the shared caches, toolchains and home still sync")
 	}
-	parentSock.Write([]byte{1})
-
+	// registered before the job may run: an earlier signal must not kill us
 	sigs := make(chan os.Signal, 16)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
+	parentSock.Write([]byte{1})
+
 	go func() {
 		for s := range sigs {
 			// Always: for a remote `kran run -t` job the node's `docker
@@ -466,4 +467,3 @@ func (s *fsyncSupervisor) note(n *seccompNotif, real bool, what string) {
 	fmt.Fprintf(s.trace, "%s %s %s\n", verdict, callName(n.NR), what)
 	s.mu.Unlock()
 }
-
