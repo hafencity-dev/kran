@@ -42,6 +42,12 @@ type slotMeta struct {
 	// LastUsed is the last acquisition or release. Zero in metadata an
 	// older kran wrote at acquisition: see lastUsed.
 	LastUsed time.Time `json:"last_used"`
+	// NoFsyncBoot is the boot ID of the kernel the slot's files live on
+	// (the host's, or the Docker VM's) when a job with fsync off last ran
+	// in it; "" when none did. A slot whose mark differs from the boot ID
+	// now was written through a crash or reboot that no sync protected: its
+	// files are deleted before it is handed out again (SPEC §6.8).
+	NoFsyncBoot string `json:"nofsync_boot,omitempty"`
 }
 
 type slot struct {

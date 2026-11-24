@@ -307,6 +307,25 @@ func TestFreshHomeForTerms(t *testing.T) {
 	}
 }
 
+// runtime.container.fsync is "on" (default) or "off" (SPEC §6.8).
+func TestContainerFsyncSetting(t *testing.T) {
+	for _, v := range []string{"", "on", "off"} {
+		c := Defaults()
+		c.Runtime.Container.Fsync = v
+		if err := c.Validate(); err != nil {
+			t.Errorf("fsync = %q: %v", v, err)
+		}
+	}
+	c := Defaults()
+	c.Runtime.Container.Fsync = "false"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "runtime.container.fsync") {
+		t.Fatalf("a bad value: %v", err)
+	}
+	if Defaults().Runtime.Container.Fsync == "off" {
+		t.Fatal("fsync must default to on")
+	}
+}
+
 func TestAcceptEnvAllowIsValidated(t *testing.T) {
 	c := Defaults()
 	c.Accept.EnvAllow = []string{"GOFLAGS", "MYAPP_*"}

@@ -64,3 +64,25 @@ func TestPipeLimitsPerNode(t *testing.T) {
 		t.Errorf("no daemon: %+v", c.results)
 	}
 }
+
+// TestFsyncOffPerNode: a node whose container jobs run with fsync off is
+// listed by kran doctor (Info), one that does not is not.
+func TestFsyncOffPerNode(t *testing.T) {
+	c := &checker{o: baseOpts(t), daemon: &proto.VersionInfo{}, state: &proto.State{Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "mariuspc", OS: "linux", Runtimes: []proto.Runtime{{Kind: proto.RuntimeContainer, OS: "linux", Available: true, FsyncOff: true}}}},
+		{Info: proto.NodeInfo{Name: "gx10", OS: "linux", Runtimes: []proto.Runtime{{Kind: proto.RuntimeContainer, OS: "linux", Available: true}}}},
+	}}}
+	c.checkFsyncOff(context.Background())
+	var got []string
+	for _, r := range c.results {
+		if r.ID == "fsync" {
+			got = append(got, r.Node)
+			if r.Level != Info || !strings.Contains(r.Detail, "return 0") {
+				t.Errorf("%+v", r)
+			}
+		}
+	}
+	if len(got) != 1 || got[0] != "mariuspc" {
+		t.Errorf("nodes listed: %v, want [mariuspc]", got)
+	}
+}

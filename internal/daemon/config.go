@@ -30,6 +30,8 @@ type NodeConfig struct {
 	CacheBudget int64 // runtime.container.cache_budget in bytes (0 = automatic)
 	// FreshHomeFor: runtime.container.fresh_home_for (SPEC §6.8).
 	FreshHomeFor []string
+	// FsyncOff: runtime.container.fsync = "off" (SPEC §6.8).
+	FsyncOff     bool
 	DiskReserve  int64 // accept.disk_reserve in bytes (0 = automatic)
 	SlotsPerRepo int   // accept.slots_per_repo (0 = one per two CPUs, at least 4)
 }
@@ -141,6 +143,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 		UIListen:         c.UI.Listen,
 		ContainerEnabled: c.Runtime.Container.Enabled,
 		FreshHomeFor:     c.Runtime.Container.FreshHomeFor,
+		FsyncOff:         c.Runtime.Container.Fsync == "off",
 		NativeOff:        c.Runtime.Native.Enabled == "false",
 	}
 	if h := c.Accept.Hold; h.Set() {

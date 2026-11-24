@@ -1,0 +1,71 @@
+package execenv
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
+)
+
+// TestContainerFsyncOff runs the real runner-init.sh in a container: with
+// runtime.container.fsync = "off" the job's fsync of its own files answers
+// 0 without reaching the kernel (a /proc file is the probe: EINVAL when the
+// call reaches the kernel), what outlives the job still syncs for real
+// (/kran/cache, shown by the supervisor's trace), a pipe keeps its error,
+// the job's log says once that fsync is off, and with the setting "on"
+// nothing changes.
+//
+//	KRAN_TEST_DOCKER=1 go test -run ContainerFsyncOff ./internal/execenv/
+func TestContainerFsyncOff(t *testing.T) {
+	const probe = "/proc/sys/kernel/hostname"
+	run := func(t *testing.T, off bool) (out, errOut string) {
+		t.Helper()
+		te := newContainerEnv(t, false, func(o *Options, tun *tunables) { o.FsyncOff = off; tun.nofsyncTrace = "/tmp/nofsync-trace" })
+		if got := te.m.Runtimes(context.Background())[1].FsyncOff; got != off {
+			t.Errorf("node info says fsync_off = %v, want %v", got, off)
+		}
+		ref, err := te.m.AcquireSlot(context.Background(), testRepo, "wt", proto.RuntimeContainer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		te.commit(ref, testRepo, map[string]string{"sub/f": "x"})
+		p := te.startCtr(ref, sh(`set -e
+k=/usr/local/lib/kran/kran
+echo "hostname-file=$($k fsyncprobe `+probe+`)"
+echo "pipe=$($k fsyncprobe pipe)"
+echo x >/kran/cache/probe; echo x >/tmp/probe
+echo "cache=$($k fsyncprobe /kran/cache/probe)"
+echo "tmp=$($k fsyncprobe /tmp/probe)"
+echo "workspace=$($k fsyncprobe f)"
+cat /tmp/nofsync-trace 2>/dev/null || true`))
+		exit := waitExit(t, p, 120*time.Second)
+		out, errOut = output(t, p)
+		if exit.Code != 0 {
+			t.Fatalf("exit %+v\n%s\n%s", exit, out, errOut)
+		}
+		return out, errOut
+	}
+	t.Run("off", func(t *testing.T) {
+		out, errOut := run(t, true)
+		for _, want := range []string{"hostname-file=0\n", "pipe=invalid argument\n", "tmp=0\n", "workspace=0\n",
+			"skip fsync /tmp/probe\n", "skip fsync " + ctrRoot + "/sub/f\n", "pass fsync /kran/cache/probe\n"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q in:\n%s\n%s", want, out, errOut)
+			}
+		}
+		if n := strings.Count(errOut, "fsync is off on this node"); n != 1 {
+			t.Errorf("the notice appears %d times, want once in:\n%s", n, errOut)
+		}
+	})
+	t.Run("on", func(t *testing.T) {
+		out, errOut := run(t, false)
+		if !strings.Contains(out, "hostname-file=invalid argument\n") || strings.Contains(out, "skip ") {
+			t.Errorf("with fsync on, calls must reach the kernel:\n%s\n%s", out, errOut)
+		}
+		if strings.Contains(errOut, "fsync is off") {
+			t.Errorf("the notice appears with fsync on:\n%s", errOut)
+		}
+	})
+}

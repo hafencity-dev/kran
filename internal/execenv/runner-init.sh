@@ -241,7 +241,25 @@ for kr_b in ${KRAN_INIT_SHIMS:-}; do
 		kr_warn "could not place $kr_b in /usr/local/bin"
 done
 
-unset KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_HOME_FRESH
+# --- fsync off (runtime.container.fsync, SPEC §6.8): the job's tree runs under
+# a seccomp filter its own user installs in `kran internal nofsync`, which
+# stays as the job's supervisor. Docker's no-new-privileges holds, so no
+# privilege is needed and the job cannot lift the filter. Where it cannot be
+# done (no kran binary, an old kernel) the job runs with fsync on and says so.
+kr_nofsync=${KRAN_INIT_NOFSYNC:-}
+kr_nofsync_quiet=
+[ -z "${KRAN_INIT_NOFSYNC_QUIET:-}" ] || kr_nofsync_quiet=--quiet
+kr_nofsync_trace=${KRAN_INIT_NOFSYNC_TRACE:-}
+if [ -n "$kr_nofsync" ] && [ ! -x "$kr_lib/kran" ]; then
+	kr_warn "fsync stays on in this job: the runner image has no kran binary"
+	kr_nofsync=
+fi
+
+unset KRAN_INIT_NOFSYNC KRAN_INIT_NOFSYNC_QUIET KRAN_INIT_NOFSYNC_TRACE KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_HOME_FRESH
 PATH=$kr_job_path
 export PATH
+if [ -n "$kr_nofsync" ]; then
+	exec "$kr_setpriv" --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- \
+		"$kr_lib/kran" internal nofsync --rules "$kr_nofsync" ${kr_nofsync_quiet:+"$kr_nofsync_quiet"} ${kr_nofsync_trace:+--trace "$kr_nofsync_trace"} -- "$@" 9<&-
+fi
 exec "$kr_setpriv" --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- "$@" 9<&-

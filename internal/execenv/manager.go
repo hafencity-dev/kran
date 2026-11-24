@@ -47,6 +47,12 @@ type tunables struct {
 	forceVolume      bool   // tests: keep container slots in the volume on Linux too
 	runnerDockerfile string // tests: a lighter image
 	memMax           int64  // tests: force this memory cap
+	// bootID replaces the kernel's boot ID for the slots at a location
+	// (tests: a reboot).
+	bootID func(slotLoc) string
+	// nofsyncTrace: the supervisor of a job with fsync off records each
+	// decision in this file in the container (tests).
+	nofsyncTrace string
 	// prepare builds the runner image when the daemon starts on a node
 	// that ran container jobs before (image.go); tests build on demand.
 	prepare bool
@@ -430,6 +436,10 @@ func (m *manager) AcquireSlot(ctx context.Context, repoID, hint string, rt proto
 	}
 	s, err := m.pool.acquire(ctx, repoID, hint, loc)
 	if err != nil {
+		return proto.SlotRef{}, err
+	}
+	if err := m.wipeTornSlot(ctx, s); err != nil {
+		m.pool.release(s)
 		return proto.SlotRef{}, err
 	}
 	return m.pool.ref(s), nil

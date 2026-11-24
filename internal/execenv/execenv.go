@@ -153,6 +153,9 @@ type Options struct {
 	// job's labels, pin and owner) that run with a fresh home of their own
 	// (runtime.container.fresh_home_for, SPEC §6.8).
 	FreshHomeFor []string
+	// FsyncOff: runtime.container.fsync = "off": the job's fsync-family
+	// calls on its own files are answered, not done (SPEC §6.8).
+	FsyncOff bool
 	// Namespace prefixes every system resource kran creates: systemd slice
 	// and scopes, Docker containers, volumes and the runner image. Default
 	// "kran". Tests and side-by-side installs use their own (e.g.

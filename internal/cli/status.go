@@ -143,6 +143,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			detail += " · " + w
 		}
 		for _, rt := range n.Info.Runtimes {
+			if rt.FsyncOff {
+				detail += " · fsync off"
+			}
 			if rt.Problem != nil && rt.Reason != "" {
 				detail += " · no container jobs"
 				problems = append(problems, fmt.Sprintf("%s cannot run container jobs: %s", n.Info.Name, rt.Reason))

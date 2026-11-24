@@ -157,6 +157,7 @@ func Run(ctx context.Context, o Options) []Result {
 	c.checkRuntimes(ctx)
 	c.checkSyncHelper(ctx)
 	c.checkPipeLimits(ctx)
+	c.checkFsyncOff(ctx)
 	c.checkToolchains(ctx)
 	c.checkPeers(ctx)
 	c.checkMaxJobs()

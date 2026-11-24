@@ -1682,6 +1682,72 @@ pass, anything that holds the memory is stopped).
   image, the socket, the slot layout and the uid stay the same; a failed one
   runs again every 5 minutes, so a fixed host takes jobs again by itself. A
   check that could not run (Docker itself failed) gives no verdict.
+* **Fsync off (`[runtime.container] fsync = "off"`, default `"on"` = as
+  written).** Measured 2026-11-24 on mariuspc (WSL2, a DRAM-less NVMe),
+  three precheck walls jobs at once: 6,378 fsync-family calls in 60 s became
+  3,702 disk flushes; by process, Go test binaries and `lk` 66 % (lk.test
+  1,918, lk 1,215, release.test 986, core.test 97), containerd and dockerd
+  23 % (host side, not reached by this), python3 8 %, git 1 %. Go issues
+  fsync as raw system calls, so `LD_PRELOAD` (libeatmydata) cannot catch it;
+  the filter is in the kernel. With the setting off, the job's process tree
+  runs under a seccomp filter:
+  * **Where it is installed.** `kran-init` (runner-init.sh) does every root
+    step first, then its last exec becomes `setpriv ... -- kran internal
+    nofsync --rules <rules> -- <job argv>`: the filter is installed by the
+    job's own user (Docker's `no-new-privileges` holds, so no capability is
+    needed and the job cannot lift the filter), in the process that execs
+    the job, so every thread, child and descendant has it. No TSYNC: the
+    filter is installed on one thread and the exec that follows ends the
+    others. `kran internal nofsync` stays outside the filter as the job's
+    supervisor (it is the job's parent, passes its signals on and returns
+    its exit code, 128+n for a signal).
+  * **What it does.** `fsync`, `fdatasync`, `sync_file_range`, `msync` and
+    `syncfs` are `SECCOMP_RET_USER_NOTIF`; the supervisor reads the
+    caller's `/proc/<pid>/fd/<n>` (for `msync` the mapping in
+    `/proc/<pid>/maps`) and answers: a file or directory that outlives the
+    job runs for real (`SECCOMP_USER_NOTIF_FLAG_CONTINUE`, kernel 5.5); the
+    job's own file is answered 0 and not done; anything that is not a
+    regular file or directory (pipes, sockets, devices, anonymous mappings)
+    or that cannot be read runs for real, so its error paths are the
+    kernel's (fsync on a pipe is still EINVAL). Answers are 0, never an
+    error, so a test sees no failure it would not see on a real disk.
+    `sync()` is answered 0 outright: it would flush every file system, other
+    jobs' data included, and a job's own data dies with it.
+  * **The path rule** (`KRAN_INIT_NOFSYNC`, from `fsyncRulesFor`):
+    `/kran/cache`, `/kran/tools` and the shared home (not a fresh home) are
+    real; the job's workspace root is the job's; of the directories that
+    contain a file the longest decides, "the job's" wins a tie (a workspace
+    that is the home), and a file under none (`/tmp`, the container's layers,
+    gone with the container) is the job's. So the Go module and build
+    caches and kran's own files in `/kran/cache` still sync for real.
+  * **Said once.** The job's stderr gets one line at its start (`kran: fsync
+    is off on this node ...`); the setup step's container does not repeat
+    it. Where the filter cannot be installed (a kernel before 5.5, no
+    seccomp, no kran binary in the image) the job runs with fsync on and one
+    line says why.
+  * **Not covered:** `O_SYNC` and `O_DSYNC` opens (every write is real),
+    `io_uring` (Docker's default profile refuses it), 32-bit callers on
+    amd64, and the host's own flushes (containerd, dockerd), which are
+    outside the container. A job that needs durability (a database crash
+    test) is a job for a node without the setting.
+  * **Slots outlive the job; a torn file must not.** When a job with fsync
+    off starts in a slot, the slot's metadata records the boot ID of the
+    kernel its files live on (`/proc/sys/kernel/random/boot_id`: the
+    machine's, or the Docker VM's for volume slots, read through the sync
+    helper; an unreadable ID is recorded as unknown). When the slot is
+    acquired and its mark differs from the boot ID now (a crash or any
+    reboot since), kran deletes the slot's files and setup key (everything
+    kept between jobs: `node_modules`, `.next/cache`, build directories) and
+    the next sync fills it again, and logs it. A restart of the daemon on
+    the same boot touches nothing. A clean reboot clears too: the mark does
+    not tell a clean shutdown from a crash. The check runs at acquisition,
+    which is the first use after a daemon start, so a slot nobody uses keeps
+    its files until then and is never handed out torn.
+  * **Shown.** `info.runtimes[].fsync_off` for the container runtime;
+    `kran status` appends "fsync off" to the node's line and `kran doctor`
+    lists the node.
+  * macOS nodes: the job runs in the Linux VM's container, so the same
+    filter applies there; the node's setting decides.
 * `container`: image `kran-runner:<kran version>` built on the node from an
   embedded Dockerfile, `kran-init` and the node's Linux kran binary (the
   one `kran link` placed for the Docker VM on macOS, the running binary on

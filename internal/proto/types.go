@@ -162,6 +162,10 @@ type Runtime struct {
 	// last read through the sync helper); 0 = unknown or not Linux. kran
 	// only reports it (kran doctor), it never changes it.
 	PipeUserPagesSoft int64 `json:"pipe_user_pages_soft,omitempty"`
+	// FsyncOff: the node's container jobs run with fsync off
+	// (runtime.container.fsync = "off", SPEC §6.8): a test that depends on
+	// durability can fail there and nowhere else.
+	FsyncOff bool `json:"fsync_off,omitempty"`
 }
 
 // PipeUserPagesDefault is the kernel's default fs.pipe-user-pages-soft:

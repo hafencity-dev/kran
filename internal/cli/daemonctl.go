@@ -130,9 +130,11 @@ func (a *App) internalCommand() *cobra.Command {
 		run func([]string) int
 	}{
 		// Both run inside the container runtime's containers (SPEC §6.8):
-		// the job's Docker socket proxy and the shared cache trim.
+		// the job's Docker socket proxy, the shared cache trim and the fsync
+		// filter's supervisor (nofsync).
 		{"docker-proxy", execenv.DockerProxy},
 		{"cache-trim", execenv.CacheTrim},
+		{"nofsync", execenv.NoFsync},
 	} {
 		run := c.run
 		cmd.AddCommand(&cobra.Command{

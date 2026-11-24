@@ -160,6 +160,11 @@ type RuntimeConfig struct {
 		// shared volumes' bin directories: nothing an earlier job left in
 		// the shared home runs before or as their first line (SPEC §6.8).
 		FreshHomeFor []string `toml:"fresh_home_for"`
+		// Fsync is "on" (default: jobs sync as written) or "off": the
+		// job's own fsync-family calls are answered with 0 and not done
+		// (a seccomp filter; files that outlive the job still sync,
+		// SPEC §6.8, "fsync off").
+		Fsync string `toml:"fsync"`
 	} `toml:"container"`
 }
 
@@ -275,6 +280,11 @@ func (c *Config) Validate() error {
 		if !ValidName(n) {
 			errs = append(errs, fmt.Errorf("accept.pause_from: %q is not a machine name (1-32 chars of a-z, 0-9, - and _)", n))
 		}
+	}
+	switch c.Runtime.Container.Fsync {
+	case "", "on", "off":
+	default:
+		errs = append(errs, fmt.Errorf("runtime.container.fsync: %q is not \"on\" or \"off\"", c.Runtime.Container.Fsync))
 	}
 	for _, t := range c.Runtime.Container.FreshHomeFor {
 		if !proto.ValidAcceptTerm(t) {

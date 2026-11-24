@@ -213,6 +213,7 @@ func (m *manager) containerRuntime(ctx context.Context, dk *dockerEnv, reason st
 	rt.CPUs, rt.Mem = dk.info.NCPU, dk.info.MemTotal
 	rt.Arch = normArch(dk.info.Architecture)
 	rt.Docker = true
+	rt.FsyncOff = m.opts.FsyncOff
 	rt.Toolchains = map[string]string{"mise": "auto"}
 	switch {
 	case dk.info.OSType != "" && dk.info.OSType != "linux":
@@ -791,6 +792,13 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 			fixed["KRAN_INIT_OOM_SCORE"] = strconv.Itoa(score)
 		}
 	}
+	if m.opts.FsyncOff {
+		fixed["KRAN_INIT_NOFSYNC"] = fsyncRulesFor(root, home, fresh)
+		if m.tun.nofsyncTrace != "" {
+			fixed["KRAN_INIT_NOFSYNC_TRACE"] = m.tun.nofsyncTrace
+		}
+		m.markFsyncOff(ctx, s)
+	}
 	if req.Spec.TTY != nil && req.Spec.Env["TERM"] == "" {
 		fixed["TERM"] = "xterm-256color"
 	}
@@ -892,6 +900,9 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	if st := m.setupFor(req, s, hostRootOf(m, s)); st != nil {
 		step.SetupName = name + "-setup"
 		sa := common(step.SetupName)
+		if m.opts.FsyncOff {
+			sa = append(sa, "-e", "KRAN_INIT_NOFSYNC_QUIET=1") // the job's own start says it
+		}
 		sa = append(sa, "--workdir", root, m.imageTag())
 		sa = append(sa, wrap([]string{"/bin/sh", "-c", st.Run})...)
 		step.SetupArgs = sa
