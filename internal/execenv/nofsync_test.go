@@ -3,6 +3,7 @@
 package execenv
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"os"
@@ -382,22 +383,56 @@ func TestNoFsyncSurvivesSignals(t *testing.T) {
 	}
 }
 
-func TestNoFsyncForwardsSIGINTOnlyOutsideTheForegroundGroup(t *testing.T) {
-	for _, c := range []struct {
-		sig       syscall.Signal
-		fg, mine  int
-		fgErr     error
-		wantForwd bool
-	}{
-		{syscall.SIGINT, 5, 5, nil, false}, // the terminal already sent it to the job's group
-		{syscall.SIGQUIT, 5, 5, nil, false},
-		{syscall.SIGINT, 9, 5, nil, true},            // not the foreground group
-		{syscall.SIGINT, 0, 5, syscall.ENOTTY, true}, // no terminal: docker kill -s INT
-		{syscall.SIGTERM, 5, 5, nil, true},
-	} {
-		if got := forwardSignal(c.sig, func() (int, error) { return c.fg, c.fgErr }, c.mine); got != c.wantForwd {
-			t.Errorf("%v fg %d mine %d err %v: forward = %v, want %v", c.sig, c.fg, c.mine, c.fgErr, got, c.wantForwd)
+// A SIGINT that reaches the supervisor reaches the job, also when a
+// terminal's foreground group is the supervisor's own (as under tini for a
+// remote `kran run -t` job: the node's `docker kill --signal INT` hits only
+// the container's init, which passes it to the supervisor).
+func TestNoFsyncForwardsSIGINTWithAPtyForeground(t *testing.T) {
+	nofsyncTestKernel(t)
+	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer ptmx.Close()
+	if err := unix.IoctlSetPointerInt(int(ptmx.Fd()), unix.TIOCSPTLCK, 0); err != nil {
+		t.Fatal(err)
+	}
+	n, err := unix.IoctlGetInt(int(ptmx.Fd()), unix.TIOCGPTN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slave.Close()
+	pr, pw, _ := os.Pipe()
+	defer pr.Close()
+	cmd := exec.Command(testBinary(t), "internal", "nofsync", "--quiet", "--", "/bin/sh", "-c",
+		`trap 'echo GOT-INT; exit 0' INT; echo ready; while :; do sleep 0.05; done`)
+	cmd.Stdin, cmd.Stdout = slave, pw
+	// the supervisor leads a session with the pty as its terminal: its group
+	// is the terminal's foreground group, and the job shares it
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
+	defer cmd.Process.Kill()
+	br := bufio.NewReader(pr)
+	if l, _ := br.ReadString('\n'); l != "ready\n" {
+		t.Fatalf("job said %q", l)
+	}
+	cmd.Process.Signal(syscall.SIGINT)
+	got := make(chan string, 1)
+	go func() { l, _ := br.ReadString('\n'); got <- l }()
+	select {
+	case l := <-got:
+		if l != "GOT-INT\n" {
+			t.Errorf("job said %q, want GOT-INT", l)
 		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the job never got the SIGINT sent to its supervisor")
 	}
 }
 

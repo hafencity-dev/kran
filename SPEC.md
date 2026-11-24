@@ -1735,9 +1735,12 @@ pass, anything that holds the memory is stopped).
     version string without the command keeps fsync on with one line. The
     job's slot mark is written through a synced file and directory before
     the job starts; if it cannot be written, that job keeps fsync on and
-    says so. SIGINT and SIGQUIT are not passed on while the job shares the
-    supervisor's foreground process group (`kran run -t`: the terminal
-    already sent them).
+    says so. every signal the supervisor gets is passed to the job, SIGINT
+    and SIGQUIT included: for a remote `kran run -t` job the node's
+    `docker kill --signal INT` reaches only the container's init, which
+    hands it to the supervisor. Known limit: a local `-t` job, whose
+    terminal also signals the foreground group, can get one Ctrl-C twice
+    (own process group with a terminal handover is left for later).
   * **Design choices.** `sync()` returns 0 also when the process works in a
     durable directory (it cannot be attributed to a file). The boot ID of a
     volume slot's VM is read afresh at each acquisition of a marked slot

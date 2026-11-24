@@ -335,9 +335,12 @@ func nofsyncSupervise(argv []string, rules fsyncRules, quiet bool, trace string)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
 	go func() {
 		for s := range sigs {
-			if ss, ok := s.(syscall.Signal); ok && forwardSignal(ss, foregroundGroup, unix.Getpgrp()) {
-				cmd.Process.Signal(s)
-			}
+			// Always: for a remote `kran run -t` job the node's `docker
+			// kill --signal INT` reaches only the container's init, which
+			// hands it to this process, the terminal's foreground group;
+			// skipping it would drop the job's only SIGINT. A local -t job
+			// may get one twice (SPEC §6.8, known limit).
+			cmd.Process.Signal(s)
 		}
 	}()
 	err = cmd.Wait()
@@ -464,17 +467,3 @@ func (s *fsyncSupervisor) note(n *seccompNotif, real bool, what string) {
 	s.mu.Unlock()
 }
 
-// forwardSignal says whether the supervisor passes sig to the job. A
-// terminal's SIGINT and SIGQUIT go to the whole foreground group, which
-// holds the job when it shares the supervisor's group (kran run -t): it has
-// them already, and a second one would reach it twice. Without a terminal,
-// or with the job in another group, the supervisor passes them on.
-func forwardSignal(sig syscall.Signal, fg func() (int, error), mine int) bool {
-	if sig != syscall.SIGINT && sig != syscall.SIGQUIT {
-		return true
-	}
-	g, err := fg()
-	return err != nil || g != mine
-}
-
-func foregroundGroup() (int, error) { return unix.IoctlGetInt(0, unix.TIOCGPGRP) }
