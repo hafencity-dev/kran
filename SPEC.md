@@ -1725,6 +1725,24 @@ pass, anything that holds the memory is stopped).
     it. Where the filter cannot be installed (a kernel before 5.5, no
     seccomp, no kran binary in the image) the job runs with fsync on and one
     line says why.
+  * **One listener per process tree.** The kernel allows one seccomp
+    notification listener in a task's filter chain for as long as its holder
+    keeps the fd open, and answers EBUSY to a second
+    (`SECCOMP_FILTER_FLAG_NEW_LISTENER`; closing the fd frees it). A layer
+    above kran that holds one takes the feature away from every job below
+    it, and kran cannot give its own up or share it: an enclosing kran job's
+    supervisor (the inner one then says so once and the job stays under the
+    outer filter), or a host whose init holds one. Measured on 2026-11-24 on
+    mariuspc (WSL2): `init-systemd`, the parent of systemd, holds one, so
+    every process of the distro, containers included (bare `docker run`
+    shows one filter more than gx10's, even with `seccomp=unconfined`), got
+    EBUSY, and `fsync = "off"` has never taken effect there. Such a job runs
+    with fsync on and one line says what holds the listener (it no longer
+    says "device or resource busy"). A node of this kind needs a mechanism
+    without a listener (SECCOMP_RET_TRACE with a ptrace supervisor) before
+    the setting does anything; until then `kran status` still shows "fsync
+    off" for it, and the container test `TestContainerFsyncOff`
+    (`KRAN_TEST_DOCKER=1`) fails there, as it should.
   * **Robustness.** The supervisor's workers never stop while the job
     lives: a receive that fails with ENOENT (a signal ended the waiting
     call, `seccomp_unotify(2)`) or EINTR is retried, and on Linux 5.19 and
