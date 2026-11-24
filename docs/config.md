@@ -90,6 +90,7 @@ match = "go test*"
 cpus = 8
 mem = "6GiB"
 # firm = true                  # book cpus/mem for the whole run: never lend what it does not use
+# tmpfs = "512MiB"            # size of a container job's own exec tmpfs at $KRAN_TMPFS ("0": none); default: the lesser of 2 GiB and a quarter of its memory cap; kran run --tmpfs overrides
 # rerun_evicted = true         # matching commands may be started again when kran's memory lending ended one (top-level: every command of the repository); the origin's [submit] rerun_evicted must allow it too
 # local = true                 # keep matching commands on this machine
 # gpu = true                   # also: os = "any", priority = "low"

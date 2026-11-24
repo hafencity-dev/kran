@@ -278,3 +278,31 @@ func TestBuildSpecNoticesForwardedSecrets(t *testing.T) {
 		t.Fatalf("--env must stay silent: %q", got)
 	}
 }
+
+// --tmpfs and a rule's tmpfs: absent is the default (nil), 0 is none, the
+// flag beats the rule, a bad size is a usage error.
+func TestBuildSpecTmpfs(t *testing.T) {
+	in := testInput("go", "test", "./...")
+	if spec, _ := BuildSpec(context.Background(), in); spec.Req.Tmpfs != nil {
+		t.Fatalf("tmpfs asked by default: %d", *spec.Req.Tmpfs)
+	}
+	rule := func(string) (*workspace.ProjectConfig, error) {
+		return &workspace.ProjectConfig{Rules: []workspace.Rule{{Match: "go test*", Tmpfs: "512MiB"}}}, nil
+	}
+	in.Project = rule
+	if spec, _ := BuildSpec(context.Background(), in); spec.Req.Tmpfs == nil || *spec.Req.Tmpfs != 512<<20 {
+		t.Fatalf("rule tmpfs: %v", spec.Req.Tmpfs)
+	}
+	in.Flags.Tmpfs = "1G"
+	if spec, _ := BuildSpec(context.Background(), in); spec.Req.Tmpfs == nil || *spec.Req.Tmpfs != 1<<30 {
+		t.Fatalf("--tmpfs over the rule: %v", spec.Req.Tmpfs)
+	}
+	in.Flags.Tmpfs = "0"
+	if spec, _ := BuildSpec(context.Background(), in); spec.Req.Tmpfs == nil || *spec.Req.Tmpfs != 0 {
+		t.Fatalf("--tmpfs 0: %v", spec.Req.Tmpfs)
+	}
+	in.Flags.Tmpfs = "lots"
+	if _, err := BuildSpec(context.Background(), in); err == nil {
+		t.Fatal("--tmpfs lots accepted")
+	}
+}

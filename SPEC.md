@@ -1956,7 +1956,7 @@ pass, anything that holds the memory is stopped).
   tool@ver --`. Caches in volume `kran-cache` (GOCACHE, GOMODCACHE, pnpm
   store, npm cache, uv cache, mise), trimmed to a budget (§6.2). Job = `docker run --rm --init --network
   host --name kran-job-<id> --label kran.job=<id> [--memory <cap>] --cpus <n>
-  --shm-size <cap/2, 2 GiB uncapped> --ulimit nofile=65536:524288 (not on
+  --shm-size <cap/2, 2 GiB uncapped> [--tmpfs /kran/tmp:rw,exec,nosuid,nodev,mode=1777,size=<n>] --ulimit nofile=65536:524288 (not on
   rootless Docker) -v <Docker's socket>:/run/kran/docker-host.sock -e …
   -w <origin cwd> --user 0:0
   --entrypoint kran-init --cap-drop ALL --cap-add SETUID,SETGID,KILL
@@ -2081,6 +2081,31 @@ pass, anything that holds the memory is stopped).
   removed otherwise). It is on the Docker disk as the container's writable
   layer was before, so the Docker disk floor below covers it; the cache
   trim never touches it.
+* **The job's own tmpfs** (`KRAN_TMPFS`, `internal/execenv/tmpfs.go`): each
+  container job also gets a tmpfs at `/kran/tmp` made by the runtime
+  (`--tmpfs`, mode 1777, `exec,nosuid,nodev`), and `KRAN_TMPFS=/kran/tmp` is
+  exported. kran never sets `TMPDIR` to it: the repository opts in. `/tmp`
+  (disk) and `/dev/shm` (`noexec`) are unchanged. Size: `kran run --tmpfs
+  SIZE`, else the matching rule's `tmpfs` (`.kran.toml`), else the lesser of
+  2 GiB and a quarter of the job's memory cap (the cap given to `--memory`:
+  built from the booking or `--mem`; 2 GiB with no cap), at least 4 MiB;
+  `0` means none (no mount, no `KRAN_TMPFS`). The pages count in the
+  container's cgroup memory, so a job that fills it meets ENOSPC at the size,
+  or the OOM kill if memory ran out first. kran reads the mount's counters
+  ten times a second through one `docker exec` that lives with the main
+  step (`proto.Usage.TmpfsPeak` keeps the high-water mark). A failed job
+  whose output carries an ENOSPC mark while the tmpfs was at or above 95 %
+  of its size at the latest reading ends with `tmpfs full: KRAN_TMPFS hit
+  its <size> cap ...` and is not `DiskShort` (a rerun fails the same way); a
+  job ended by the OOM killer gets "its tmpfs KRAN_TMPFS held X of Y at the
+  last reading" added to its reason. A job that ends within a fraction of a
+  second of filling the tmpfs may leave no reading and then gets the
+  disk-short reason. Native jobs and the daemon machine's local jobs (gx10's
+  `kran run --local`) are not containers: they get no tmpfs and no
+  `KRAN_TMPFS`. Measured on 2026-11-24 (mariuspc, WSL2 on a DRAM-less NVMe):
+  `TMPDIR` on tmpfs instead of the disk cut wall time by 53-71 % on
+  fsync-heavy Go test selections, fsync wait from 72-275 s to under 0.2 s,
+  with `TMPDIR` peaking at 237-256 MiB.
 * Docker disk floor: on macOS container jobs write to the Docker VM's disk
   (slots, caches, `/tmp`), not the state dir's. The cache trim and the
   slot check measure it (§6.2); while the last measurement (at most two

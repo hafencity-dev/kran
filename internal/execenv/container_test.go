@@ -393,6 +393,57 @@ func testContainerRuntime(t *testing.T, volume bool) {
 		}
 	})
 
+	// The job's own tmpfs: KRAN_TMPFS is a tmpfs of the asked size where a
+	// script runs from; writing past it is ENOSPC and the end reason says
+	// the tmpfs was full, not that a rerun would help; /tmp is untouched.
+	t.Run("tmpfs", func(t *testing.T) {
+		const size = 8 << 20
+		ask := func(n int64) jobOpt { return func(r *StartRequest) { r.Spec.Req.Tmpfs = &n } }
+		p := te.startCtr(ref, sh(`echo "env=$KRAN_TMPFS tmpdir=$TMPDIR"
+grep " $KRAN_TMPFS " /proc/mounts | awk '{print "fstype=" $3, $4}'
+echo "size=$(stat -f -c '%S %b' "$KRAN_TMPFS" | awk '{print $1*$2}')"
+stat -c 'mode=%a' "$KRAN_TMPFS"
+printf '#!/bin/sh\necho ran-from-tmpfs\n' > "$KRAN_TMPFS/x.sh" && chmod +x "$KRAN_TMPFS/x.sh" && "$KRAN_TMPFS/x.sh"
+grep -c ' /tmp ' /proc/mounts`), ask(size))
+		exit := waitExit(t, p, 120*time.Second)
+		out, errOut := output(t, p)
+		if exit.Code != 0 {
+			t.Fatalf("tmpfs job: %+v\n%s\n%s", exit, out, errOut)
+		}
+		for _, want := range []string{"env=/kran/tmp tmpdir=/tmp", "fstype=tmpfs rw,", "size=8388608", "mode=1777", "ran-from-tmpfs"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q in:\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, "noexec") {
+			t.Errorf("tmpfs is noexec:\n%s", out)
+		}
+
+		// Past the cap: ENOSPC, and the reason names the tmpfs. The job
+		// lingers a second as a test run does after its failure: kran
+		// reads the tmpfs ten times a second, and a job that ends within
+		// a fraction of a second of filling it may leave no reading.
+		p = te.startCtr(ref, sh(`dd if=/dev/zero of="$KRAN_TMPFS/big" bs=1M count=64 >&2; sleep 1; exit 1`), ask(size))
+		exit = waitExit(t, p, 120*time.Second)
+		_, errOut = output(t, p)
+		if !strings.Contains(errOut, "No space left on device") {
+			t.Errorf("no ENOSPC in the output:\n%s", errOut)
+		}
+		if !strings.HasPrefix(exit.Reason, "tmpfs full: KRAN_TMPFS hit its 8 MiB cap") || exit.DiskShort || strings.Contains(exit.Reason, "rerun it") {
+			t.Errorf("reason %q disk short %v", exit.Reason, exit.DiskShort)
+		}
+		if exit.Usage.TmpfsPeak < size*95/100 {
+			t.Errorf("tmpfs peak %d, want about %d", exit.Usage.TmpfsPeak, size)
+		}
+
+		// 0: no tmpfs, no KRAN_TMPFS.
+		p = te.startCtr(ref, sh(`echo "env=[${KRAN_TMPFS-unset}]"; test -e /kran/tmp || echo absent`), ask(0))
+		waitExit(t, p, 120*time.Second)
+		if out, _ := output(t, p); !strings.Contains(out, "env=[unset]") || !strings.Contains(out, "absent") {
+			t.Errorf("size 0: %q", out)
+		}
+	})
+
 	// The job's Docker socket is kran's proxy (the real-runner test runs
 	// docker in a job); the job holds the cache lock through a process
 	// outside its own tree and has no stray descriptor for it.

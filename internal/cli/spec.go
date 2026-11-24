@@ -28,8 +28,11 @@ type RunFlags struct {
 	PrintSpec               bool
 	Dir                     string
 	Node, Mem, Priority, Sh string
-	CPUs                    float64
-	Labels, ExtraEnv        []string
+	// Tmpfs is --tmpfs: the size of the job's own exec tmpfs ("" default,
+	// "0" none).
+	Tmpfs            string
+	CPUs             float64
+	Labels, ExtraEnv []string
 }
 
 // SpecInput is everything BuildSpec needs, injectable for tests.
@@ -146,8 +149,9 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	if pc.OS == proto.OSAny {
 		req.OS = proto.OSAny
 	}
-	var memStr string
+	var memStr, tmpfsStr string
 	if rule != nil {
+		tmpfsStr = rule.Tmpfs
 		if rule.OS != "" {
 			req.OS = rule.OS
 		}
@@ -181,6 +185,16 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 			return spec, usagef("--mem: %v", err)
 		}
 		req.Mem = n
+	}
+	if f.Tmpfs != "" {
+		tmpfsStr = f.Tmpfs
+	}
+	if tmpfsStr != "" {
+		n, err := config.ParseSize(tmpfsStr)
+		if err != nil {
+			return spec, usagef("--tmpfs: %v", err)
+		}
+		req.Tmpfs = &n
 	}
 	switch {
 	case f.Local && f.Remote:

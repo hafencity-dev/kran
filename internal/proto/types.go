@@ -673,6 +673,11 @@ type Requirements struct {
 	// docker = false, --no-docker). The socket is root-equivalent on
 	// rootful Docker.
 	NoDocker bool `json:"no_docker,omitempty"`
+	// Tmpfs is the size in bytes of a container job's own exec tmpfs at
+	// KRAN_TMPFS (kran run --tmpfs, a rule's tmpfs); 0 asks for none, nil
+	// for the default: the lesser of 2 GiB and a quarter of the job's
+	// memory cap (SPEC §6.8).
+	Tmpfs *int64 `json:"tmpfs,omitempty"`
 	// Firm: the job is booked at its --cpus/--mem (or a rule's) whatever
 	// kran measured for it (kran run --firm, a rule's firm = true; SPEC
 	// §6.6).
@@ -872,6 +877,9 @@ type Estimate struct {
 type Usage struct {
 	CPUSeconds float64 `json:"cpu_seconds"`
 	PeakMem    int64   `json:"peak_mem"`
+	// TmpfsPeak is the most the job's own tmpfs (KRAN_TMPFS) held at any
+	// of kran's readings; 0 for a job without one or never read.
+	TmpfsPeak int64 `json:"tmpfs_peak,omitempty"`
 	// MemByAge is the most memory the job used in each age bucket
 	// (MemAgeEdges), as its live readings count it (page cache the kernel
 	// can take back left out where the runtime tells it apart): what the

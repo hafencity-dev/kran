@@ -104,6 +104,9 @@ type Rule struct {
 	// Firm: matching jobs are booked at the rule's cpus/mem whatever kran
 	// measured for them (SPEC §6.6).
 	Firm bool `toml:"firm"`
+	// Tmpfs: the size of a container job's own exec tmpfs at KRAN_TMPFS
+	// ("512MiB"; "0" for none); absent: the default (SPEC §6.8).
+	Tmpfs string `toml:"tmpfs"`
 	// RerunEvicted: matching commands may (true) or may not (false) be
 	// started again when kran's lending ends one; absent: the
 	// repository's rerun_evicted.
