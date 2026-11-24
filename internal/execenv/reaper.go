@@ -288,12 +288,26 @@ func (m *manager) removeSlot(ctx context.Context, s *slot) error {
 	if h := m.tun.beforeRemoveSlot; h != nil {
 		h(s) // tests: interleave with the deletion
 	}
+	if h := m.tun.removeSlotErr; h != nil {
+		if err := h(s); err != nil {
+			return err
+		}
+	}
 	if s.loc == locHost {
 		if err := removeAllForce(m.pool.hostPath(s)); err != nil {
 			return err
 		}
 	} else if _, err := m.volumeApply(ctx, applyReq{Op: "remove", Slot: m.pool.ref(s).Path}, nil); err != nil {
-		return err
+		// A file of another uid in the slot (a job that ran as root, or a
+		// container's own user) blocks the helper's uid: the same removal
+		// as root in the helper's container, which holds the volume.
+		if errors.Is(err, errNoReply) || ctx.Err() != nil {
+			return err
+		}
+		m.logf("slot %s/%d: removal failed (%v); retrying as root in the sync helper", short(s.repo), s.index, err)
+		if _, rerr := m.volumeApply(ctx, applyReq{Op: "remove", Slot: m.pool.ref(s).Path, asRoot: true}, nil); rerr != nil {
+			return rerr
+		}
 	}
 	return m.pool.forget(s)
 }

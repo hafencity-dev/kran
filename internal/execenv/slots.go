@@ -566,6 +566,13 @@ func (p *slotPool) unremove(s *slot) {
 // non-zero usedBefore, when none was last used before it). A slot in use,
 // or acquired for a job about to start, is never taken.
 func (p *slotPool) evictLRU(loc slotLoc, usedBefore time.Time) *slot {
+	return p.evictLRUSkipping(loc, usedBefore, nil)
+}
+
+// evictLRUSkipping is evictLRU that passes over the slots skip names (a slot
+// whose deletion failed, until its back-off ends), so the next least
+// recently used one is taken.
+func (p *slotPool) evictLRUSkipping(loc slotLoc, usedBefore time.Time, skip func(*slot) bool) *slot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if ents, err := os.ReadDir(p.l.slotsDir()); err == nil {
@@ -579,7 +586,7 @@ func (p *slotPool) evictLRU(loc slotLoc, usedBefore time.Time) *slot {
 	var bestAt time.Time
 	for _, ss := range p.repos {
 		for _, s := range ss {
-			if s.busy || s.removing || s.loc != loc {
+			if s.busy || s.removing || s.loc != loc || (skip != nil && skip(s)) {
 				continue
 			}
 			if at := p.lastUsed(s); best == nil || at.Before(bestAt) {

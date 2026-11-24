@@ -445,3 +445,42 @@ func TestStreamApplyMatchesLocal(t *testing.T) {
 		t.Fatal("remove did not remove")
 	}
 }
+
+// The slot is kran's: a sync removes or replaces files below a directory a
+// job left without its write bit (macbook-main 2026-11-24: "remove
+// _verify/results/off4g/pdf3/scan_twocol.pdf.json: permission denied"), and
+// below one without its search bit.
+func TestApplyWorksBelowDirectoriesJobsMadeReadOnly(t *testing.T) {
+	f := newFixture(t)
+	f.commit(&proto.Manifest{Entries: []proto.ManifestEntry{
+		{Path: "r", Kind: proto.EntryDir, Mode: 0o755},
+		{Path: "r/p", Kind: proto.EntryDir, Mode: 0o755},
+		f.file("r/p/old.json", "old", 0o644),
+		f.file("r/p/keep.txt", "keep", 0o644),
+		{Path: "n", Kind: proto.EntryDir, Mode: 0o755},
+		f.file("n/x", "x", 0o644),
+	}})
+	for p, m := range map[string]os.FileMode{"r/p": 0o500, "r": 0o500, "n": 0o000} {
+		if err := os.Chmod(filepath.Join(f.slot, p), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, p := range []string{"r", "r/p", "n"} {
+			os.Chmod(filepath.Join(f.slot, p), 0o700)
+		}
+	})
+	m2 := &proto.Manifest{Entries: []proto.ManifestEntry{
+		{Path: "r", Kind: proto.EntryDir, Mode: 0o755},
+		{Path: "r/p", Kind: proto.EntryDir, Mode: 0o755},
+		f.file("r/p/keep.txt", "kept, changed", 0o644), // replaced under a 0500 directory
+		f.file("r/p/new.json", "new", 0o644),           // created under it
+		{Path: "n", Kind: proto.EntryDir, Mode: 0o755},
+		f.file("n/y", "y", 0o644), // under a 0000 directory; n/x goes
+	}}
+	f.commit(m2)
+	verifySlot(t, f.slot, m2)
+	if _, err := os.Lstat(filepath.Join(f.slot, "r/p/old.json")); !os.IsNotExist(err) {
+		t.Fatalf("old.json under the read-only directory was not removed: %v", err)
+	}
+}

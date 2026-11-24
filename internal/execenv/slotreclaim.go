@@ -142,7 +142,7 @@ func (m *manager) reclaimSlots(ctx context.Context, loc slotLoc, disk string, sp
 		if free >= floor {
 			before = m.pool.now().Add(-slotReclaimMinIdle) // the clock lastUsed is kept on
 		}
-		s := m.pool.evictLRU(loc, before)
+		s := m.pool.evictLRUSkipping(loc, before, m.slotStuck)
 		if s == nil {
 			if before.IsZero() {
 				m.logf("disk: %s on %s has %s free, below the %s kran keeps free, and no idle slot is left to remove", disk, m.opts.NodeName, fmtGiB(free), fmtGiB(reserve))
@@ -153,13 +153,62 @@ func (m *manager) reclaimSlots(ctx context.Context, loc slotLoc, disk string, sp
 			short(s.repo), s.index, m.slotLastUsed(s).Format(time.DateTime), disk, fmtGiB(free), fmtGiB(reserve))
 		if err := m.removeSlot(ctx, s); err != nil {
 			m.pool.unremove(s)
-			m.logf("disk: removing slot %s/%d: %v", short(s.repo), s.index, err)
-			return
+			m.markStuck(s, err)
+			continue // the next least recently used idle slot; the pass stays bounded by slotReclaimMax
 		}
+		m.clearStuck(s)
 		if free, total, err = space(); err != nil {
 			return
 		}
 	}
+}
+
+// A slot whose deletion fails (a directory or file a job left that the
+// helper cannot remove, even as root) must not hold the reclaim: it is
+// skipped with a back-off that doubles from slotStuckBackoff to
+// slotStuckBackoffMax, and logged once per back-off, not every pass
+// (macbook-main 2026-11-24: the same slot retried every 5 minutes, the
+// 49 GB of the other idle slots never touched).
+const (
+	slotStuckBackoff    = 10 * time.Minute
+	slotStuckBackoffMax = 4 * time.Hour
+)
+
+type stuckSlot struct {
+	until time.Time
+	wait  time.Duration
+}
+
+func stuckKey(s *slot) string { return poolKey(s.repo, s.loc) + "/" + strconv.Itoa(s.index) }
+
+// slotStuck reports whether s is in its back-off (called with the pool lock
+// held: it takes only stuckMu).
+func (m *manager) slotStuck(s *slot) bool {
+	m.stuckMu.Lock()
+	defer m.stuckMu.Unlock()
+	st, ok := m.stuck[stuckKey(s)]
+	return ok && m.pool.now().Before(st.until)
+}
+
+func (m *manager) markStuck(s *slot, err error) {
+	m.stuckMu.Lock()
+	if m.stuck == nil {
+		m.stuck = map[string]stuckSlot{}
+	}
+	k := stuckKey(s)
+	wait := slotStuckBackoff
+	if prev, ok := m.stuck[k]; ok {
+		wait = min(prev.wait*2, slotStuckBackoffMax)
+	}
+	m.stuck[k] = stuckSlot{until: m.pool.now().Add(wait), wait: wait}
+	m.stuckMu.Unlock()
+	m.logf("disk: removing slot %s/%d: %v; skipped for %s, the next idle slot is taken", short(s.repo), s.index, err, wait)
+}
+
+func (m *manager) clearStuck(s *slot) {
+	m.stuckMu.Lock()
+	delete(m.stuck, stuckKey(s))
+	m.stuckMu.Unlock()
 }
 
 func (m *manager) slotLastUsed(s *slot) time.Time {

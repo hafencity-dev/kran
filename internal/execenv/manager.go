@@ -41,6 +41,13 @@ type tunables struct {
 	// beforeRemoveSlot runs before the reaper deletes a slot's files
 	// (tests: interleave an acquisition with the deletion).
 	beforeRemoveSlot func(*slot)
+	// removeSlotErr, when it returns an error, makes the deletion of that
+	// slot fail before anything is touched (tests: a slot that cannot be
+	// deleted).
+	removeSlotErr func(*slot) error
+	// dockerDisk replaces the measurement of the Docker disk before an
+	// image build (tests).
+	dockerDisk       func() (free, total int64, err error)
 	scope            *bool  // nil: probe systemd-run; tests force a mode
 	probe            bool   // probe the login shell and toolchains
 	probeDocker      bool   // look for a Docker daemon
@@ -93,6 +100,10 @@ type manager struct {
 	now   func() time.Time
 	blobs *blobStore
 	pool  *slotPool
+	// stuck: slots whose deletion failed, skipped by the reclaim until
+	// their back-off ends (slotreclaim.go).
+	stuckMu sync.Mutex
+	stuck   map[string]stuckSlot
 
 	jobsMu sync.Mutex
 	jobs   map[string]*jobState

@@ -146,9 +146,10 @@ func TestPruneImagesRemovesOtherVersionsOnly(t *testing.T) {
 	if err := m.pruneImages(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// Of the other versions the two this node used most recently stay.
+	// Of the other versions the one this node used most recently stays
+	// (with the current: the running image and one before it).
 	b, _ := os.ReadFile(filepath.Join(dir, "removed"))
-	if string(b) != "kran-test-runner:0.0.2\n" {
+	if string(b) != "kran-test-runner:0.0.3\nkran-test-runner:0.0.2\n" {
 		t.Fatalf("removed %q", b)
 	}
 	// Dangling images of this namespace (rebuilds of the same tag) go too.

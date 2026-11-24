@@ -68,6 +68,9 @@ type applyReq struct {
 	// Stale and HashAll: the quick check's exceptions (quickCheck).
 	Stale   []string `json:"stale,omitempty"`
 	HashAll bool     `json:"hash_all,omitempty"`
+	// asRoot runs the helper as root in its container (volumeExec): the
+	// retry of a removal that a file of another uid blocked. Not on the wire.
+	asRoot bool
 }
 
 // maxManifestEntries bounds a decoded manifest.
@@ -215,7 +218,7 @@ func handleApply(base string, req *applyReq, r io.Reader, w io.Writer, res *appl
 	root := filepath.Join(base, filepath.FromSlash(sub))
 	switch req.Op {
 	case "remove":
-		return os.RemoveAll(root)
+		return removeTreeForce(root)
 	case "commit", "check", "sync":
 	default:
 		return fmt.Errorf("unknown op %q", req.Op)

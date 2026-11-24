@@ -461,20 +461,28 @@ func (s *slotFS) openDir(rel string, create bool) (int, error) {
 	if rel == "" || rel == "." {
 		return s.rootfd, nil
 	}
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 	fd := s.rootfd
 	for _, comp := range strings.Split(rel, "/") {
-		next, err := unix.Openat(fd, comp, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		next, err := unix.Openat(fd, comp, dirFlags, 0)
+		if errors.Is(err, unix.EACCES) {
+			// A job left a directory without its read or search bit: the
+			// slot is kran's, so it is made usable (SPEC 6.2).
+			if chmodAt(fd, comp, 0o700) == nil {
+				next, err = unix.Openat(fd, comp, dirFlags, 0)
+			}
+		}
 		if err != nil && create {
 			switch {
 			case errors.Is(err, unix.ENOENT):
 				if err = unix.Mkdirat(fd, comp, 0o755); err == nil || errors.Is(err, unix.EEXIST) {
-					next, err = unix.Openat(fd, comp, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+					next, err = unix.Openat(fd, comp, dirFlags, 0)
 				}
 			case errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.EMLINK):
 				// A symlink or file where a directory must be.
 				if err = unix.Unlinkat(fd, comp, 0); err == nil {
 					if err = unix.Mkdirat(fd, comp, 0o755); err == nil {
-						next, err = unix.Openat(fd, comp, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+						next, err = unix.Openat(fd, comp, dirFlags, 0)
 					}
 				}
 			}
@@ -485,9 +493,22 @@ func (s *slotFS) openDir(rel string, create bool) (int, error) {
 		if err != nil {
 			return -1, fmt.Errorf("open %s in slot: %w", rel, err)
 		}
+		if create {
+			makeWritable(next)
+		}
 		fd = next
 	}
 	return fd, nil
+}
+
+// makeWritable gives the owner of the directory fd read, write and search
+// permission when it lacks one (a job's 0500 directory): files are written
+// into it next, and the manifest's own mode is set afterwards (ensureDir).
+func makeWritable(fd int) {
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) == nil && st.Mode&0o700 != 0o700 {
+		unix.Fchmod(fd, uint32(st.Mode)&0o7777|0o700)
+	}
 }
 
 func (s *slotFS) closeDir(fd int) {
@@ -513,14 +534,23 @@ func (s *slotFS) remove(rel string) error {
 		return nil // parent already gone or replaced
 	}
 	defer s.closeDir(fd)
-	err = unix.Unlinkat(fd, name, 0)
-	if errors.Is(err, unix.EISDIR) || errors.Is(err, unix.EPERM) {
-		err = unix.Unlinkat(fd, name, unix.AT_REMOVEDIR)
+	err = unlinkOrRmdir(fd, name)
+	if errors.Is(err, unix.EACCES) {
+		makeWritable(fd) // the parent has no write bit (a job's 0500 directory)
+		err = unlinkOrRmdir(fd, name)
 	}
 	if err == nil || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST) {
 		return nil
 	}
 	return fmt.Errorf("remove %s: %w", rel, err)
+}
+
+func unlinkOrRmdir(fd int, name string) error {
+	err := unix.Unlinkat(fd, name, 0)
+	if errors.Is(err, unix.EISDIR) || errors.Is(err, unix.EPERM) {
+		err = unix.Unlinkat(fd, name, unix.AT_REMOVEDIR)
+	}
+	return err
 }
 
 // beforeRemoveTree lets a test swap a parent directory mid-removal.
@@ -547,16 +577,27 @@ func (s *slotFS) removeTree(rel string) error {
 
 // removeAllAt removes name below dirfd like os.RemoveAll, through file
 // descriptors only (never following a symlink), making directories it must
-// empty writable first.
+// open or empty usable first: a job may leave a directory without its read,
+// write or search bit, which os.RemoveAll cannot open ("openfdat ...:
+// permission denied", macbook-main 2026-11-24). A directory of another uid
+// stays an error here (the caller retries as root).
 func removeAllAt(dirfd int, name string) error {
 	err := unix.Unlinkat(dirfd, name, 0)
+	if errors.Is(err, unix.EACCES) {
+		makeWritable(dirfd) // the parent has no write bit
+		err = unix.Unlinkat(dirfd, name, 0)
+	}
 	if err == nil || errors.Is(err, unix.ENOENT) {
 		return nil
 	}
 	if !errors.Is(err, unix.EISDIR) && !errors.Is(err, unix.EPERM) {
 		return err
 	}
-	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Openat(dirfd, name, dirFlags, 0)
+	if errors.Is(err, unix.EACCES) && chmodAt(dirfd, name, 0o700) == nil {
+		fd, err = unix.Openat(dirfd, name, dirFlags, 0)
+	}
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return nil
@@ -565,11 +606,11 @@ func removeAllAt(dirfd int, name string) error {
 	}
 	d := os.NewFile(uintptr(fd), name)
 	defer d.Close()
+	unix.Fchmod(fd, 0o700) // a read-only dir (0555) could not be emptied
 	names, err := d.Readdirnames(-1)
 	if err != nil {
 		return err
 	}
-	unix.Fchmod(fd, 0o700) // a read-only dir (0555) could not be emptied
 	for _, n := range names {
 		if err := removeAllAt(fd, n); err != nil {
 			return err
@@ -579,6 +620,20 @@ func removeAllAt(dirfd int, name string) error {
 		return err
 	}
 	return nil
+}
+
+// removeTreeForce removes the file or directory tree at path with
+// removeAllAt (its parent must open).
+func removeTreeForce(path string) error {
+	fd, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	defer unix.Close(fd)
+	return removeAllAt(fd, filepath.Base(path))
 }
 
 // finish sets mode and mtime on a freshly written temp file and renames it

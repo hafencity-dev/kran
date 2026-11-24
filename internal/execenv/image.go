@@ -61,6 +61,7 @@ type runnerImage struct {
 	// (at most once per prepareBackoff).
 	noCacheAt time.Time
 	useMu     sync.Mutex // serializes writes of the image-use record
+	guard     imageGuard // one room-making before a build at a time (imageroom.go)
 }
 
 // prepareBackoff spaces out the builds that start without a job after one
@@ -89,10 +90,20 @@ func (m *manager) prepare(ctx context.Context, dk *dockerEnv) string {
 		m.img.mu.Unlock()
 	}
 	m.img.mu.Lock()
-	defer m.img.mu.Unlock()
-	if !*m.img.usedBefore {
+	used, building := *m.img.usedBefore, m.img.building != nil
+	m.img.mu.Unlock()
+	if !used {
 		return ""
 	}
+	if !building {
+		// Room first: an image that would push the disk under its floor
+		// is not built (imageroom.go).
+		if err := m.makeRoomForImage(ctx, dk); err != nil {
+			return err.Error()
+		}
+	}
+	m.img.mu.Lock()
+	defer m.img.mu.Unlock()
 	if m.img.building == nil {
 		if m.img.err != nil && m.now().Sub(m.img.failed) < prepareBackoff {
 			return m.prepareFailedLocked()
@@ -302,6 +313,10 @@ func (m *manager) buildImageLocked(ctx context.Context, dk *dockerEnv) error {
 	if m.imageExists(ctx, dk) {
 		return nil
 	}
+	// Never push the node under its disk floor with an image (SPEC 6.8).
+	if err := m.checkImageRoom(ctx, dk); err != nil {
+		return err
+	}
 	m.logf("building %s (first container job on this node)", tag)
 	start := time.Now()
 	bin := m.runnerBinary()
@@ -326,6 +341,7 @@ func (m *manager) buildImageLocked(ctx context.Context, dk *dockerEnv) error {
 		return err
 	}
 	m.noteImageUse(tag, nil)
+	m.recordImageSize(ctx, dk, tag)
 	m.logf("built %s in %s", tag, time.Since(start).Round(time.Second))
 	return nil
 }
@@ -464,9 +480,10 @@ func cacheSuspect(out string) bool {
 }
 
 // keptOtherImages is how many runner images of other kran versions the
-// reaper keeps, the ones this node used most recently: the version it ran
-// before (the way back, SPEC §6.8) and one prepared for the next.
-const keptOtherImages = 2
+// reaper keeps next to the current one, the one this node used most
+// recently: the version it ran before (the way back, SPEC §6.8). Older ones
+// go, each by its exact id once no container uses it.
+const keptOtherImages = 1
 
 // pruneImages removes runner images of other kran versions in this
 // namespace (left behind by upgrades), except the keptOtherImages this
@@ -523,14 +540,22 @@ func (m *manager) pruneImages(ctx context.Context) error {
 	for _, ref := range stale {
 		// Another tag of the current image only goes as a tag: the
 		// containers on it are the current ones.
+		target := ref
 		if id := m.imageID(ctx, dk, ref); id != "" && id != cur {
 			if busy := m.releaseImage(ctx, dk, ref); busy != "" {
 				m.logf("reaper: keeping %s while %s runs on it", ref, busy)
 				kept = true
 				continue
 			}
+			target = id // exact id: never another image that shares the tag name
 		}
-		if _, err := dk.run(ctx, nil, "image", "rm", ref); err != nil {
+		_, err := dk.run(ctx, nil, "image", "rm", target)
+		if err != nil && target != ref {
+			// Several tags on the id (docker refuses without --force):
+			// drop this tag only.
+			_, err = dk.run(ctx, nil, "image", "rm", ref)
+		}
+		if err != nil {
 			m.logf("reaper: keeping %s: %v", ref, err)
 			kept = true
 			continue

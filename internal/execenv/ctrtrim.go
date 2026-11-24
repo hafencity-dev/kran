@@ -253,6 +253,12 @@ func (m *manager) volumeExists(ctx context.Context, dk *dockerEnv, name string) 
 // runCacheTrim runs `kran internal cache-trim` in the runner image with
 // both cache volumes, as the node's user, without network.
 func (m *manager) runCacheTrim(ctx context.Context, dk *dockerEnv) (cacheReport, error) {
+	return m.runCacheTrimIn(ctx, dk, m.imageTag())
+}
+
+// runCacheTrimIn runs the trim in the runner image image (the build guard
+// uses the image of an earlier version while this version's is not built).
+func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image string) (cacheReport, error) {
 	name := m.trimName()
 	dk.run(ctx, nil, "rm", "--force", name)
 	args := []string{"run", "--rm", "--name", name, "--label", "kran.ns=" + m.ns, "--label", "kran.role=trim",
@@ -261,7 +267,7 @@ func (m *manager) runCacheTrim(ctx context.Context, dk *dockerEnv) (cacheReport,
 		"--cpus", "1", "--cpu-shares", "256", "--memory", "1g",
 		"--mount", "type=volume,src=" + m.volume("cache") + ",dst=" + ctrCache,
 		"--mount", "type=volume,src=" + m.volume("tools") + ",dst=" + ctrTools,
-		"--entrypoint", ctrKran, m.imageTag(), "internal", "cache-trim",
+		"--entrypoint", ctrKran, image, "internal", "cache-trim",
 		"--cache", ctrCache, "--tools", ctrTools,
 		"--budget", strconv.FormatInt(m.opts.CacheBudget, 10), "--floor", strconv.FormatInt(m.opts.DiskFloor, 10),
 		"--reserve", strconv.FormatInt(m.opts.DiskReserve, 10)}

@@ -317,6 +317,19 @@ func (m *manager) ensureContainerReady(ctx context.Context, onPhase func(proto.P
 	if dk == nil {
 		return fmt.Errorf("%w: %s", ErrRuntimeUnavailable, reason)
 	}
+	if inImageGuard(ctx) {
+		// Making room for an image build (imageroom.go): the helper that
+		// runs is used as it is, nothing is built or prepared.
+		dk.mu.Lock()
+		defer dk.mu.Unlock()
+		if dk.syncBin == "" {
+			return fmt.Errorf("%w: no sync helper runs", ErrRuntimeUnavailable)
+		}
+		return nil
+	}
+	if err := m.makeRoomForImage(ctx, dk); err != nil {
+		return err
+	}
 	m.rtMu.Lock()
 	rts := m.runtimes // not Runtimes: a trim pause holds back new slots, not jobs that have one
 	m.rtMu.Unlock()
@@ -678,7 +691,12 @@ func (m *manager) volumeExec(ctx context.Context, req applyReq, open blobOpener,
 	dk.mu.Lock()
 	bin := dk.syncBin
 	dk.mu.Unlock()
-	cmd := exec.CommandContext(ctx, dk.cli, "exec", "--interactive", m.syncName(), bin, "internal", "apply", "--base", ctrSlots)
+	execArgs := []string{"exec", "--interactive"}
+	if req.asRoot {
+		execArgs = append(execArgs, "--user", "0")
+	}
+	execArgs = append(execArgs, m.syncName(), bin, "internal", "apply", "--base", ctrSlots)
+	cmd := exec.CommandContext(ctx, dk.cli, execArgs...)
 	cmd.Env = dk.cliEnv
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -638,11 +638,14 @@ another directory and goes only with `--print-spec`.
   stopped kran containers that are not a job's (a sync helper or trim left
   by a crash), runner images of other kran versions, and trims the
   container runtime's shared caches (below). Of the other versions' runner
-  images it keeps the two this node used most recently (by kran's own
+  images it keeps the one this node used most recently (by kran's own
   record in the state dir, `runner-images.json`: when this node's kran
   last built an image, found it for a version about to run, or ran on it;
   the engine's build times do not say that): the version it ran before,
-  which is the way back, and one prepared for a next version (§6.8). It
+  which is the way back (§6.8); with the running image that is two. Older
+  ones are removed by their exact image id, only when no container, running
+  or stopped, uses them (kran's own stopped containers and old sync
+  helpers are removed first; anything else that holds one keeps it). It
   removes no runner image, and prunes no dangling one, while this
   version's own image is not built: a build may be reusing the layers of
   the image it would remove (a legacy builder then fails at its first step
@@ -659,7 +662,18 @@ another directory and goes only with `--print-spec`.
   fills, deleting its own data only: the cache trim's caches (below), then
   idle slots, least recently used first (by last acquisition or release),
   never one in use or acquired for a job about to start, at most 8 per
-  pass, each logged. Above the floor a slot used within the last 30
+  pass, each logged. A slot whose deletion fails does not hold the pass:
+  it is marked in memory and skipped for 10 minutes (doubling per failure,
+  at most 4 hours; logged once per back-off, not every pass) and the pass
+  takes the next least recently used idle slot; the 8 still bound the
+  attempts. Deletion copes with what jobs leave in a slot (the slot is
+  kran's): directories without the read, write or search bit are made
+  usable first, and files of another uid are removed by the same helper run
+  as root (`docker exec --user 0` in the sync helper's container, which
+  holds the volume). The sync apply does the same before it removes or
+  replaces a file below such a directory. (macbook-main, 2026-11-24: one
+  slot of 49.5 GB in all held a directory `os.RemoveAll` could not open;
+  the pass failed on it every 5 minutes and never reached the others.) Above the floor a slot used within the last 30
   minutes stays: slots are small next to the caches, and on a busy node
   the next job would sync its whole workspace again. This machine's disk (native slots, and container
   slots on Linux) is checked on every reaper pass; the Docker disk of the
@@ -2020,7 +2034,15 @@ pass, anything that holds the memory is stopped).
   `setup`, "preparing the Linux runtime (first use, ~30 s)"); until then
   the runtime reports `first_use` but counts as available whenever Docker
   is reachable. A job that gives up waiting falls back as any prestart
-  failure; the build goes on. The reaper removes `kran-runner` images of other kran versions except the two this node used last (§6.2).
+  failure; the build goes on. The reaper removes `kran-runner` images of other kran versions except the one this node used last (§6.2).
+  Before a runner image is built (a job's first use, or the preparation
+  after an upgrade) the Docker disk must keep its floor plus the image's
+  expected size (the size of the last image built here, `runner-image-size`
+  in the state dir; 2 GiB when unknown). If it would not, the cache trim
+  (in the newest earlier image) and the slot reclaim run first; if it still
+  would not, the build is refused with `disk` and an error naming the disk,
+  its free space, the floor and the image size. A node is never pushed under
+  its floor by its own image. A disk that cannot be measured is not judged.
   **Toolchains** via mise into volume `kran-tools`, lazily: the job's mise
   global config lists the origin's native version of every tool kran knows
   (go, node, python — same minor, as distribution pythons are patch
