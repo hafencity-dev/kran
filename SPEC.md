@@ -558,8 +558,15 @@ another directory and goes only with `--print-spec`.
   `<colima home>/_lima/colima` or `colima-<profile>`; an instance is a
   directory with `lima.yaml` and `ha.pid`); the instance's `ha.pid` must
   name a running `limactl`; its VM is the qemu its `qemu.pid` names, if
-  qemu's arguments name the instance's directory, or else the one
-  `com.apple.Virtualization.VirtualMachine` process (which holds a
+  qemu's arguments name the instance's directory, or else the
+  `krunkit` process (libkrun, `colima --vm-type krunkit`) that lima's
+  `<instance>/krunkit.pid` names, if it lives and its arguments name the
+  instance's directory (`=<instance>/`: its disk, sockets), or, with no pid
+  file, the one `krunkit` process whose arguments do (a wrapper that adds
+  flags and execs krunkit keeps the process name; if ps cannot read the
+  arguments of one of them, nothing is tied on that read and the next read
+  tries again), or
+  else the one `com.apple.Virtualization.VirtualMachine` process (which holds a
   Virtualization.framework VM's memory) that has the instance's files open
   (`lsof`). The tie is kept while that process lives, at most 5 minutes.
   The node reads it with `footprint -p <pid> -f bytes --swapped`: the TOTAL
@@ -569,7 +576,10 @@ another directory and goes only with `--print-spec`.
   `inside.vm_compressed`. (The process's `ps` RSS is no such figure: on
   Virtualization.framework it was read at up to 1.6 times the VM's size.) A
   VM there never gives memory back, so what it touched it holds until it
-  restarts. Read in that order, a page the VM touches between the two reads
+  restarts; the figure of a krunkit VM may fall again, since libkrun's
+  free page reporting can return pages the guest frees (kran does not
+  check this). A figure that lags behind such a fall errs high, which is
+  safe. Read in that order, a page the VM touches between the two reads
   shows as used inside and not yet as held. No figure is sent, and
   `inside.vm_why` says why, when the runtime is not served by a lima or
   colima instance (Docker Desktop, OrbStack and the like: kran cannot tell

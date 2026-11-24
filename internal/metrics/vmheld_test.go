@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -298,5 +299,112 @@ func TestVMHeldTieKeptWhileItsProcessLives(t *testing.T) {
 	d.refresh(context.Background())
 	if n := fr.count("lsof"); n != 2 || fr.count("footprint -p 4555") != 1 {
 		t.Errorf("a new VM process was not tied again: lsof %d, calls %q", n, fr.calls)
+	}
+}
+
+// A lima instance under krunkit (colima --vm-type krunkit, libkrun) is tied
+// to the krunkit process whose arguments name the instance's directory; a
+// krunkit of another instance beside it is never read, and nor are two that
+// claim the same directory.
+func TestVMHeldTiedToTheInstancesKrunkit(t *testing.T) {
+	const own = "/opt/krunkit/krunkit --free-page-reporting replace --memory 32768 --cpus 8 --device virtio-blk,path=INST/disk,format=raw --device virtio-vsock,port=2222,socketURL=INST/ga.sock,connect\n"
+	const other = "/opt/krunkit/krunkit --memory 8192 --device virtio-blk,path=/Users/x/.colima/_lima/colima-other/disk,format=raw\n"
+	for name, c := range map[string]struct {
+		extra   map[string]string
+		pid     string // footprint is read for this process; "" = refused
+		why     string
+		pidfile string            // content of <instance>/krunkit.pid, if any
+		fail    map[string]string // commands that fail, with their error
+	}{
+		"own krunkit beside another instance's": {map[string]string{
+			"-A -o pid=,comm=":  "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n 4700 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600":  own,
+			"-o args= -p 4700":  other,
+			"footprint -p 4600": vzFootprint,
+		}, "4600", "", "", nil},
+		"a VZ VM and the instance's krunkit: krunkit is read, lsof never runs": {map[string]string{
+			"-A -o pid=,comm=":  "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4242 " + vzPath + "\n 4600 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600":  own,
+			"footprint -p 4600": vzFootprint,
+		}, "4600", "", "", nil},
+		"only another instance's krunkit": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4700 /opt/krunkit/krunkit\n",
+			"-o args= -p 4700": other,
+		}, "", `no hypervisor process runs for lima instance "colima"`, "", nil},
+		"two krunkits name the instance": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n 4601 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600": own,
+			"-o args= -p 4601": own,
+		}, "", `2 krunkit processes run lima instance "colima"`, "", nil},
+		"ps cannot read one candidate's arguments: refused, not counted out": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n 4700 /opt/krunkit/krunkit\n",
+			"-o args= -p 4700": own,
+		}, "", "ps could not read the arguments of krunkit process 4600: ps timed out", "", map[string]string{"-o args= -p 4600": "ps timed out"}},
+		"krunkit.pid, live, arguments name the instance": {map[string]string{
+			"-A -o pid=,comm=":  "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n 4700 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600":  own,
+			"-o args= -p 4700":  own,
+			"footprint -p 4600": vzFootprint,
+		}, "4600", "", "4600\n", nil},
+		"krunkit.pid, live under another name (a wrapper), arguments name the instance": {map[string]string{
+			"-A -o pid=,comm=":  "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit-wrap\n",
+			"-o args= -p 4600":  own,
+			"footprint -p 4600": vzFootprint,
+		}, "4600", "", "4600\n", nil},
+		"krunkit.pid, live, arguments do not name the instance": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600": other,
+		}, "", `the krunkit named by lima instance "colima" does not run that instance`, "4600\n", nil},
+		"krunkit.pid, stale: the process is gone": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4242 " + vzPath + "\n",
+		}, "", `the krunkit of lima instance "colima" does not run`, "4600\n", nil},
+		"ps withholds the arguments (exit 0, (krunkit))": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600": "(krunkit)\n",
+		}, "", `no hypervisor process runs for lima instance "colima"`, "", nil},
+		"sibling directory with the instance's name as prefix": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600": "/opt/krunkit/krunkit --device virtio-blk,path=INST-fprproof/disk,format=raw\n",
+		}, "", `no hypervisor process runs for lima instance "colima"`, "", nil},
+		"the instance named as a bare value without a trailing slash": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600": "/opt/krunkit/krunkit --name INST --device virtio-blk,path=INST\n",
+		}, "", `no hypervisor process runs for lima instance "colima"`, "", nil},
+		"a VZ VM beside an unrelated krunkit: the VZ process is tied through lsof": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4242 " + vzPath + "\n 4700 /opt/krunkit/krunkit\n",
+			"-o args= -p 4700": other,
+		}, "4242", "", "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, fr, _ := vmHeldProbe(t, c.extra)
+			if c.pidfile != "" {
+				inst := strings.TrimSuffix(strings.TrimPrefix(os.Getenv("DOCKER_HOST"), "unix://"), "/default/docker.sock") + "/_lima/colima"
+				if err := os.WriteFile(filepath.Join(inst, "krunkit.pid"), []byte(c.pidfile), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(c.fail) > 0 {
+				fr.mu.Lock()
+				fr.err = map[string]error{}
+				for k, v := range c.fail {
+					fr.err[k] = errors.New(v)
+				}
+				fr.mu.Unlock()
+			}
+			d.refresh(context.Background())
+			rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: d.p.now()})
+			if rm.Inside == nil || rm.Inside.VMWhy != c.why {
+				t.Fatalf("inside = %+v, want why %q", rm.Inside, c.why)
+			}
+			if c.pid == "" {
+				if rm.Inside.VMTouched != 0 || fr.count("footprint") != 0 {
+					t.Errorf("a VM not tied to the runtime was read: %+v, calls %q", rm.Inside, fr.calls)
+				}
+				return
+			}
+			if rm.Inside.VMTouched != 25769803776 || fr.count("footprint -p "+c.pid) != 1 || fr.count("footprint") != 1 || (fr.count("lsof") != 0) != (c.pid == "4242") {
+				t.Errorf("inside = %+v; calls %q", rm.Inside, fr.calls)
+			}
+		})
 	}
 }
