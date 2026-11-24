@@ -43,14 +43,6 @@ func smallMac(now time.Time, avail, free, touched, compressed int64, why string)
 	return n
 }
 
-// freshVM is a node whose VM has only just started: nothing cached, so what
-// a job can get inside is what is free, all of it never touched.
-func freshVM(n proto.NodeState) proto.NodeState {
-	in := n.Metrics.Runtimes[proto.RuntimeContainer].Inside
-	in.MemAvailable = in.MemFree
-	return n
-}
-
 // grown is the small Mac with its VM fully grown (touched 6410902992 bytes,
 // as read on such a VM) and its last job ended: 5.4 GiB free inside, the
 // host 5.8 GiB available, so 3.8 GiB above its reserve.
@@ -87,10 +79,19 @@ func TestVMHeldGrownVMTakesJobs(t *testing.T) {
 // all of its size, as before.
 func TestVMHeldFreshVMIsChargedInFull(t *testing.T) {
 	clk := &fakeClock{t0}
-	s := schedAt(t, clk, "here", origin(t0), freshVM(smallMac(t0, fgib(5.8), fgib(5.0), 1399900968, 0, "")))
+	s := schedAt(t, clk, "here", origin(t0), smallMac(t0, fgib(5.8), fgib(5.0), 1399900968, 0, ""))
 	pending(t, s.Submit(newJob("j", "a", 4, 4*gib, 600, onNode("there"))))
 	if r := reason(s, "j"); !strings.HasSuffix(r, "and its Linux VM would take 4.0 GiB more of it") {
 		t.Errorf("reason %q", r)
+	}
+	// Exactly: untouched 5333525720 bytes (6196555776 - 1399900968 + the
+	// 512 MiB headroom) against F = 5 GiB - 512 MiB = 4831838208 free for
+	// a job: U is cut to F, so a 2 GiB job is charged its 2 GiB and the
+	// hypervisor's 2 GiB / 128, in bytes.
+	s = schedAt(t, clk, "here", origin(t0), smallMac(t0, 8*gib, fgib(5.0), 1399900968, 0, ""))
+	placed(t, s.Submit(newJob("k", "a", 2, 2*gib, 600, onNode("there"))))
+	if got, want := s.Snapshot().Free["there"].Mem, int64(4278190080); got != want {
+		t.Errorf("host free = %d, want %d", got, want)
 	}
 }
 
@@ -120,7 +121,7 @@ func TestVMHeldCompressedPagesAreCharged(t *testing.T) {
 // that a freshly started VM serves with new pages is charged with it.
 func TestVMHeldNewPagesCarryTheHypervisorsShare(t *testing.T) {
 	clk := &fakeClock{t0}
-	n := freshVM(smallMac(t0, fgib(5.8), fgib(5.0), 1399900968, 0, ""))
+	n := smallMac(t0, fgib(5.8), fgib(5.0), 1399900968, 0, "")
 	n.Reserve.Mem = fgib(1.8) // 4 GiB above it: exactly the job, not its share
 	s := schedAt(t, clk, "here", origin(t0), n)
 	pending(t, s.Submit(newJob("j", "a", 4, 4*gib, 600, onNode("there"))))
@@ -201,7 +202,7 @@ func TestVMHeldNoVMUnchanged(t *testing.T) {
 func TestVMHeldShareChargedInEveryPass(t *testing.T) {
 	clk := &fakeClock{t0}
 	fresh := func(now time.Time) proto.NodeState {
-		return freshVM(smallMac(now, 8*gib, fgib(4.9), 1399900968, 0, ""))
+		return smallMac(now, 8*gib, fgib(5.0), 1399900968, 0, "")
 	}
 	s := schedAt(t, clk, "here", origin(t0), fresh(t0))
 	placed(t, s.Submit(newJob("j", "a", 2, 2*gib, 600, onNode("there"))))

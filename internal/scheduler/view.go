@@ -324,54 +324,65 @@ func (v *nodeView) hostLive(rt rtView, mem int64, ignoreHolds bool) int64 {
 }
 
 // vmShare is how a job in a VM whose touched pages the node reads is
-// charged the host's memory (SPEC §6.3): the VM's free and cached memory is
-// mostly resident on the host already, and Linux does not hand out the
-// never-touched pages first, so a job takes from them only their share of
-// what the VM can serve it. untouched is the free memory inside the VM it
-// never touched, avail what a job there can get (the VM's MemAvailable, at
-// least untouched), compressed what the host holds of the VM compressed or
-// swapped out. The zero value (avail 0: not read) charges all that can be
-// new, as the rule before did.
+// charged the host's memory (SPEC §6.3). The VM's free and cached memory is
+// mostly resident on the host already, so a job served from it costs the
+// host nothing new. Linux does not reclaim its page cache while free memory
+// is above its watermarks, so a job that fits in the VM's free memory is
+// served from free pages alone; of those, untouched are the pages the VM
+// never touched, and the expectation is that the job's pages are spread
+// uniformly over the free pages (an assumption, SPEC §6.3). untouched is
+// the free memory inside the VM that it never touched, free (F) the free
+// memory a job can use there (MemFree less the VM's own overhead), and
+// compressed what the host holds of the VM compressed or swapped out (it
+// comes back when touched). The zero value (free 0: not read) charges all
+// that can be new, as the rule before did.
 type vmShare struct {
-	untouched, avail, compressed int64
+	untouched, free, compressed int64
 }
 
+// total is the most the share can claim: all untouched pages (at most F)
+// and the compressed ones.
+func (sh vmShare) total() int64 { return min(sh.untouched, sh.free) + sh.compressed }
+
 // claim is what x bytes of jobs in the VM take newly from the host, of the
-// grow that is left (untouched + compressed, less what jobs claimed):
-// x * untouched / avail, never more than x, plus the compressed pages,
-// never more than grow.
+// grow that is left: ceil(min(x, F) * U / F) for the never-touched pages,
+// so that past F all of U counts as taken, plus the compressed pages, never
+// more than x and never more than grow.
 func (sh vmShare) claim(x, grow int64) int64 {
 	x, grow = max(0, x), max(0, grow)
 	if x == 0 || grow == 0 {
 		return 0
 	}
-	if sh.avail <= 0 {
+	if sh.free <= 0 {
 		return min(x, grow)
 	}
-	// Rounded up, in floats: x * untouched overflows 64 bits.
-	part := int64(math.Ceil(float64(x) * float64(min(sh.untouched, sh.avail)) / float64(sh.avail)))
+	grow = min(grow, sh.total())
+	u := min(sh.untouched, sh.free)
+	// Rounded up, in floats: x * u overflows 64 bits.
+	part := int64(math.Ceil(float64(min(x, sh.free)) * float64(u) / float64(sh.free)))
 	return min(x, part+sh.compressed, grow)
 }
 
 // fits is the largest x with claim(x, grow) <= limit: the largest job the
 // host's live memory limit lets through.
 func (sh vmShare) fits(limit, grow int64) int64 {
+	if sh.free > 0 {
+		grow = min(grow, sh.total())
+	}
 	if limit >= max(0, grow) {
 		return math.MaxInt64
 	}
 	limit = max(0, limit)
-	if sh.avail <= 0 || sh.untouched <= 0 {
-		if sh.avail <= 0 || sh.compressed >= limit {
-			return limit
-		}
-		return math.MaxInt64 // nothing untouched to charge, the compressed part is below the limit
-	}
-	if sh.compressed >= limit {
+	u := min(sh.untouched, sh.free)
+	if sh.free <= 0 || u <= 0 || sh.compressed >= limit {
 		return limit
 	}
-	x := int64(float64(limit-sh.compressed) * float64(sh.avail) / float64(min(sh.untouched, sh.avail)))
-	for x > limit && sh.claim(x, grow) > limit { // float rounding
+	x := int64(float64(limit-sh.compressed) * float64(sh.free) / float64(u))
+	for i := 0; i < 8 && x > limit && sh.claim(x, grow) > limit; i++ { // float rounding
 		x--
+	}
+	for i := 0; i < 8 && sh.claim(x+1, grow) <= limit; i++ {
+		x++
 	}
 	return max(limit, x)
 }
@@ -851,7 +862,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 					// can be new to the host (SPEC §6.3).
 					if u, c, ok := in.VMNewToHostParts(overhead); ok {
 						v.vmGrow, v.vmMeasured = u+c, true
-						v.vmShare = vmShare{untouched: u, avail: max(in.MemAvailable, u), compressed: c}
+						v.vmShare = vmShare{untouched: u, free: max(0, in.MemFree-overhead), compressed: c}
 					}
 				}
 				if _, ok := in.VMNewToHost(overhead); !ok {
