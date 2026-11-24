@@ -63,6 +63,7 @@ type Timing struct {
 	ClockEvery       time.Duration // peer clock offset measurement (5 min)
 	SlotWait         time.Duration // waiting for a free slot on a target (60 s)
 	PrestartTimeout  time.Duration // one remote prestart RPC (2 min)
+	SyncRetryWait    time.Duration // how long a job that may run only on one node is started there again after its sync steps ran out their deadline (10 min)
 	KillGrace        time.Duration // TERM→KILL (5 s)
 	ShutdownTimeout  time.Duration // graceful shutdown bound (5 s)
 	// MeshEvery: how often each linked peer is asked for the machines it
@@ -96,6 +97,7 @@ func DefaultTiming() Timing {
 		ClockEvery:       5 * time.Minute,
 		SlotWait:         60 * time.Second,
 		PrestartTimeout:  2 * time.Minute,
+		SyncRetryWait:    10 * time.Minute,
 		KillGrace:        5 * time.Second,
 		ShutdownTimeout:  5 * time.Second,
 		MeshEvery:        5 * time.Second,

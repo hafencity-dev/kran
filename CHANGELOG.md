@@ -4,6 +4,10 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A sync step that runs out its deadline is a busy node, not a failure
+- Measured on 2026-11-24 (00:23-00:34Z): three precheck jobs pinned with `kran run -n mariuspc` ended `infra_error` 125 "mariuspc failed to start the job (sync: slot.commit: context deadline exceeded) and no other node can run it" (twice, once `slot.diff`) because the node's WSL disk was saturated (I/O pressure about 60 %, 12.6 ms per write); the node was busy, not broken.
+- A `slot.acquire`, `slot.diff` (with its blobs) or `slot.commit` that runs out its own deadline, detected as a typed error where the step runs and never when the job itself is canceled, now queues a job that may run only there (`-n`, `--remote`, `--no-fallback`) again ("waiting: ...") after a pause growing from 1 s to 20 s, for at most 10 minutes, then ends 125 naming the attempts; any other job goes to another node, and the deadline never counts toward the node's circuit breaker. Real sync failures (refusal, digest mismatch, full disk, the job's own setup) fail as before.
+
 ### Fixed: `kran jobs` always lists the jobs that have not ended
 - Measured on 2026-11-23: `kran jobs --json` (and `-a`) on gx10 stopped listing job 0hswr7zvx6, running on macbook-temp since 15:30Z, at 22:49Z, and at 16:01Z it missed four gx10 jobs running on mariuspc, while `kran status --json` still showed them; a drain-wait script that read "ended" from the list got it wrong. The list was the newest N by queue time (50 by the API, 20 by the CLI, 1000 with `-a`), so a long-running job fell out once enough newer jobs had been queued.
 - Every queued, placed, syncing, setup, running or other non-terminal job that matches the owner, node and state filters is now always listed (live jobs of the daemon included, newest queued first, no duplicates); the limit applies to the finished history only. `kran jobs --help` says so.

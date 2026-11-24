@@ -200,6 +200,8 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 	var lastFail *prestartError
 	var transportSince time.Time // first transport failure of a start on a node the job may only run on
 	transportFails := 0
+	var stepSince time.Time // first sync-step deadline of a start on a node the job may only run on
+	stepFails := 0
 	for {
 		p, err := d.awaitPlacement(ctx, e, ticket)
 		if err != nil {
@@ -279,6 +281,38 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			// Every slot of the repository stayed in use there (SPEC §6.7):
 			// full for this job, like a busy node, never a failure.
 			code = codeBusy
+		}
+		var sd *stepDeadlineError
+		if errors.As(pe.err, &sd) {
+			// A sync step ran out its own deadline (a saturated disk on
+			// the node, SPEC §6.7): the node is busy, not broken. Never a
+			// failure counted against it.
+			why := fmt.Sprintf("%s was too slow in a sync step (%v)", p.Node, pe.err)
+			e.unplace()
+			e.setState(proto.JobQueued, "waiting: "+why)
+			if spec.Req.Node == p.Node || spec.NoFallback || spec.Req.Prefer == proto.PreferRemote {
+				if stepSince.IsZero() {
+					stepSince = d.now()
+				}
+				stepFails++
+				if d.now().Sub(stepSince) < d.t.SyncRetryWait {
+					d.logf("job %s: %s; trying it there again", e.id, why)
+					d.deps.Sched.Release(e.id, nil)
+					e.notice("queued", "waiting: "+why)
+					if !d.pauseBackoff(ctx, e, stepFails) {
+						return
+					}
+					j := e.snapshot()
+					ticket = d.deps.Sched.Submit(&j)
+					d.publishQueue()
+					continue
+				}
+				pe = &prestartError{node: pe.node, err: &stepDeadlineError{fmt.Errorf("%w; gave up after %d attempts over %s", pe.err, stepFails, d.now().Sub(stepSince).Round(time.Second))}}
+				why = pe.err.Error()
+			}
+			lastFail = pe
+			ticket = d.deps.Sched.Reject(e.id, p.Node, &scheduler.AdmitError{Code: codeBusy, Reason: why})
+			continue
 		}
 		if code == codeBusy || code == codeMaxJobs {
 			// Another origin filled the node first (our view of it lags by
@@ -407,6 +441,25 @@ func (d *Daemon) awaitNode(ctx context.Context, e *jobEntry, node string, tries 
 		return false
 	}
 	return ctx.Err() == nil
+}
+
+// pauseBackoff waits BackoffMin doubling to BackoffMax by the number of
+// tries; false when the job was canceled meanwhile (it is then finished) or
+// the daemon stops.
+func (d *Daemon) pauseBackoff(ctx context.Context, e *jobEntry, tries int) bool {
+	pause := d.t.BackoffMin
+	for i := 1; i < tries && pause < d.t.BackoffMax; i++ {
+		pause *= 2
+	}
+	select {
+	case <-time.After(min(pause, d.t.BackoffMax)):
+		return true
+	case <-e.cancelCh:
+		d.finishCanceledBeforeStart(e)
+		return false
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // pauseBeforeRequeue gives a full target one metrics interval to report

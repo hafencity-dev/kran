@@ -487,14 +487,17 @@ type fakeExec struct {
 	startLease      time.Duration
 	startNoHandover bool
 
-	mu          sync.Mutex
-	blobs       map[string][]byte
-	slots       map[string]bool
-	procs       map[string]*fakeProc
-	startErr    error
-	acquireGate chan struct{} // AcquireSlot blocks until closed (nil = no wait)
-	putBlobGate chan struct{}
-	startGate   chan struct{} // Start blocks until closed (nil = no wait); starting counts entries
+	mu           sync.Mutex
+	blobs        map[string][]byte
+	slots        map[string]bool
+	procs        map[string]*fakeProc
+	startErr     error
+	acquireGate  chan struct{} // AcquireSlot blocks until closed (nil = no wait)
+	putBlobGate  chan struct{}
+	commitStalls int // the next this many Commits wait for their context to end (a saturated disk)
+	commitCalls  int
+	putBlobErr   error         // PutBlob fails with it (disk full)
+	startGate    chan struct{} // Start blocks until closed (nil = no wait); starting counts entries
 	// endBeforeStart: Start succeeds but the job ends with this exit
 	// without running the command (setup failed, command not found …).
 	endBeforeStart *proto.Exit
@@ -618,8 +621,11 @@ func (x *fakeExec) Diff(ctx context.Context, slot proto.SlotRef, m *proto.Manife
 
 func (x *fakeExec) PutBlob(ctx context.Context, hash string, size int64, r io.Reader) error {
 	x.mu.Lock()
-	gate := x.putBlobGate
+	gate, perr := x.putBlobGate, x.putBlobErr
 	x.mu.Unlock()
+	if perr != nil {
+		return perr
+	}
 	if gate != nil {
 		select {
 		case <-gate:
@@ -646,6 +652,17 @@ func (x *fakeExec) PutBlob(ctx context.Context, hash string, size int64, r io.Re
 }
 
 func (x *fakeExec) Commit(ctx context.Context, slot proto.SlotRef, m *proto.Manifest) error {
+	x.mu.Lock()
+	x.commitCalls++
+	stall := x.commitStalls > 0
+	if stall {
+		x.commitStalls--
+	}
+	x.mu.Unlock()
+	if stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	for _, e := range m.Entries {

@@ -1586,6 +1586,19 @@ pass, anything that holds the memory is stopped).
   target answers code `slots_busy`, an older target `slot` with "no free
   workspace slot") goes back to the queue like a job refused as busy: it
   is never failed for that alone, also with `--remote` or `--node`.
+  A sync step (`slot.acquire`, `slot.diff` with its blobs, `slot.commit`)
+  that runs out its own deadline (`PrestartTimeout`; typed where it
+  arises, only while the job itself is not canceled) is a busy node too,
+  not a broken one: measured 2026-11-24 on mariuspc (WSL disk at about 60 %
+  I/O pressure, 12.6 ms per write), three jobs pinned with `-n mariuspc`
+  ended 125 on `slot.commit`/`slot.diff` deadlines. A job that may run only
+  there (`--node`, `--remote`, `--no-fallback`) waits ("waiting: ...") and
+  starts there again after a pause that doubles from 1 s to 20 s, for at
+  most 10 minutes in all (`SyncRetryWait`); then it ends `infra_error` as
+  before, the reason naming the attempts ("gave up after N attempts over
+  ..."). Any other job goes to another node; the node never counts a
+  deadline as a failure toward its circuit breaker. A refusal, a digest
+  mismatch, a full disk or the job's own setup still fail as before.
   Mixed versions: a node that does not report slots (older) keeps its 4
   and the scheduler does not count them; a job that then finds them all
   in use waits in the queue as above (a newer origin) or, from an older

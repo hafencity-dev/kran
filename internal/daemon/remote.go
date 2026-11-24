@@ -26,6 +26,25 @@ type prestartError struct {
 func (e *prestartError) Error() string { return fmt.Sprintf("%s: %v", e.node, e.err) }
 func (e *prestartError) Unwrap() error { return e.err }
 
+// stepDeadlineError marks a sync step (slot.acquire, slot.diff, the blobs,
+// slot.commit) that ran out its own deadline while the job itself was not
+// canceled: the node answered too slowly (a saturated disk), it is busy and
+// not broken (SPEC §6.7). A refusal, a digest mismatch or a full disk is
+// not one, and neither is the job's whole run ending.
+type stepDeadlineError struct{ err error }
+
+func (e *stepDeadlineError) Error() string { return e.err.Error() }
+func (e *stepDeadlineError) Unwrap() error { return e.err }
+
+// syncStepErr types err as a stepDeadlineError when a sync step's own
+// context expired; parent is the job's context for the placement.
+func syncStepErr(parent context.Context, err error) error {
+	if err != nil && parent.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return &stepDeadlineError{err}
+	}
+	return err
+}
+
 // treeFailure marks a failed start that the job's own working tree caused,
 // not the node it was placed on: this origin could not scan or send the
 // tree, or the job's setup or command failed there before the command ran
@@ -164,7 +183,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	cancel()
 	if err != nil {
 		leave()
-		return fail(fmt.Errorf("workspace slot: %w", err))
+		return fail(fmt.Errorf("workspace slot: %w", syncStepErr(pctx, err)))
 	}
 
 	// A file written while it is sent (a log, a build output) changed
@@ -189,7 +208,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	}
 	if err != nil {
 		leave()
-		return fail(fmt.Errorf("sync: %w", err))
+		return fail(fmt.Errorf("sync: %w", syncStepErr(pctx, err)))
 	}
 	if !plan.Committed { // a 1.1 target that had every blob already committed
 		e.phase(proto.Phase{State: proto.JobSyncing, Message: "updating the workspace on " + node, Progress: 1})
@@ -198,7 +217,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		cancel()
 		if err != nil {
 			leave()
-			return fail(fmt.Errorf("sync: %w", err))
+			return fail(fmt.Errorf("sync: %w", syncStepErr(pctx, err)))
 		}
 	}
 	syncSecs := d.now().Sub(syncStart).Seconds()
