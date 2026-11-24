@@ -645,7 +645,7 @@ another directory and goes only with `--print-spec`.
   it, it stays and the reaper tries again every 5 minutes.
 * Disk reserve: kran keeps `accept.disk_reserve` free (default max(25 GiB,
   20%) of the disk, at most 50 GiB; a configured or default reserve is never
-  below the floor, so idle slots go before a node reads short) on the disks it
+  below the floor, so idle slots go as soon as a disk reaches its floor) on the disks it
   fills, deleting its own data only: the cache trim's caches (below), then
   idle slots, least recently used first (by last acquisition or release),
   never one in use or acquired for a job about to start, at most 8 per

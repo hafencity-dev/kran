@@ -123,20 +123,20 @@ func TestReserveNeverBelowTheFloor(t *testing.T) {
 	m := te.m
 	m.opts.DiskReserve, m.opts.DiskFloor = 8, 10
 	if got := m.reserveFor(1000); got != 10 {
-		t.Fatalf("reserve with disk_reserve 8 under floor 10 = %d, want 10", got)
+		t.Errorf("reserve with disk_reserve 8 under floor 10 = %d, want 10", got)
 	}
 	m.opts.DiskReserve = 20
 	if got := m.reserveFor(1000); got != 20 {
-		t.Fatalf("reserve with disk_reserve 20 over floor 10 = %d, want 20", got)
+		t.Errorf("reserve with disk_reserve 20 over floor 10 = %d, want 20", got)
 	}
 	m.opts.DiskReserve, m.opts.DiskFloor = 0, 0
 	total := int64(148) << 30
-	if got, want := m.reserveFor(total), max(diskReserve(total), diskFloor(total)); got != want {
-		t.Fatalf("automatic reserve = %d, want %d", got, want)
+	if got, want := m.reserveFor(total), total/5; got != want { // 29.6 GiB: max(25 GiB, 20 %)
+		t.Errorf("automatic reserve on a 148 GiB disk = %d, want %d (20 %%)", got, want)
 	}
 	m.opts.DiskReserve = 8 << 30 // floor automatic: 10 GiB on a 148 GiB disk
-	if got := m.reserveFor(total); got != diskFloor(total) || got != 10<<30 {
-		t.Fatalf("reserve with disk_reserve 8 GiB on a 148 GiB disk = %d, want the 10 GiB floor", got)
+	if got := m.reserveFor(total); got != 10<<30 {
+		t.Errorf("reserve with disk_reserve 8 GiB on a 148 GiB disk = %d, want the 10 GiB floor", got)
 	}
 
 	ctx := context.Background()

@@ -28,10 +28,11 @@ const volumeDiskEvery = 5 * time.Minute
 
 // reserveFor is the free space kran keeps on a disk of total bytes: the
 // configured accept.disk_reserve, or the default, never below the disk's
-// floor. A reserve under the floor let a node read degraded (below the
-// floor) before kran removed a single idle slot (mariuspc 2026-11-24:
-// disk_reserve 8 GiB under a 10 GiB floor, 74 GB in slots, 8.4 GiB free);
-// the cache trim already raised its reserve to the floor.
+// floor. A reserve under the floor left a node degraded (below the floor)
+// with no idle slot removed, since the reaper only reclaimed below the
+// reserve (mariuspc 2026-11-24: disk_reserve 8 GiB under a 10 GiB floor,
+// 74 GB in slots, 8.4 GiB free); now the reaper reclaims as soon as the disk
+// reaches its floor (the next 30 s pass), as the cache trim already did.
 func (m *manager) reserveFor(total int64) int64 {
 	floor := m.opts.DiskFloor
 	if floor <= 0 {
