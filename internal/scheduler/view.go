@@ -256,6 +256,10 @@ type nodeView struct {
 	// never touched (charged as a share of a job's memory) and the
 	// compressed ones (charged in full): see vmShare.
 	vmShare vmShare
+	// vmClaimed is the memory of the jobs in the VM whose pages the share
+	// charges together (the pending ones and those placed in this pass);
+	// vmHeldClaimed the part of it a hold took.
+	vmClaimed, vmHeldClaimed int64
 	// classUse is what the jobs of the node's hold class booked there
 	// (SPEC §6.12): the hold is held only beyond it (heldFrom).
 	classUse proto.Resources
@@ -316,75 +320,112 @@ func (v *nodeView) hostLive(rt rtView, mem int64, ignoreHolds bool) int64 {
 	if !v.inVM(rt) || v.vmGuard != guardNone {
 		return mem
 	}
+	if v.vmMeasured {
+		claimed := v.vmClaimed
+		if ignoreHolds {
+			claimed -= v.vmHeldClaimed
+		}
+		return withVMMOverhead(v.vmShare.next(claimed, mem), true)
+	}
 	grow := v.vmGrow
 	if ignoreHolds {
 		grow += v.vmHeldGrow
 	}
-	return withVMMOverhead(v.vmShare.claim(mem, grow), v.vmMeasured)
+	return min(mem, max(0, grow))
 }
 
-// vmShare is how a job in a VM whose touched pages the node reads is
+// vmShare is how the jobs in a VM whose touched pages the node reads are
 // charged the host's memory (SPEC §6.3). The VM's free and cached memory is
 // mostly resident on the host already, so a job served from it costs the
 // host nothing new. Linux does not reclaim its page cache while free memory
 // is above its watermarks, so a job that fits in the VM's free memory is
-// served from free pages alone; of those, untouched are the pages the VM
-// never touched, and the expectation is that the job's pages are spread
-// uniformly over the free pages (an assumption, SPEC §6.3). untouched is
-// the free memory inside the VM that it never touched, free (F) the free
-// memory a job can use there (MemFree less the VM's own overhead), and
-// compressed what the host holds of the VM compressed or swapped out (it
-// comes back when touched). The zero value (free 0: not read) charges all
-// that can be new, as the rule before did.
+// served from free pages alone; of those, untouched (U) are the pages the
+// VM never touched, at most all its free memory. The expectation is that a
+// job's pages are spread uniformly over the free pages, F of them a job can
+// use (MemFree less the VM's own overhead); the worst case is the rule
+// before, never-touched pages first. The charge for jobs of x together
+// (claimed in order, each one pays the difference) is
+//
+//	charge(x) = max(uniform(x), oldRule(x) - slack)
+//	uniform(x) = min(x, ceil(min(x, F) * U / F) + c, U + c)
+//	oldRule(x) = min(x, U + c)
+//
+// with c what the host holds of the VM compressed or swapped out (it comes
+// back when touched; charged once for the VM, as a part of the sum) and
+// slack half the node's memory reserve: the uniform guess may be wrong, and
+// the reserve takes the rest, but never more than slack beyond it. The zero
+// value (free 0: not read) charges all that can be new, as the rule before.
 type vmShare struct {
-	untouched, free, compressed int64
+	untouched, free, compressed, slack int64
 }
 
-// total is the most the share can claim: all untouched pages (at most F)
-// and the compressed ones.
-func (sh vmShare) total() int64 { return min(sh.untouched, sh.free) + sh.compressed }
+// total is the most the VM's jobs can claim: all never-touched pages and
+// the compressed ones.
+func (sh vmShare) total() int64 { return sh.untouched + sh.compressed }
 
-// claim is what x bytes of jobs in the VM take newly from the host, of the
-// grow that is left: ceil(min(x, F) * U / F) for the never-touched pages,
-// so that past F all of U counts as taken, plus the compressed pages, never
-// more than x and never more than grow.
-func (sh vmShare) claim(x, grow int64) int64 {
-	x, grow = max(0, x), max(0, grow)
-	if x == 0 || grow == 0 {
+// part is the never-touched pages the first x bytes of jobs take: all of
+// them past F.
+func (sh vmShare) part(x int64) int64 {
+	if sh.free <= 0 || x >= sh.free {
+		return sh.untouched
+	}
+	// Rounded up, in floats: x * untouched overflows 64 bits.
+	return min(sh.untouched, int64(math.Ceil(float64(x)*float64(sh.untouched)/float64(sh.free))))
+}
+
+// charge is what jobs of x bytes together take newly from the host.
+func (sh vmShare) charge(x int64) int64 {
+	if x <= 0 {
 		return 0
 	}
-	if sh.free <= 0 {
-		return min(x, grow)
-	}
-	grow = min(grow, sh.total())
-	u := min(sh.untouched, sh.free)
-	// Rounded up, in floats: x * u overflows 64 bits.
-	part := int64(math.Ceil(float64(min(x, sh.free)) * float64(u) / float64(sh.free)))
-	return min(x, part+sh.compressed, grow)
+	old := min(x, sh.total())
+	uniform := min(old, sh.part(x)+sh.compressed)
+	return max(uniform, old-max(0, sh.slack))
 }
 
-// fits is the largest x with claim(x, grow) <= limit: the largest job the
-// host's live memory limit lets through.
-func (sh vmShare) fits(limit, grow int64) int64 {
-	if sh.free > 0 {
-		grow = min(grow, sh.total())
-	}
-	if limit >= max(0, grow) {
+// next is what one more job of m takes when jobs of claimed bytes are
+// counted already.
+func (sh vmShare) next(claimed, m int64) int64 {
+	claimed = max(0, claimed)
+	return sh.charge(claimed+max(0, m)) - sh.charge(claimed)
+}
+
+// fits is the largest m with next(claimed, m) <= limit: the largest job
+// the host's live memory limit lets through.
+func (sh vmShare) fits(limit, claimed int64) int64 {
+	claimed = max(0, claimed)
+	y := max(0, limit) + sh.charge(claimed)
+	t := sh.total()
+	if y >= t {
 		return math.MaxInt64
 	}
-	limit = max(0, limit)
-	u := min(sh.untouched, sh.free)
-	if sh.free <= 0 || u <= 0 || sh.compressed >= limit {
-		return limit
+	// The largest x with charge(x) <= y: of the two arms of the maximum,
+	// the smaller bound. oldRule - slack is a line above x = y + slack;
+	// uniform admits x <= y and, while its slope is below 1, the x whose
+	// never-touched part leaves room beside c.
+	x := y + max(0, sh.slack)
+	if y >= t-max(0, sh.slack) {
+		x = math.MaxInt64
 	}
-	x := int64(float64(limit-sh.compressed) * float64(sh.free) / float64(u))
-	for i := 0; i < 8 && x > limit && sh.claim(x, grow) > limit; i++ { // float rounding
+	if w := y - sh.compressed; w >= 0 && sh.untouched > 0 && sh.free > 0 {
+		x1 := int64(float64(w) * float64(sh.free) / float64(sh.untouched))
+		if x1 >= sh.free {
+			x1 = math.MaxInt64
+		}
+		x = min(x, max(y, x1))
+	} else {
+		x = min(x, y)
+	}
+	if x == math.MaxInt64 {
+		return x
+	}
+	for i := 0; i < 8 && x > 0 && sh.charge(x) > y; i++ { // float rounding
 		x--
 	}
-	for i := 0; i < 8 && sh.claim(x+1, grow) <= limit; i++ {
+	for i := 0; i < 8 && sh.charge(x+1) <= y; i++ {
 		x++
 	}
-	return max(limit, x)
+	return max(0, x-claimed)
 }
 
 // vmmOverhead is the hypervisor's own memory for each page a VM newly
@@ -456,6 +497,7 @@ func (v *nodeView) take(rt rtView, r, ak proto.Resources) {
 		c.p.askMem += ak.Mem
 		if c.p == &v.host && v.inVM(rt) && v.vmGuard == guardNone {
 			v.vmGrow -= c.live
+			v.vmClaimed += c.mem
 		}
 	}
 }
@@ -470,6 +512,8 @@ func (v *nodeView) hold(rt rtView, r proto.Resources) {
 		if c.p == &v.host && v.inVM(rt) && v.vmGuard == guardNone {
 			v.vmGrow -= c.live
 			v.vmHeldGrow += c.live
+			v.vmClaimed += c.mem
+			v.vmHeldClaimed += c.mem
 		}
 	}
 }
@@ -648,7 +692,7 @@ func (v *nodeView) room(rt rtView) proto.Resources {
 				live -= (live + vmmOverhead) / (vmmOverhead + 1)
 			}
 			if v.vmGuard == guardNone && v.vmMeasured {
-				mem = min(mem, v.vmShare.fits(live, v.vmGrow))
+				mem = min(mem, v.vmShare.fits(live, v.vmClaimed))
 			} else {
 				mem = min(mem, live)
 			}
@@ -862,7 +906,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 					// can be new to the host (SPEC §6.3).
 					if u, c, ok := in.VMNewToHostParts(overhead); ok {
 						v.vmGrow, v.vmMeasured = u+c, true
-						v.vmShare = vmShare{untouched: u, free: max(0, in.MemFree-overhead), compressed: c}
+						v.vmShare = vmShare{untouched: u, free: max(0, in.MemFree-overhead), compressed: c, slack: st.Reserve.Mem / 2}
 					}
 				}
 				if _, ok := in.VMNewToHost(overhead); !ok {
@@ -901,7 +945,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		v.liveIn = liveInputs{ok: true, mt: m.Time, avail: m.MemAvailable, reserve: st.Reserve.Mem, pending: pending, pendingVM: pendingVM,
 			pendingAsk: pendingAsk, pendingVMAsk: pendingVMAsk, grow: v.vmGrow, guard: v.vmGuard, measured: v.vmMeasured, share: v.vmShare}
 		lo := v.liveIn.compute()
-		v.vmGuard, v.vmGrow = lo.guard, lo.grow
+		v.vmGuard, v.vmGrow, v.vmClaimed = lo.guard, lo.grow, lo.claimed
 		v.host.liveMem, v.host.liveAsk = lo.live, lo.liveAsk
 		v.host.liveAvail, v.host.liveReserve, v.host.livePending = m.MemAvailable, st.Reserve.Mem, lo.pending
 		if othersVM > 0 && lo.guard == guardNone {
@@ -1217,13 +1261,24 @@ type liveInputs struct {
 type liveOut struct {
 	guard                  string
 	grow                   int64
+	claimed                int64 // the memory of the VM's pending jobs the share charges
 	live, liveAsk, pending int64
+}
+
+// claim is what the VM's jobs of x bytes together take newly from the host:
+// by the share where the node reads what the VM holds, else all of x that
+// the VM's free memory covers.
+func (in liveInputs) claim(x int64) int64 {
+	if in.measured {
+		return in.share.charge(x)
+	}
+	return min(max(0, x), max(0, in.grow))
 }
 
 func (in liveInputs) compute() liveOut {
 	o := liveOut{guard: in.guard, grow: in.grow}
 	pendingVM, pendingVMAsk := in.pendingVM, in.pendingVMAsk
-	if o.guard == guardNone && in.avail-in.pending-withVMMOverhead(in.share.claim(pendingVM, o.grow), in.measured) < in.reserve {
+	if o.guard == guardNone && in.avail-in.pending-withVMMOverhead(in.claim(pendingVM), in.measured) < in.reserve {
 		// What admitted jobs have not used yet will come off the host's
 		// available memory: jobs on the host with all of it, jobs in the
 		// VM with what they claimed of the host. With that the host is
@@ -1233,13 +1288,14 @@ func (in liveInputs) compute() liveOut {
 		o.guard, o.grow = guardPlaced, 0
 	}
 	if o.guard == guardNone {
-		claimed := in.share.claim(pendingVM, o.grow)
+		claimed := in.claim(pendingVM)
 		o.grow -= claimed
+		o.claimed = pendingVM
 		// The hypervisor's share for those pages, as in the pass that
 		// placed them.
 		pendingVM = withVMMOverhead(claimed, in.measured)
 		// The same with every placed job at its ask (pool.liveAsk).
-		pendingVMAsk = withVMMOverhead(in.share.claim(pendingVMAsk, in.grow), in.measured)
+		pendingVMAsk = withVMMOverhead(in.claim(pendingVMAsk), in.measured)
 	}
 	o.live = in.avail - in.reserve - in.pending - pendingVM
 	o.liveAsk = in.avail - in.reserve - in.pendingAsk - pendingVMAsk

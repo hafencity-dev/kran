@@ -1107,25 +1107,38 @@ applies to it. A runtime with memory of its own has a pool of its own:
   `inside.mem_free + swap_used + mem_compressed` below. A fully
   grown VM is then charged only that headroom and its compressed pages,
   however much is free inside it. The never-touched pages are charged as a
-  share of what the job takes from the VM's free memory, not in full and not
+  share of what the jobs take from the VM's free memory, not in full and not
   first: the VM's page cache (23 GiB on the machine below) is not reclaimed
   by Linux while free memory is above its watermarks, so a job that fits in
   the free memory is served from free pages alone, and of those only the
-  never-touched ones (U, above) are new to the host. With F the free memory
-  a job can use (`inside.mem_free` less the VM's headroom, the figure the
-  VM's live memory is judged by), a job of `m` is charged
-  `ceil(min(m, F) * U / F)` (U cut to F) plus the compressed pages, at most
-  `m` and at most what jobs have not yet claimed of U + compressed; the sum
-  of the pending claims of the jobs in the VM (memory they have not used
-  yet, and the VM's other containers' share) is charged the same function,
-  so a burst whose sum exceeds F claims all of U, and together they never
-  claim more than U + compressed. An untouched VM (U = F) is charged in
-  full, as before. This is an expectation, not a fact: it assumes a job's
-  pages are spread uniformly over the free pages. The extremes differ (touched
-  free pages used first: the cheapest; never-touched first, the rule
-  before: the dearest), and it is not proven for high-order or
-  transparent-huge-page allocations, which the kernel serves from
-  contiguous ranges. A measurement on a VZ node is pending.
+  never-touched ones (U, above, at most `inside.mem_free`) are new to the
+  host. With F the free memory a job can use (`inside.mem_free` less the
+  VM's headroom, the figure the VM's live memory is judged by), c the
+  compressed pages, B half the node's memory reserve and x the memory of the
+  jobs in the VM together (those running and not yet visible as used, those
+  placed in this pass, and the VM's other containers' share), the claim is
+  `charge(x) = max(uniform(x), old(x) - B)` with
+  `uniform(x) = min(x, ceil(min(x, F) * U / F) + c, U + c)` and
+  `old(x) = min(x, U + c)`, the rule before: never-touched pages first. A job
+  is charged `charge(claimed + m) - charge(claimed)`, `claimed` being the
+  memory of the jobs counted before it, so the compressed pages are charged
+  once for the VM and a burst whose sum exceeds F claims all of U + c, and
+  no more. U is cut to `inside.mem_free`, not to F: a near-fresh VM, with
+  more never-touched memory than a job can use, is charged all of it for a
+  burst, as before. An untouched VM is charged in full, as before.
+  The uniform line is an expectation, not a fact: it assumes a job's pages
+  are spread uniformly over the free pages. The extremes differ (touched
+  free pages used first is the cheapest; never-touched first, the rule
+  before, is the dearest, the worst case), and the guess is not proven for
+  high-order or transparent-huge-page allocations, which the kernel serves
+  from contiguous ranges. The cap is why it may be wrong: the claim is never
+  more than B below the worst case, so the owner's reserve, which is the
+  buffer for what kran does not measure, takes half of it at the most. After
+  a restart of a 43 GiB VM that touched 26 GiB (U 19.15, F 38.35 GiB, 8 GiB
+  reserve so B = 4 GiB) a job of 10 GiB is charged 6.0 GiB, not the 5.0 GiB
+  of plain uniform, and the largest job into 8 GiB of room is 11.9 GiB, not
+  15.9. A measurement on a VZ node that would retire the assumption (which
+  guest pages a job takes: free touched, or never touched, first) is pending.
   Measured on 2026-11-24 on a Mac Studio (96 GiB, Colima VZ VM of 43 GiB,
   owner's reserve 8 GiB) after two hours: the VM had touched 40.2 GiB;
   inside it `MemFree` was 13.6 GiB, `Cached` 23 GiB, `MemAvailable` 38.7
@@ -1134,7 +1147,8 @@ applies to it. A runtime with memory of its own has a pool of its own:
   2.15 GiB headroom) and F 11.45 GiB the rule charges a job of 10 GiB
   4.32 GiB (4.36 with the hypervisor's share): it does not fit the 3.2 GiB,
   as the rule before (about 5 GiB) it did not, and smaller jobs do: 7 GiB
-  is charged 3.05 GiB, and the largest job that fits is 7.34 GiB. Every
+  is charged 3.05 GiB, and the largest job that fits is 7.34 GiB (the cap,
+  0.95 GiB there, does not bind). Every
   page charged so also carries the
   hypervisor's own memory for it, one part in 128 (its page tables). What
   the calibration showed: on the first step into a freshly started VM the

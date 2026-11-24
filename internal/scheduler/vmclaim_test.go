@@ -86,8 +86,8 @@ func TestVMClaimRefusesWhereTheLinearChargeFits(t *testing.T) {
 	}
 }
 
-// A burst of 4 GiB jobs, 16 GiB together, more than the VM's free memory
-// (F 11.45 GiB), with 3.0 GiB of room: the first is charged 1.74 GiB, the
+// A burst of 4 GiB jobs, 12 GiB together, more than the VM's free memory
+// F = 11.45 GiB, with 3.0 GiB of room: the first is charged 1.74 GiB, the
 // second would bring the claim to 3.5 GiB. A linear charge of 0.52 GiB each
 // would have placed all three.
 func TestVMClaimBurstBeyondFreeMemoryWaits(t *testing.T) {
@@ -96,6 +96,80 @@ func TestVMClaimBurstBeyondFreeMemoryWaits(t *testing.T) {
 	placed(t, s.Submit(newJob("a", "a", 1, 4*gib, 600, onNode("there"))))
 	pending(t, s.Submit(newJob("b", "a", 1, 4*gib, 600, onNode("there"))))
 	pending(t, s.Submit(newJob("c", "a", 1, 4*gib, 600, onNode("there"))))
+}
+
+// With room for it a, b and c are all placed, 12 GiB together, past F: all
+// of U and the compressed 0.5 GiB are claimed, exactly, not a byte more:
+// 4.95 + 0.5 = 5.45 GiB (5315022029 + 536870912 = 5851892941 bytes) and the
+// hypervisor's share for them.
+func TestVMClaimBurstPastFreeMemoryClaimsAllOfUntouched(t *testing.T) {
+	clk := &fakeClock{t0}
+	s := schedAt(t, clk, "here", origin(t0), devMacNow(14*gib, gib/2))
+	for _, id := range []string{"a", "b", "c"} {
+		placed(t, s.Submit(newJob(id, "a", 1, 4*gib, 600, onNode("there"))))
+	}
+	want := 14*gib - 8*gib - (5851892941 + 5851892941/128 + 1)
+	if got := s.Snapshot().Free["there"].Mem; absDiff(got, want) > 4 {
+		t.Errorf("host free = %d, want %d: the burst claimed %.4f GiB", got, want, float64(14*gib-8*gib-got)/float64(gib))
+	}
+}
+
+// Jobs are charged one after another, each the difference of the sum's
+// charge, so the compressed pages are charged once for the VM: two 4 GiB
+// jobs cost what one 8 GiB job does when 1 GiB is compressed.
+func TestVMClaimIncrementalChargeChargesCompressedOnce(t *testing.T) {
+	clk := &fakeClock{t0}
+	two := schedAt(t, clk, "here", origin(t0), devMacNow(30*gib, gib))
+	placed(t, two.Submit(newJob("a", "a", 1, 4*gib, 600, onNode("there"))))
+	placed(t, two.Submit(newJob("b", "a", 1, 4*gib, 600, onNode("there"))))
+	one := schedAt(t, clk, "here", origin(t0), devMacNow(30*gib, gib))
+	placed(t, one.Submit(newJob("a", "a", 1, 8*gib, 600, onNode("there"))))
+	f2, f1 := two.Snapshot().Free["there"].Mem, one.Snapshot().Free["there"].Mem
+	if absDiff(f1, f2) > 4 {
+		t.Errorf("host free after two 4 GiB jobs = %d, after one 8 GiB job = %d", f2, f1)
+	}
+	// 8 GiB: part ceil(8 * 4.95 / 11.45) = 3.4585 GiB and 1 GiB compressed.
+	if want := 30*gib - 8*gib - (3713552510 + gib + (3713552510+gib)/128 + 1); absDiff(f1, want) > 4 {
+		t.Errorf("host free = %d, want %d", f1, want)
+	}
+}
+
+// After a restart the VM has touched little: U 19.15 GiB, F 38.35 GiB (the
+// VM of 43 GiB touched 26 GiB, MemFree 40.5 GiB), reserve 8 GiB, so 4 GiB of
+// slack and 8 GiB of room. Plain uniform charges 10 GiB 5.0 GiB, 15 GiB 7.5
+// GiB, and the worst case, never-touched pages first, would take the whole
+// 10 GiB and 15 GiB. The charge is the larger of the uniform one and the
+// old rule less the 4 GiB: 10 GiB is charged 6.0 GiB, 15 GiB 11.0 GiB,
+// which does not fit although plain uniform (7.55 GiB with the share) would
+// have placed it. The largest job is 11.94 GiB (plain uniform: 15.9).
+func TestVMClaimRestartedVMCapsTheOvershootAtHalfTheReserve(t *testing.T) {
+	clk := &fakeClock{t0}
+	restarted := func() proto.NodeState { return devMac(t0, 16*gib, fgib(40.5), fgib(40.5), 26*gib, 0) }
+	s := schedAt(t, clk, "here", origin(t0), restarted())
+	if room := s.Snapshot().FreeByRuntime["there"][proto.RuntimeContainer].Mem; room < fgib(11.93) || room > fgib(11.94) {
+		t.Errorf("the largest job = %.4f GiB, want 11.938", float64(room)/float64(gib))
+	}
+	pending(t, s.Submit(newJob("fifteen", "a", 1, 15*gib, 600, onNode("there"))))
+	placed(t, s.Submit(newJob("ten", "a", 1, 10*gib, 600, onNode("there"))))
+	// 6442450944 bytes (6.0 GiB) and the share, from 8 GiB.
+	if got, want := s.Snapshot().Free["there"].Mem, int64(2097152000); absDiff(got, want) > 4 {
+		t.Errorf("host free after the 10 GiB job = %d, want %d", got, want)
+	}
+}
+
+// The Dev-Mac's own numbers are not changed by the cap: the old rule less 4
+// GiB is 0.95 GiB, far below the uniform charge. The largest job that fits
+// is still 7.34 GiB.
+func TestVMClaimDevMacLargestJobUnchangedByTheCap(t *testing.T) {
+	sh := vmShare{untouched: 5315022029, free: 12294343885, compressed: 0, slack: 4 * gib}
+	if got, want := sh.charge(10*gib), int64(4641940637); got != want {
+		t.Errorf("charge of 10 GiB = %d, want %d", got, want)
+	}
+	// 3.2 GiB of room less the hypervisor's share (one part in 129).
+	limit := fgib(3.2) - (fgib(3.2)+128)/129
+	if m := sh.fits(limit, 0); m < fgib(7.34) || m > fgib(7.35) {
+		t.Errorf("largest job = %.4f GiB, want 7.344", float64(m)/float64(gib))
+	}
 }
 
 // An untouched VM serves a job from pages the host has not handed over: all
@@ -143,10 +217,24 @@ func absDiff(a, b int64) int64 {
 	return a - b
 }
 
+// A near-fresh VM has more never-touched memory than it can serve a job:
+// U 29 GiB beside F 26.85 GiB (U is cut to MemFree, not to F). A burst of
+// 30 GiB is charged all of U and the compressed pages, as on main.
+func TestVMClaimNearFreshVMChargesAllOfUntouched(t *testing.T) {
+	sh := vmShare{untouched: 29 * gib, free: fgib(26.85), compressed: gib / 2, slack: 4 * gib}
+	if got, want := sh.charge(30*gib), 29*gib+gib/2; got != want {
+		t.Errorf("charge of 30 GiB = %d, want U + c = %d", got, want)
+	}
+	// Up to F the slope is U / F: a little above 1, so a job is charged in full.
+	if got, want := sh.charge(10*gib), 10*gib; got != want {
+		t.Errorf("charge of 10 GiB = %d, want %d", got, want)
+	}
+}
+
 // Several pending claims together never exceed what the VM never touched
-// (U), and the share and the compressed pages are capped by what is left.
+// plus the compressed pages, and past F claim all of it.
 func TestVMClaimPendingSumCappedAtUntouched(t *testing.T) {
-	sh := vmShare{untouched: 5 * gib, free: 20 * gib, compressed: gib}
+	sh := vmShare{untouched: 5 * gib, free: 20 * gib, compressed: gib, slack: 4 * gib}
 	in := liveInputs{ok: true, avail: 100 * gib, reserve: 8 * gib, grow: 6 * gib, guard: guardNone, measured: true, share: sh,
 		pendingVM: 60 * gib, pendingVMAsk: 60 * gib}
 	o := in.compute()
@@ -157,30 +245,44 @@ func TestVMClaimPendingSumCappedAtUntouched(t *testing.T) {
 	if want := 100*gib - 8*gib - withVMMOverhead(6*gib, true); o.live != want {
 		t.Errorf("live = %d, want %d", o.live, want)
 	}
-	if o.grow != 0 {
-		t.Errorf("grow left = %d", o.grow)
+	if o.grow != 0 || o.claimed != 60*gib {
+		t.Errorf("grow left = %d, claimed = %d", o.grow, o.claimed)
 	}
-	// Jobs of 16 GiB together (below F = 20) claim 16 * 5 / 20 = 4 GiB and the
-	// compressed GiB; past F all of the 5 GiB count.
-	if got := sh.claim(25*gib, 100*gib); got != 6*gib {
-		t.Errorf("claim past F = %d, want 6 GiB", got)
-	}
+	// Jobs of 16 GiB together (below F) claim 16 * 5 / 20 = 4 GiB and the
+	// compressed GiB.
 	in.pendingVM, in.pendingVMAsk = 16*gib, 16*gib
 	o = in.compute()
 	if want := 100*gib - 8*gib - withVMMOverhead(4*gib+gib, true); o.live != want {
 		t.Errorf("live = %d, want %d", o.live, want)
 	}
-	if got := sh.claim(30*gib, 6*gib); got != 6*gib {
-		t.Errorf("claim of 30 GiB = %d, want 6 GiB", got)
+	if got := sh.charge(25 * gib); got != 6*gib {
+		t.Errorf("charge past F = %d, want 6 GiB", got)
 	}
-	// fits is the inverse of claim.
-	for _, limit := range []int64{gib / 2, gib, 3 * gib, 5 * gib} {
-		x := sh.fits(limit, 6*gib)
-		if sh.claim(x, 6*gib) > limit || sh.claim(x+16, 6*gib) <= limit {
-			t.Errorf("fits(%d) = %d: claims %d and %d", limit, x, sh.claim(x, 6*gib), sh.claim(x+16, 6*gib))
+}
+
+// fits is the exact inverse of next for the job that comes after claimed
+// bytes of others, whatever the slack and the compressed pages.
+func TestVMClaimFitsIsTheInverseOfNext(t *testing.T) {
+	for _, sh := range []vmShare{
+		{untouched: 5 * gib, free: 20 * gib, compressed: gib, slack: 4 * gib},
+		{untouched: 19 * gib, free: 38 * gib, slack: 4 * gib},
+		{untouched: 5 * gib, free: 20 * gib, compressed: 0, slack: 0},
+		{untouched: 29 * gib, free: fgib(26.85), compressed: gib / 2, slack: gib},
+		{untouched: 0, free: 10 * gib, compressed: gib, slack: gib},
+	} {
+		for _, claimed := range []int64{0, gib, 3 * gib, 9 * gib, 25 * gib} {
+			for _, limit := range []int64{0, gib / 2, gib, 3 * gib, 5 * gib, 20 * gib} {
+				m := sh.fits(limit, claimed)
+				if m == math.MaxInt64 {
+					if sh.next(claimed, 1000*gib) > limit {
+						t.Errorf("%+v claimed %d limit %d: unbounded but next(1000 GiB) = %d", sh, claimed, limit, sh.next(claimed, 1000*gib))
+					}
+					continue
+				}
+				if sh.next(claimed, m) > limit || sh.next(claimed, m+1) <= limit {
+					t.Errorf("%+v claimed %d limit %d: fits = %d, next = %d and %d", sh, claimed, limit, m, sh.next(claimed, m), sh.next(claimed, m+1))
+				}
+			}
 		}
-	}
-	if sh.fits(6*gib, 6*gib) != math.MaxInt64 {
-		t.Error("a limit at the whole growth bounds nothing")
 	}
 }
