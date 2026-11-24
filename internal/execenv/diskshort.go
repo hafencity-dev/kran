@@ -25,20 +25,46 @@ var enospcMarks = [][]byte{[]byte("No space left on device"), []byte("no space l
 type enospcScan struct{ tail []byte }
 
 func (e *enospcScan) see(b []byte) bool {
-	const keep = 32 // longer than every mark
+	_, found := e.lines(b)
+	return found
+}
+
+// enospcKeep is how much of the stream's end the scan keeps: a mark split
+// across chunks, and the path that came before it on its line.
+const enospcKeep = 512
+
+// lines returns the lines that carry a mark that ended in b (found tells if
+// there was one).
+func (e *enospcScan) lines(b []byte) (lines []string, found bool) {
+	old := len(e.tail)
 	buf := append(e.tail, b...)
-	found := false
 	for _, m := range enospcMarks {
-		if bytes.Contains(buf, m) {
+		for from := 0; ; {
+			i := bytes.Index(buf[from:], m)
+			if i < 0 {
+				break
+			}
+			i += from
+			from = i + 1
+			if i+len(m) <= old {
+				continue // seen with the last chunk
+			}
 			found = true
-			break
+			start := bytes.LastIndexByte(buf[:i], '\n') + 1
+			end := bytes.IndexByte(buf[i:], '\n')
+			if end < 0 {
+				end = len(buf)
+			} else {
+				end += i
+			}
+			lines = append(lines, string(buf[start:end]))
 		}
 	}
-	if len(buf) > keep {
-		buf = buf[len(buf)-keep:]
+	if len(buf) > enospcKeep {
+		buf = buf[len(buf)-enospcKeep:]
 	}
 	e.tail = append(e.tail[:0], buf...)
-	return found
+	return lines, found
 }
 
 // diskShortReason explains why a failed job's disk counts as short, or "".

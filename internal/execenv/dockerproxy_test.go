@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -270,5 +271,37 @@ func TestDockerUnmap(t *testing.T) {
 	vs := vol.(map[string]any)["Volumes"].([]any)
 	if vs[0].(map[string]any)["Options"].(map[string]any)["device"] != "/home/alice/src/app/data" || vs[1].(map[string]any)["Options"].(map[string]any)["device"] != "/var/lib/docker/volumes/kran-slots/_data/r1/0" {
 		t.Errorf("volumes: %v", vs)
+	}
+}
+
+// A nested container may not bind a path under the job's own tmpfs: Docker
+// would bind the Docker host's /kran/tmp, an empty directory.
+func TestDockerProxyRefusesTmpfsBind(t *testing.T) {
+	for name, body := range map[string]string{
+		"bind":  `{"Image":"alpine","HostConfig":{"Binds":["/kran/tmp/TestX123/001:/data"]}}`,
+		"root":  `{"Image":"alpine","HostConfig":{"Binds":["/kran/tmp:/data:ro"]}}`,
+		"clean": `{"Image":"alpine","HostConfig":{"Binds":["/kran/tmp/a/../b:/data"]}}`,
+		"mount": `{"Image":"alpine","HostConfig":{"Mounts":[{"Type":"bind","Source":"/kran/tmp/x","Target":"/d"}]}}`,
+	} {
+		for _, score := range []int{0, 500} {
+			if _, _, err := rewriteCreateContainer(testMaps, score, []byte(body)); !errors.Is(err, errTmpfsBind) {
+				t.Errorf("%s (score %d): err = %v", name, score, err)
+			}
+		}
+		req, _ := http.NewRequest(http.MethodPost, "http://docker/containers/create", strings.NewReader(body))
+		if err := rewriteRequest(testMaps, 0, "", req); err == nil || !strings.Contains(err.Error(), "/kran/tmp") {
+			t.Errorf("%s: request error %v", name, err)
+		}
+	}
+	vol := `{"Name":"v","Driver":"local","DriverOpts":{"type":"none","o":"bind","device":"/kran/tmp/d"}}`
+	if _, _, err := rewriteCreateVolume(testMaps, []byte(vol)); !errors.Is(err, errTmpfsBind) {
+		t.Errorf("volume: %v", err)
+	}
+	// Not under it: left alone.
+	for _, ok := range []string{"/kran/tmpx/a:/d", "/kran/cache/a:/d", "/tmp/a:/d", "named:/d"} {
+		body := `{"Image":"alpine","HostConfig":{"Binds":["` + ok + `"]}}`
+		if _, _, err := rewriteCreateContainer(testMaps, 0, []byte(body)); err != nil {
+			t.Errorf("%s refused: %v", ok, err)
+		}
 	}
 }

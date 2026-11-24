@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -304,5 +305,34 @@ func TestBuildSpecTmpfs(t *testing.T) {
 	in.Flags.Tmpfs = "lots"
 	if _, err := BuildSpec(context.Background(), in); err == nil {
 		t.Fatal("--tmpfs lots accepted")
+	}
+}
+
+// Warnings from .kran.toml and a --tmpfs that cannot work reach the notice.
+func TestBuildSpecTmpfsNotices(t *testing.T) {
+	var notes []string
+	in := testInput("go", "test", "./...")
+	in.Notice = func(s string) { notes = append(notes, s) }
+	in.Project = func(string) (*workspace.ProjectConfig, error) {
+		return &workspace.ProjectConfig{Warnings: []string{".kran.toml: ignoring a setting"}}, nil
+	}
+	in.Flags.Tmpfs, in.Flags.Mem = "2G", "1G"
+	BuildSpec(context.Background(), in)
+	in.Flags.Mem, in.Flags.Local = "", true
+	BuildSpec(context.Background(), in)
+	all := strings.Join(notes, "\n")
+	for _, want := range []string{"ignoring a setting", "--tmpfs 2GiB is more than --mem 1GiB", "--tmpfs does nothing for a job run with --local"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing %q in\n%s", want, all)
+		}
+	}
+	// An integer rule value works too.
+	zero := func(string) (*workspace.ProjectConfig, error) {
+		return &workspace.ProjectConfig{Rules: []workspace.Rule{{Match: "go test*", Tmpfs: int64(0)}}}, nil
+	}
+	in = testInput("go", "test", "./...")
+	in.Project = zero
+	if spec, _ := BuildSpec(context.Background(), in); spec.Req.Tmpfs == nil || *spec.Req.Tmpfs != 0 {
+		t.Errorf("rule tmpfs = 0: %v", spec.Req.Tmpfs)
 	}
 }

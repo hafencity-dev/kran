@@ -135,6 +135,7 @@ func (a *App) internalCommand() *cobra.Command {
 		{"docker-proxy", execenv.DockerProxy},
 		{"cache-trim", execenv.CacheTrim},
 		{"nofsync", execenv.NoFsync},
+		{"tmpfswatch", execenv.TmpfsWatch},
 	} {
 		run := c.run
 		cmd.AddCommand(&cobra.Command{

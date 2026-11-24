@@ -420,19 +420,39 @@ grep -c ' /tmp ' /proc/mounts`), ask(size))
 		}
 
 		// Past the cap: ENOSPC, and the reason names the tmpfs. The job
-		// lingers a second as a test run does after its failure: kran
-		// reads the tmpfs ten times a second, and a job that ends within
-		// a fraction of a second of filling it may leave no reading.
-		p = te.startCtr(ref, sh(`dd if=/dev/zero of="$KRAN_TMPFS/big" bs=1M count=64 >&2; sleep 1; exit 1`), ask(size))
-		exit = waitExit(t, p, 120*time.Second)
-		_, errOut = output(t, p)
-		if !strings.Contains(errOut, "No space left on device") {
-			t.Errorf("no ENOSPC in the output:\n%s", errOut)
+		// removes what it wrote before it exits, as a Go test's cleanup
+		// does, so the tmpfs is empty again when the job ends and nothing
+		// of the end shows it was full: the line naming the path, and the
+		// mark kept from the readings, carry the reason.
+		full := func(t *testing.T, script string, wantTmpfs bool) {
+			t.Helper()
+			p := te.startCtr(ref, sh(script), ask(size))
+			exit := waitExit(t, p, 120*time.Second)
+			_, errOut := output(t, p)
+			if !strings.Contains(strings.ToLower(errOut), "no space left on device") {
+				t.Errorf("no ENOSPC in the output:\n%s", errOut)
+			}
+			if got := strings.HasPrefix(exit.Reason, "tmpfs full: KRAN_TMPFS hit its 8 MiB cap"); got != wantTmpfs {
+				t.Errorf("reason %q, want tmpfs full %v", exit.Reason, wantTmpfs)
+			}
+			if wantTmpfs && (exit.DiskShort || strings.Contains(exit.Reason, "rerun it")) {
+				t.Errorf("reason %q disk short %v", exit.Reason, exit.DiskShort)
+			}
+			if !wantTmpfs && !exit.DiskShort {
+				t.Errorf("not the tmpfs, but not disk short either: %+v", exit)
+			}
 		}
-		if !strings.HasPrefix(exit.Reason, "tmpfs full: KRAN_TMPFS hit its 8 MiB cap") || exit.DiskShort || strings.Contains(exit.Reason, "rerun it") {
-			t.Errorf("reason %q disk short %v", exit.Reason, exit.DiskShort)
-		}
-		if exit.Usage.TmpfsPeak < size*95/100 {
+		t.Run("path-named", func(t *testing.T) {
+			full(t, `dd if=/dev/zero of="$KRAN_TMPFS/big" bs=1M count=64 >&2; rm -f "$KRAN_TMPFS/big"; exit 1`, true)
+		})
+		t.Run("pathless-after-cleanup", func(t *testing.T) {
+			full(t, `dd if=/dev/zero of="$KRAN_TMPFS/big" bs=1M count=64 2>/dev/null; sleep 0.3; rm -f "$KRAN_TMPFS/big"; echo "write error: No space left on device" >&2; exit 1`, true)
+		})
+		t.Run("disk-path", func(t *testing.T) {
+			full(t, `echo "write /home/x/y: No space left on device" >&2; exit 1`, false)
+		})
+		p = te.startCtr(ref, sh(`dd if=/dev/zero of="$KRAN_TMPFS/big" bs=1M count=64 2>/dev/null; sleep 0.3; exit 0`), ask(size))
+		if exit := waitExit(t, p, 120*time.Second); exit.Usage.TmpfsPeak < size*95/100 {
 			t.Errorf("tmpfs peak %d, want about %d", exit.Usage.TmpfsPeak, size)
 		}
 

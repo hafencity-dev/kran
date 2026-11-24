@@ -149,9 +149,14 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	if pc.OS == proto.OSAny {
 		req.OS = proto.OSAny
 	}
-	var memStr, tmpfsStr string
+	var memStr string
+	var tmpfsAsk *int64
 	if rule != nil {
-		tmpfsStr = rule.Tmpfs
+		if n, set, err := rule.TmpfsBytes(); err != nil {
+			return spec, usagef(".kran.toml rule: %v", err)
+		} else if set {
+			tmpfsAsk = &n
+		}
 		if rule.OS != "" {
 			req.OS = rule.OS
 		}
@@ -187,14 +192,25 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 		req.Mem = n
 	}
 	if f.Tmpfs != "" {
-		tmpfsStr = f.Tmpfs
-	}
-	if tmpfsStr != "" {
-		n, err := config.ParseSize(tmpfsStr)
+		n, err := config.ParseSize(f.Tmpfs)
 		if err != nil {
 			return spec, usagef("--tmpfs: %v", err)
 		}
-		req.Tmpfs = &n
+		tmpfsAsk = &n
+	}
+	req.Tmpfs = tmpfsAsk
+	if in.Notice != nil {
+		for _, w := range pc.Warnings {
+			in.Notice(w)
+		}
+		if n := tmpfsAsk; n != nil && *n > 0 {
+			switch {
+			case f.Local:
+				in.Notice("--tmpfs does nothing for a job run with --local: it is not a container")
+			case req.Mem > 0 && *n > req.Mem:
+				in.Notice("--tmpfs " + config.FormatSize(*n) + " is more than --mem " + config.FormatSize(req.Mem) + ": tmpfs pages count in the job's memory, so the job is ended before it is full")
+			}
+		}
 	}
 	switch {
 	case f.Local && f.Remote:

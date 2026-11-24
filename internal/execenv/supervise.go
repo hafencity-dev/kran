@@ -579,8 +579,11 @@ func (s *supervisor) pump(wg *sync.WaitGroup, r *os.File, t proto.FrameType, clo
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			if !s.enospc.Load() && sc.see(buf[:n]) {
-				s.enospc.Store(true)
+			if s.spec.Tmpfs > 0 || !s.enospc.Load() {
+				if lines, found := sc.lines(buf[:n]); found {
+					s.enospc.Store(true)
+					s.noteEnospc(lines)
+				}
 			}
 			<-gate
 			if werr := s.spool.write(t, buf[:n]); werr != nil {

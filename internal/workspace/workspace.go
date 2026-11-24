@@ -5,9 +5,11 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 
+	"github.com/hafencity-dev/kran/internal/config"
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
@@ -91,6 +93,10 @@ type ProjectConfig struct {
 	// for the commands it matches.
 	RerunEvicted bool   `toml:"rerun_evicted"`
 	Path         string `toml:"-"` // file it was loaded from ("" = none)
+	// Warnings are notes for the caller to print: settings this kran does
+	// not know are ignored (an older kran fails on a setting a newer one
+	// added, which must not happen again), not an error.
+	Warnings []string `toml:"-"`
 }
 
 type Rule struct {
@@ -106,11 +112,31 @@ type Rule struct {
 	Firm bool `toml:"firm"`
 	// Tmpfs: the size of a container job's own exec tmpfs at KRAN_TMPFS
 	// ("512MiB"; "0" for none); absent: the default (SPEC §6.8).
-	Tmpfs string `toml:"tmpfs"`
+	// A size string or an integer number of bytes (0: none); see TmpfsBytes.
+	Tmpfs any `toml:"tmpfs"`
 	// RerunEvicted: matching commands may (true) or may not (false) be
 	// started again when kran's lending ends one; absent: the
 	// repository's rerun_evicted.
 	RerunEvicted *bool `toml:"rerun_evicted"`
+}
+
+// TmpfsBytes is the rule's tmpfs size: set is false when the rule has none;
+// a size string ("512MiB") and an integer (bytes, 0 = none) both work.
+func (r Rule) TmpfsBytes() (n int64, set bool, err error) {
+	switch v := r.Tmpfs.(type) {
+	case nil:
+		return 0, false, nil
+	case string:
+		n, err = config.ParseSize(v)
+		return n, err == nil, err
+	case int64:
+		if v < 0 {
+			return 0, false, fmt.Errorf("tmpfs = %d: a size must not be negative", v)
+		}
+		return v, true, nil
+	default:
+		return 0, false, fmt.Errorf("tmpfs = %v: use a size such as \"512MiB\" or a number of bytes (0 for none)", v)
+	}
 }
 
 // LoadProjectConfig reads `.kran.toml` from root (missing file = zero config).

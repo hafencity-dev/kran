@@ -26,21 +26,23 @@ const tmpfsDefaultMax = 2 * gib
 // ran into ENOSPC on counts as full.
 const tmpfsNearFull = 95
 
-// ctrTmpfsSize is the tmpfs's size in bytes for a job with memory cap
-// memMax (0 = none): ask, if given, is the caller's size (0 = no tmpfs),
-// else the lesser of tmpfsDefaultMax and a quarter of the cap (the whole
-// default where the job has no cap). A tmpfs is never below 4 MiB.
-func ctrTmpfsSize(memMax int64, ask *int64) int64 {
+// ctrTmpfsSize is the tmpfs's size in bytes for a job that books memory
+// bytes of memory (0 = not known): ask, if given, is the caller's size (0 =
+// no tmpfs), else the lesser of tmpfsDefaultMax and a quarter of what the
+// job books (the whole default where that is not known). The default rests
+// on the booking and not on the memory cap, which is twice the estimate
+// where the caller gave no --mem. A tmpfs is never below 4 MiB.
+func ctrTmpfsSize(booked int64, ask *int64) int64 {
 	if ask != nil {
 		if *ask <= 0 {
 			return 0
 		}
 		return max(*ask, 4<<20)
 	}
-	if memMax <= 0 {
+	if booked <= 0 {
 		return tmpfsDefaultMax
 	}
-	return max(min(tmpfsDefaultMax, memMax/4), 4<<20)
+	return max(min(tmpfsDefaultMax, booked/4), 4<<20)
 }
 
 // ctrTmpfsArg is docker's --tmpfs argument: exec (a build's scripts and
@@ -50,38 +52,101 @@ func ctrTmpfsArg(size int64) string {
 	return ctrTmpfs + ":rw,exec,nosuid,nodev,mode=1777,size=" + strconv.FormatInt(size, 10)
 }
 
-// tmpfsReading is what kran last read of a job's tmpfs.
+// tmpfsReading is what kran knows of a job's tmpfs.
 type tmpfsReading struct {
 	seen       bool
 	used, size int64
 	peak       int64
 	at         time.Time
+	// highAt: the last reading at or above tmpfsNearFull of the size. A
+	// test that hits ENOSPC usually has its cleanup empty the tmpfs within
+	// milliseconds, so the last reading says little: this mark stays.
+	highAt time.Time
+	// What the lines that carried an ENOSPC mark named: a path under the
+	// tmpfs, another path, or none.
+	sawTmpfs, sawOther, sawNoPath bool
+	enospcAt                      time.Time
 }
 
-// parseTmpfsStat reads `stat -f -c '%S %b %f'`: block size, blocks, free.
-func parseTmpfsStat(out string) (used, size int64, err error) {
-	f := strings.Fields(out)
-	if len(f) != 3 {
-		return 0, 0, fmt.Errorf("unexpected stat output %q", out)
+// tmpfsHighWindow is how long before the ENOSPC mark a reading at the cap
+// still counts as the cause of it.
+const tmpfsHighWindow = 10 * time.Second
+
+// noteEnospc records the lines that carried an ENOSPC mark.
+func (s *supervisor) noteEnospc(lines []string) {
+	s.statMu.Lock()
+	defer s.statMu.Unlock()
+	t := &s.tmpfs
+	if t.enospcAt.IsZero() {
+		t.enospcAt = time.Now()
 	}
-	var n [3]int64
-	for i := range n {
-		if n[i], err = strconv.ParseInt(f[i], 10, 64); err != nil || n[i] < 0 {
-			return 0, 0, fmt.Errorf("unexpected stat output %q", out)
+	for _, l := range lines {
+		switch enospcLineKind(l) {
+		case enospcTmpfs:
+			t.sawTmpfs = true
+		case enospcOther:
+			t.sawOther = true
+		default:
+			t.sawNoPath = true
 		}
 	}
-	return (n[1] - n[2]) * n[0], n[1] * n[0], nil
 }
 
-// tmpfsEvery is how often the watch inside the container reads the tmpfs.
-const tmpfsEvery = "0.1"
+type enospcKind int
+
+const (
+	enospcNoPath enospcKind = iota
+	enospcTmpfs
+	enospcOther
+)
+
+// enospcLineKind says which file system an ENOSPC line names: Go, cp and tar
+// print the path they wrote to.
+func enospcLineKind(line string) enospcKind {
+	if strings.Contains(line, ctrTmpfs+"/") || strings.Contains(line, ctrTmpfs+":") || strings.Contains(line, ctrTmpfs+"'") || strings.HasSuffix(strings.TrimSpace(line), ctrTmpfs) {
+		return enospcTmpfs
+	}
+	for i := 0; i < len(line); i++ {
+		// an absolute path: a slash that starts a word and is followed by one
+		if line[i] == '/' && (i == 0 || strings.IndexByte(" \t'\"`(:=[", line[i-1]) >= 0) && i+1 < len(line) && line[i+1] != ' ' && line[i+1] != '/' {
+			return enospcOther
+		}
+	}
+	return enospcNoPath
+}
+
+// parseTmpfsLine reads one line of the watch: used and size in bytes.
+func parseTmpfsLine(l string) (used, size int64, err error) {
+	f := strings.Fields(l)
+	if len(f) != 2 {
+		return 0, 0, fmt.Errorf("unexpected reading %q", l)
+	}
+	if used, err = strconv.ParseInt(f[0], 10, 64); err == nil {
+		size, err = strconv.ParseInt(f[1], 10, 64)
+	}
+	if err != nil || used < 0 || size <= 0 {
+		return 0, 0, fmt.Errorf("unexpected reading %q", l)
+	}
+	return used, size, nil
+}
+
+// How the watch behaves when its exec fails: it backs off from
+// tmpfsRetryMin to tmpfsRetryMax, and gives up after tmpfsMaxFails failures
+// that came tmpfsGiveUpAfter or more after it started (before that the
+// container may simply not run yet). Variables for the tests.
+var (
+	tmpfsRetryMin    = 20 * time.Millisecond
+	tmpfsRetryMax    = time.Second
+	tmpfsGiveUpAfter = 5 * time.Second
+	tmpfsMaxFails    = 20
+)
 
 // watchTmpfs follows how full the running container's tmpfs is until the
-// step ends (stop closes): one long `docker exec` prints the file
-// system's counters every tmpfsEvery seconds and kran keeps the last
-// reading and the peak. A reading taken when the job's output says ENOSPC
-// would come too late: the container goes with the job's end, and its files
-// with it, while a stream has the last reading from a moment before.
+// step ends (stop closes): one `docker exec` of the kran binary in the
+// image (`internal tmpfswatch`, no forks) prints the file system's counters
+// when they change, and kran keeps the last reading, the peak and the last
+// time it was at the cap. A reading taken when the job's output says ENOSPC
+// would come too late: the container goes with the job's end.
 func (s *supervisor) watchTmpfs(container string, stop <-chan struct{}) {
 	d := s.spec.Docker
 	if s.spec.Tmpfs <= 0 || d == nil || container == "" {
@@ -92,39 +157,71 @@ func (s *supervisor) watchTmpfs(container string, stop <-chan struct{}) {
 		defer s.tmpfsWG.Done()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		go func() { <-stop; cancel() }()
-		script := `while stat -f -c '%S %b %f' ` + ctrTmpfs + `; do sleep ` + tmpfsEvery + `; done`
-		// The container may not run yet (docker run was just started): try
-		// again until it does or the step ends.
-		for ctx.Err() == nil {
-			cmd := exec.CommandContext(ctx, d.CLI, "exec", container, "sh", "-c", script)
-			cmd.Env = d.Env
-			out, err := cmd.StdoutPipe()
-			if err != nil || cmd.Start() != nil {
-				return
+		go func() {
+			select {
+			case <-stop:
+				cancel()
+			case <-ctx.Done():
 			}
-			sc := bufio.NewScanner(out)
-			got := false
-			for sc.Scan() {
-				if used, size, err := parseTmpfsStat(sc.Text()); err == nil {
-					got = true
-					s.statMu.Lock()
-					t := &s.tmpfs
-					t.seen, t.used, t.size, t.at = true, used, size, time.Now()
-					t.peak = max(t.peak, used)
-					s.statMu.Unlock()
+		}()
+		began := time.Now()
+		delay, fails := tmpfsRetryMin, 0
+		for ctx.Err() == nil {
+			runStart := time.Now()
+			got := s.tmpfsExecOnce(ctx, d, container)
+			if got == 0 && time.Since(began) >= tmpfsGiveUpAfter {
+				fails++
+				if fails >= tmpfsMaxFails {
+					s.logf("tmpfs: no reading after %d tries; kran stops watching it (a full tmpfs will be named only by the job's own output)", fails)
+					return
 				}
 			}
-			cmd.Wait()
-			if got {
-				return // it ran and ended: the container is going
+			if got > 0 {
+				fails = 0
+			}
+			if time.Since(runStart) > 5*time.Second {
+				delay = tmpfsRetryMin // it ran for a while: not a failure loop
 			}
 			select {
 			case <-ctx.Done():
-			case <-time.After(20 * time.Millisecond):
+				return
+			case <-time.After(delay):
 			}
+			delay = min(delay*2, tmpfsRetryMax)
 		}
 	}()
+}
+
+// tmpfsExecOnce runs the watch until its stream ends and returns how many
+// readings it gave.
+func (s *supervisor) tmpfsExecOnce(ctx context.Context, d *dockerStep, container string) int {
+	cmd := exec.CommandContext(ctx, d.CLI, "exec", container, ctrRunnerKran, "internal", "tmpfswatch", ctrTmpfs)
+	cmd.Env = d.Env
+	cmd.WaitDelay = time.Second
+	out, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return 0
+	}
+	n := 0
+	sc := bufio.NewScanner(out)
+	for sc.Scan() {
+		used, size, err := parseTmpfsLine(sc.Text())
+		if err != nil {
+			continue
+		}
+		n++
+		now := time.Now()
+		s.statMu.Lock()
+		t := &s.tmpfs
+		t.seen, t.used, t.size, t.at = true, used, size, now
+		t.peak = max(t.peak, used)
+		if used*100 >= size*tmpfsNearFull {
+			t.highAt = now
+		}
+		s.statMu.Unlock()
+	}
+	cmd.Wait()
+	return n
 }
 
 // tmpfsSettle waits for the watch to end: it ends with the step.
@@ -141,8 +238,11 @@ func (s *supervisor) tmpfsPeak() int64 {
 }
 
 // tmpfsFullReason is the end reason of a job whose output says a disk was
-// full and whose tmpfs, at the latest reading, was at its cap; "" if not.
-// Unlike a short disk, a rerun fails the same way.
+// full and which filled its tmpfs; "" if not. Unlike a short disk, a rerun
+// fails the same way. The evidence, in this order: a line with the ENOSPC
+// mark that names a path under the tmpfs (the cause itself); else, unless
+// every such line named another path, a reading at the cap shortly before
+// the mark (cleanup may have emptied it again by the end).
 func (s *supervisor) tmpfsFullReason() string {
 	if s.spec.Tmpfs <= 0 || !s.enospc.Load() {
 		return ""
@@ -151,10 +251,14 @@ func (s *supervisor) tmpfsFullReason() string {
 	s.statMu.Lock()
 	t := s.tmpfs
 	s.statMu.Unlock()
-	if !t.seen || t.size <= 0 || t.used*100 < t.size*tmpfsNearFull {
+	full := t.sawTmpfs
+	if !full && !(t.sawOther && !t.sawNoPath) {
+		full = !t.highAt.IsZero() && t.enospcAt.Sub(t.highAt) <= tmpfsHighWindow
+	}
+	if !full {
 		return ""
 	}
-	return fmt.Sprintf("tmpfs full: KRAN_TMPFS hit its %s cap (its pages count in the job's memory); write less there, or give the job more with --tmpfs; rerunning it fails the same way", fmtGiB(t.size))
+	return fmt.Sprintf("tmpfs full: KRAN_TMPFS hit its %s cap (its pages count in the job's memory); write less there, or raise --tmpfs (and --mem with it); rerunning it fails the same way", fmtGiB(s.spec.Tmpfs))
 }
 
 // tmpfsHeldNote says how much the tmpfs held at its last reading, for the

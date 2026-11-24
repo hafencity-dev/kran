@@ -772,7 +772,10 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		groups = append(groups, strconv.Itoa(dk.sockGID))
 	}
 
-	spec.Tmpfs = ctrTmpfsSize(spec.MemMax, req.Spec.Req.Tmpfs)
+	spec.Tmpfs = ctrTmpfsSize(startLimits(*req).Mem, req.Spec.Req.Tmpfs)
+	if spec.MemMax > 0 && spec.Tmpfs > spec.MemMax {
+		m.logf("job %s: --tmpfs %s is more than the job's %s memory cap: its pages count in the cap, so the job is ended before the tmpfs is full", req.Spec.ID, fmtGiB(spec.Tmpfs), fmtGiB(spec.MemMax))
+	}
 	fixed := map[string]string{
 		"HOME": home, "USER": user, "LOGNAME": user, "SHELL": "/bin/bash", "PATH": ctrPathFor(home, fresh), "TMPDIR": ctrTmp,
 		"GOCACHE": ctrCache + "/go-build", "GOMODCACHE": ctrCache + "/gomod",
