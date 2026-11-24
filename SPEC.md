@@ -185,7 +185,7 @@ name = "server"               # node name; default: short hostname, lowercased
 enabled = true
 reserve_cpus = 2              # never scheduled; owner's headroom (`kran reserve` sets it from any linked machine, §6.13)
 reserve_mem = "8GiB"
-disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB
+disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB; never below the disk floor
 slots_per_repo = 0            # workspace slots one repository may have here per location; 0 = one per two CPUs, at least 4 (§6.7)
 lend = ["cpus"]               # what running jobs book and do not use, lent to other jobs: [] nothing, ["cpus"], ["cpus", "mem"] (§6.3)
 cpu_asks = 2.0                # the CPUs jobs here asked for stay at most this × the CPUs kran may use
@@ -654,7 +654,8 @@ another directory and goes only with `--print-spec`.
   stopped containers on it; while a job of the old version still runs on
   it, it stays and the reaper tries again every 5 minutes.
 * Disk reserve: kran keeps `accept.disk_reserve` free (default max(25 GiB,
-  20%) of the disk, at most 50 GiB, never below the floor) on the disks it
+  20%) of the disk, at most 50 GiB; a configured or default reserve is never
+  below the floor, so idle slots go as soon as a disk reaches its floor) on the disks it
   fills, deleting its own data only: the cache trim's caches (below), then
   idle slots, least recently used first (by last acquisition or release),
   never one in use or acquired for a job about to start, at most 8 per

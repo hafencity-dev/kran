@@ -114,3 +114,46 @@ func TestParseDF(t *testing.T) {
 		t.Error("garbage parsed")
 	}
 }
+
+// A configured reserve under the disk's floor counts as the floor: with
+// disk_reserve 8 and floor 10 (mariuspc 2026-11-24, in GiB), idle slots go
+// while the disk has less than 10 free, not only below 8.
+func TestReserveNeverBelowTheFloor(t *testing.T) {
+	te := newTestEnv(t)
+	m := te.m
+	m.opts.DiskReserve, m.opts.DiskFloor = 8, 10
+	if got := m.reserveFor(1000); got != 10 {
+		t.Errorf("reserve with disk_reserve 8 under floor 10 = %d, want 10", got)
+	}
+	m.opts.DiskReserve = 20
+	if got := m.reserveFor(1000); got != 20 {
+		t.Errorf("reserve with disk_reserve 20 over floor 10 = %d, want 20", got)
+	}
+	m.opts.DiskReserve, m.opts.DiskFloor = 0, 0
+	total := int64(148) << 30
+	if got, want := m.reserveFor(total), total/5; got != want { // 29.6 GiB: max(25 GiB, 20 %)
+		t.Errorf("automatic reserve on a 148 GiB disk = %d, want %d (20 %%)", got, want)
+	}
+	m.opts.DiskReserve = 8 << 30 // floor automatic: 10 GiB on a 148 GiB disk
+	if got := m.reserveFor(total); got != 10<<30 {
+		t.Errorf("reserve with disk_reserve 8 GiB on a 148 GiB disk = %d, want the 10 GiB floor", got)
+	}
+
+	ctx := context.Background()
+	ref, err := m.AcquireSlot(ctx, testRepo, "wta", proto.RuntimeNative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	te.commit(ref, testRepo, map[string]string{"f": "x"})
+	m.ReleaseSlot(ref)
+	m.opts.DiskReserve, m.opts.DiskFloor = 8, 10
+	free := int64(9) // above the configured reserve, below the floor
+	m.reclaimSlots(ctx, locHost, "the disk", func() (int64, int64, error) {
+		f := free
+		free += 40
+		return f, 1000, nil
+	})
+	if _, err := os.Stat(ref.Path); err == nil {
+		t.Fatal("idle slot kept with 9 free under the floor of 10 (disk_reserve 8)")
+	}
+}
