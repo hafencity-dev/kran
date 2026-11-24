@@ -99,20 +99,20 @@ func TestVMHeldFreshVMIsChargedInFull(t *testing.T) {
 // is charged, and the reserve bounds the charge.
 func TestVMHeldCompressedPagesAreCharged(t *testing.T) {
 	clk := &fakeClock{t0}
-	// 3 GiB compressed: 0.5 + 3 GiB to take, 3.8 GiB above the reserve.
+	// 3 GiB compressed: a 4 GiB job is charged 3 GiB (below the 3.8 GiB
+	// above the reserve).
 	s := schedAt(t, clk, "here", origin(t0), grown(t0, 3*gib))
 	placed(t, s.Submit(newJob("fits", "a", 4, 4*gib, 600, onNode("there"))))
-	// 3.5 GiB compressed: 4 GiB to take, more than the host has above it.
-	s = schedAt(t, clk, "here", origin(t0), grown(t0, fgib(3.5)))
+	// 3.9 GiB compressed: 3.9 GiB to take, more than the host has above it.
+	s = schedAt(t, clk, "here", origin(t0), grown(t0, fgib(3.9)))
 	pending(t, s.Submit(newJob("waits", "a", 4, 4*gib, 600, onNode("there"))))
-	// 3.5 GiB compressed in full, and the job's share of the 0.5 GiB never
-	// touched: ceil(4 GiB * U / F) with U = 512 MiB (the VM touched all its
-	// 6196555776 bytes; the headroom is untouched) and F = 5.4 GiB free less
-	// the 512 MiB headroom = 5261334937 bytes: 438261970 bytes; with the
-	// compressed 3758096384 that is 4196358354 bytes (3.91 GiB, the cap of
-	// the old rule less half the 2 GiB reserve, 3 GiB, is below it).
-	sh := vmShare{untouched: 536870912, free: 5261334937, compressed: 3758096384, slack: gib}
-	if got, want := sh.charge(4*gib), int64(4196358354); got != want {
+	// U = 512 MiB (the VM touched all its 6196555776 bytes; the headroom is
+	// untouched), F = 5.4 GiB free less the 512 MiB headroom = 5261334937
+	// bytes, so T = 4.4 GiB: a 4 GiB job is below it and takes no
+	// never-touched page, only the compressed 3.9 GiB = 4187593113 bytes
+	// (the old rule less half the 2 GiB reserve, 3 GiB, is below it).
+	sh := vmShare{untouched: 536870912, free: 5261334937, compressed: 4187593113, slack: gib}
+	if got, want := sh.charge(4*gib), int64(4187593113); got != want {
 		t.Errorf("charge of the 4 GiB job = %d, want %d", got, want)
 	}
 	if r := reason(s, "waits"); !strings.HasSuffix(r, "and its Linux VM would take 3.9 GiB more of it") {

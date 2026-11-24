@@ -337,24 +337,23 @@ func (v *nodeView) hostLive(rt rtView, mem int64, ignoreHolds bool) int64 {
 // vmShare is how the jobs in a VM whose touched pages the node reads are
 // charged the host's memory (SPEC §6.3). The VM's free and cached memory is
 // mostly resident on the host already, so a job served from it costs the
-// host nothing new. Linux does not reclaim its page cache while free memory
-// is above its watermarks, so a job that fits in the VM's free memory is
-// served from free pages alone; of those, untouched (U) are the pages the
-// VM never touched, at most all its free memory. The expectation is that a
-// job's pages are spread uniformly over the free pages, F of them a job can
-// use (MemFree less the VM's own overhead); the worst case is the rule
-// before, never-touched pages first. The charge for jobs of x together
-// (claimed in order, each one pays the difference) is
+// host nothing new. Of the VM's free memory F (MemFree less its own
+// overhead) untouched (U, at most MemFree) is what the VM never touched and
+// the rest, T = F - U, are free pages it touched before and holds. The
+// guest takes touched pages first (measured, SPEC §6.3), so jobs of x
+// together take new pages only beyond T. The charge is
 //
-//	charge(x) = max(uniform(x), oldRule(x) - slack)
-//	uniform(x) = min(x, ceil(min(x, F) * U / F) + c, U + c)
-//	oldRule(x) = min(x, U + c)
+//	charge(x) = max(min(old(x), part(x) + c), old(x) - slack)
+//	part(x)   = min(U, max(0, x - T))
+//	old(x)    = min(x, U + c)
 //
 // with c what the host holds of the VM compressed or swapped out (it comes
-// back when touched; charged once for the VM, as a part of the sum) and
-// slack half the node's memory reserve: the uniform guess may be wrong, and
-// the reserve takes the rest, but never more than slack beyond it. The zero
-// value (free 0: not read) charges all that can be new, as the rule before.
+// back when touched; charged once for the VM, as a part of the sum), old
+// the rule before (never-touched pages first, the worst case) and slack half
+// the node's memory reserve: the expectation is untested beyond T and for
+// other allocations, and the reserve takes the rest, but never more than
+// slack beyond it. The zero value (free 0: not read) charges all that can
+// be new, as the rule before.
 type vmShare struct {
 	untouched, free, compressed, slack int64
 }
@@ -363,14 +362,12 @@ type vmShare struct {
 // the compressed ones.
 func (sh vmShare) total() int64 { return sh.untouched + sh.compressed }
 
-// part is the never-touched pages the first x bytes of jobs take: all of
-// them past F.
+// touchedFree is T: the free pages the VM touched before and holds.
+func (sh vmShare) touchedFree() int64 { return max(0, sh.free-sh.untouched) }
+
+// part is the never-touched pages the first x bytes of jobs take.
 func (sh vmShare) part(x int64) int64 {
-	if sh.free <= 0 || x >= sh.free {
-		return sh.untouched
-	}
-	// Rounded up, in floats: x * untouched overflows 64 bits.
-	return min(sh.untouched, int64(math.Ceil(float64(x)*float64(sh.untouched)/float64(sh.free))))
+	return min(sh.untouched, max(0, x-sh.touchedFree()))
 }
 
 // charge is what jobs of x bytes together take newly from the host.
@@ -379,8 +376,7 @@ func (sh vmShare) charge(x int64) int64 {
 		return 0
 	}
 	old := min(x, sh.total())
-	uniform := min(old, sh.part(x)+sh.compressed)
-	return max(uniform, old-max(0, sh.slack))
+	return max(min(old, sh.part(x)+sh.compressed), old-max(0, sh.slack))
 }
 
 // next is what one more job of m takes when jobs of claimed bytes are
@@ -399,27 +395,24 @@ func (sh vmShare) fits(limit, claimed int64) int64 {
 	if y >= t {
 		return math.MaxInt64
 	}
-	// The largest x with charge(x) <= y: of the two arms of the maximum,
-	// the smaller bound. oldRule - slack is a line above x = y + slack;
-	// uniform admits x <= y and, while its slope is below 1, the x whose
-	// never-touched part leaves room beside c.
-	x := y + max(0, sh.slack)
-	if y >= t-max(0, sh.slack) {
+	// The largest x with charge(x) <= y, of the two arms of the maximum
+	// the smaller bound. old - slack is a line: x <= y + slack. The other
+	// arm admits x <= y and the x whose never-touched part, x - T, leaves
+	// room beside c: x <= T + y - c.
+	slack := max(0, sh.slack)
+	x := y + slack
+	if y >= t-slack {
 		x = math.MaxInt64
 	}
-	if w := y - sh.compressed; w >= 0 && sh.untouched > 0 && sh.free > 0 {
-		x1 := int64(float64(w) * float64(sh.free) / float64(sh.untouched))
-		if x1 >= sh.free {
-			x1 = math.MaxInt64
-		}
-		x = min(x, max(y, x1))
+	if w := y - sh.compressed; w >= 0 {
+		x = min(x, max(y, sh.touchedFree()+w))
 	} else {
 		x = min(x, y)
 	}
 	if x == math.MaxInt64 {
 		return x
 	}
-	for i := 0; i < 8 && x > 0 && sh.charge(x) > y; i++ { // float rounding
+	for i := 0; i < 8 && x > 0 && sh.charge(x) > y; i++ {
 		x--
 	}
 	for i := 0; i < 8 && sh.charge(x+1) <= y; i++ {
