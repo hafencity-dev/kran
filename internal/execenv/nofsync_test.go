@@ -175,10 +175,10 @@ func fsyncProbe(mode string, args []string) int {
 // nobody reads: what the host's init or an enclosing supervisor leaves in a
 // process tree.
 func installAllowAllListener() error {
+	runtime.LockOSThread() // first: no_new_privs and the filter are per thread
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return err
 	}
-	runtime.LockOSThread()
 	prog := []unix.SockFilter{{Code: 0x06, K: 0x7fff0000}} // BPF_RET|BPF_K, SECCOMP_RET_ALLOW
 	fprog := unix.SockFprog{Len: 1, Filter: &prog[0]}
 	fd, _, e := unix.Syscall(unix.SYS_SECCOMP, seccompSetModeFilter, filterFlagNewListener, uintptr(unsafe.Pointer(&fprog)))
@@ -515,7 +515,7 @@ func TestNoFsyncOuterListener(t *testing.T) {
 		t.Errorf("fsync under an outer listener = %q, want the kernel's %q (fsync stays on)", got, einval)
 	}
 	e := errb.String()
-	if strings.Count(e, "fsync stays on in this job") != 1 || !strings.Contains(e, "already installed in this process tree by a layer above kran") {
+	if strings.Count(e, "kran adds no fsync filter of its own in this job") != 1 || strings.Contains(e, "fsync stays on") || !strings.Contains(e, "already installed in this process tree by a layer above kran") {
 		t.Errorf("want one line naming the outer listener, got %q", e)
 	}
 	if strings.Contains(e, "device or resource busy") {

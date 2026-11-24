@@ -1737,8 +1737,11 @@ pass, anything that holds the memory is stopped).
     every process of the distro, containers included (bare `docker run`
     shows one filter more than gx10's, even with `seccomp=unconfined`), got
     EBUSY, and `fsync = "off"` has never taken effect there. Such a job runs
-    with fsync on and one line says what holds the listener (it no longer
-    says "device or resource busy"). A node of this kind needs a mechanism
+    under whatever the layer above does (fsync on under WSL2's init, still
+    answered 0 under an enclosing kran supervisor), and one line says that
+    kran adds no filter of its own and what holds the listener; it no longer
+    says "device or resource busy", nor "fsync stays on", which is untrue in
+    the nested case. A node of this kind needs a mechanism
     without a listener (SECCOMP_RET_TRACE with a ptrace supervisor) before
     the setting does anything; until then `kran status` still shows "fsync
     off" for it, and the container test `TestContainerFsyncOff`

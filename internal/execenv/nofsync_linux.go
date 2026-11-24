@@ -337,7 +337,12 @@ func nofsyncSupervise(argv []string, rules fsyncRules, quiet bool, trace string)
 			go sup.serve()
 		}
 	}
-	if listener < 0 {
+	if listener < 0 && strings.Contains(why, errInheritedListener.Error()) {
+		// not "fsync stays on": an enclosing kran supervisor still answers
+		// the job's syncs; only on a host whose own layer holds the listener
+		// (WSL2's init) do they reach the disk
+		fmt.Fprintf(os.Stderr, "kran: kran adds no fsync filter of its own in this job: %s; whatever that layer does with fsync still applies\n", why)
+	} else if listener < 0 {
 		fmt.Fprintf(os.Stderr, "kran: fsync stays on in this job: %s\n", why)
 	} else if !quiet {
 		fmt.Fprintln(os.Stderr, "kran: fsync is off on this node (runtime.container.fsync): fsync, fdatasync, sync_file_range, msync, syncfs and sync return 0 for the job's own files without reaching the disk, so a test that depends on durability can fail here and nowhere else; the shared caches, toolchains and home still sync")

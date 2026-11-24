@@ -54,7 +54,7 @@ cat /tmp/nofsync-trace 2>/dev/null || true`))
 		// got the filter. A layer above the container (WSL2's init holds the
 		// tree's one seccomp listener, measured 2026-11-24) makes every job
 		// say "fsync stays on" while the supervisor's own tests pass.
-		if strings.Contains(errOut, "fsync stays on in this job") {
+		if strings.Contains(errOut, "fsync stays on in this job") || strings.Contains(errOut, "kran adds no fsync filter of its own") {
 			t.Fatalf("the container job did not get fsync off, it ran with it on:\n%s\n%s", out, errOut)
 		}
 		for _, want := range []string{"hostname-file=0\n", "pipe=invalid argument\n", "tmp=0\n", "workspace=0\n",
