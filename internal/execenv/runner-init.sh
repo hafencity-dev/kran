@@ -223,6 +223,15 @@ for kr_n in MISE_DATA_DIR MISE_CACHE_DIR MISE_STATE_DIR MISE_GLOBAL_CONFIG_FILE 
 	kr_menv="$kr_menv: \"\${$kr_n:=$kr_v}\"; export $kr_n
 "
 done
+# A HOME that is not a directory (a job that points it at a path it has not
+# made) made mise drop its global config without a word, so the shim found no
+# version of the tool and ran the next one it could find, which was this
+# wrapper: wrapper, shim, mise, wrapper, for ever (measured 2026-11-24: go
+# version -m under HOME=/nonexistent hung until the job's timeout, 8 ms with an
+# empty existing HOME). The wrapper gives such a job the root directory as its
+# HOME: it always exists and mise only reads it. A HOME that exists is left as
+# it is.
+kr_homefix=': "${HOME:=/}"; [ -d "$HOME" ] || HOME=/; export HOME'
 for kr_b in ${KRAN_INIT_SHIMS:-}; do
 	case $kr_b in '' | .* | *[!A-Za-z0-9._+-]*) continue ;; esac
 	[ -L "$kr_lib/shims/$kr_b" ] || continue
@@ -236,6 +245,7 @@ for kr_b in ${KRAN_INIT_SHIMS:-}; do
 	[ -z "$kr_have" ] || continue
 	{
 		printf '#!/bin/sh\n# kran: the job toolchain'"'"'s %s (runner-init)\n%s' "$kr_b" "$kr_menv"
+		printf '%s\n' "$kr_homefix"
 		printf 'exec %s "$@"\n' "$kr_lib/shims/$kr_b"
 	} >"/usr/local/bin/$kr_b" && chmod 0755 "/usr/local/bin/$kr_b" ||
 		kr_warn "could not place $kr_b in /usr/local/bin"

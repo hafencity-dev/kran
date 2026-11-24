@@ -1964,7 +1964,12 @@ pass, anything that holds the memory is stopped).
   describe the job's machine, then `setpriv`s to the node's `<uid>:<gid>`
   (plus the Docker socket's group) for good: it writes a passwd entry for
   the uid named like the origin's user with `HOME` as its home (and a group
-  entry for the gid), the mise config and shims, `/etc/localtime` for the
+  entry for the gid), the mise config and shims (and, for a tool the image
+  lacks, a wrapper of it in `/usr/local/bin` that gives mise kran's settings
+  and a `HOME` that is a directory: a job's `HOME` that does not exist, or is
+  empty, becomes `/` for the tool, since mise then drops its global config and
+  the wrapper and shim call each other for ever; a `HOME` that exists is
+  kept), `/etc/localtime` for the
   origin's time zone (`TZ` itself is only what the origin forwarded), builds
   a missing UTF-8 locale named in `LANG`/`LC_*` (≈1 s; one that cannot exist,
   like macOS's `LC_CTYPE=UTF-8`, becomes `C.UTF-8`) and unsets CA bundle and

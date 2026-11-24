@@ -4,6 +4,10 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Fixed: a job tool run with a `HOME` that does not exist no longer hangs
+- Measured on 2026-11-24: in the runner image `go version -m <file>` with `HOME=/nonexistent/x` ran until the job's timeout (rc 124), 8 ms with an empty existing `HOME`; it hung a lokalaise suite for 30 minutes on every container node. Cause (strace, `MISE_LOG_LEVEL=trace`): with a `HOME` that is not a directory mise drops its global config (`Config Files: []`), so the shim finds no version of the tool and runs the next `go` on the system, which is the `/usr/local/bin/go` wrapper, which runs the shim again: an exec loop (196 execve in 3 s).
+- The wrappers runner-init places in `/usr/local/bin` now give the tool `HOME=/` when `HOME` is unset, empty or not a directory; a `HOME` that exists is left as it is, and nothing is written. Test: `TestRunnerInitWrapperSurvivesMissingHome` (`KRAN_TEST_DOCKER=1`).
+
 ### `[runtime.container] fsync = "off"`: a node can skip the disk flushes its jobs ask for
 - Measured on 2026-11-24 (mariuspc, WSL2 on a DRAM-less NVMe, three precheck walls jobs): 6,378 fsync-family calls in 60 s caused 3,702 disk flushes; by process, Go test binaries and `lk` 66 % (lk.test 1,918, lk 1,215, release.test 986, core.test 97), containerd and dockerd 23 % (host side), python3 8 %, git 1 %. Go issues fsync as raw system calls, so `LD_PRELOAD` cannot catch them.
 - With the setting off (default `"on"` = as before), a seccomp user-notification filter, installed by the job's own user in `kran internal nofsync` (the last exec of kran-init, after every root step), answers `fsync`, `fdatasync`, `sync_file_range`, `msync` and `syncfs` on the job's own files with 0 without doing them, and `sync` with 0. `/kran/cache`, `/kran/tools` and a shared home still sync for real; pipes, sockets and devices keep the kernel's errors. The job's stderr says once that fsync is off; where the kernel (before 5.5) cannot do it the job syncs as before and says why.
