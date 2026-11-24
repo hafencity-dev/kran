@@ -21,9 +21,10 @@ import (
 // VM's memory is held by qemu, which lima starts with <instance>/qemu.pid,
 // or, under Apple's Virtualization framework, by an XPC service process
 // that has the instance's disk and firmware files open, or, under krunkit
-// (libkrun), by the krunkit process whose arguments name the instance's
-// directory (its disk, cidata and sockets: lima starts it with absolute
-// paths). A process that is not tied to the instance is never read: the
+// (libkrun), by the krunkit process lima names in <instance>/krunkit.pid
+// (its arguments must name the instance's directory), or, with no pid file,
+// the one krunkit whose arguments name that directory (its disk, cidata and
+// sockets: lima starts it with absolute paths). A process that is not tied to the instance is never read: the
 // node then reports the VM's own figures only (vmHeld.why says why).
 
 const (
@@ -135,7 +136,23 @@ func (d *dockerProbe) findVMProcess(ctx context.Context, inst string, procs map[
 		}
 		return qp, vmHeld{}
 	}
-	// krunkit: the process whose arguments name the instance's directory.
+	// krunkit: lima writes <instance>/krunkit.pid and removes it when krunkit
+	// exits. The pid file names the process; its arguments must still name
+	// the instance's directory (a recycled pid is never read).
+	anchor := "=" + inst + "/"
+	if kp, ok := readPid(filepath.Join(inst, "krunkit.pid")); ok {
+		if _, alive := procs[kp]; !alive {
+			return 0, refused("tie", fmt.Sprintf("the krunkit of lima instance %q does not run", name))
+		}
+		args, err := d.p.run(ctx, 3*time.Second, psPath(), "-ww", "-o", "args=", "-p", strconv.Itoa(kp))
+		if err != nil || !strings.Contains(string(args), anchor) {
+			return 0, refused("tie", fmt.Sprintf("the krunkit named by lima instance %q does not run that instance", name))
+		}
+		return kp, vmHeld{}
+	}
+	// No pid file: the krunkit process whose arguments name the directory.
+	// If any candidate's arguments cannot be read, the count of processes
+	// that claim the instance is unknown, so nothing is tied on this read.
 	var kr []string
 	for pid, comm := range procs {
 		if comm == krunkitProcess {
@@ -147,7 +164,10 @@ func (d *dockerProbe) findVMProcess(ctx context.Context, inst string, procs map[
 		var held []int
 		for _, p := range kr {
 			args, err := d.p.run(ctx, 3*time.Second, psPath(), "-ww", "-o", "args=", "-p", p)
-			if err == nil && strings.Contains(string(args), "="+inst+"/") {
+			if err != nil {
+				return 0, refused("tie", fmt.Sprintf("ps could not read the arguments of krunkit process %s: %s", p, firstLine(err.Error())))
+			}
+			if strings.Contains(string(args), anchor) {
 				pid, _ := strconv.Atoi(p)
 				held = append(held, pid)
 			}
