@@ -300,3 +300,59 @@ func TestVMHeldTieKeptWhileItsProcessLives(t *testing.T) {
 		t.Errorf("a new VM process was not tied again: lsof %d, calls %q", n, fr.calls)
 	}
 }
+
+// A lima instance under krunkit (colima --vm-type krunkit, libkrun) is tied
+// to the krunkit process whose arguments name the instance's directory; a
+// krunkit of another instance beside it is never read, and nor are two that
+// claim the same directory.
+func TestVMHeldTiedToTheInstancesKrunkit(t *testing.T) {
+	const own = "/opt/krunkit/krunkit --free-page-reporting replace --memory 32768 --cpus 8 --device virtio-blk,path=INST/disk,format=raw --device virtio-vsock,port=2222,socketURL=INST/ga.sock,connect\n"
+	const other = "/opt/krunkit/krunkit --memory 8192 --device virtio-blk,path=/Users/x/.colima/_lima/colima-other/disk,format=raw\n"
+	for name, c := range map[string]struct {
+		extra map[string]string
+		pid   string // footprint is read for this process; "" = refused
+		why   string
+	}{
+		"own krunkit beside another instance's": {map[string]string{
+			"-A -o pid=,comm=":  "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n 4700 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600":  own,
+			"-o args= -p 4700":  other,
+			"footprint -p 4600": vzFootprint,
+		}, "4600", ""},
+		"a VZ VM and the instance's krunkit: krunkit is read, lsof never runs": {map[string]string{
+			"-A -o pid=,comm=":  "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4242 " + vzPath + "\n 4600 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600":  own,
+			"footprint -p 4600": vzFootprint,
+		}, "4600", ""},
+		"only another instance's krunkit": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4700 /opt/krunkit/krunkit\n",
+			"-o args= -p 4700": other,
+		}, "", `no hypervisor process runs for lima instance "colima"`},
+		"two krunkits name the instance": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n 4601 /opt/krunkit/krunkit\n",
+			"-o args= -p 4600": own,
+			"-o args= -p 4601": own,
+		}, "", `2 krunkit processes run lima instance "colima"`},
+		"ps cannot read the arguments": {map[string]string{
+			"-A -o pid=,comm=": "    1 /sbin/launchd\n 4100 /opt/lima/bin/limactl\n 4600 /opt/krunkit/krunkit\n",
+		}, "", `no hypervisor process runs for lima instance "colima"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, fr, _ := vmHeldProbe(t, c.extra)
+			d.refresh(context.Background())
+			rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: d.p.now()})
+			if rm.Inside == nil || rm.Inside.VMWhy != c.why {
+				t.Fatalf("inside = %+v, want why %q", rm.Inside, c.why)
+			}
+			if c.pid == "" {
+				if rm.Inside.VMTouched != 0 || fr.count("footprint") != 0 {
+					t.Errorf("a VM not tied to the runtime was read: %+v, calls %q", rm.Inside, fr.calls)
+				}
+				return
+			}
+			if rm.Inside.VMTouched != 25769803776 || fr.count("footprint -p "+c.pid) != 1 || fr.count("footprint") != 1 || fr.count("lsof") != 0 {
+				t.Errorf("inside = %+v; calls %q", rm.Inside, fr.calls)
+			}
+		})
+	}
+}

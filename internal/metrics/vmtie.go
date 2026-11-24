@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -19,10 +20,18 @@ import (
 // instance is a directory with lima.yaml and its host agent's ha.pid. Its
 // VM's memory is held by qemu, which lima starts with <instance>/qemu.pid,
 // or, under Apple's Virtualization framework, by an XPC service process
-// that has the instance's disk and firmware files open.
+// that has the instance's disk and firmware files open, or, under krunkit
+// (libkrun), by the krunkit process whose arguments name the instance's
+// directory (its disk, cidata and sockets: lima starts it with absolute
+// paths). A process that is not tied to the instance is never read: the
+// node then reports the VM's own figures only (vmHeld.why says why).
 
 const (
 	vzProcess = "com.apple.Virtualization.VirtualMachine"
+	// krunkitProcess is the hypervisor of a lima instance under krunkit
+	// (colima --vm-type krunkit). A wrapper that adds flags and execs it
+	// keeps the name.
+	krunkitProcess = "krunkit"
 	// tieEvery is how long a tie is kept while its process lives: lsof is
 	// the costly part, the process's life is checked every read.
 	tieEvery = 5 * time.Minute
@@ -125,6 +134,32 @@ func (d *dockerProbe) findVMProcess(ctx context.Context, inst string, procs map[
 			return 0, refused("tie", fmt.Sprintf("the qemu named by lima instance %q does not run that instance", name))
 		}
 		return qp, vmHeld{}
+	}
+	// krunkit: the process whose arguments name the instance's directory.
+	var kr []string
+	for pid, comm := range procs {
+		if comm == krunkitProcess {
+			kr = append(kr, strconv.Itoa(pid))
+		}
+	}
+	if len(kr) > 0 {
+		sort.Strings(kr)
+		var held []int
+		for _, p := range kr {
+			args, err := d.p.run(ctx, 3*time.Second, psPath(), "-ww", "-o", "args=", "-p", p)
+			if err == nil && strings.Contains(string(args), "="+inst+"/") {
+				pid, _ := strconv.Atoi(p)
+				held = append(held, pid)
+			}
+		}
+		switch len(held) {
+		case 1:
+			return held[0], vmHeld{}
+		case 0:
+			// Another instance's krunkit; the VZ rules below may still tie ours.
+		default:
+			return 0, refused("tie", fmt.Sprintf("%d krunkit processes run lima instance %q", len(held), name))
+		}
 	}
 	var cands []string
 	for pid, comm := range procs {

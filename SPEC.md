@@ -559,7 +559,10 @@ another directory and goes only with `--print-spec`.
   directory with `lima.yaml` and `ha.pid`); the instance's `ha.pid` must
   name a running `limactl`; its VM is the qemu its `qemu.pid` names, if
   qemu's arguments name the instance's directory, or else the one
-  `com.apple.Virtualization.VirtualMachine` process (which holds a
+  `krunkit` process (libkrun, `colima --vm-type krunkit`) whose arguments
+  name the instance's directory (`=<instance>/`: its disk, sockets; a
+  wrapper that adds flags and execs krunkit keeps the process name), or
+  else the one `com.apple.Virtualization.VirtualMachine` process (which holds a
   Virtualization.framework VM's memory) that has the instance's files open
   (`lsof`). The tie is kept while that process lives, at most 5 minutes.
   The node reads it with `footprint -p <pid> -f bytes --swapped`: the TOTAL
@@ -569,7 +572,9 @@ another directory and goes only with `--print-spec`.
   `inside.vm_compressed`. (The process's `ps` RSS is no such figure: on
   Virtualization.framework it was read at up to 1.6 times the VM's size.) A
   VM there never gives memory back, so what it touched it holds until it
-  restarts. Read in that order, a page the VM touches between the two reads
+  restarts; a krunkit VM with libkrun's free page reporting in "replace"
+  mode returns the pages the guest frees (in blocks of 2 MiB or more), so
+  its figure falls again and is read as it is. Read in that order, a page the VM touches between the two reads
   shows as used inside and not yet as held. No figure is sent, and
   `inside.vm_why` says why, when the runtime is not served by a lima or
   colima instance (Docker Desktop, OrbStack and the like: kran cannot tell
