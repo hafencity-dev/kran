@@ -1114,9 +1114,59 @@ applies to it. A runtime with memory of its own has a pool of its own:
   own share, which `mem_total` leaves out, and the hypervisor's
   bookkeeping in the figure), at most `inside.mem_free`; and what the host
   compressed or swapped out of the VM, `inside.vm_compressed`. Their sum
-  replaces `inside.mem_free + swap_used + mem_compressed` below. A fully
+  is the most the jobs in the VM can newly take, and replaces
+  `inside.mem_free + swap_used + mem_compressed` below. A fully
   grown VM is then charged only that headroom and its compressed pages,
-  however much is free inside it. Every page charged so also carries the
+  however much is free inside it. The never-touched pages are charged only
+  where jobs take them: the guest takes the free pages it touched before
+  first (measured, below), so jobs take never-touched pages only beyond T,
+  the free memory the VM touched and holds. With U above (at most
+  `inside.mem_free`), F the free memory a job can use (`inside.mem_free`
+  less the VM's headroom, the figure the VM's live memory is judged by),
+  T = max(0, F - U), c the compressed pages, B half the node's memory
+  reserve and x the memory of the jobs in the VM together (those running
+  and not yet visible as used, those placed in this pass, and the VM's other
+  containers' share), the claim is
+  `charge(x) = max(min(old(x), part(x) + c), old(x) - B)` with
+  `part(x) = min(U, max(0, x - T))` and `old(x) = min(x, U + c)`, the rule
+  before: never-touched pages first, the worst case. A job is charged
+  `charge(claimed + m) - charge(claimed)`, `claimed` being the memory of
+  the jobs counted before it, so the compressed pages are charged once for
+  the VM and a burst whose sum exceeds F claims all of U + c, and no more.
+  U is cut to `inside.mem_free`, not to F: a near-fresh VM (U about F, T
+  about 0) is charged in full, as before.
+  Measured on 2026-11-24 on macbook-main (a Mac, Colima VZ VM of 16 GiB,
+  right after a restart): touching 8 GiB moved the VM's footprint on the
+  host by +8.80 GB (roughly 1:1 on a fresh VM, and the pages stay held after
+  they are released); with U 5.40 GiB, guest MemFree 13.84 GiB and touched
+  free pages T about 8.4 GiB, a plain allocation of 4 GiB in the guest moved
+  the footprint by +2.7 MB and a transparent-huge-page allocation of 4 GiB,
+  fully backed by huge pages, by +0.7 MB. The predictions were 1.56 GiB for
+  a uniform spread, about 0 for touched pages first and 4 GiB for
+  never-touched first: the guest takes touched pages first.
+  What is untested: jobs beyond T (the rule charges x - T, the logical
+  minimum, since the guest has no more touched free pages; reclaiming page
+  cache could make it lower, so the figure errs high), high-order
+  allocations under fragmentation, and guest kernels other than the one
+  measured. The cap B bounds them: the charge is never more than B below the
+  worst case, so the owner's reserve, the buffer for what kran does not
+  measure, takes half of it at the most. After a restart of a 43 GiB VM that
+  touched 26 GiB (U 19.15, F 38.35, T 19.2 GiB, 8 GiB reserve so B = 4 GiB)
+  a job of 10 GiB is below T and touched-first alone would charge it
+  nothing; the cap binds and charges 6.0 GiB (15 GiB: 11.0), and the
+  largest job into 8 GiB of room is 11.9 GiB.
+  Measured on 2026-11-24 on a Mac Studio (96 GiB, Colima VZ VM of 43 GiB,
+  owner's reserve 8 GiB) after two hours: the VM had touched 40.2 GiB;
+  inside it `MemFree` was 13.6 GiB, `Cached` 23 GiB, `MemAvailable` 38.7
+  GiB; the host had 11.2 GiB available, 3.2 GiB above the reserve (a
+  figure that stays as it is). With U 4.95 GiB (2.8 GiB untouched plus the
+  2.15 GiB headroom), F 11.45 and T 6.5 GiB the rule charges a job of 10
+  GiB 3.5 GiB (3.53 with the hypervisor's share): it does not fit the 3.2
+  GiB, as the rule before (about 5 GiB) it did not, and the largest job
+  that fits is 9.675 GiB. The cap, 4.95 - 4 = 0.95 GiB, binds only for jobs
+  between 4 and 7.45 GiB (charged 0.95 GiB, not 0), not for the largest.
+  Every
+  page charged so also carries the
   hypervisor's own memory for it, one part in 128 (its page tables). What
   the calibration showed: on the first step into a freshly started VM the
   host lost 0.3 % less than the VM newly touched on a quiet 16 GiB Mac, and

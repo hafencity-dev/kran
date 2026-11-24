@@ -162,3 +162,16 @@ func TestRuntimeInsideVMNewToHost(t *testing.T) {
 		t.Errorf("an unread figure is sent: %s", b)
 	}
 }
+
+// The two kinds of page apart: VMNewToHost is their sum.
+func TestRuntimeInsideVMNewToHostParts(t *testing.T) {
+	const gib = int64(1) << 30
+	in := &RuntimeInside{MemTotal: 6 * gib, MemFree: 5 * gib, VMTouched: 2 * gib, VMCompressed: gib / 4}
+	u, c, ok := in.VMNewToHostParts(gib / 2)
+	if !ok || u != 4*gib+gib/2 || c != gib/4 {
+		t.Errorf("parts = %d %d %v", u, c, ok)
+	}
+	if g, _ := in.VMNewToHost(gib / 2); g != u+c {
+		t.Errorf("sum = %d", g)
+	}
+}
