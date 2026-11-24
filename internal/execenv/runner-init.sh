@@ -253,9 +253,16 @@ kr_nofsync_trace=${KRAN_INIT_NOFSYNC_TRACE:-}
 if [ -n "$kr_nofsync" ] && [ ! -x "$kr_lib/kran" ]; then
 	kr_warn "fsync stays on in this job: the runner image has no kran binary"
 	kr_nofsync=
+elif [ -n "$kr_nofsync" ] && ! "$kr_lib/kran" internal nofsync --probe >/dev/null 2>&1; then
+	# an image kept under the same version string, with an older kran
+	kr_warn "fsync stays on in this job: the runner image's kran does not know 'internal nofsync'"
+	kr_nofsync=
+fi
+if [ -n "${KRAN_INIT_NOFSYNC_OFF_REASON:-}" ] && [ -z "${KRAN_INIT_NOFSYNC_QUIET:-}" ]; then
+	kr_warn "fsync stays on in this job: $KRAN_INIT_NOFSYNC_OFF_REASON"
 fi
 
-unset KRAN_INIT_NOFSYNC KRAN_INIT_NOFSYNC_QUIET KRAN_INIT_NOFSYNC_TRACE KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_HOME_FRESH
+unset KRAN_INIT_NOFSYNC_OFF_REASON KRAN_INIT_NOFSYNC KRAN_INIT_NOFSYNC_QUIET KRAN_INIT_NOFSYNC_TRACE KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_HOME_FRESH
 PATH=$kr_job_path
 export PATH
 if [ -n "$kr_nofsync" ]; then

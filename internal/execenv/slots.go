@@ -237,7 +237,7 @@ func (p *slotPool) acquire(ctx context.Context, repo, hint string, loc slotLoc) 
 				p.release(pick)
 				return nil, fmt.Errorf("slot dir: %w", err)
 			}
-			writeJSONAtomic(p.metaPath(pick), meta)
+			writeSlotMeta(p.metaPath(pick), meta)
 			return pick, nil
 		}
 		wait := p.free
@@ -391,7 +391,7 @@ func (p *slotPool) release(s *slot) {
 	close(p.free)
 	p.free = make(chan struct{})
 	p.mu.Unlock()
-	writeJSONAtomic(p.metaPath(s), meta)
+	writeSlotMeta(p.metaPath(s), meta)
 }
 
 // lookup finds the busy slot behind a ref handed out by acquire.

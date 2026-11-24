@@ -2,8 +2,10 @@ package execenv
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -45,30 +47,97 @@ func (m *manager) bootID(ctx context.Context, loc slotLoc) string {
 	if dk == nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	out, err := dk.run(ctx, nil, "exec", m.syncName(), "cat", bootIDPath)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
+	// Read afresh every time, never cached: a VM that crashed and came back
+	// under a running daemon must not look like the boot the mark was made
+	// in. A helper being recreated or a busy VM fails one read; three tries
+	// a second apart cover that. When all fail the ID stays unknown and the
+	// slot is cleared (wipeTornSlot): one extra sync, where a guess could
+	// keep a torn file.
+	return retryRead(3, time.Second, func() string {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		out, err := dk.run(ctx, nil, "exec", m.syncName(), "cat", bootIDPath)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(out))
+	})
 }
 
 // markFsyncOff records that a job with fsync off uses the slot, with the
 // boot ID of the kernel it runs on, before the job starts.
-func (m *manager) markFsyncOff(ctx context.Context, s *slot) {
+// The mark is on disk, fsynced with its directory, before the job starts;
+// when that fails the caller keeps fsync on for the job.
+func (m *manager) markFsyncOff(ctx context.Context, s *slot) error {
 	id := m.bootID(ctx, s.loc)
 	if id == "" {
 		id = tornMark
 	}
 	m.pool.mu.Lock()
-	changed := s.meta.NoFsyncBoot != id
-	s.meta.NoFsyncBoot = id
 	meta := s.meta
 	m.pool.mu.Unlock()
-	if changed {
-		writeJSONAtomic(m.pool.metaPath(s), meta)
+	if meta.NoFsyncBoot == id {
+		return nil
 	}
+	meta.NoFsyncBoot = id
+	if err := writeSlotMeta(m.pool.metaPath(s), meta); err != nil {
+		return err
+	}
+	m.pool.mu.Lock()
+	s.meta.NoFsyncBoot = id
+	m.pool.mu.Unlock()
+	return nil
+}
+
+// writeSlotMeta writes a slot's metadata; with a fsync-off mark in it, the
+// file and its directory are synced, so the mark outlives a crash (a torn
+// or lost mark would keep a torn slot).
+func writeSlotMeta(path string, meta slotMeta) error {
+	if meta.NoFsyncBoot == "" {
+		return writeJSONAtomic(path, meta)
+	}
+	b, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp-" + randHex(4)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// retryRead runs read up to tries times, pause apart, until it answers.
+func retryRead(tries int, pause time.Duration, read func() string) string {
+	for i := 0; i < tries; i++ {
+		if i > 0 {
+			time.Sleep(pause)
+		}
+		if s := read(); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // wipeTornSlot deletes the files of a slot a job with fsync off used in an
@@ -102,6 +171,6 @@ func (m *manager) wipeTornSlot(ctx context.Context, s *slot) error {
 	s.manifest, s.synced, s.crossed, s.fresh = nil, nil, true, true
 	meta := s.meta
 	m.pool.mu.Unlock()
-	writeJSONAtomic(m.pool.metaPath(s), meta)
+	writeSlotMeta(m.pool.metaPath(s), meta)
 	return nil
 }

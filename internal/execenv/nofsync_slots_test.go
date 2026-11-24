@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
 )
@@ -47,7 +48,9 @@ func TestSlotsClearedWhenBootIDChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	te.m.markFsyncOff(ctx, sA)
+	if err := te.m.markFsyncOff(ctx, sA); err != nil {
+		t.Fatal(err)
+	}
 	te.m.ReleaseSlot(refA)
 	te.m.ReleaseSlot(refB)
 	kept := func(ref proto.SlotRef) bool {
@@ -121,7 +124,9 @@ func TestSlotMarkWithUnreadableBootID(t *testing.T) {
 	ctx := context.Background()
 	ref, _ := te.m.AcquireSlot(ctx, testRepo, "", proto.RuntimeNative)
 	s, _ := te.m.pool.lookup(ref)
-	te.m.markFsyncOff(ctx, s)
+	if err := te.m.markFsyncOff(ctx, s); err != nil {
+		t.Fatal(err)
+	}
 	if s.meta.NoFsyncBoot != tornMark {
 		t.Fatalf("mark = %q, want %q", s.meta.NoFsyncBoot, tornMark)
 	}
@@ -159,5 +164,63 @@ func TestFsyncRulesForTheJob(t *testing.T) {
 				t.Errorf("root %s home %s fresh %v: isReal(%s) = %v, want %v", c.root, c.home, c.fresh, p, got, want)
 			}
 		}
+	}
+}
+
+// When the mark cannot be written the job must not run with fsync off, and
+// the slot is not marked in memory either.
+func TestMarkFsyncOffFailsWhenTheMarkCannotBeWritten(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, tun *tunables) {
+		o.FsyncOff = true
+		tun.bootID = func(slotLoc) string { return "boot-A" }
+	})
+	ctx := context.Background()
+	ref, _ := te.m.AcquireSlot(ctx, testRepo, "", proto.RuntimeNative)
+	s, _ := te.m.pool.lookup(ref)
+	dir := te.m.pool.l.repoSlots(testRepo)
+	os.Chmod(dir, 0o500)
+	defer os.Chmod(dir, 0o700)
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	if err := te.m.markFsyncOff(ctx, s); err == nil {
+		t.Fatal("markFsyncOff succeeded in a directory that cannot be written")
+	}
+	if s.meta.NoFsyncBoot != "" {
+		t.Errorf("the slot is marked in memory (%q) though the mark is not on disk", s.meta.NoFsyncBoot)
+	}
+}
+
+// A marked slot's metadata is written through a synced file and directory
+// and reads back whole.
+func TestWriteSlotMetaWithMarkRoundTrips(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "0.json")
+	if err := writeSlotMeta(path, slotMeta{Hint: "wt", NoFsyncBoot: "boot-A"}); err != nil {
+		t.Fatal(err)
+	}
+	var got slotMeta
+	if err := readJSON(path, &got); err != nil || got.NoFsyncBoot != "boot-A" || got.Hint != "wt" {
+		t.Fatalf("read back %+v, %v", got, err)
+	}
+	if ents, _ := os.ReadDir(filepath.Dir(path)); len(ents) != 1 {
+		t.Errorf("a temp file was left: %v", ents)
+	}
+}
+
+// An unreadable boot ID is read again before a slot is cleared.
+func TestRetryRead(t *testing.T) {
+	n := 0
+	got := retryRead(3, time.Millisecond, func() string {
+		n++
+		if n < 3 {
+			return ""
+		}
+		return "id"
+	})
+	if got != "id" || n != 3 {
+		t.Errorf("got %q after %d reads", got, n)
+	}
+	if got := retryRead(3, time.Millisecond, func() string { return "" }); got != "" {
+		t.Errorf("got %q for an unreadable ID", got)
 	}
 }

@@ -1725,6 +1725,26 @@ pass, anything that holds the memory is stopped).
     it. Where the filter cannot be installed (a kernel before 5.5, no
     seccomp, no kran binary in the image) the job runs with fsync on and one
     line says why.
+  * **Robustness.** The supervisor's workers never stop while the job
+    lives: a receive that fails with ENOENT (a signal ended the waiting
+    call, `seccomp_unotify(2)`) or EINTR is retried, and on Linux 5.19 and
+    newer the filter is installed with `WAIT_KILLABLE_RECV`. The kernel's
+    notification struct sizes are checked before anything is installed
+    (a mismatch keeps fsync on). kran-init asks the image's kran
+    (`internal nofsync --probe`) first: an image reused under the same
+    version string without the command keeps fsync on with one line. The
+    job's slot mark is written through a synced file and directory before
+    the job starts; if it cannot be written, that job keeps fsync on and
+    says so. SIGINT and SIGQUIT are not passed on while the job shares the
+    supervisor's foreground process group (`kran run -t`: the terminal
+    already sent them).
+  * **Design choices.** `sync()` returns 0 also when the process works in a
+    durable directory (it cannot be attributed to a file). The boot ID of a
+    volume slot's VM is read afresh at each acquisition of a marked slot
+    (never cached: a VM that crashed under a running daemon must not look
+    like the boot of the mark), up to three tries a second apart; if it
+    stays unreadable the slot is cleared, because a wrong "keep" leaves a
+    torn file and a wrong "clear" costs one sync.
   * **Not covered:** `O_SYNC` and `O_DSYNC` opens (every write is real),
     `io_uring` (Docker's default profile refuses it), 32-bit callers on
     amd64, and the host's own flushes (containerd, dockerd), which are

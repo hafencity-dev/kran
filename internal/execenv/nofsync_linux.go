@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -27,18 +28,19 @@ import (
 // sync() is answered with 0 outright: it flushes every file system, so it
 // would also flush other jobs' data, and a job's own data dies with it.
 const (
-	seccompSetModeFilter  = 1
-	seccompGetNotifSizes  = 3
-	filterFlagNewListener = 1 << 3
-	retAllow              = 0x7fff0000
-	retUserNotif          = 0x7fc00000
-	notifFlagContinue     = 1
-	ioctlNotifRecv        = 0xc0502100
-	ioctlNotifSend        = 0xc0182101
-	ioctlNotifIDValid     = 0x40082102
-	minKernelMajor        = 5
-	minKernelMinor        = 5
-	notifWorkers          = 8
+	seccompSetModeFilter       = 1
+	seccompGetNotifSizes       = 3
+	filterFlagNewListener      = 1 << 3
+	filterFlagWaitKillableRecv = 1 << 5 // Linux 5.19: a signal never ends a receive
+	retAllow                   = 0x7fff0000
+	retUserNotif               = 0x7fc00000
+	notifFlagContinue          = 1
+	ioctlNotifRecv             = 0xc0502100
+	ioctlNotifSend             = 0xc0182101
+	ioctlNotifIDValid          = 0x40082102
+	minKernelMajor             = 5
+	minKernelMinor             = 5
+	notifWorkers               = 16
 )
 
 type seccompNotifSizes struct{ Notif, Resp, Data uint16 }
@@ -139,7 +141,10 @@ func installFilter() (int, error) {
 	}
 	prog := filterProgram()
 	fprog := unix.SockFprog{Len: uint16(len(prog)), Filter: &prog[0]}
-	fd, _, e := unix.Syscall(unix.SYS_SECCOMP, seccompSetModeFilter, filterFlagNewListener, uintptr(unsafe.Pointer(&fprog)))
+	fd, _, e := unix.Syscall(unix.SYS_SECCOMP, seccompSetModeFilter, filterFlagNewListener|filterFlagWaitKillableRecv, uintptr(unsafe.Pointer(&fprog)))
+	if e == unix.EINVAL { // a kernel before 5.19: the receive loop retries instead
+		fd, _, e = unix.Syscall(unix.SYS_SECCOMP, seccompSetModeFilter, filterFlagNewListener, uintptr(unsafe.Pointer(&fprog)))
+	}
 	if e != 0 {
 		return -1, fmt.Errorf("seccomp: %w", e)
 	}
@@ -189,6 +194,8 @@ loop:
 			}
 		case "--quiet":
 			quiet = true
+		case "--probe": // kran-init asks whether this binary serves the command
+			return 0
 		case "--":
 			i++
 			break loop
@@ -209,6 +216,11 @@ loop:
 	}
 	if rel, ok := kernelOK(); !ok {
 		return nofsyncPlain(argv, fmt.Sprintf("the kernel (%s) is older than Linux %d.%d", rel, minKernelMajor, minKernelMinor))
+	}
+	// Checked before anything is installed: a filter whose notifications
+	// nobody can read would hang every call.
+	if sz, err := notifSizes(); err != nil || int(sz.Notif) != int(unsafe.Sizeof(seccompNotif{})) || int(sz.Resp) != int(unsafe.Sizeof(seccompNotifResp{})) {
+		return nofsyncPlain(argv, "the kernel's notification structs differ from kran's")
 	}
 	return nofsyncSupervise(argv, rules, quiet, trace)
 }
@@ -305,15 +317,11 @@ func nofsyncSupervise(argv []string, rules fsyncRules, quiet bool, trace string)
 	}
 	if listener >= 0 {
 		sup := &fsyncSupervisor{fd: listener, rules: rules}
-		if sz, e := notifSizes(); e != nil || int(sz.Notif) != int(unsafe.Sizeof(seccompNotif{})) || int(sz.Resp) != int(unsafe.Sizeof(seccompNotifResp{})) {
-			why, listener = "the kernel's notification structs differ from kran's", -1
-		} else {
-			if trace != "" {
-				sup.trace, _ = os.OpenFile(trace, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-			}
-			for w := 0; w < notifWorkers; w++ {
-				go sup.serve()
-			}
+		if trace != "" {
+			sup.trace, _ = os.OpenFile(trace, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+		}
+		for w := 0; w < notifWorkers; w++ {
+			go sup.serve()
 		}
 	}
 	if listener < 0 {
@@ -327,7 +335,9 @@ func nofsyncSupervise(argv []string, rules fsyncRules, quiet bool, trace string)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
 	go func() {
 		for s := range sigs {
-			cmd.Process.Signal(s)
+			if ss, ok := s.(syscall.Signal); ok && forwardSignal(ss, foregroundGroup, unix.Getpgrp()) {
+				cmd.Process.Signal(s)
+			}
 		}
 	}()
 	err = cmd.Wait()
@@ -355,10 +365,15 @@ func (s *fsyncSupervisor) serve() {
 	for {
 		var n seccompNotif
 		if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(s.fd), ioctlNotifRecv, uintptr(unsafe.Pointer(&n))); e != 0 {
-			if e == unix.EINTR {
-				continue
+			// ENOENT also means a signal ended the call of the process
+			// that was waiting (seccomp_unotify(2)): never a reason to
+			// stop. A worker lives as long as the job; the supervisor
+			// exits when the job does. Only a closed or invalid fd ends it.
+			if e == unix.EBADF || e == unix.EINVAL || e == unix.ENOTTY {
+				return
 			}
-			return // ENOENT: no process of the filter is left
+			time.Sleep(100 * time.Microsecond) // nothing left to receive: do not spin
+			continue
 		}
 		resp := seccompNotifResp{ID: n.ID}
 		real, what := s.decide(&n)
@@ -448,3 +463,18 @@ func (s *fsyncSupervisor) note(n *seccompNotif, real bool, what string) {
 	fmt.Fprintf(s.trace, "%s %s %s\n", verdict, callName(n.NR), what)
 	s.mu.Unlock()
 }
+
+// forwardSignal says whether the supervisor passes sig to the job. A
+// terminal's SIGINT and SIGQUIT go to the whole foreground group, which
+// holds the job when it shares the supervisor's group (kran run -t): it has
+// them already, and a second one would reach it twice. Without a terminal,
+// or with the job in another group, the supervisor passes them on.
+func forwardSignal(sig syscall.Signal, fg func() (int, error), mine int) bool {
+	if sig != syscall.SIGINT && sig != syscall.SIGQUIT {
+		return true
+	}
+	g, err := fg()
+	return err != nil || g != mine
+}
+
+func foregroundGroup() (int, error) { return unix.IoctlGetInt(0, unix.TIOCGPGRP) }

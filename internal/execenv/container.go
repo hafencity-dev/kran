@@ -793,11 +793,17 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		}
 	}
 	if m.opts.FsyncOff {
-		fixed["KRAN_INIT_NOFSYNC"] = fsyncRulesFor(root, home, fresh)
-		if m.tun.nofsyncTrace != "" {
-			fixed["KRAN_INIT_NOFSYNC_TRACE"] = m.tun.nofsyncTrace
+		if err := m.markFsyncOff(ctx, s); err != nil {
+			// Without a durable mark a crash could leave a torn slot
+			// unnoticed: this job keeps fsync on and says so.
+			m.logf("job %s: fsync stays on: the slot's fsync-off mark could not be written: %v", req.Spec.ID, err)
+			fixed["KRAN_INIT_NOFSYNC_OFF_REASON"] = "the slot's mark could not be written"
+		} else {
+			fixed["KRAN_INIT_NOFSYNC"] = fsyncRulesFor(root, home, fresh)
+			if m.tun.nofsyncTrace != "" {
+				fixed["KRAN_INIT_NOFSYNC_TRACE"] = m.tun.nofsyncTrace
+			}
 		}
-		m.markFsyncOff(ctx, s)
 	}
 	if req.Spec.TTY != nil && req.Spec.Env["TERM"] == "" {
 		fixed["TERM"] = "xterm-256color"

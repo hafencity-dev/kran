@@ -88,7 +88,7 @@ func helper(mode string, args []string) int {
 			fmt.Printf("line %04d\n", i)
 			time.Sleep(time.Duration(d) * time.Millisecond)
 		}
-	case "fsync", "fdatasync", "syncfs", "sync_file_range", "msync", "sync", "pipe", "threads", "child":
+	case "fsync", "fdatasync", "syncfs", "sync_file_range", "msync", "sync", "pipe", "threads", "child", "storm":
 		return fsyncProbe(mode, args)
 	case "pwd":
 		wd, _ := os.Getwd()

@@ -2,6 +2,7 @@ package execenv
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,23 @@ cat /tmp/nofsync-trace 2>/dev/null || true`))
 		}
 		if n := strings.Count(errOut, "fsync is off on this node"); n != 1 {
 			t.Errorf("the notice appears %d times, want once in:\n%s", n, errOut)
+		}
+	})
+	t.Run("mark-unwritable", func(t *testing.T) {
+		te := newContainerEnv(t, false, func(o *Options, tun *tunables) { o.FsyncOff = true })
+		ref, err := te.m.AcquireSlot(context.Background(), testRepo, "wt", proto.RuntimeContainer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		te.commit(ref, testRepo, map[string]string{"sub/f": "x"})
+		dir := te.m.pool.l.repoSlots(testRepo)
+		os.Chmod(dir, 0o500)
+		defer os.Chmod(dir, 0o700)
+		p := te.startCtr(ref, sh(`/usr/local/lib/kran/kran fsyncprobe `+probe))
+		exit := waitExit(t, p, 120*time.Second)
+		out, errOut := output(t, p)
+		if exit.Code != 0 || !strings.Contains(out, "invalid argument") || !strings.Contains(errOut, "fsync stays on in this job") {
+			t.Errorf("a job whose slot mark cannot be written must keep fsync on and say so: exit %d\n%s\n%s", exit.Code, out, errOut)
 		}
 	})
 	t.Run("on", func(t *testing.T) {

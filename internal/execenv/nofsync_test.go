@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -100,6 +104,51 @@ func fsyncProbe(mode string, args []string) int {
 		}
 		wg.Wait()
 		fmt.Println(strings.Join(out, ","))
+	case "storm":
+		// 16 locked threads fsync in a loop while signals (handled, as Go
+		// programs get SIGURG, SIGCHLD and SIGPROF all the time) hit those
+		// threads; prints the calls completed in each second.
+		sig := make(chan os.Signal, 1024)
+		signal.Notify(sig, syscall.SIGUSR1)
+		go func() {
+			for range sig {
+			}
+		}()
+		f, err := os.Open(args[0])
+		if err != nil {
+			fmt.Println("open:", err)
+			return 1
+		}
+		secs, _ := strconv.Atoi(args[1])
+		var calls atomic.Int64
+		tids := make([]atomic.Int32, 16)
+		for i := range tids {
+			go func() {
+				runtime.LockOSThread()
+				tids[i].Store(int32(syscall.Gettid()))
+				for {
+					unix.Fsync(int(f.Fd()))
+					calls.Add(1)
+				}
+			}()
+		}
+		go func() {
+			for i := 0; ; i++ {
+				if t := tids[i%16].Load(); t != 0 {
+					syscall.Tgkill(os.Getpid(), int(t), syscall.SIGUSR1)
+				}
+				time.Sleep(20 * time.Microsecond)
+			}
+		}()
+		var per []string
+		last := int64(0)
+		for s := 0; s < secs; s++ {
+			time.Sleep(time.Second)
+			c := calls.Load()
+			per = append(per, strconv.FormatInt(c-last, 10))
+			last = c
+		}
+		fmt.Println(strings.Join(per, ","))
 	case "child":
 		self, _ := os.Executable()
 		o, err := exec.Command(self, "helper", "fsync", args[0]).CombinedOutput()
@@ -308,5 +357,54 @@ func TestFsyncRulesDecide(t *testing.T) {
 		if _, ok := parseFsyncRules(bad); ok {
 			t.Errorf("rules %q accepted", bad)
 		}
+	}
+}
+
+// Signals must never take a worker of the supervisor away: ENOENT on a
+// receive also means "interrupted by a signal" (seccomp_unotify(2)), and Go
+// programs get SIGURG, SIGCHLD and SIGPROF all the time. 16 threads call
+// fsync for 4 s under a stream of signals; every second must complete calls.
+func TestNoFsyncSurvivesSignals(t *testing.T) {
+	nofsyncTestKernel(t)
+	f := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := runNofsync(t, nil, "storm", f, "4")
+	per := strings.Split(out, ",")
+	if code != 0 || len(per) != 4 {
+		t.Fatalf("storm: exit %d, out %q", code, out)
+	}
+	for i, c := range per {
+		if n, _ := strconv.Atoi(c); n == 0 {
+			t.Fatalf("no call completed in second %d (calls per second: %s): the supervisor stopped answering", i+1, out)
+		}
+	}
+}
+
+func TestNoFsyncForwardsSIGINTOnlyOutsideTheForegroundGroup(t *testing.T) {
+	for _, c := range []struct {
+		sig       syscall.Signal
+		fg, mine  int
+		fgErr     error
+		wantForwd bool
+	}{
+		{syscall.SIGINT, 5, 5, nil, false}, // the terminal already sent it to the job's group
+		{syscall.SIGQUIT, 5, 5, nil, false},
+		{syscall.SIGINT, 9, 5, nil, true},            // not the foreground group
+		{syscall.SIGINT, 0, 5, syscall.ENOTTY, true}, // no terminal: docker kill -s INT
+		{syscall.SIGTERM, 5, 5, nil, true},
+	} {
+		if got := forwardSignal(c.sig, func() (int, error) { return c.fg, c.fgErr }, c.mine); got != c.wantForwd {
+			t.Errorf("%v fg %d mine %d err %v: forward = %v, want %v", c.sig, c.fg, c.mine, c.fgErr, got, c.wantForwd)
+		}
+	}
+}
+
+// kran-init asks the image's kran whether it serves `internal nofsync`
+// before relying on it (an image kept under the same version string).
+func TestNoFsyncProbe(t *testing.T) {
+	if err := exec.Command(testBinary(t), "internal", "nofsync", "--probe").Run(); err != nil {
+		t.Fatalf("--probe: %v", err)
 	}
 }
