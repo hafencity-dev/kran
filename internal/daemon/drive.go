@@ -101,8 +101,9 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			// run reattaches (SPEC §6.1); until it does, no heartbeat goes
 			// to the target, whose supervisor starts the command only
 			// after one. Without its kran run the job is canceled there.
-			if !d.waitForCLI(ctx, e) {
+			if !d.waitForCLIFor(ctx, e, d.t.CLIReattachWait) {
 				if ctx.Err() == nil {
+					d.logCLIWaitEnd(e, d.t.CLIReattachWait, false)
 					e.requestCancel("its kran run did not reconnect after the daemon restarted", "TERM")
 					d.cancelOnTarget(job.Node, e.rid())
 					d.finishCanceledBeforeStart(e)
@@ -111,7 +112,9 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			}
 		} else {
 			// Heartbeats must resume at once (the target's lease is short);
-			// the CLI gets CLIReattachWait to come back.
+			// the CLI gets the whole of its redial window (CLIReconnectWait)
+			// to come back: the job runs meanwhile, and a kran run that is
+			// still redialing must find it.
 			go d.cancelWithoutCLI(ctx, e)
 		}
 		if err := d.followRemote(ctx, e, p, nil); err != nil {
@@ -502,7 +505,12 @@ func (d *Daemon) pauseBeforeRequeue(ctx context.Context, e *jobEntry) bool {
 // that reattached and left again already (a local job's CLI may report the
 // exit and quit before this looks).
 func (d *Daemon) waitForCLI(ctx context.Context, e *jobEntry) bool {
-	deadline := time.NewTimer(d.t.CLIReattachWait)
+	return d.waitForCLIFor(ctx, e, d.t.CLIReattachWait)
+}
+
+// waitForCLIFor is waitForCLI with its own bound.
+func (d *Daemon) waitForCLIFor(ctx context.Context, e *jobEntry, wait time.Duration) bool {
+	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 	for {
 		n, ch := e.attachedCount()
@@ -521,11 +529,42 @@ func (d *Daemon) waitForCLI(ctx context.Context, e *jobEntry) bool {
 	}
 }
 
-// cancelWithoutCLI cancels a restored job whose CLI does not come back:
-// nobody would see its result.
+// cancelWithoutCLI cancels a restored job, already running on its target,
+// whose CLI does not come back within CLIReconnectWait: nobody would see its
+// result. It says how the wait ended either way.
 func (d *Daemon) cancelWithoutCLI(ctx context.Context, e *jobEntry) {
-	if !d.waitForCLI(ctx, e) && ctx.Err() == nil {
+	wait := d.t.CLIReconnectWait
+	if wait < d.t.CLIReattachWait {
+		wait = d.t.CLIReattachWait
+	}
+	ok := d.waitForCLIFor(ctx, e, wait)
+	if ctx.Err() != nil {
+		return
+	}
+	select {
+	case <-e.done:
+		return // the job ended on its own meanwhile
+	default:
+	}
+	d.logCLIWaitEnd(e, wait, ok)
+	if !ok {
 		e.requestCancel("its kran run did not reconnect after the daemon restarted", "TERM")
+	}
+}
+
+// logCLIWaitEnd records how a restored job's wait for its kran run ended:
+// whether any run session ever reached the new daemon for this job (even a
+// failed attempt) and after how long, or that none came.
+func (d *Daemon) logCLIWaitEnd(e *jobEntry, wait time.Duration, came bool) {
+	e.mu.Lock()
+	restoredAt, first := e.restoredAt, e.firstAttempt
+	e.mu.Unlock()
+	switch {
+	case !first.IsZero() && !restoredAt.IsZero():
+		d.logf("job %s: wait for its kran run ended (%s allowed): a run session first dialled the new daemon %s after the restore (reattached: %t)",
+			e.id, wait, first.Sub(restoredAt).Round(time.Millisecond), came)
+	default:
+		d.logf("job %s: wait for its kran run ended (%s allowed): no kran run dialled the new daemon for this job; canceling it", e.id, wait)
 	}
 }
 

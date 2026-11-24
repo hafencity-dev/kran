@@ -44,7 +44,11 @@ type jobEntry struct {
 	attaches int // sessions ever attached (attached counts the current ones)
 	finished bool
 	restored bool
-	started  bool // local: CLI reported started; remote: target reached running
+	// restoredAt is when a restart restored the entry; firstAttempt, the first
+	// time a run session reached it afterwards (zero: none yet).
+	restoredAt   time.Time
+	firstAttempt time.Time
+	started      bool // local: CLI reported started; remote: target reached running
 	// streaming: job.start succeeded; signals go to the target.
 	streaming bool
 	// exitReported: the CLI sent the exit of a local job (its disconnect
@@ -249,6 +253,7 @@ func (t *jobTable) restore() {
 		}
 		e := t.newEntry(j, sp)
 		e.restored = true
+		e.restoredAt = time.Now()
 		// Input offsets are known again only once the target reports.
 		e.in.awaitResume, e.in.resumeAt = true, -1
 		t.add(e)
@@ -408,6 +413,9 @@ func (e *jobEntry) canceled() (bool, string, string) {
 
 func (e *jobEntry) attach() {
 	e.mu.Lock()
+	if e.firstAttempt.IsZero() {
+		e.firstAttempt = time.Now()
+	}
 	e.attached++
 	e.attaches++
 	close(e.attachCh)

@@ -56,7 +56,8 @@ type Timing struct {
 	UnreachableLog   time.Duration // "still unreachable" summary while a peer keeps failing (10 min)
 	MetricsEvery     time.Duration // self/peer status (2 s)
 	SliceEvery       time.Duration // kran.slice refresh (20 s)
-	CLIReattachWait  time.Duration // restored job waits for its CLI (20 s)
+	CLIReattachWait  time.Duration // restored job that has not started waits for its CLI (20 s)
+	CLIReconnectWait time.Duration // restored job already running on its target waits for its CLI (110 s, the CLI's whole redial window)
 	CLIDropGrace     time.Duration // a live CLI that dropped its session may reattach (12 s)
 	StdinWindow      int64         // input in flight to a remote job, kran run to target (8 MiB)
 	StdinQueue       int64         // input a target holds for a job before refusing more (64 MiB)
@@ -91,6 +92,7 @@ func DefaultTiming() Timing {
 		MetricsEvery:     2 * time.Second,
 		SliceEvery:       20 * time.Second,
 		CLIReattachWait:  proto.ReattachWait,
+		CLIReconnectWait: proto.ClientReconnect,
 		CLIDropGrace:     12 * time.Second,
 		StdinWindow:      8 << 20,
 		StdinQueue:       64 << 20,

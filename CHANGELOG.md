@@ -4,6 +4,10 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Fixed: a restored running job waits for its `kran run` the client's whole redial window
+- Measured on 2026-11-24 (04:30Z, gx10): `kran upgrade --local-only` took 22 s; of four gx10 jobs running on other nodes, one (a precheck walls job on mariuspc) reattached to its target at 04:30:31 and the new daemon canceled it at 04:31:01 with "its kran run did not reconnect after the daemon restarted", because a restored job was kept for its client only `ReattachWait` (20 s) after the restore, while `kran run` redials for `ClientReconnect` (110 s).
+- A restored job that already runs on its target now waits the whole `ClientReconnect` (it runs anyway, and the client is still redialing); a job that has not started (queued, syncing, setup) keeps the 20 s. When the wait ends the daemon logs whether any run session dialled the new daemon for the job and after how long, or that none did ("no kran run dialled the new daemon"), so the next case is diagnosable. A job whose client never comes is still canceled, just later.
+
 ### A sync step that runs out its deadline is a busy node, not a failure
 - Measured on 2026-11-24 (00:23-00:34Z): three precheck jobs pinned with `kran run -n mariuspc` ended `infra_error` 125 "mariuspc failed to start the job (sync: slot.commit: context deadline exceeded) and no other node can run it" (twice, once `slot.diff`) because the node's WSL disk was saturated (I/O pressure about 60 %, 12.6 ms per write); the node was busy, not broken.
 - A `slot.acquire`, `slot.diff` (with its blobs) or `slot.commit` that runs out its own deadline, detected as a typed error where the step runs and never when the job itself is canceled, now queues a job that may run only there (`-n`, `--remote`, `--no-fallback`) again ("waiting: ...") after a pause growing from 1 s to 20 s, for at most 10 minutes, then ends 125 naming the attempts; any other job goes to another node, and the deadline never counts toward the node's circuit breaker. Real sync failures (refusal, digest mismatch, full disk, the job's own setup) fail as before.
