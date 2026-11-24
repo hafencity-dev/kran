@@ -51,7 +51,7 @@ func testTiming() Timing {
 	t.MetricsEvery = 100 * time.Millisecond
 	t.SliceEvery = time.Hour
 	t.CLIReattachWait = 3 * time.Second
-	t.CLIReconnectWait = 6 * time.Second
+	t.CLIReconnectWait = 9 * time.Second
 	t.SlotWait = 3 * time.Second
 	t.PrestartTimeout = 10 * time.Second
 	t.KillGrace = 300 * time.Millisecond

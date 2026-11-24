@@ -73,7 +73,7 @@ func TestRealKranRunReconnectsToARestoredRunningJobAfterTheShortWait(t *testing.
 	// Slower than the daemon's short wait for a client, quicker than its
 	// long one.
 	tm := a.Timing()
-	time.Sleep(tm.CLIReattachWait + 1500*time.Millisecond)
+	time.Sleep(tm.CLIReattachWait + (tm.CLIReconnectWait-tm.CLIReattachWait)/2)
 	if id, ended, st := a.OnlyJob(); id == "" || ended {
 		t.Fatalf("job %q is %q while the client is still redialing", id, st)
 	}

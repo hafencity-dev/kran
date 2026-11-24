@@ -350,8 +350,8 @@ func TestOriginRestartWithoutCLICancels(t *testing.T) {
 		return a.cancel == nil
 	})
 	a.start()
-	// Nobody reattaches: after CLIReattachWait the job is canceled on b.
-	waitFor(t, 15*time.Second, "job canceled", func() bool {
+	// Nobody reattaches: after CLIReconnectWait the job is canceled on b.
+	waitFor(t, 25*time.Second, "job canceled", func() bool {
 		j, err := a.store.GetJob(context.Background(), res.jobID)
 		return err == nil && j.State == proto.JobCanceled
 	})

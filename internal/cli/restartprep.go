@@ -68,7 +68,7 @@ func forceLoss(st *proto.State) string {
 		parts = append(parts, fmt.Sprintf("queued jobs %s belong to a kran run older than 0.1.12-6: if the restart takes over 20 s it runs its job here outside the queue, or exits 125 with --remote", strings.Join(oldQueued, ", ")))
 	}
 	if len(starting) > 0 {
-		parts = append(parts, fmt.Sprintf("jobs %s are syncing or in setup: they continue only if their kran run reattaches within %s, else they are canceled", strings.Join(starting, ", "), proto.ReattachWait))
+		parts = append(parts, fmt.Sprintf("jobs %s are syncing or in setup: they continue only if their kran run reattaches within %s, else they are canceled", strings.Join(starting, ", "), proto.ClientReconnect))
 	}
 	if len(parts) == 0 {
 		return "--force restarts now; no job is at risk (queued jobs carry over)"

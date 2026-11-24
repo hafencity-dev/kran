@@ -44,11 +44,12 @@ type jobEntry struct {
 	attaches int // sessions ever attached (attached counts the current ones)
 	finished bool
 	restored bool
-	// restoredAt is when a restart restored the entry; firstAttempt, the first
-	// time a run session reached it afterwards (zero: none yet).
-	restoredAt   time.Time
-	firstAttempt time.Time
-	started      bool // local: CLI reported started; remote: target reached running
+	// restoredAt is when a restart restored the entry; firstAsk, the first
+	// time a run session asked for this job afterwards, whatever came of
+	// it (zero: none yet).
+	restoredAt time.Time
+	firstAsk   time.Time
+	started    bool // local: CLI reported started; remote: target reached running
 	// streaming: job.start succeeded; signals go to the target.
 	streaming bool
 	// exitReported: the CLI sent the exit of a local job (its disconnect
@@ -411,11 +412,18 @@ func (e *jobEntry) canceled() (bool, string, string) {
 	}
 }
 
+// noteAsk records that a run session asked for this job (the first time
+// only), before anything about the request is checked.
+func (e *jobEntry) noteAsk() {
+	e.mu.Lock()
+	if e.firstAsk.IsZero() {
+		e.firstAsk = time.Now()
+	}
+	e.mu.Unlock()
+}
+
 func (e *jobEntry) attach() {
 	e.mu.Lock()
-	if e.firstAttempt.IsZero() {
-		e.firstAttempt = time.Now()
-	}
 	e.attached++
 	e.attaches++
 	close(e.attachCh)

@@ -378,17 +378,19 @@ another directory and goes only with `--print-spec`.
      `queued` notice with the job's ID and no message, before any wait
      reason or decision. Both sides wait for each other with one set of
      bounds (`internal/proto/restart.go`): the new daemon keeps a restored
-     job that has not started (queued, syncing, setup) for its `kran run`
-     `ReattachWait` (20 s) after restoring it, but a restored job already
-     running on its target (nothing is lost while it runs) the whole of
-     `ClientReconnect` (110 s, the client's redial window), and `kran run`
-     redials a lost daemon for `ClientReconnect` =
-     `DaemonStartBound` (90 s, the longest a restart may take until the
-     new daemon serves: graceful stop 5 s, the service manager's respawn,
-     the new start on a loaded machine) + `ReattachWait`, so it is still
-     dialing for the whole time the daemon waits for it. When a wait ends
-     the daemon logs whether any run session ever dialled it for that job
-     and after how long, or that none did. Only a daemon not
+     job, queued or running, for its `kran run` the whole of
+     `ClientReconnect` (110 s) after restoring it (a queued job holds
+     nothing, a job in setup is covered by the target's lease and its
+     hand-over hold, a running one runs anyway), and `kran run` redials a
+     lost daemon for `ClientReconnect` = `DaemonStartBound` (90 s, the
+     longest a restart may take until the new daemon serves: graceful stop
+     5 s, the service manager's respawn, the new start on a loaded
+     machine) + `ReattachWait` (20 s). The daemon's window counts from the
+     restore and the client's from the drop, so the daemon outwaits the
+     client: a client still redialing finds the job. When a wait ends the
+     daemon logs whether any run session asked for the job after the
+     restore (even one whose request was refused) and after how long, or
+     that none did. Only a daemon not
      back after that is gone: then a queued job's `kran run` runs the
      command itself, once (with `--remote`/`--no-fallback` it exits 125),
      and so does one that lost the daemon before its submit was answered.

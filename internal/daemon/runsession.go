@@ -103,16 +103,21 @@ func (d *Daemon) serveRun(conn net.Conn, br *bufio.Reader, clientPID int) {
 		d.startDriver(e, driveFresh)
 	case proto.FrameReattach:
 		var ra proto.Reattach
+		// Noted before anything is checked, so a restored job's log line
+		// can say a client asked even when its request was refused.
 		if err := json.Unmarshal(p, &ra); err != nil || !validID(ra.JobID) {
+			d.strayAsks.Add(1)
 			rc.fail("malformed reattach", "")
 			return
 		}
 		offset, reattach = ra.Offset, true
 		e = d.jobs.get(ra.JobID)
 		if e == nil {
+			d.strayAsks.Add(1)
 			d.serveFinished(rc, ra)
 			return
 		}
+		e.noteAsk()
 		e.attach()
 	default:
 		rc.fail("expected submit or reattach, got "+t.String(), "")

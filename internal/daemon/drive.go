@@ -101,9 +101,10 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			// run reattaches (SPEC §6.1); until it does, no heartbeat goes
 			// to the target, whose supervisor starts the command only
 			// after one. Without its kran run the job is canceled there.
-			if !d.waitForCLIFor(ctx, e, d.t.CLIReattachWait) {
-				if ctx.Err() == nil {
-					d.logCLIWaitEnd(e, d.t.CLIReattachWait, false)
+			wait := d.reconnectWait()
+			if !d.waitForCLIFor(ctx, e, wait) {
+				if ctx.Err() == nil && !e.ended() {
+					d.logCLIWaitEnd(e, wait, false)
 					e.requestCancel("its kran run did not reconnect after the daemon restarted", "TERM")
 					d.cancelOnTarget(job.Node, e.rid())
 					d.finishCanceledBeforeStart(e)
@@ -147,10 +148,12 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 		// A kran run that lost us before its job was placed runs the
 		// command itself: placing it again without a reattached CLI would
 		// run it twice.
-		if !d.waitForCLI(ctx, e) {
-			if ctx.Err() != nil {
+		wait := d.reconnectWait()
+		if !d.waitForCLIFor(ctx, e, wait) {
+			if ctx.Err() != nil || e.ended() {
 				return
 			}
+			d.logCLIWaitEnd(e, wait, false)
 			e.requestCancel("its kran run did not reconnect after the daemon restarted", "TERM")
 			if unsettled {
 				d.cancelOnTarget(prev.Node, e.rid())
@@ -533,18 +536,10 @@ func (d *Daemon) waitForCLIFor(ctx context.Context, e *jobEntry, wait time.Durat
 // whose CLI does not come back within CLIReconnectWait: nobody would see its
 // result. It says how the wait ended either way.
 func (d *Daemon) cancelWithoutCLI(ctx context.Context, e *jobEntry) {
-	wait := d.t.CLIReconnectWait
-	if wait < d.t.CLIReattachWait {
-		wait = d.t.CLIReattachWait
-	}
+	wait := d.reconnectWait()
 	ok := d.waitForCLIFor(ctx, e, wait)
-	if ctx.Err() != nil {
-		return
-	}
-	select {
-	case <-e.done:
-		return // the job ended on its own meanwhile
-	default:
+	if ctx.Err() != nil || e.ended() {
+		return // stopping, or the job ended on its own meanwhile
 	}
 	d.logCLIWaitEnd(e, wait, ok)
 	if !ok {
@@ -552,20 +547,41 @@ func (d *Daemon) cancelWithoutCLI(ctx context.Context, e *jobEntry) {
 	}
 }
 
-// logCLIWaitEnd records how a restored job's wait for its kran run ended:
-// whether any run session ever reached the new daemon for this job (even a
-// failed attempt) and after how long, or that none came.
-func (d *Daemon) logCLIWaitEnd(e *jobEntry, wait time.Duration, came bool) {
-	e.mu.Lock()
-	restoredAt, first := e.restoredAt, e.firstAttempt
-	e.mu.Unlock()
-	switch {
-	case !first.IsZero() && !restoredAt.IsZero():
-		d.logf("job %s: wait for its kran run ended (%s allowed): a run session first dialled the new daemon %s after the restore (reattached: %t)",
-			e.id, wait, first.Sub(restoredAt).Round(time.Millisecond), came)
-	default:
-		d.logf("job %s: wait for its kran run ended (%s allowed): no kran run dialled the new daemon for this job; canceling it", e.id, wait)
+// reconnectWait is how long a restored job waits for its kran run: the
+// client's whole redial window (never less than CLIReattachWait). The
+// daemon's window counts from the restore and the client's from the drop,
+// so the daemon outwaits the client.
+func (d *Daemon) reconnectWait() time.Duration {
+	if d.t.CLIReconnectWait > d.t.CLIReattachWait {
+		return d.t.CLIReconnectWait
 	}
+	return d.t.CLIReattachWait
+}
+
+// ended reports whether the job has a final state.
+func (e *jobEntry) ended() bool {
+	select {
+	case <-e.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// logCLIWaitEnd records how a restored job's wait for its kran run ended:
+// whether any run session asked for this job after the restore (even one
+// whose request was refused) and after how long, or that none did.
+func (d *Daemon) logCLIWaitEnd(e *jobEntry, wait time.Duration, attached bool) {
+	e.mu.Lock()
+	restoredAt, first := e.restoredAt, e.firstAsk
+	e.mu.Unlock()
+	if !first.IsZero() && !restoredAt.IsZero() {
+		d.logf("job %s: wait for its kran run ended (%s allowed): a run session asked for this job %s after the restore (attached: %t)",
+			e.id, wait, first.Sub(restoredAt).Round(time.Millisecond), attached)
+		return
+	}
+	d.logf("job %s: wait for its kran run ended (%s allowed): no run session asked for this job (%d reattach request(s) since start were unreadable or for other jobs)",
+		e.id, wait, d.strayAsks.Load())
 }
 
 func (d *Daemon) awaitPlacement(ctx context.Context, e *jobEntry, t scheduler.Ticket) (scheduler.Placement, error) {

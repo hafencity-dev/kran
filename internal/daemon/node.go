@@ -152,6 +152,9 @@ type Deps struct {
 
 // Daemon is one node's daemon.
 type Daemon struct {
+	// strayAsks counts reattach requests that were unreadable or for a job
+	// this daemon does not hold (restored jobs' wait-end log).
+	strayAsks atomic.Int64
 	// peerMethodsOff: peer methods this daemon answers as unknown, as a
 	// kran older than them does (tests of mixed versions; set before Run).
 	peerMethodsOff map[string]bool

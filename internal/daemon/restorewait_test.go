@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -36,10 +37,16 @@ func jobState(a *testNode, id string) proto.JobState {
 	return j.State
 }
 
+// midWait is a moment inside the window between the short wait and the long
+// one, with the same margin to both (3 s each in the test timing).
+func midWait(a *testNode) time.Duration {
+	return a.timing.CLIReattachWait + (a.timing.CLIReconnectWait-a.timing.CLIReattachWait)/2
+}
+
 // A restored job that already runs on its target and whose kran run never
 // comes is canceled only after CLIReconnectWait (the client's whole redial
 // window, 110 s in production), not after CLIReattachWait (20 s), and the
-// log says no kran run dialled the new daemon.
+// log says no run session asked for it.
 func TestRestoredRunningJobWithoutCLIWaitsTheWholeReconnectWindow(t *testing.T) {
 	a, b, logs := restoreWaitNodes(t)
 	ws := workspaceDir(t, map[string]string{"f": "x"})
@@ -55,29 +62,25 @@ func TestRestoredRunningJobWithoutCLIWaitsTheWholeReconnectWindow(t *testing.T) 
 		}})
 	stoppedNode(t, a)
 	a.start()
-	restored := time.Now()
-	// Past CLIReattachWait (3 s) the job still runs.
-	time.Sleep(a.timing.CLIReattachWait + time.Second)
+	time.Sleep(midWait(a))
 	if st := jobState(a, res.jobID); st.Terminal() {
-		t.Fatalf("job %s %s after the restart: canceled at the short wait although it runs on b", res.jobID, st)
+		t.Fatalf("job %s %s: canceled at the short wait although it runs on b", res.jobID, st)
 	}
-	waitFor(t, 15*time.Second, "job canceled", func() bool { return jobState(a, res.jobID) == proto.JobCanceled })
-	if el := time.Since(restored); el < a.timing.CLIReconnectWait-time.Second {
-		t.Fatalf("canceled after %s, the wait is %s", el, a.timing.CLIReconnectWait)
-	}
-	if logs.count("no kran run dialled the new daemon") != 1 {
+	waitFor(t, 25*time.Second, "job canceled", func() bool { return jobState(a, res.jobID) == proto.JobCanceled })
+	if logs.count("no run session asked for this job") != 1 {
 		t.Fatalf("log says nothing of the missing client:\n%s", logs.all())
 	}
 	waitFor(t, 5*time.Second, "b clean", func() bool { return len(b.exec.Active()) == 0 && b.exec.heldSlots() == 0 })
 }
 
-// A restored job that had not started (setup on its target) keeps the short
-// wait: nothing runs for a client to be late for, and the target starts the
-// command only after a heartbeat.
-func TestRestoredNotStartedJobKeepsTheShortWait(t *testing.T) {
+// A restored job that had not started (setup on its target) waits as long:
+// a queued job holds nothing and a job in setup is covered by the target's
+// lease and its hand-over hold, so a client back after the short wait still
+// finds it.
+func TestRestoredNotStartedJobAlsoWaitsTheWholeReconnectWindow(t *testing.T) {
 	a, b, logs := restoreWaitNodes(t)
 	b.exec.mu.Lock()
-	b.exec.setup = 30 * time.Second
+	b.exec.setup = 60 * time.Second
 	b.exec.mu.Unlock()
 	ws := workspaceDir(t, map[string]string{"f": "x"})
 	ctx, cancel := testContext(40 * time.Second)
@@ -93,12 +96,60 @@ func TestRestoredNotStartedJobKeepsTheShortWait(t *testing.T) {
 		}})
 	stoppedNode(t, a)
 	a.start()
-	restored := time.Now()
-	waitFor(t, 15*time.Second, "job ended", func() bool { return jobState(a, res.jobID).Terminal() })
-	if el := time.Since(restored); el > a.timing.CLIReattachWait+(a.timing.CLIReconnectWait-a.timing.CLIReattachWait)/2 {
-		t.Fatalf("ended after %s: longer than the short wait %s", el, a.timing.CLIReattachWait)
+	time.Sleep(midWait(a))
+	if st := jobState(a, res.jobID); st.Terminal() {
+		t.Fatalf("job %s %s at the short wait; a client may still be redialing", res.jobID, st)
 	}
-	if logs.count("wait for its kran run ended") != 1 || !strings.Contains(logs.all(), "no kran run dialled") {
+	waitFor(t, 25*time.Second, "job ended", func() bool { return jobState(a, res.jobID).Terminal() })
+	if logs.count("no run session asked for this job") != 1 {
 		t.Fatalf("log:\n%s", logs.all())
+	}
+}
+
+// A run session whose reattach is refused still counts as having asked: the
+// wait-end line says so, instead of "none came".
+func TestRestoredJobLogsARefusedAsk(t *testing.T) {
+	a, _, logs := restoreWaitNodes(t)
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(40 * time.Second)
+	defer cancel()
+	var once sync.Once
+	res, _ := runCLI(ctx, a.sock(), shSpec(ws, "echo go; sleep 60"), cliOpts{
+		hook: func(rs client.RunSession, ft proto.FrameType, p []byte, r *cliResult) error {
+			if ft == proto.FrameStdout {
+				once.Do(func() { go a.stop() })
+			}
+			return nil
+		}})
+	stoppedNode(t, a)
+	a.start()
+	// A garbled reattach: refused.
+	cl, err := client.DialSocket(ctx, a.sock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	rs, err := cl.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs.Send(proto.FrameReattach, []byte("{not json"))
+	waitFor(t, 25*time.Second, "job canceled", func() bool { return jobState(a, res.jobID) == proto.JobCanceled })
+	if !strings.Contains(logs.all(), "no run session asked for this job (1 reattach request(s)") {
+		t.Fatalf("log:\n%s", logs.all())
+	}
+}
+
+// The wait-end line of a job whose client asked, however it went.
+func TestWaitEndLineNamesAnAskThatWasNotAttached(t *testing.T) {
+	logs := &logCapture{}
+	d := &Daemon{t: Timing{}, logf: func(f string, a ...any) { logs.add(fmt.Sprintf(f, a...)) }}
+	d.jobs = newJobTable(d)
+	e := d.jobs.newEntry(proto.Job{Spec: proto.JobSpec{ID: "j1"}}, nil)
+	e.restored, e.restoredAt = true, time.Now().Add(-5*time.Second)
+	e.noteAsk()
+	d.logCLIWaitEnd(e, time.Minute, false)
+	if !strings.Contains(logs.all(), "a run session asked for this job") || !strings.Contains(logs.all(), "(attached: false)") {
+		t.Fatalf("log: %s", logs.all())
 	}
 }
