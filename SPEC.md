@@ -1594,10 +1594,15 @@ pass, anything that holds the memory is stopped).
   ended 125 on `slot.commit`/`slot.diff` deadlines. A job that may run only
   there (`--node`, `--remote`, `--no-fallback`) waits ("waiting: ...") and
   starts there again after a pause that doubles from 1 s to 20 s, for at
-  most 10 minutes in all (`SyncRetryWait`); then it ends `infra_error` as
+  most 10 minutes in all (`SyncRetryWait`; the steps and the pauses count,
+  not the time the job sat queued, and the count starts again when the job
+  is started again after an eviction or a lost node); then it ends `infra_error` as
   before, the reason naming the attempts ("gave up after N attempts over
   ..."). Any other job goes to another node; the node never counts a
-  deadline as a failure toward its circuit breaker. A refusal, a digest
+  deadline as a failure toward its circuit breaker. A step that still runs
+  on the node when the origin's deadline closes it (a commit on a slow
+  disk) keeps the reservation, canceled, until it ends; an admission
+  meanwhile answers `busy` and the job asks again. A refusal, a digest
   mismatch, a full disk or the job's own setup still fail as before.
   Mixed versions: a node that does not report slots (older) keeps its 4
   and the scheduler does not count them; a job that then finds them all

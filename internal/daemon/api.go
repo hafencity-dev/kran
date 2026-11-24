@@ -294,9 +294,15 @@ func (d *Daemon) handleJobs(w http.ResponseWriter, r *http.Request) {
 // first without duplicates.
 func (d *Daemon) withActiveJobs(ctx context.Context, jobs []proto.Job, q store.JobQuery) ([]proto.Job, error) {
 	have := make(map[string]bool, len(jobs))
+	kept := jobs[:0:0]
 	for _, j := range jobs {
+		if !j.State.Terminal() && d.jobs.get(j.Spec.ID) == nil {
+			continue // stored active, held by no live entry (see below)
+		}
 		have[j.Spec.ID] = true
+		kept = append(kept, j)
 	}
+	jobs = kept
 	add := func(j proto.Job) {
 		if j.State.Terminal() || have[j.Spec.ID] || !jobMatches(j, q) {
 			return
@@ -309,10 +315,12 @@ func (d *Daemon) withActiveJobs(ctx context.Context, jobs []proto.Job, q store.J
 		return nil, err
 	}
 	for _, j := range stored {
+		// Only a job this daemon holds is listed: a stored row without a
+		// live entry (restore skipped it, a persist failed) is one status
+		// and cancel do not know, and would read running forever.
 		if e := d.jobs.get(j.Spec.ID); e != nil {
-			j = e.snapshot()
+			add(e.snapshot())
 		}
-		add(j)
 	}
 	for _, e := range d.jobs.list() {
 		add(e.snapshot())

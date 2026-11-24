@@ -399,6 +399,10 @@ func (c *peerConn) fail(code string, format string, args ...any) error {
 	return c.writeJSON(proto.PeerResponse{OK: false, Code: code, Error: fmt.Sprintf(format, args...)})
 }
 
+// connDeadlineSlack is how much later than its context a call's stream
+// deadline falls.
+const connDeadlineSlack = 2 * time.Second
+
 // call opens a stream, sends the request and reads the response. On success
 // the stream is returned open (streaming methods continue on it); the caller
 // closes it. ctx bounds the request/response exchange only.
@@ -414,7 +418,10 @@ func peerCall(ctx context.Context, s transport.Session, method, jobID string, bo
 	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 	if dl, ok := ctx.Deadline(); ok {
-		c.SetDeadline(dl)
+		// A little after the context's own: a step that runs out its time
+		// is then the context's deadline (typed so), never the stream's
+		// timeout racing it.
+		c.SetDeadline(dl.Add(connDeadlineSlack))
 	} else {
 		c.SetDeadline(time.Now().Add(30 * time.Second))
 	}

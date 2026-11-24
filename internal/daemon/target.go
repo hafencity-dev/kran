@@ -304,6 +304,13 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 		if j.started {
 			return &admitError{codeJobStarted, fmt.Sprintf("job %s already started on %s", id, d.self)}
 		}
+		if j.canceled {
+			// The origin gave this placement up while a step of it (a slot
+			// commit on a slow disk) was still running; it is released when
+			// that ends. The origin asks again then, not into a placement
+			// it has abandoned.
+			return &admitError{codeBusy, fmt.Sprintf("%s: the previous placement of job %s is still finishing its sync", d.self, id)}
+		}
 		j.reservedAt = d.now()
 		j.sess = sess
 		return nil

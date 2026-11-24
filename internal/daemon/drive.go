@@ -198,10 +198,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 // where kran's lending ended it (SPEC §6.1 step 8).
 func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket) {
 	var lastFail *prestartError
-	var transportSince time.Time // first transport failure of a start on a node the job may only run on
-	transportFails := 0
-	var stepSince time.Time // first sync-step deadline of a start on a node the job may only run on
-	stepFails := 0
+	var w startWaits
 	for {
 		p, err := d.awaitPlacement(ctx, e, ticket)
 		if err != nil {
@@ -218,6 +215,7 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			return
 		}
 		e.markPlaced(p)
+		placedAt := d.now()
 		d.publishQueue()
 		spec := e.snapshot().Spec
 		if lastFail != nil {
@@ -245,6 +243,7 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 					return
 				}
 				ticket, lastFail = t, nil
+				w.reset()
 				continue
 			}
 			return
@@ -260,6 +259,7 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 				return
 			}
 			ticket, lastFail = t, nil
+			w.reset()
 			continue
 		}
 		var pe *prestartError
@@ -291,15 +291,18 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			e.unplace()
 			e.setState(proto.JobQueued, "waiting: "+why)
 			if spec.Req.Node == p.Node || spec.NoFallback || spec.Req.Prefer == proto.PreferRemote {
-				if stepSince.IsZero() {
-					stepSince = d.now()
-				}
-				stepFails++
-				if d.now().Sub(stepSince) < d.t.SyncRetryWait {
+				// The bound counts what the steps themselves took and the
+				// pauses between them, never the time the job sat queued
+				// (behind the node's I/O gate, say).
+				w.stepFails++
+				w.stepSpent += d.now().Sub(placedAt)
+				pause := d.backoff(w.stepFails)
+				if w.stepSpent+pause < d.t.SyncRetryWait {
+					w.stepSpent += pause
 					d.logf("job %s: %s; trying it there again", e.id, why)
 					d.deps.Sched.Release(e.id, nil)
 					e.notice("queued", "waiting: "+why)
-					if !d.pauseBackoff(ctx, e, stepFails) {
+					if !d.pauseFor(ctx, e, pause) {
 						return
 					}
 					j := e.snapshot()
@@ -307,7 +310,7 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 					d.publishQueue()
 					continue
 				}
-				pe = &prestartError{node: pe.node, err: &stepDeadlineError{fmt.Errorf("%w; gave up after %d attempts over %s", pe.err, stepFails, d.now().Sub(stepSince).Round(time.Second))}}
+				pe = &prestartError{node: pe.node, err: &stepDeadlineError{fmt.Errorf("%w; gave up after %d attempts over %s", pe.err, w.stepFails, w.stepSpent.Round(time.Second))}}
 				why = pe.err.Error()
 			}
 			lastFail = pe
@@ -353,18 +356,18 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			// restarts): the job may run nowhere else, so it waits for the
 			// node, bounded, instead of ending "and no other node can run
 			// it". A failure of the job's own is not this.
-			if transportSince.IsZero() {
-				transportSince = d.now()
+			if w.transportSince.IsZero() {
+				w.transportSince = d.now()
 			}
-			if d.now().Sub(transportSince) < d.t.HandoverTTL {
+			if d.now().Sub(w.transportSince) < d.t.HandoverTTL {
 				why := fmt.Sprintf("%s was cut off before the job started (%v); waiting for it to come back", p.Node, pe.err)
 				d.logf("job %s: %s", e.id, why)
 				d.deps.Sched.Release(e.id, nil)
 				e.unplace()
 				e.setState(proto.JobQueued, "waiting: "+why)
 				e.notice("queued", "waiting: "+why)
-				transportFails++
-				if !d.awaitNode(ctx, e, p.Node, transportFails) {
+				w.transportFails++
+				if !d.awaitNode(ctx, e, p.Node, w.transportFails) {
 					return
 				}
 				j := e.snapshot()
@@ -443,16 +446,20 @@ func (d *Daemon) awaitNode(ctx context.Context, e *jobEntry, node string, tries 
 	return ctx.Err() == nil
 }
 
-// pauseBackoff waits BackoffMin doubling to BackoffMax by the number of
-// tries; false when the job was canceled meanwhile (it is then finished) or
-// the daemon stops.
-func (d *Daemon) pauseBackoff(ctx context.Context, e *jobEntry, tries int) bool {
+// backoff is BackoffMin doubling to BackoffMax by the number of tries.
+func (d *Daemon) backoff(tries int) time.Duration {
 	pause := d.t.BackoffMin
 	for i := 1; i < tries && pause < d.t.BackoffMax; i++ {
 		pause *= 2
 	}
+	return min(pause, d.t.BackoffMax)
+}
+
+// pauseFor waits pause; false when the job was canceled meanwhile (it is
+// then finished) or the daemon stops.
+func (d *Daemon) pauseFor(ctx context.Context, e *jobEntry, pause time.Duration) bool {
 	select {
-	case <-time.After(min(pause, d.t.BackoffMax)):
+	case <-time.After(pause):
 		return true
 	case <-e.cancelCh:
 		d.finishCanceledBeforeStart(e)
@@ -461,6 +468,19 @@ func (d *Daemon) pauseBackoff(ctx context.Context, e *jobEntry, tries int) bool 
 		return false
 	}
 }
+
+// startWaits is what place() has waited for one start of a job on a node it
+// may only run on: cut connections (HandoverTTL) and sync steps that ran out
+// their deadline (SyncRetryWait). A job started again after kran's lending
+// or a lost node begins with nothing waited.
+type startWaits struct {
+	transportSince time.Time // first transport failure of this start
+	transportFails int
+	stepSpent      time.Duration // time of the steps that ran out their deadline, and of the pauses between them
+	stepFails      int
+}
+
+func (w *startWaits) reset() { *w = startWaits{} }
 
 // pauseBeforeRequeue gives a full target one metrics interval to report
 // its new load before the job is placed again; false when the job was

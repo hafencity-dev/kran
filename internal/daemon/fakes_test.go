@@ -497,6 +497,7 @@ type fakeExec struct {
 	commitStalls int // the next this many Commits wait for their context to end (a saturated disk)
 	commitCalls  int
 	putBlobErr   error         // PutBlob fails with it (disk full)
+	commitHold   time.Duration // a stalled Commit ignores its context this long (the host path commitLocal does)
 	startGate    chan struct{} // Start blocks until closed (nil = no wait); starting counts entries
 	// endBeforeStart: Start succeeds but the job ends with this exit
 	// without running the command (setup failed, command not found …).
@@ -660,6 +661,13 @@ func (x *fakeExec) Commit(ctx context.Context, slot proto.SlotRef, m *proto.Mani
 	}
 	x.mu.Unlock()
 	if stall {
+		x.mu.Lock()
+		hold := x.commitHold
+		x.mu.Unlock()
+		if hold > 0 {
+			time.Sleep(hold)
+			return errors.New("late")
+		}
 		<-ctx.Done()
 		return ctx.Err()
 	}

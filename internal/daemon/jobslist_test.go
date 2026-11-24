@@ -53,6 +53,17 @@ func TestJobsListKeepsActiveJobsWhateverTheLimit(t *testing.T) {
 			for i := 0; i < 30; i++ {
 				put(fmt.Sprintf("done%02d", i), proto.JobSucceeded, "me", "mbt", 10+i)
 			}
+			// The daemon holds the active rows it restored.
+			for _, id := range []string{"old-running", "old-queued"} {
+				j, err := st.GetJob(context.Background(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.jobs.add(d.jobs.newEntry(*j, nil))
+			}
+			// A stored active row no live entry holds (restore skipped it, a
+			// persist failed) is not listed: status and cancel do not know it.
+			put("orphan", proto.JobRunning, "me", "mbt", 2)
 			// A live entry the store has not seen yet.
 			e := d.jobs.newEntry(proto.Job{Spec: proto.JobSpec{ID: "live-only", Owner: proto.Owner{ID: "me", Name: "me"}},
 				State: proto.JobSyncing, Origin: "a", QueuedAt: base.Add(time.Second)}, nil)
@@ -77,6 +88,9 @@ func TestJobsListKeepsActiveJobsWhateverTheLimit(t *testing.T) {
 			for _, lim := range []string{"", "limit=5", "limit=1000"} {
 				jobs := list(lim)
 				m := ids(jobs)
+				if m["orphan"] != 0 {
+					t.Errorf("%q: a stored row without a live entry is listed", lim)
+				}
 				for _, id := range []string{"old-running", "old-queued", "live-only"} {
 					if m[id] != 1 {
 						t.Errorf("%q: %s listed %d times", lim, id, m[id])
