@@ -74,6 +74,7 @@ func (s *sched) dispatch(now time.Time) {
 	views := make(map[string]*nodeView, len(names))
 	for _, n := range names {
 		views[n] = s.view(n, now)
+		views[n].seeEmpty(now)
 	}
 	queue := s.ordered(now)
 	holds := map[string]hold{}
@@ -104,7 +105,7 @@ func (s *sched) dispatch(now time.Time) {
 				continue
 			}
 		}
-		res := s.tryPlace(j, views, names, now, holds)
+		res := s.tryByPriority(j, views, names, now, holds)
 		switch res {
 		case placedJob, heldNode:
 			clear(memo)
@@ -448,6 +449,15 @@ func (j *sjob) shapeKey() string {
 	return b.String()
 }
 
+// tryByPriority is tryPlace with the holds of jobs of a lower priority
+// lifted: they do not count against j (SPEC §6.3).
+func (s *sched) tryByPriority(j *sjob, views map[string]*nodeView, names []string, now time.Time, holds map[string]hold) outcome {
+	lifted := liftLower(j, holds)
+	res := s.tryPlace(j, views, names, now, holds)
+	s.putBack(j, lifted, holds)
+	return res
+}
+
 // tryPlace evaluates one queued job against current views; it places the
 // job (updating views) or sets j.reason.
 func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, now time.Time, holds map[string]hold) outcome {
@@ -514,7 +524,7 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 		}
 		j.reason = "waiting: est. " + fmtDur(j.est.Duration) + ", too short to send elsewhere; " +
 			strings.TrimPrefix(s.resourceReason(j, []*cand{selfCand}), "waiting: ")
-		if s.maybeHold(j, []*cand{selfCand}, starving, holds) {
+		if s.maybeHold(j, []*cand{selfCand}, starving, now, holds) {
 			return heldNode
 		}
 		return noFitAnywhere
@@ -613,7 +623,7 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, starving bool,
 		return noFitAnywhere
 	}
 	j.reason = s.resourceReason(j, cands) + otherReasons(whys)
-	if s.maybeHold(j, cands, starving, holds) {
+	if s.maybeHold(j, cands, starving, now, holds) {
 		return heldNode
 	}
 	return noFitAnywhere
@@ -641,11 +651,12 @@ func otherReasons(whys []*ineligible) string {
 // maybeHold makes a starving job's best node keep freed resources for it:
 // later jobs in the pass see them as taken, so the starving job fits as
 // soon as enough running jobs end (no starvation by a stream of small jobs).
-func (s *sched) maybeHold(j *sjob, cands []*cand, starving bool, holds map[string]hold) bool {
+func (s *sched) maybeHold(j *sjob, cands []*cand, starving bool, now time.Time, holds map[string]hold) bool {
 	if !starving {
 		return false
 	}
 	var target *cand
+	noHold := ""
 	for _, c := range cands {
 		// Never a machine that holds room back from this job (SPEC §6.12):
 		// it starts there only once its need plus that room is free, and
@@ -657,22 +668,33 @@ func (s *sched) maybeHold(j *sjob, cands []*cand, starving bool, holds map[strin
 		if _, taken := holds[c.v.name]; taken {
 			continue
 		}
+		// Nor one where the job could not start with nothing but the jobs
+		// running there gone: the machine would wait for nothing.
+		if ok, room := c.couldStart(now); !ok {
+			if noHold == "" {
+				noHold = noHoldWords(c.v.name, room)
+			}
+			continue
+		}
 		if target == nil || c.wait < target.wait ||
 			(c.wait == target.wait && math.IsInf(c.wait, 1) && c.v.capMem(c.rt) > target.v.capMem(target.rt)) {
 			target = c
 		}
 	}
 	if target == nil {
+		j.reason += noHold
 		return false
 	}
 	res := proto.Resources{CPUs: target.cpu, Mem: target.mem}
 	// Held in the node's view and in the one its hold class is judged
 	// against (holdloan.go): every later job of the pass sees it (review
 	// R8).
+	var took []heldRoom
 	for _, w := range target.v.twins() {
-		w.hold(target.rt, res)
+		took = append(took, w.hold(target.rt, res))
 	}
-	holds[target.v.name] = hold{job: j.id, res: res, ask: proto.Resources{CPUs: target.cpu, Mem: target.ak.mem}, noBorrow: target.ak.noBorrow, vm: target.rt.vm}
+	holds[target.v.name] = hold{job: j.id, res: res, ask: proto.Resources{CPUs: target.cpu, Mem: target.ak.mem}, noBorrow: target.ak.noBorrow, vm: target.rt.vm,
+		prio: j.prio, room: took, before: j.reason}
 	j.reason += "; next in line on " + target.v.name
 	return true
 }
@@ -682,14 +704,18 @@ func (s *sched) holdAll(j *sjob, c *cand, holds map[string]hold) bool {
 		return false
 	}
 	res := proto.Resources{CPUs: c.v.capCPU(c.rt), Mem: c.v.capMem(c.rt)}
+	var took []heldRoom
 	for _, w := range c.v.twins() { // both views (review R8)
+		r := heldRoom{v: w}
 		for _, p := range w.pools(c.rt) {
 			p.holdCPU += p.capCPU
 			p.holdMem += p.capMem
 			p.holdLive += p.capMem
+			r.pools = append(r.pools, heldPool{p, p.capCPU, p.capMem, p.capMem})
 		}
+		took = append(took, r)
 	}
-	holds[c.v.name] = hold{job: j.id, res: res, ask: res, vm: c.rt.vm}
+	holds[c.v.name] = hold{job: j.id, res: res, ask: res, vm: c.rt.vm, prio: j.prio, room: took, before: j.reason}
 	return true
 }
 

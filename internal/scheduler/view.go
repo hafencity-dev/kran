@@ -497,18 +497,22 @@ func (v *nodeView) take(rt rtView, r, ak proto.Resources) {
 
 // hold keeps room for a starving job in the runtime's pools for the rest
 // of the pass.
-func (v *nodeView) hold(rt rtView, r proto.Resources) {
+func (v *nodeView) hold(rt rtView, r proto.Resources) heldRoom {
+	took := heldRoom{v: v}
 	for _, c := range v.charges(rt, r.Mem, false) {
 		c.p.holdCPU += r.CPUs
 		c.p.holdMem += c.mem
 		c.p.holdLive += c.live
+		took.pools = append(took.pools, heldPool{c.p, r.CPUs, c.mem, c.live})
 		if c.p == &v.host && v.inVM(rt) && v.vmGuard == guardNone {
 			v.vmGrow -= c.live
 			v.vmHeldGrow += c.live
 			v.vmClaimed += c.mem
 			v.vmHeldClaimed += c.mem
+			took.grow, took.vmMem = c.live, c.mem
 		}
 	}
+	return took
 }
 
 // shortage is the pool that keeps a job out of a runtime, and what it has.

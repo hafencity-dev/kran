@@ -53,7 +53,9 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	if !ok {
 		return Placement{}, &AdmitError{Code: "no_runtime", Reason: fmt.Sprintf("%s: no %s runtime available", self, kind)}
 	}
-	if h, ok := s.holds[self]; ok {
+	if h, ok := s.holds[self]; ok && prioRank[h.prio] >= prioRank[foreignPrio(job.Spec)] {
+		// A hold of a lower priority than the job's does not count against
+		// it (SPEC §6.3).
 		v.hold(v.heldRuntime(h), h.res)
 	}
 	est := job.Estimate
@@ -179,6 +181,18 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	s.foreign[id] = a
 	s.dispatch(now) // queue reasons now see less room
 	return pl, nil
+}
+
+// foreignPrio is the priority of a job another origin offers, as Submit
+// reads it there.
+func foreignPrio(spec proto.JobSpec) proto.Priority {
+	if _, ok := prioWeight[spec.Priority]; ok {
+		return spec.Priority
+	}
+	if spec.TTY != nil {
+		return proto.PriorityHigh
+	}
+	return proto.PriorityNormal
 }
 
 func (s *sched) selfRuntime(v *nodeView, kind proto.RuntimeKind) (rtView, bool) {

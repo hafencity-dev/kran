@@ -1407,11 +1407,11 @@ reason ends "next in line on server").
   something no job's end gives back (the owner's programs, the containers
   jobs left running, counted at their peak), so it holds nothing; it is
   judged so from 30 s after the last job there ended, with a reading at
-  least 10 s younger than that end (a job's memory is in the live figure
-  until the next reading). While jobs run there, what they give back is an
-  estimate: the live memory plus what the running jobs (of every origin)
-  are booked at and what the containers a running job created are counted
-  at. A job that fits by it may hold. One that does not is judged by the
+  least 10 s younger than the last one before that end (a job's memory is
+  in the live figure until the next reading). While jobs run there, what they give back is an
+  estimate: the live memory plus what the running jobs are booked at (of
+  other origins' jobs what the node says they use) and what the containers
+  a running job created are counted at. A job that fits by it may hold. One that does not is judged by the
   room the machine had when it was last seen empty (the same 30 s and
   reading; kept per runtime while the daemon runs): larger than that room
   too, it holds nothing; otherwise, or where the machine was not seen empty

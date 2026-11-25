@@ -60,6 +60,7 @@ func TestHoldOnlyWhereItCouldStartIdle(t *testing.T) {
 	pending(t, big)
 	// Beside it, too: the machine was seen empty with 7.9 GiB, so what
 	// runs there now gives back nothing that would fit 8.0.
+	s.UpdateJobUsage("other", proto.Resources{CPUs: 3, Mem: 6 * gib})
 	laptopAt(s, clk, time.Minute, 6*gib)
 	small := s.Submit(newJob("small", "c", 1, gib/2, 7200, onNode("there"), withPrio(proto.PriorityLow)))
 	if _, ok := isPlaced(small); !ok {
@@ -164,7 +165,7 @@ func TestLowerPriorityNeverHoldsAgainstAHigherOne(t *testing.T) {
 	if r := reason(s, "head"); !strings.Contains(r, "; next in line on there") {
 		t.Fatalf("reason %q", r)
 	}
-	low := s.Submit(newJob("low", "c", 2, gib, 7200, onNode("there"), withPrio(proto.PriorityLow)))
+	low := s.Submit(newJob("low", "c", 2, gib, 4*3600, onNode("there"), withPrio(proto.PriorityLow)))
 	pending(t, low)
 	norm := s.Submit(newJob("norm", "d", 2, 2*gib, 7200, onNode("there")))
 	if _, ok := isPlaced(norm); !ok {
@@ -176,8 +177,8 @@ func TestLowerPriorityNeverHoldsAgainstAHigherOne(t *testing.T) {
 	pending(t, low)
 	pending(t, head)
 	// A starving normal job takes the hold over.
-	big := s.Submit(newJob("big", "e", 4, 6*gib, 700, onNode("there")))
-	laptopAt(s, clk, 3*time.Minute, 5*gib)
+	pending(t, s.Submit(newJob("big", "e", 4, 6*gib, 700, onNode("there"))))
+	laptopAt(s, clk, 3*time.Minute, 6*gib)
 	if r := reason(s, "big"); !strings.Contains(r, "; next in line on there") {
 		t.Errorf("big: %q", r)
 	}
