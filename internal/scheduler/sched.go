@@ -217,7 +217,7 @@ type nodeEntry struct {
 	// lastEnd, by its own clock.
 	lastEnd    time.Time
 	endReading time.Time
-	emptyRoom  map[proto.RuntimeKind]int64
+	emptyRoom  map[proto.RuntimeKind]emptyRoom
 }
 
 type ownerState struct {

@@ -20,7 +20,18 @@ const (
 	// that end (both by the node's clock): until then the live figure may
 	// still count the job's memory.
 	settleReading = 10 * time.Second
+	// emptyRoomFor: the room a machine had when it was last seen empty says
+	// what it could book for this long; a machine that never runs empty
+	// keeps no older figure (what else used it then may be gone).
+	emptyRoomFor = 20 * time.Minute
 )
+
+// emptyRoom is the memory a runtime had for jobs when its machine was seen
+// running none, and when.
+type emptyRoom struct {
+	mem int64
+	at  time.Time
+}
 
 // settled reports whether the node's readings show it without the jobs that
 // ended there.
@@ -35,10 +46,10 @@ func (v *nodeView) seeEmpty(now time.Time) {
 		return
 	}
 	if v.e.emptyRoom == nil {
-		v.e.emptyRoom = map[proto.RuntimeKind]int64{}
+		v.e.emptyRoom = map[proto.RuntimeKind]emptyRoom{}
 	}
 	for _, rt := range v.rts {
-		v.e.emptyRoom[rt.rt.Kind] = v.room(rt).Mem
+		v.e.emptyRoom[rt.rt.Kind] = emptyRoom{v.room(rt).Mem, now}
 	}
 }
 
@@ -52,7 +63,8 @@ func (c *cand) couldStart(j *sjob, now time.Time) (ok bool, room proto.Resources
 		running = v.base.running // the loans a class view leaves out run
 	}
 	seen, known := v.e.emptyRoom[c.rt.rt.Kind]
-	room = proto.Resources{CPUs: v.capCPU(c.rt), Mem: seen}
+	known = known && now.Sub(seen.at) <= emptyRoomFor
+	room = proto.Resources{CPUs: v.capCPU(c.rt), Mem: seen.mem}
 	switch {
 	case running > 0:
 		once := v.fitsOnceGone(c)
@@ -74,15 +86,15 @@ func (c *cand) couldStart(j *sjob, now time.Time) (ok bool, room proto.Resources
 	}
 	// The estimate may miss what running jobs give back (memory their own
 	// programs hold beside them): the room the machine had when it was last
-	// empty decides, and until it was seen so, a hold makes it so.
-	return !known || c.startNeed() <= seen, room
+	// empty decides, and where it was not seen so lately, a hold makes it so.
+	return !known || c.startNeed() <= seen.mem, room
 }
 
 // roomNoHold is the room of the runtime with the pass's holds left out.
 func (v *nodeView) roomNoHold(rt rtView) proto.Resources {
 	r := v.room(rt)
 	if seen, ok := v.e.emptyRoom[rt.rt.Kind]; ok {
-		r.Mem = seen
+		r.Mem = seen.mem
 	}
 	return r
 }

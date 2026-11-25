@@ -317,3 +317,82 @@ func TestDisplacedHoldMovesToAnotherMachine(t *testing.T) {
 		t.Errorf("low2: %q", r)
 	}
 }
+
+// A room seen while the owner's programs used the machine says nothing for
+// long: a machine that never runs empty keeps no old figure against a job
+// that could start there (review 2, F1: 60 of 60 younger jobs passed it).
+func TestHoldNotDeniedByAnOldEmptyRoom(t *testing.T) {
+	clk := &fakeClock{t0}
+	peer := func(avail int64) proto.NodeState {
+		n := linuxPeer(clk.Now())
+		n.Metrics.MemAvailable = avail
+		n.Metrics.Runtimes[proto.RuntimeContainer] = proto.RuntimeMetrics{CPUBusy: 0.03, MemAvailable: avail}
+		return n
+	}
+	s := schedAt(t, clk, "here", origin(t0), peer(30*gib))
+	step := func(d time.Duration, avail int64) {
+		clk.Advance(d)
+		s.UpdateNode(peer(avail))
+		s.Tick(clk.Now())
+	}
+	step(40*time.Second, 30*gib) // seen empty beside the owner's 30 GiB: 22 GiB
+	running := []string{"a", "b", "c", "d"}
+	for _, id := range running {
+		placed(t, s.Submit(newJob(id, id, 2, 2*gib, 3600, onNode("there"))))
+	}
+	use := func() int64 { // the owner's programs ended; each job uses 7 GiB
+		for _, id := range running {
+			s.UpdateJobUsage(id, proto.Resources{CPUs: 1, Mem: 7 * gib})
+		}
+		return 60*gib - int64(len(running))*7*gib
+	}
+	big := s.Submit(newJob("big", "x", 2, 40*gib, 700, onNode("there")))
+	pending(t, big)
+	step(3*time.Minute, use())
+	passed := 0
+	var waiting []string
+	for i := 0; i < 60; i++ {
+		id := "y" + strings.Repeat("i", i+1)
+		young := s.Submit(newJob(id, id, 2, 2*gib, 3600, onNode("there")))
+		if _, ok := isPlaced(young); ok {
+			running = append(running, id)
+			passed++
+		} else {
+			waiting = append(waiting, id)
+		}
+		if len(running) > 0 {
+			s.Release(running[0], nil)
+			running = running[1:]
+		}
+		step(time.Minute, use())
+		if _, ok := isPlaced(big); ok {
+			if passed > 20 {
+				t.Fatalf("big started after %d younger jobs (%d waited)", passed, len(waiting))
+			}
+			return
+		}
+	}
+	t.Fatalf("big never started, %d younger jobs did: %q", passed, reason(s, "big"))
+}
+
+// A machine first heard of (a restarted daemon) is not judged empty by that
+// report: the jobs running there may not be known yet.
+func TestHoldNewMachineIsNotSeenEmptyAtOnce(t *testing.T) {
+	clk := &fakeClock{t0}
+	n := laptop(t0, 6*gib) // a job's 6 GiB are in the reading, the job is not reported yet
+	s := schedAt(t, clk, "here", origin(t0), n)
+	n.Allocated = proto.Resources{CPUs: 4, Mem: gib}
+	n.AllocatedJobs, n.Running = []string{"foreign"}, 1
+	clk.Advance(5 * time.Second)
+	n.Metrics.Time = clk.Now()
+	s.UpdateNode(n)
+	head := s.Submit(newJob("head", "b", 4, fgib(7.5), 700, onNode("there")))
+	pending(t, head)
+	clk.Advance(3 * time.Minute)
+	n.Metrics.Time = clk.Now()
+	s.UpdateNode(n)
+	s.Tick(clk.Now())
+	if r := reason(s, "head"); !strings.Contains(r, "; next in line on there") {
+		t.Fatalf("reason %q", r)
+	}
+}

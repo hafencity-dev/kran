@@ -1414,11 +1414,12 @@ reason ends "next in line on server").
   other origins' jobs what the node says they use) and what the containers
   a running job created are counted at. A job that fits by it may hold. One that does not is judged by the
   room the machine had when it was last seen empty (the same 30 s and
-  reading; kept per runtime while the daemon runs): larger than that room
+  reading; kept per runtime for 20 min, since what else used the machine
+  then may be gone): larger than that room
   too, it holds nothing; otherwise, or where the machine was not seen empty
-  yet, it may hold, since the estimate may miss what a running job's own
+  in that time, it may hold, since the estimate may miss what a running job's own
   programs give back, and the machine running empty for it settles the
-  question. In the 30 s after the last job's end the last estimate stands. A
+  question (at most once in 20 min, for a job that never fits there). In the 30 s after the last job's end the last estimate stands. A
   job that may not run on lent memory counts its ask. A first run booked at its family's typical need counts the cap
   floor it starts with (§6.6). Holding nothing costs a job no place: it is
   still tried first, starts as soon as it fits, and holds again as soon as
@@ -1437,8 +1438,9 @@ reason ends "next in line on server").
   hold was taken over looks for another machine to hold at once. Among jobs
   of one priority the one that waited longest holds, as before, and a
   starving low-priority job that fits is still tried, and started, before
-  a younger job of a higher priority. A low-priority job that never fits
-  beside the higher ones has no bound on its wait.
+  a younger job of a higher priority. A job of a lower priority that never
+  fits beside the higher ones has no bound on its wait (also normal beside
+  high, the default of a terminal's jobs).
 
 **Backfill**: a later job still starts
 on a held node when that cannot delay the held job by the estimates: it
