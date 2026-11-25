@@ -1406,7 +1406,8 @@ reason ends "next in line on server").
   runs there this is exact: a job that does not fit then is kept out by
   something no job's end gives back (the owner's programs, the containers
   jobs left running, counted at their peak), so it holds nothing; it is
-  judged so from 30 s after the last job there ended, with a reading at
+  judged so from 30 s after the last job there ended (or the daemon started
+  and first heard of the machine), with a reading at
   least 10 s younger than the last one before that end (a job's memory is
   in the live figure until the next reading). While jobs run there, what they give back is an
   estimate: the live memory plus what the running jobs are booked at (of
@@ -1417,11 +1418,12 @@ reason ends "next in line on server").
   too, it holds nothing; otherwise, or where the machine was not seen empty
   yet, it may hold, since the estimate may miss what a running job's own
   programs give back, and the machine running empty for it settles the
-  question. A first run booked at its family's typical need counts the cap
+  question. In the 30 s after the last job's end the last estimate stands. A
+  job that may not run on lent memory counts its ask. A first run booked at its family's typical need counts the cap
   floor it starts with (§6.6). Holding nothing costs a job no place: it is
   still tried first, starts as soon as it fits, and holds again as soon as
   it could start. Its reason says so: `…; not next in line on mac: it
-  could not start there with nothing else running (7.9 GiB)`.
+  could not start there with nothing else running (11 CPUs, 7.9 GiB)`.
   A job larger than any node keeps its rule (it starts alone on an empty
   machine, so it can start). Measured on 2026-11-25: three low-priority
   jobs asking 8.0 GiB waited up to 1 h 51 min for a machine whose VM could
@@ -1431,7 +1433,8 @@ reason ends "next in line on server").
   priority or a lower one: a job of a higher priority is judged as if it
   were not there, may take the room, and, starving itself, takes over the
   hold. So too when another origin's job asks this node (`Admit`): its
-  priority decides whether this node's hold counts against it. Among jobs
+  priority decides whether this node's hold counts against it. A job whose
+  hold was taken over looks for another machine to hold at once. Among jobs
   of one priority the one that waited longest holds, as before, and a
   starving low-priority job that fits is still tried, and started, before
   a younger job of a higher priority. A low-priority job that never fits

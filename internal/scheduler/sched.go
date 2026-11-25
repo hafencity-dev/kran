@@ -92,6 +92,9 @@ type sjob struct {
 	// waitFor is what it waits for, as a closed word (proto.WaitMemory, …).
 	waitFor string
 	shape   string // cached shapeKey; reset when priority changes
+	// onceGone: by node, whether the job would fit once the jobs running
+	// there are gone, as last estimated while some ran (holdfit.go).
+	onceGone map[string]bool
 }
 
 // exclusion is one node's failed starts for one job. The node is out for
@@ -264,11 +267,9 @@ type hold struct {
 	noBorrow bool            // its ask must fit without lent memory (ask.noBorrow)
 	vm       bool
 	// prio: the hold does not count against a job of a higher one.
-	// room is what it took from the pass's views, before the job's reason
-	// without its place in line (holdfit.go).
-	prio   proto.Priority
-	room   []heldRoom
-	before string
+	// room is what it took from the pass's views (holdfit.go).
+	prio proto.Priority
+	room []heldRoom
 }
 
 func newScheduler(opts Options) Scheduler {
@@ -684,7 +685,9 @@ func (s *sched) UpdateNode(n proto.NodeState) {
 	}
 	e := s.nodes[name]
 	if e == nil {
-		e = &nodeEntry{allocs: map[string]*allocation{}}
+		// A new entry is judged empty only after a reading of its own, as
+		// after a job's end: jobs there may not be restored yet.
+		e = &nodeEntry{allocs: map[string]*allocation{}, lastEnd: s.opts.Now(), endReading: n.Metrics.Time}
 		s.nodes[name] = e
 	}
 	if endedThere(e.st, n) {

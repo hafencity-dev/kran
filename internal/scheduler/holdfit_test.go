@@ -74,7 +74,7 @@ func TestHoldOnlyWhereItCouldStartIdle(t *testing.T) {
 func TestHoldFairnessForAJobThatCanStart(t *testing.T) {
 	clk := &fakeClock{t0}
 	s := schedAt(t, clk, "here", origin(t0), laptop(t0, 0))
-	s.Tick(clk.Now()) // seen empty: 7.9 GiB
+	laptopAt(s, clk, 40*time.Second, 0) // seen empty: 7.9 GiB
 	placed(t, s.Submit(newJob("run", "a", 4, 6*gib, 3600, onNode("there"))))
 	head := s.Submit(newJob("head", "b", 4, fgib(7.5), 700, onNode("there")))
 	pending(t, head)
@@ -159,6 +159,7 @@ func TestHoldReturnsWhenTheRoomDoes(t *testing.T) {
 func TestLowerPriorityNeverHoldsAgainstAHigherOne(t *testing.T) {
 	clk := &fakeClock{t0}
 	s := schedAt(t, clk, "here", origin(t0), laptop(t0, 0))
+	laptopAt(s, clk, 40*time.Second, 0)
 	placed(t, s.Submit(newJob("run", "a", 4, 4*gib, 3600, onNode("there"))))
 	head := s.Submit(newJob("head", "b", 4, 7*gib, 700, onNode("there"), withPrio(proto.PriorityLow)))
 	laptopAt(s, clk, 3*time.Minute, 4*gib)
@@ -182,7 +183,7 @@ func TestLowerPriorityNeverHoldsAgainstAHigherOne(t *testing.T) {
 	if r := reason(s, "big"); !strings.Contains(r, "; next in line on there") {
 		t.Errorf("big: %q", r)
 	}
-	if r := reason(s, "head"); strings.Contains(r, "; next in line on") || !strings.Contains(r, "higher priority") {
+	if r := reason(s, "head"); strings.Contains(r, "; next in line on") || !strings.Contains(r, "there is next for big") {
 		t.Errorf("head: %q", r)
 	}
 	// Room for both at once: the one that waited longer is tried first.
@@ -223,5 +224,96 @@ func TestAdmitIgnoresAHoldOfALowerPriority(t *testing.T) {
 	}
 	if _, err := s.Admit(newJob("no", "remote", 1, 10*gib, 600), proto.RuntimeNative); err != nil {
 		t.Errorf("a normal job of another origin: %v", err)
+	}
+}
+
+// The empty machine is known not to fit the job: the 30 s after another
+// job's end are no hold either.
+func TestHoldNotWhileReadingsSettleWhereTheRoomIsKnown(t *testing.T) {
+	clk := &fakeClock{t0}
+	s := schedAt(t, clk, "here", origin(t0), laptop(t0, 0))
+	pending(t, s.Submit(newJob("big", "low", 4, 8*gib, 700, onNode("there"))))
+	laptopAt(s, clk, 3*time.Minute, 0)
+	placed(t, s.Submit(newJob("one", "b", 4, gib, 10, onNode("there"))))
+	s.UpdateJobUsage("one", proto.Resources{CPUs: 1, Mem: gib})
+	laptopAt(s, clk, 20*time.Second, gib)
+	s.Release("one", nil)
+	if _, ok := isPlaced(s.Submit(newJob("two", "c", 4, 5*gib, 3600, onNode("there")))); !ok {
+		t.Fatalf("two: %q / big: %q", reason(s, "two"), reason(s, "big"))
+	}
+}
+
+// A job that may not run on lent memory needs its ask, not its booking: it
+// holds nothing on a lending machine that never has it, idle or running.
+func TestHoldOfAJobThatMayNotBorrowCountsItsAsk(t *testing.T) {
+	clk := &fakeClock{t0}
+	lending := func() proto.NodeState {
+		n := linuxPeer(clk.Now())
+		n.Lends, n.MemByUse, n.MeasuredBooking = []string{"cpus", "mem"}, true, true
+		n.Metrics.MemAvailable = 38 * gib // the owner's programs; 30 for jobs
+		n.Metrics.Runtimes[proto.RuntimeContainer] = proto.RuntimeMetrics{CPUBusy: 0.03, MemAvailable: 38 * gib}
+		return n
+	}
+	s := schedAt(t, clk, "here", origin(t0), lending())
+	step := func(d time.Duration) {
+		clk.Advance(d)
+		s.UpdateNode(lending())
+		s.Tick(clk.Now())
+	}
+	big := s.Submit(newJob("big", "a", 2, 40*gib, 700, onNode("there"), func(j *proto.Job) { j.Estimate.LearnedMem, j.Estimate.LearnedRuns = 10*gib, 20 }))
+	pending(t, big)
+	step(3 * time.Minute)
+	if r := reason(s, "big"); !strings.Contains(r, "; not next in line on there") {
+		t.Errorf("idle: %q", r)
+	}
+	placed(t, s.Submit(newJob("run", "b", 2, 4*gib, 3600, onNode("there"))))
+	step(time.Minute)
+	if r := reason(s, "big"); !strings.Contains(r, "; not next in line on there") {
+		t.Errorf("running: %q", r)
+	}
+}
+
+// A low-priority job whose hold is taken over holds another machine it
+// could start on before a younger job of its priority does.
+func TestDisplacedHoldMovesToAnotherMachine(t *testing.T) {
+	clk := &fakeClock{t0}
+	nodes := func(d time.Duration) []proto.NodeState {
+		clk.Advance(d)
+		a, b := laptop(clk.Now(), 6*gib), laptop(clk.Now(), 6*gib)
+		b.Info.Name = "there2"
+		return []proto.NodeState{a, b}
+	}
+	first := nodes(0)
+	s := schedAt(t, clk, "here", origin(t0), first[0], first[1])
+	remote := withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferRemote })
+	placed(t, s.Submit(newJob("r1", "a", 4, fgib(1.2), 3600, onNode("there"))))
+	placed(t, s.Submit(newJob("r2", "a", 4, fgib(1.2), 3600, onNode("there2"))))
+	step := func(d time.Duration) {
+		for _, n := range nodes(d) {
+			s.UpdateNode(n)
+		}
+		s.Tick(clk.Now())
+	}
+	low1 := s.Submit(newJob("low1", "b", 4, 7*gib, 700, remote, withPrio(proto.PriorityLow)))
+	pending(t, low1)
+	step(3 * time.Minute)
+	first1 := reason(s, "low1")
+	at := "there"
+	if strings.Contains(first1, "; next in line on there2") {
+		at = "there2"
+	} else if !strings.Contains(first1, "; next in line on there") {
+		t.Fatalf("low1: %q", first1)
+	}
+	pending(t, s.Submit(newJob("low2", "c", 4, 7*gib, 700, remote, withPrio(proto.PriorityLow))))
+	pending(t, s.Submit(newJob("norm", "d", 4, 7*gib, 700, onNode(at))))
+	step(3 * time.Minute)
+	if r := reason(s, "norm"); !strings.HasSuffix(r, "; next in line on "+at) {
+		t.Errorf("norm: %q", r)
+	}
+	if r := reason(s, "low1"); !strings.Contains(r, "; next in line on") || strings.HasSuffix(r, "; next in line on "+at) {
+		t.Errorf("low1: %q, was %q", r, first1)
+	}
+	if r := reason(s, "low2"); strings.Contains(r, "; next in line on") {
+		t.Errorf("low2: %q", r)
 	}
 }

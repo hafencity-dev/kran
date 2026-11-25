@@ -101,11 +101,10 @@ func (s *sched) dispatch(now time.Time) {
 			if r, ok := memo[key]; ok {
 				j.reason, j.waitFor = r[0], r[1]
 				order = append(order, j.id)
-				j.t.push(j.reason)
 				continue
 			}
 		}
-		res := s.tryByPriority(j, views, names, now, holds)
+		res := s.tryByPriority(j, views, names, now, holds, false)
 		switch res {
 		case placedJob, heldNode:
 			clear(memo)
@@ -118,9 +117,16 @@ func (s *sched) dispatch(now time.Time) {
 			continue
 		}
 		order = append(order, j.id)
-		j.t.push(j.reason)
 	}
-	s.order = order
+	// Told at the end: a job of a higher priority may have taken over the
+	// hold of one already judged.
+	s.order = order[:0]
+	for _, id := range order {
+		if j := s.jobs[id]; j != nil && j.alloc == nil {
+			s.order = append(s.order, id)
+			j.t.push(j.reason)
+		}
+	}
 	s.holds = holds
 	s.advanceVirtualTime()
 }
@@ -451,10 +457,20 @@ func (j *sjob) shapeKey() string {
 
 // tryByPriority is tryPlace with the holds of jobs of a lower priority
 // lifted: they do not count against j (SPEC §6.3).
-func (s *sched) tryByPriority(j *sjob, views map[string]*nodeView, names []string, now time.Time, holds map[string]hold) outcome {
-	lifted := liftLower(j, holds)
+func (s *sched) tryByPriority(j *sjob, views map[string]*nodeView, names []string, now time.Time, holds map[string]hold, displaced bool) outcome {
+	lifted := s.liftLower(j, holds, displaced)
 	res := s.tryPlace(j, views, names, now, holds)
-	s.putBack(j, lifted, holds)
+	for _, node := range putBack(lifted, holds) {
+		// j took the node over; the job that held it looks for another.
+		h := lifted[node]
+		o := s.jobs[h.job]
+		if o == nil || o.alloc != nil {
+			continue
+		}
+		if s.tryByPriority(o, views, names, now, holds, true) != heldNode && o.alloc == nil {
+			o.reason += fmt.Sprintf("; %s is next for %s, which goes before it", node, j.id)
+		}
+	}
 	return res
 }
 
@@ -670,7 +686,7 @@ func (s *sched) maybeHold(j *sjob, cands []*cand, starving bool, now time.Time, 
 		}
 		// Nor one where the job could not start with nothing but the jobs
 		// running there gone: the machine would wait for nothing.
-		if ok, room := c.couldStart(now); !ok {
+		if ok, room := c.couldStart(j, now); !ok {
 			if noHold == "" {
 				noHold = noHoldWords(c.v.name, room)
 			}
@@ -694,7 +710,7 @@ func (s *sched) maybeHold(j *sjob, cands []*cand, starving bool, now time.Time, 
 		took = append(took, w.hold(target.rt, res))
 	}
 	holds[target.v.name] = hold{job: j.id, res: res, ask: proto.Resources{CPUs: target.cpu, Mem: target.ak.mem}, noBorrow: target.ak.noBorrow, vm: target.rt.vm,
-		prio: j.prio, room: took, before: j.reason}
+		prio: j.prio, room: took}
 	j.reason += "; next in line on " + target.v.name
 	return true
 }
@@ -715,7 +731,7 @@ func (s *sched) holdAll(j *sjob, c *cand, holds map[string]hold) bool {
 		}
 		took = append(took, r)
 	}
-	holds[c.v.name] = hold{job: j.id, res: res, ask: res, vm: c.rt.vm, prio: j.prio, room: took, before: j.reason}
+	holds[c.v.name] = hold{job: j.id, res: res, ask: res, vm: c.rt.vm, prio: j.prio, room: took}
 	return true
 }
 

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -24,9 +25,6 @@ const (
 // settled reports whether the node's readings show it without the jobs that
 // ended there.
 func (e *nodeEntry) settled(now time.Time) bool {
-	if e.lastEnd.IsZero() {
-		return true
-	}
 	return !now.Before(e.lastEnd.Add(settleAfter)) && !e.st.Metrics.Time.Before(e.endReading.Add(settleReading))
 }
 
@@ -44,44 +42,64 @@ func (v *nodeView) seeEmpty(now time.Time) {
 	}
 }
 
-// couldStart reports whether c's job could start on its machine with
-// nothing but the jobs running there gone; if not, room is the most the
-// machine could book then.
-func (c *cand) couldStart(now time.Time) (ok bool, room int64) {
+// couldStart reports whether j could start on c's machine with nothing but
+// the jobs running there gone; if not, room is what the machine could book
+// then.
+func (c *cand) couldStart(j *sjob, now time.Time) (ok bool, room proto.Resources) {
 	v := c.v
-	if v.running == 0 {
-		// Exact, once the readings have followed the last job's end.
-		if (c.capRoom == "" && v.fits(c.rt, c.needCPU, c.needMem, c.ak, true)) || !v.e.settled(now) {
-			return true, 0
-		}
-		return false, v.idleRoom(c)
+	running := v.running
+	if v.base != nil {
+		running = v.base.running // the loans a class view leaves out run
 	}
-	if v.fitsOnceGone(c) {
-		return true, 0
+	seen, known := v.e.emptyRoom[c.rt.rt.Kind]
+	room = proto.Resources{CPUs: v.capCPU(c.rt), Mem: seen}
+	switch {
+	case running > 0:
+		once := v.fitsOnceGone(c)
+		if j.onceGone == nil {
+			j.onceGone = map[string]bool{}
+		}
+		j.onceGone[v.name] = once
+		if once {
+			return true, room
+		}
+	case v.e.settled(now):
+		// Exact: the readings have followed the last job's end.
+		delete(j.onceGone, v.name)
+		return c.capRoom == "" && v.fits(c.rt, c.needCPU, c.needMem, c.ak, true), v.roomNoHold(c.rt)
+	case j.onceGone[v.name]:
+		// The last job ended, and the readings do not show it yet: the
+		// estimate while it ran stands until they do.
+		return true, room
 	}
 	// The estimate may miss what running jobs give back (memory their own
 	// programs hold beside them): the room the machine had when it was last
 	// empty decides, and until it was seen so, a hold makes it so.
-	seen, known := v.e.emptyRoom[c.rt.rt.Kind]
-	return !known || c.startNeed() <= seen, seen
+	return !known || c.startNeed() <= seen, room
+}
+
+// roomNoHold is the room of the runtime with the pass's holds left out.
+func (v *nodeView) roomNoHold(rt rtView) proto.Resources {
+	r := v.room(rt)
+	if seen, ok := v.e.emptyRoom[rt.rt.Kind]; ok {
+		r.Mem = seen
+	}
+	return r
 }
 
 // startNeed is the memory that must be there for c's job to start: what it
-// is booked at, or the cap floor a typical-booked first run starts with.
+// is booked at, its ask where it may not run on lent memory (with nothing
+// else there, nothing lends), or the cap floor a typical-booked first run
+// starts with.
 func (c *cand) startNeed() int64 {
+	need := c.needMem
+	if c.ak.noBorrow {
+		need = max(need, c.ak.mem+c.ak.held.Mem)
+	}
 	if c.capRoom != "" {
-		return max(c.needMem, capFloor(c.rt, c.mem, c.v))
+		need = max(need, capFloor(c.rt, c.mem, c.v))
 	}
-	return c.needMem
-}
-
-// idleRoom is what the machine can book for a job of c's kind now, holds
-// left out, for the reason.
-func (v *nodeView) idleRoom(c *cand) int64 {
-	if seen, ok := v.e.emptyRoom[c.rt.rt.Kind]; ok {
-		return seen
-	}
-	return v.room(c.rt).Mem
+	return need
 }
 
 // fitsOnceGone estimates whether c's job would fit once the jobs running on
@@ -129,13 +147,19 @@ func (v *nodeView) fitsOnceGone(c *cand) bool {
 		}
 		return sum
 	}
-	for _, ch := range v.charges(c.rt, c.needMem, true) {
+	// What it may not borrow must be there too (startNeed; the cap floor is
+	// judged apart, against what is available, below).
+	need := c.needMem
+	if c.ak.noBorrow {
+		need = max(need, c.ak.mem+c.ak.held.Mem)
+	}
+	for _, ch := range v.charges(c.rt, need, true) {
 		p := ch.p
 		ledger := p.capMem
 		if p == v.vm {
 			ledger += created
 		}
-		if ch.mem > ledger || c.ak.mem > p.askCapMem || (c.ak.noBorrow && c.ak.mem > ledger) {
+		if ch.mem > ledger || c.ak.mem > p.askCapMem {
 			return false
 		}
 		if p.liveMem < unlimited && lacks(ch.live, p.liveMem+back(p)) {
@@ -143,7 +167,7 @@ func (v *nodeView) fitsOnceGone(c *cand) bool {
 		}
 	}
 	if c.capRoom != "" {
-		// Its cap floor, against what is free less nothing (capFloorShort).
+		// Its cap floor, by what it is judged against (capFloorShort).
 		p := &v.host
 		if v.inVM(c.rt) {
 			p = v.vm
@@ -156,8 +180,9 @@ func (v *nodeView) fitsOnceGone(c *cand) bool {
 }
 
 // noHoldWords is why a starving job holds no machine.
-func noHoldWords(node string, room int64) string {
-	return fmt.Sprintf("; not next in line on %s: it could not start there with nothing else running (%s)", node, fmtBytes(max(0, room)))
+func noHoldWords(node string, room proto.Resources) string {
+	return fmt.Sprintf("; not next in line on %s: it could not start there with nothing else running (%s, %s)", node,
+		fmtCPUs(nonNeg(room.CPUs)), fmtBytes(max(0, room.Mem)))
 }
 
 // heldRoom is what one hold took from a node's view, to lift it for a job
@@ -196,11 +221,15 @@ func (h hold) apply(sign int) {
 }
 
 // liftLower takes the holds of jobs of a lower priority than j's out of the
-// pass's holds and views: they do not count against it.
-func liftLower(j *sjob, holds map[string]hold) map[string]hold {
+// pass's holds and views: they do not count against it. displaced: j lost
+// its own hold in this pass, after younger jobs of its priority took
+// theirs; those yield to it too (the job that waited longest holds).
+func (s *sched) liftLower(j *sjob, holds map[string]hold, displaced bool) map[string]hold {
 	var lifted map[string]hold
 	for name, h := range holds {
-		if prioRank[h.prio] < prioRank[j.prio] {
+		o := s.jobs[h.job]
+		younger := displaced && h.prio == j.prio && o != nil && o.queuedAt.After(j.queuedAt)
+		if prioRank[h.prio] < prioRank[j.prio] || younger {
 			if lifted == nil {
 				lifted = map[string]hold{}
 			}
@@ -212,17 +241,17 @@ func liftLower(j *sjob, holds map[string]hold) map[string]hold {
 	return lifted
 }
 
-// putBack restores lifted holds, except where j took the node's hold over.
-func (s *sched) putBack(j *sjob, lifted, holds map[string]hold) {
+// putBack restores lifted holds, except where j took the node's hold over:
+// those it returns.
+func putBack(lifted, holds map[string]hold) (displaced []string) {
 	for name, h := range lifted {
-		if _, taken := holds[name]; !taken {
-			h.apply(1)
-			holds[name] = h
+		if _, taken := holds[name]; taken {
+			displaced = append(displaced, name)
 			continue
 		}
-		if o := s.jobs[h.job]; o != nil {
-			o.reason = h.before + fmt.Sprintf("; %s is next for %s, a job of a higher priority", name, j.id)
-			o.t.push(o.reason)
-		}
+		h.apply(1)
+		holds[name] = h
 	}
+	sort.Strings(displaced)
+	return displaced
 }
