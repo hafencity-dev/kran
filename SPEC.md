@@ -1399,7 +1399,45 @@ queued job carries a live `reason`. No job waits behind a job that cannot be
 admitted anywhere (no head-of-line blocking). Starvation guard: a job queued
 > 2 min goes first and holds its best node: later jobs see the room it
 needs as taken ("server is held for a job that has waited longer"; its own
-reason ends "next in line on server"). **Backfill**: a later job still starts
+reason ends "next in line on server").
+
+* *Only where it can start.* A job holds a machine only if it could start
+  there with nothing but the jobs running there gone. While no kran job
+  runs there this is exact: a job that does not fit then is kept out by
+  something no job's end gives back (the owner's programs, the containers
+  jobs left running, counted at their peak), so it holds nothing; it is
+  judged so from 30 s after the last job there ended, with a reading at
+  least 10 s younger than that end (a job's memory is in the live figure
+  until the next reading). While jobs run there, what they give back is an
+  estimate: the live memory plus what the running jobs (of every origin)
+  are booked at and what the containers a running job created are counted
+  at. A job that fits by it may hold. One that does not is judged by the
+  room the machine had when it was last seen empty (the same 30 s and
+  reading; kept per runtime while the daemon runs): larger than that room
+  too, it holds nothing; otherwise, or where the machine was not seen empty
+  yet, it may hold, since the estimate may miss what a running job's own
+  programs give back, and the machine running empty for it settles the
+  question. A first run booked at its family's typical need counts the cap
+  floor it starts with (§6.6). Holding nothing costs a job no place: it is
+  still tried first, starts as soon as it fits, and holds again as soon as
+  it could start. Its reason says so: `…; not next in line on mac: it
+  could not start there with nothing else running (7.9 GiB)`.
+  A job larger than any node keeps its rule (it starts alone on an empty
+  machine, so it can start). Measured on 2026-11-25: three low-priority
+  jobs asking 8.0 GiB waited up to 1 h 51 min for a machine whose VM could
+  book 7.9 GiB, and every other job waited behind one that could not start,
+  with nothing running there.
+* *Never against a higher priority.* A hold counts only for jobs of its own
+  priority or a lower one: a job of a higher priority is judged as if it
+  were not there, may take the room, and, starving itself, takes over the
+  hold. So too when another origin's job asks this node (`Admit`): its
+  priority decides whether this node's hold counts against it. Among jobs
+  of one priority the one that waited longest holds, as before, and a
+  starving low-priority job that fits is still tried, and started, before
+  a younger job of a higher priority. A low-priority job that never fits
+  beside the higher ones has no bound on its wait.
+
+**Backfill**: a later job still starts
 on a held node when that cannot delay the held job by the estimates: it
 fits beside the running jobs with the hold left out, and either ends (sync,
 setup and run) before the held job can start, the earliest time enough
@@ -1419,7 +1457,8 @@ latest when those end, however late their estimates were and however many
 small jobs keep coming. A queued job is placed again on every
 scheduler tick: a failed start excludes the node for that job only for a
 bounded backoff (§6.1 step 6), never for the rest of the job's life. Jobs
-other origins offer this node (`Admit`) do not pass a hold.
+other origins offer this node (`Admit`) do not pass a hold of their own
+priority or a higher one.
 
 ### 6.4 Owner detection (CLI)
 
