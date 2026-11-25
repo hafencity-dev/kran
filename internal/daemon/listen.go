@@ -30,6 +30,25 @@ func (d *Daemon) listen() ([]func(), error) {
 		}
 		return nil, err
 	}
+	// The UI listener first: a client the API socket answers can rely on UIAddr.
+	addr, loopback, err := resolveUIListen(d.cfg.UIListen)
+	if err != nil {
+		d.logf("ui: %v; the web UI is off", err)
+	} else if addr != "" {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			// Never fatal: the UI is an extra, kran run must keep working.
+			d.logf("ui: cannot listen on %s: %v; the web UI is off (set ui.listen in config.toml)", addr, err)
+		} else {
+			d.uiAddr = ln.Addr().String()
+			bindHost, _, _ := net.SplitHostPort(addr)
+			ui := &http.Server{Handler: d.tcpAuth(d.tcpHandler, loopback, bindHost), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
+			go ui.Serve(ln)
+			stops = append(stops, func() { shutdownServer(ui) })
+			d.logf("ui: listening on http://%s", d.uiAddr)
+		}
+	}
+
 	api := &http.Server{Handler: d.unixHandler, ReadHeaderTimeout: 10 * time.Second, ErrorLog: nil}
 	go api.Serve(ul)
 	stops = append(stops, func() { shutdownServer(api) })
@@ -49,23 +68,6 @@ func (d *Daemon) listen() ([]func(), error) {
 	}()
 	stops = append(stops, func() { pl.Close() })
 
-	addr, loopback, err := resolveUIListen(d.cfg.UIListen)
-	if err != nil {
-		d.logf("ui: %v; the web UI is off", err)
-	} else if addr != "" {
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			// Never fatal: the UI is an extra, kran run must keep working.
-			d.logf("ui: cannot listen on %s: %v; the web UI is off (set ui.listen in config.toml)", addr, err)
-		} else {
-			d.uiAddr = ln.Addr().String()
-			bindHost, _, _ := net.SplitHostPort(addr)
-			ui := &http.Server{Handler: d.tcpAuth(d.tcpHandler, loopback, bindHost), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
-			go ui.Serve(ln)
-			stops = append(stops, func() { shutdownServer(ui) })
-			d.logf("ui: listening on http://%s", d.uiAddr)
-		}
-	}
 	return stops, nil
 }
 
