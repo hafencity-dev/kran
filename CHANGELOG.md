@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Go jobs find their module graph in the node's cache (SPEC §6.7)
+- The auto-detected Go setup is `go mod download && { go list -m all >/dev/null || true; }` and runs before every Go job, not only when `go.sum` changed for the slot: the module cache is the node's, shared by its slots and trimmed by whole module versions, so a slot's key said nothing about it, and on 2026-11-26 jobs met "module cache does not hold the module graph" in a wall that lists the graph offline. `go list -m all` fetches the `.info` and `.mod` files `go mod download` leaves out; its failure alone fails no job. `SetupSpec.always` is new (an older target ignores it). Commands that are not literally `go` (`make`, wrappers) still get no automatic setup: a repository's `.kran.toml` `[setup]` covers them.
+
 ### A Mac's Linux VM is judged by its own disk too (SPEC §6.3)
 - A node reads its container runtime's own disk under the job workspaces (`df` of `/kran/slots` in its helper container, at most every 30 s; `RuntimeInside.disk_free`, `disk_total`). Below kran's disk floor that runtime takes no job, by placement ("its Linux VM's disk almost full (3.0 GiB free)") and by the node's own admission (`disk_floor`); measured 2026-11-26, a job on macbook-temp ended "no space left on device" with its VM's 160-GiB disk full while the Mac had 450 GiB free. A node or scheduler without the reading keeps the host's disk as the only gate.
 

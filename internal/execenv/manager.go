@@ -771,7 +771,7 @@ func (m *manager) setupFor(req *StartRequest, s *slot, hostRoot string) *setupSt
 	}
 	key := hex.EncodeToString(h.Sum(nil))
 	keyFile := m.pool.setupKeyPath(s)
-	if b, err := os.ReadFile(keyFile); err == nil && strings.TrimSpace(string(b)) == key {
+	if b, err := os.ReadFile(keyFile); err == nil && strings.TrimSpace(string(b)) == key && !sp.Always {
 		return nil
 	}
 	return &setupStep{Run: sp.Run, KeyFile: keyFile, Key: key}

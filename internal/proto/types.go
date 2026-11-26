@@ -867,6 +867,11 @@ type OriginEnv struct {
 type SetupSpec struct {
 	Run string   `json:"run"`
 	Key []string `json:"key"` // files whose content keys the setup
+	// Always: run it before every job, not only when its key changed for
+	// the slot: what it prepares lives outside the slot, in a cache shared
+	// by the node's slots and trimmed by kran (Go's module cache, SPEC
+	// §6.7). An older target ignores it.
+	Always bool `json:"always,omitempty"`
 }
 
 // Estimate is the scheduler's expectation for a job.

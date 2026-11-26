@@ -1776,10 +1776,19 @@ cache, as an older target does.
   `pnpm-lock.yaml` → `pnpm install --frozen-lockfile --prefer-offline`,
   `package-lock.json` → `npm ci`, `yarn.lock` → `yarn install --immutable`,
   `bun.lockb|bun.lock` → `bun install --frozen-lockfile`, `uv.lock` → `uv sync
-  --frozen`, `poetry.lock` → `poetry install`, `go.sum` → `go mod download`
-  only if the command is a go command, `Cargo.lock` → none). Runs only when
-  the command needs it (heuristic on argv: node tools for JS lockfiles, etc.)
-  and the key changed for that slot. Output streamed as phase `setup`.
+  --frozen`, `poetry.lock` → `poetry install`, `go.sum` → `go mod download
+  && { go list -m all >/dev/null || true; }` only if the command is a go
+  command, `Cargo.lock` → none). Runs only when the command needs it
+  (heuristic on argv: node tools for JS lockfiles, etc.) and the key changed
+  for that slot; the Go step runs before every Go job (`SetupSpec.always`):
+  Go's module cache is the node's, shared by its slots and trimmed by whole
+  module versions, so a slot's key says nothing about it (2026-11-26: jobs
+  found "module cache does not hold the module graph" in a wall that lists
+  the module graph offline). `go list -m all` fetches the `.info` and `.mod`
+  of every module of the graph that `go mod download` leaves out; its
+  failure alone fails no job (a vendored tree cannot compute "all"). With a
+  warm cache the step takes about a second, plus the wait for the next
+  heartbeat (2 s at most). Output streamed as phase `setup`.
 
 ### 6.8 Runtimes and toolchains (`internal/execenv`)
 

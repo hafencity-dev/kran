@@ -20,17 +20,27 @@ type lockSetup struct {
 	lock string
 	run  string
 	eco  string // "js" | "py" | "go"
+	// always: run before every job (proto.SetupSpec.Always).
+	always bool
 }
 
 var lockSetups = []lockSetup{
-	{"pnpm-lock.yaml", "pnpm install --frozen-lockfile --prefer-offline", "js"},
-	{"bun.lock", "bun install --frozen-lockfile", "js"},
-	{"bun.lockb", "bun install --frozen-lockfile", "js"},
-	{"yarn.lock", "yarn install --immutable", "js"},
-	{"package-lock.json", "npm ci", "js"},
-	{"uv.lock", "uv sync --frozen", "py"},
-	{"poetry.lock", "poetry install", "py"},
-	{"go.sum", "go mod download", "go"},
+	{"pnpm-lock.yaml", "pnpm install --frozen-lockfile --prefer-offline", "js", false},
+	{"bun.lock", "bun install --frozen-lockfile", "js", false},
+	{"bun.lockb", "bun install --frozen-lockfile", "js", false},
+	{"yarn.lock", "yarn install --immutable", "js", false},
+	{"package-lock.json", "npm ci", "js", false},
+	{"uv.lock", "uv sync --frozen", "py", false},
+	{"poetry.lock", "poetry install", "py", false},
+	// Go's module cache is the node's, shared by its slots and trimmed by
+	// whole module versions (SPEC §6.7), so a slot's key says nothing about
+	// it: the step runs before every Go job. `go list -m all` fetches the
+	// .info and .mod of every module of the graph, which `go mod download`
+	// leaves out for modules that provide no package and which an offline
+	// `go list -m` needs; a failure of it alone does not fail the job (a
+	// vendored tree cannot compute "all"). With a warm cache both take
+	// about a second and touch no network.
+	{"go.sum", "go mod download && { go list -m all >/dev/null || true; }", "go", true},
 }
 
 var jsTools = setOf("node", "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "vitest", "jest",
@@ -88,7 +98,7 @@ func SetupFor(exists func(rel string) bool, argv []string) *proto.SetupSpec {
 	}
 	for _, ls := range lockSetups {
 		if needs[ls.eco] && exists(ls.lock) {
-			return &proto.SetupSpec{Run: ls.run, Key: []string{ls.lock}}
+			return &proto.SetupSpec{Run: ls.run, Key: []string{ls.lock}, Always: ls.always}
 		}
 	}
 	return nil

@@ -62,7 +62,7 @@ func TestSetupFor(t *testing.T) {
 		{[]string{"uv.lock"}, []string{"pytest", "-x"}, "uv sync --frozen"},
 		{[]string{"uv.lock"}, []string{"uv", "run", "pytest"}, ""},
 		{[]string{"poetry.lock"}, []string{"python", "-m", "pytest"}, "poetry install"},
-		{[]string{"go.sum", "pnpm-lock.yaml"}, []string{"go", "test", "./..."}, "go mod download"},
+		{[]string{"go.sum", "pnpm-lock.yaml"}, []string{"go", "test", "./..."}, "go mod download && { go list -m all >/dev/null || true; }"},
 		{[]string{"go.sum"}, []string{"make", "test"}, ""},
 		{[]string{"pnpm-lock.yaml"}, []string{"/bin/zsh", "-c", "cd web && FOO=1 pnpm vitest"}, "pnpm install --frozen-lockfile --prefer-offline"},
 		{[]string{"pnpm-lock.yaml"}, []string{"bash", "-lc", "pnpm i && pnpm build"}, ""},

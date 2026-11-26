@@ -705,8 +705,18 @@ func TestSetupStep(t *testing.T) {
 	te.commit(ref, testRepo, map[string]string{"go.sum": "x"})
 	sl, _ := te.m.pool.lookup(ref)
 	st := te.m.setupFor(&StartRequest{Spec: proto.JobSpec{Argv: []string{"go", "test"}}}, sl, "")
-	if st == nil || st.Run != "go mod download" {
+	if st == nil || !strings.HasPrefix(st.Run, "go mod download && { go list -m all") {
 		t.Fatalf("auto setup %+v", st)
+	}
+	// Go's module cache is the node's, not the slot's, and kran trims it:
+	// with the slot's key recorded the Go step still runs before the next
+	// job (2026-11-26: jobs found "module cache does not hold the module
+	// graph" after a trim), while a lockfile step keyed to the slot does not.
+	if err := os.WriteFile(st.KeyFile, []byte(st.Key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if again := te.m.setupFor(&StartRequest{Spec: proto.JobSpec{Argv: []string{"go", "test"}}}, sl, ""); again == nil {
+		t.Fatal("the Go setup was skipped by the slot's key")
 	}
 }
 
