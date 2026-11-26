@@ -1027,6 +1027,14 @@ never has a booking lent, by any scheduler.
   may be started again; an older origin sends nothing, so its jobs are
   never borrowers on a node of this version, which refuses such a
   placement as `busy`.
+* *An idle reading is no measurement.* A job whose readings, after its
+  warm-up, show at most 0.02 CPUs over the whole last 5 minutes keeps its
+  memory ask (its CPUs are lent as before, at least one CPU over what it
+  shows): such a reading does not tell what the job uses. On 2026-11-26 a
+  job on mariuspc read 0 CPUs and 40 MiB for 30 minutes while a container
+  it had started through the Docker socket did its work; a node whose CPU
+  reader fails reads the same. A job that idles for real keeps room that
+  sits unused anyway.
 * *No exception for firm jobs or the hold class* (the owner's decision of
   2026-11-26: "the land gate's walls and every other job are booked the
   same way"). A `--firm` job and a job of the node's `[accept.hold]`

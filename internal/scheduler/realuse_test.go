@@ -127,3 +127,28 @@ func TestLendBookingNeverBelowUse(t *testing.T) {
 	// 52 it uses only 8.
 	pending(t, e.s.Submit(newJob("k", "y", 1, 10*gib, 600, onNode("there"), rerunnable())))
 }
+
+// A job whose readings show it doing nothing after its warm-up is not
+// measured by them (2026-11-26, mariuspc: a job read 0 CPUs and 40 MiB for
+// 30 minutes while the container it had started did its work): it keeps
+// its memory ask (its CPUs are lent as ever, at least one CPU over what it
+// shows), and no job needing that memory borrows it; a job that shows a
+// little CPU is booked by its use, and one idle reading among busy ones
+// changes nothing.
+func TestLendIdleReadingIsNotAMeasurement(t *testing.T) {
+	idle := proto.Resources{CPUs: 0, Mem: 40 << 20}
+	e := lendSetupUse(t, nil, idle)
+	e.step(10*time.Minute, idle)
+	if b := e.booked(); b.Mem != askA.Mem || b.CPUs != 1 {
+		t.Fatalf("a job reading 0 CPUs for 10 minutes books %+v, want its memory ask and 1 CPU", b)
+	}
+	pending(t, e.s.Submit(bJob(rerunnable())))
+
+	busy := proto.Resources{CPUs: 0.3, Mem: 4 * gib}
+	f := lendSetupUse(t, nil, busy)
+	f.step(lendWarmup, busy)
+	f.step(2*time.Second, proto.Resources{CPUs: 0, Mem: 4 * gib})
+	if b := f.booked(); b.Mem != 4*gib || b.CPUs >= askA.CPUs {
+		t.Fatalf("a busy job with one idle reading books %+v, want its use", b)
+	}
+}
