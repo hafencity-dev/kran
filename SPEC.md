@@ -188,6 +188,7 @@ reserve_mem = "8GiB"
 disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB
 slots_per_repo = 0            # workspace slots one repository may have here per location; 0 = one per two CPUs, at least 4 (§6.7)
 lend = ["cpus"]               # what running jobs book and do not use, lent to other jobs: [] nothing, ["cpus"], ["cpus", "mem"] (§6.3)
+real_use_booking = true       # book memory by real use after the warm-up and lend the rest, whatever `lend` says of memory; false: memory as `lend` says (§6.3)
 cpu_asks = 2.0                # the CPUs jobs here asked for stay at most this × the CPUs kran may use
 mem_asks = 1.25               # the memory jobs here asked for stays at most this × kran's memory (matters with "mem")
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
@@ -247,7 +248,7 @@ key = ["pnpm-lock.yaml"]
 match = "go test*"
 cpus = 8
 mem = "6GiB"
-# firm = true                 # book cpus/mem for the whole run: never lent (§6.3)
+# firm = true                 # book the cpus flag for the whole run, never borrow, last in the kill order; memory follows real use like every job's (§6.3)
 # rerun_evicted = true        # matching commands may be started again when kran's lending ends one (also top-level, for every command)
 ```
 
@@ -420,8 +421,9 @@ another directory and goes only with `--print-spec`.
      default, because a command with side effects must not run twice
      unasked, and a machine-wide switch alone never covers one), the
      origin queues it again in front of every other job, booked firmly at
-     its ask (`firm`: it lends nothing and never borrows again, so it cannot
-     be ended twice for this reason). Its `kran run` stays attached and
+     its ask (`firm`: it never borrows again and is kept last in the kill
+     order, so it cannot be ended twice for this reason; its memory follows
+     its real use after its warm-up like every job's, §6.3). Its `kran run` stays attached and
      prints one line, also with `--quiet` (`kran: mac's Linux VM ran short
      of memory other jobs had lent this job, and the kernel ended it there
      (kran's lending, not the command); attempt 2 starts, booked at its full
@@ -786,8 +788,10 @@ with (`Job.alloc`: `--cpus`/`--mem`, a rule, or the estimate); its
 equal. A node may lend what its running jobs booked and do not use to
 other jobs, CPUs and memory each by its own setting:
 `accept.lend = ["cpus"]` (the default: CPUs only), `["cpus", "mem"]`, or
-`[]` (nothing). The node says what it lends (`NodeState.lends`); a node
-that does not say (older) never has a booking lent, by any scheduler.
+`[]` (nothing), and memory also by `accept.real_use_booking` (default
+on, below), which lends memory whatever `lend` says of it. The node says
+what it lends (`NodeState.lends`); a node that does not say (older)
+never has a booking lent, by any scheduler.
 
 * *CPUs* (lent by default: an overcommitted CPU slows jobs, it kills
   none). After a job has been measured for 2 minutes, with its last
@@ -826,10 +830,11 @@ that does not say (older) never has a booking lent, by any scheduler.
   eviction, no slowing. A node that publishes no gate (older, or off) has no
   limit. The scheduler's slowdown estimate from I/O pressure ("slowed ~Nx
   by I/O pressure N%") is unchanged and still orders the nodes that are open.
-* *Memory* (off by default; a machine turns it on with
-  `lend = ["cpus", "mem"]`). Every job that is not firm, not of the
-  node's hold class and not a native job on macOS (no kill order to rank
-  it by, below) is booked by what it really uses: from its admission at
+* *Memory* (on by default since 2026-11-26: `accept.real_use_booking =
+  true`, on every machine; `false` leaves memory to `lend`, which lends
+  it only with `"mem"`). Every job that is not a native job on macOS (no
+  kill order to rank it by, below), a `--firm` job and one of the node's
+  hold class too, is booked by what it really uses: from its admission at
   its learned need where it has one and asked for more
   (`Estimate.learned_mem`, from 3 or more runs of the same command, else
   from 10 or more runs of its family in its repository, both by one rule:
@@ -961,9 +966,19 @@ that does not say (older) never has a booking lent, by any scheduler.
   may be started again; an older origin sends nothing, so its jobs are
   never borrowers on a node of this version, which refuses such a
   placement as `busy`.
-* *Never lent:* a `--firm` job (`kran run --firm`, a rule's `firm =
-  true`); a job of the node's `[accept.hold]` class on that node (§6.12:
-  the held room is only real if its own jobs keep their asks); anything
+* *No exception for firm jobs or the hold class* (the owner's decision of
+  2026-11-26: "the land gate's walls and every other job are booked the
+  same way"). A `--firm` job and a job of the node's `[accept.hold]`
+  class there are booked by their real use like every job; what stays
+  theirs: their CPUs are booked at their ask (a lent CPU slows, and these
+  are the timing-sensitive jobs), they never borrow, they keep the kept
+  place in the kill order (below), and a squeeze never ends them. The
+  hold itself counts the class's *asks* (§6.12), so a class job that
+  lends never makes the held room look larger. What answers a class job
+  growing back is what answers every job: its booking follows at the next
+  reading, admission stops while the node is short, and the kernel ends
+  borrowers and lenders before it.
+* *Never lent:* anything
   while the host is short of memory (guard (c) below: pressure, under a
   tenth available, available below the owner's reserve); a job in a VM
   while the VM is short (no good reading from inside it, or under a tenth
@@ -982,8 +997,8 @@ that does not say (older) never has a booking lent, by any scheduler.
   100, a native one too (raised
   just after its start, as a borrower's is; only ever raised: a process
   that inherited a higher score keeps it). A `--firm` job and a job of the
-  node's hold class there get 50 (`kept`: they lend and borrow nothing and
-  must not be squeezed). The order is borrower, then kran's other jobs,
+  node's hold class there get 50 (`kept`: their memory is booked by use
+  like every job's, but they borrow nothing and must not be squeezed). The order is borrower, then kran's other jobs,
   then a lender, then a kept job, then the owner's own processes (0): a
   lender gave room away, so it pays before the jobs that asked not to be
   squeezed. Each machine counts the jobs kran's lending ended there today
@@ -1076,8 +1091,8 @@ per machine `asked 12 cpus, 48.0 GiB · booked 6 cpus, 12.0 GiB · using
 much of the booked memory follows use and how much jobs book at their
 ask: `booked 6 cpus, 12.0 GiB (memory by use 4.0 GiB, by ask 8.0 GiB)`,
 from `booked_by_ask`, the bookings of jobs at their full ask: in a
-warm-up without a learned need, firm, of the hold class, without a fresh
-reading, or while the node is short; reported by the node itself, which
+warm-up without a learned need, without a fresh reading, using its whole
+ask, or while the node is short (and a firm or hold-class job's CPUs); reported by the node itself, which
 knows every job on it), and per
 running job what it asked for, is booked at now and uses (§6.6;
 `Job.booked`). While jobs wait for memory, `kran status` says how much

@@ -16,6 +16,7 @@ max_jobs = 0                  # 0 = limited only by resources; kran doctor says 
 measured_booking = true       # false: book a job's --cpus/--mem flag here, not what kran measured for it (kran run --firm does that per job)
 slots_per_repo = 0            # jobs of one repository that may run here at once; 0 = one per two CPUs, at least 4
 lend = ["cpus"]               # lent to other jobs what running jobs book and do not use: [] nothing, ["cpus"], ["cpus", "mem"]
+real_use_booking = true       # memory booked by real use after a 2-minute warm-up (every job, --firm and gate jobs too), the rest lent; false: memory as lend says
 cpu_asks = 2.0                # CPUs jobs here may ask for together, × the CPUs kran may use
 mem_asks = 1.25               # memory jobs here may ask for together, × kran's memory (with "mem")
 nice = 10                     # remote jobs run niced
@@ -89,7 +90,7 @@ key = ["pnpm-lock.yaml"]
 match = "go test*"
 cpus = 8
 mem = "6GiB"
-# firm = true                  # book cpus/mem for the whole run: never lend what it does not use
+# firm = true                  # book the cpus flag for the whole run, never borrow, last in the kill order; memory follows real use like every job's
 # rerun_evicted = true         # matching commands may be started again when kran's memory lending ended one (top-level: every command of the repository); the origin's [submit] rerun_evicted must allow it too
 # local = true                 # keep matching commands on this machine
 # gpu = true                   # also: os = "any", priority = "low"

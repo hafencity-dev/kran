@@ -79,7 +79,7 @@ func TestLendOffTheCurveBooksByItsOwnRecentUse(t *testing.T) {
 }
 
 // The curve lends only where and when memory is lent: readings that stop
-// give the ask back, and a firm job keeps its ask.
+// give the ask back; a firm job's memory follows the curve too.
 func TestLendCurveOnlyWhereMemoryIsLent(t *testing.T) {
 	e := lendSetupUse(t, nil, proto.Resources{CPUs: 1, Mem: gib}, curve(buildThenTests))
 	e.step(5*time.Minute, proto.Resources{CPUs: 1, Mem: gib})
@@ -98,8 +98,8 @@ func TestLendCurveOnlyWhereMemoryIsLent(t *testing.T) {
 
 	f := lendSetupUse(t, nil, proto.Resources{CPUs: 1, Mem: gib}, curve(buildThenTests), firmJob())
 	f.step(5*time.Minute, proto.Resources{CPUs: 1, Mem: gib})
-	if b := f.booked(); b.Mem != askA.Mem {
-		t.Fatalf("a firm job books %s, want its ask", fmtBytes(b.Mem))
+	if b := f.booked(); b.Mem != 2*gib || b.CPUs != askA.CPUs {
+		t.Fatalf("a firm job books %+v, want the curve's 2 GiB (no exception for firm jobs) and its CPU ask", b)
 	}
 
 	n := lendSetupUse(t, func(n *proto.NodeState) { n.Lends = []string{proto.LendCPUs} }, proto.Resources{CPUs: 1, Mem: gib}, curve(buildThenTests))

@@ -25,7 +25,9 @@ import (
 // faster than its bookings follow is met by the node's memory guards
 // (lendStop: nothing more is admitted there) and, in a squeeze, by the
 // node ending its youngest low-priority job that may be started again
-// (SPEC §6.3, daemon/squeeze.go).
+// (SPEC §6.3, daemon/squeeze.go). Every job's memory is booked so, a firm
+// one and one of the node's hold class too (booksByUse); they keep their
+// CPU ask and their kept place in the kill order.
 //
 // Memory by age: a job whose curve family has a use curve
 // (Estimate.MemCurve) is booked, from its admission, at the curve's entry
@@ -170,6 +172,17 @@ func lendsMem(st proto.NodeState, firm, holdClass, noMemLend bool) bool {
 	return lendsMemory(st) && !firm && !holdClass && !noMemLend
 }
 
+// booksByUse reports whether a job's memory is booked by its real use on
+// the node (SPEC §6.3): wherever the node lends memory, every job kran can
+// rank in the kill order (not a native job on macOS), a firm one and one
+// of the node's hold class too (the owner's decision of 2026-11-26: no
+// exception). Those two keep the kept place in the kill order (keptOn) and
+// are never ended in a squeeze; lendsMem, the lender's place, stays theirs
+// to lack.
+func booksByUse(st proto.NodeState, noMemLend bool) bool {
+	return lendsMemory(st) && !noMemLend
+}
+
 // keptOn reports a job that must not be squeezed where the node lends
 // memory: a --firm job or one of the node's hold class (SPEC §6.3). It lends
 // nothing and borrows nothing, so it is the last of kran's jobs the kernel
@@ -232,8 +245,8 @@ func (a *allocation) curveBooking(now time.Time) (int64, bool) {
 // ask, or its learned need where the node lends memory to it and it asked
 // for more (SPEC §6.3: the room is free before the job starts; the ask
 // stays its cap's basis).
-func admissionMem(st proto.NodeState, rt proto.RuntimeKind, vm bool, ask, learned int64, firm, holdClass, noMemLend bool) int64 {
-	if learned <= 0 || !lendsMem(st, firm, holdClass, noMemLend) || lendStop(st, rt, vm) {
+func admissionMem(st proto.NodeState, rt proto.RuntimeKind, vm bool, ask, learned int64, noMemLend bool) int64 {
+	if learned <= 0 || !booksByUse(st, noMemLend) || lendStop(st, rt, vm) {
 		return ask
 	}
 	return min(ask, learned)
@@ -243,8 +256,10 @@ func admissionMem(st proto.NodeState, rt proto.RuntimeKind, vm bool, ask, learne
 //
 // CPUs: after lendWarmup of fresh readings, half again the most it used in
 // the last lendCPUWindow, at least lendCPUMargin more, never above its ask.
-// Memory (where lent): from admission its learned need (its ask without
-// one) until it has been measured for lendWarmup; then its recent use and
+// A firm job and one of the hold class keep their CPU ask.
+// Memory (where lent, for every job: booksByUse): from admission its
+// learned need (its ask without one) until it has been measured for
+// lendWarmup; then its recent use and
 // rise (recentMem), never above its ask; its ask again when its readings
 // stop, or after a restart until it is read again. Wherever the node books
 // memory by use, a job that uses more than that (more than its ask: an
@@ -262,23 +277,26 @@ func (a *allocation) booking(st proto.NodeState, now time.Time) proto.Resources 
 // bookingBelowUse is booking without its floor at the job's own use.
 func (a *allocation) bookingBelowUse(st proto.NodeState, now time.Time) proto.Resources {
 	b := a.res
-	hold := a.holdClass || inHoldClass(st, a.facts)
-	if a.firm || hold || lendStop(st, a.rt, a.vm) {
+	if lendStop(st, a.rt, a.vm) {
 		return b
 	}
+	hold := a.holdClass || inHoldClass(st, a.facts)
 	fresh := a.live != nil && now.Sub(a.liveAt) <= lendStale
-	if proto.LendsWhat(st.Lends, proto.LendCPUs) && fresh && now.Sub(a.liveSince) >= lendWarmup {
+	// A firm job and one of the hold class keep their CPU ask (a CPU lent
+	// slows, and these jobs are the timing-sensitive ones); their memory is
+	// booked by real use like every job's (booksByUse).
+	if !a.firm && !hold && proto.LendsWhat(st.Lends, proto.LendCPUs) && fresh && now.Sub(a.liveSince) >= lendWarmup {
 		p := math.Max(a.recentCPU(now), a.live.CPUs)
 		b.CPUs = math.Min(a.res.CPUs, math.Max(p*lendFactor, p+lendCPUMargin))
 	}
-	if c, on := a.curveBooking(now); on && lendsMem(st, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt)) {
+	if c, on := a.curveBooking(now); on && booksByUse(st, a.noMemLend || noMemLendOn(st, a.rt)) {
 		switch {
 		case fresh:
 			b.Mem = min(a.res.Mem, c)
 		case a.live == nil && !a.restored:
 			b.Mem = min(a.res.Mem, c) // admission: not read yet
 		}
-	} else if lendsMem(st, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt)) {
+	} else if booksByUse(st, a.noMemLend || noMemLendOn(st, a.rt)) {
 		switch {
 		case fresh:
 			top, rise := a.recentMem(now)

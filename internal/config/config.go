@@ -38,6 +38,11 @@ type AcceptConfig struct {
 	// as a multiple of what kran may book (0 = the default: 2 and 1.25).
 	CPUAsks float64 `toml:"cpu_asks"`
 	MemAsks float64 `toml:"mem_asks"`
+	// RealUseBooking: this machine books its jobs' memory by what they
+	// really use after their warm-up and lends the rest (SPEC §6.3),
+	// whatever Lend says of memory. nil: on (the default). false: memory is
+	// lent only where Lend names "mem".
+	RealUseBooking *bool `toml:"real_use_booking"`
 	// DiskReserve is the free space kran keeps on the disks it fills
 	// (this machine's, and the Docker disk) by trimming its caches and
 	// idle slots, e.g. "30GiB"; "" = max(25 GiB, 20%), at most 50 GiB.
@@ -368,6 +373,12 @@ func (c *Config) Validate() error {
 func (c *Config) ReserveMemBytes() int64 {
 	n, _ := ParseSize(c.Accept.ReserveMem)
 	return n
+}
+
+// RealUse reports whether this machine books memory by real use
+// (accept.real_use_booking): on unless turned off.
+func (c *Config) RealUse() bool {
+	return c.Accept.RealUseBooking == nil || *c.Accept.RealUseBooking
 }
 
 // PreferMode maps submit.prefer to the proto type.

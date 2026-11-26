@@ -217,8 +217,6 @@ func TestLendOnlyWhereAndWhenAllowed(t *testing.T) {
 		{"older node", func(n *proto.NodeState) { n.Lends, n.AskLimit = nil, nil }, nil, askA},
 		{"node lends CPUs only", func(n *proto.NodeState) { n.Lends = []string{proto.LendCPUs} }, nil, cpusOnly},
 		{"older node lending memory by its own rule", func(n *proto.NodeState) { n.MemByUse = false }, nil, cpusOnly},
-		{"firm job", nil, []jobOpt{firmJob()}, askA},
-		{"hold class", func(n *proto.NodeState) { *n = holdOn(*n, 1, gib) }, []jobOpt{classJob()}, askA},
 		{"host short of memory", func(n *proto.NodeState) { n.Metrics.MemPressure = 30 }, nil, askA},
 		{"below the reserve", func(n *proto.NodeState) {
 			// A 10-GiB reserve, above a tenth of the machine: below it
@@ -266,7 +264,7 @@ func TestLendNoMemoryWhereKranDoesNotSeeIt(t *testing.T) {
 		if got := noMemLendOn(st, tc.rt); got != tc.want {
 			t.Errorf("%s: never lends memory %v, want %v", tc.name, got, tc.want)
 		}
-		if got := admissionMem(st, tc.rt, false, 48*gib, 5*gib, false, false, noMemLendOn(st, tc.rt)); (got == 48*gib) != tc.want {
+		if got := admissionMem(st, tc.rt, false, 48*gib, 5*gib, noMemLendOn(st, tc.rt)); (got == 48*gib) != tc.want {
 			t.Errorf("%s: booked at %s from admission", tc.name, fmtBytes(got))
 		}
 	}
@@ -394,17 +392,21 @@ func TestLendAskLimits(t *testing.T) {
 	})
 }
 
-// The hold (SPEC §6.12) stands above the asks, never above bookings, and a
-// job of the hold class never lends (review B2, the reviewer's probe): a
+// The hold (SPEC §6.12) stands above the asks, never above bookings: a
 // 64-GiB node with 60 GiB capacity holds 4 CPUs and 8 GiB for class=ci. A
-// ci job asks 48 GiB and uses 4; it keeps its whole booking. A job outside
-// the class asking 24 GiB waits (48 + 24 + 8 > 60), and the next ci job of
+// ci job asks 48 GiB and uses 4; its memory is booked by its use like every
+// job's (2026-11-26), its CPUs at its ask, and it keeps the kept place in
+// the kill order. A job outside the class asking 24 GiB still waits (the
+// hold counts the class's asks: 48 + 24 + 8 > 60), and the next ci job of
 // 6 GiB starts at once.
-func TestLendHoldClassNeverLends(t *testing.T) {
+func TestLendHoldClassCountsAsksInTheHold(t *testing.T) {
 	e := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 4, 8*gib) }, classJob())
 	e.step(lendWarmup+time.Minute, useA)
-	if b := e.booked(); b != askA {
-		t.Fatalf("the ci job books %+v, want its ask", b)
+	if b := e.booked(); b != (proto.Resources{CPUs: askA.CPUs, Mem: useA.Mem}) {
+		t.Fatalf("the ci job books %+v, want its CPU ask and the 4 GiB it uses", b)
+	}
+	if pl := e.s.Snapshot().Placements["a"]; !pl.Kept || pl.LendsMem || pl.Borrows {
+		t.Fatalf("the ci job's placement %+v, want kept", pl)
 	}
 	pending(t, e.s.Submit(newJob("b", "y", 1, 24*gib, 600, onNode("there"))))
 	placed(t, e.s.Submit(newJob("ci2", "y", 1, 6*gib, 600, onNode("there"), classJob())))
@@ -625,7 +627,7 @@ func TestLendAdmitOnTarget(t *testing.T) {
 	if pl.Alloc != (proto.Resources{CPUs: 8, Mem: 24 * gib}) || !pl.Borrows {
 		t.Fatalf("b's placement %+v, want its ask as alloc, marked a borrower", pl)
 	}
-	// A firm guest lends nothing.
+	// A firm guest is booked by its learned need too (no exception).
 	s2 := schedAt(t, &fakeClock{t0}, "there", me(t0))
 	if _, err := s2.Admit(newJob("a", "x", askA.CPUs, askA.Mem, 3600, firmJob(), learned(5*gib)), proto.RuntimeNative); err != nil {
 		t.Fatal(err)
@@ -633,13 +635,15 @@ func TestLendAdmitOnTarget(t *testing.T) {
 	s2.mu.Lock()
 	a := s2.foreign["a"]
 	s2.mu.Unlock()
-	if !a.firm || a.book != askA {
-		t.Fatalf("the admitted firm allocation: firm %v, booked %+v", a.firm, a.book)
+	if !a.firm || a.book != (proto.Resources{CPUs: askA.CPUs, Mem: 5 * gib}) {
+		t.Fatalf("the admitted firm allocation: firm %v, booked %+v, want its CPU ask and its learned 5 GiB", a.firm, a.book)
 	}
 }
 
 // A job restored after a restart counts its ask until it is read again,
-// keeps its firm flag (review P2) and lends by the node's current rule.
+// keeps its firm flag (review P2) and is booked by the node's current
+// rule: a firm job and one of the hold class keep their CPU ask, their
+// memory follows use like every job's.
 func TestLendRestoreKeepsFirmAndAsk(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -647,8 +651,8 @@ func TestLendRestoreKeepsFirmAndAsk(t *testing.T) {
 		want proto.Resources // after a warm-up of readings
 	}{
 		{"lends", nil, proto.Resources{CPUs: 2, Mem: 4 * gib}},
-		{"firm", []jobOpt{firmJob()}, askA},
-		{"hold class", []jobOpt{classJob()}, askA},
+		{"firm", []jobOpt{firmJob()}, proto.Resources{CPUs: 12, Mem: 4 * gib}},
+		{"hold class", []jobOpt{classJob()}, proto.Resources{CPUs: 12, Mem: 4 * gib}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := &fakeClock{t0}

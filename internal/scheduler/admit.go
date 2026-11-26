@@ -71,7 +71,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	holdClass, noMemLend := inHoldClass(st, facts), noMemLendOn(st, kind)
 	ak := ask{cpu: res.CPUs, mem: res.Mem, held: held, noBorrow: !mayBorrowOn(st, job.Spec.MayBorrow(), holdClass, noMemLend),
 		holds: nodeHolds(st) && job.Spec.MayBorrow() && !holdClass}
-	book := proto.Resources{CPUs: res.CPUs, Mem: admissionMem(st, kind, rv.vm, res.Mem, admissionNeed(est), job.Spec.Req.Firm, holdClass, noMemLend)}
+	book := proto.Resources{CPUs: res.CPUs, Mem: admissionMem(st, kind, rv.vm, res.Mem, admissionNeed(est), noMemLend)}
 	reason := "admitted"
 	// Held room lent to other jobs (SPEC §6.12): a job of the class is
 	// judged without the loans, and those it needs end at once, newest

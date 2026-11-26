@@ -22,14 +22,19 @@ import (
 func TestLendsTravelInStatus(t *testing.T) {
 	none, both := []string{}, []string{proto.LendCPUs, proto.LendMem}
 	for _, tc := range []struct {
-		name string
-		cfg  *[]string
-		want []string
-	}{{"default", nil, []string{proto.LendCPUs}}, {"cpus and mem", &both, both}, {"nothing", &none, nil}} {
+		name    string
+		cfg     *[]string
+		realUse bool
+		want    []string
+	}{{"default without real use", nil, false, []string{proto.LendCPUs}}, {"cpus and mem", &both, false, both}, {"nothing", &none, false, nil},
+		// accept.real_use_booking (on in every loaded config unless turned
+		// off) lends memory whatever accept.lend says of it.
+		{"real use", nil, true, both}, {"real use, no CPUs", &none, true, []string{proto.LendMem}}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, "a", "b")
 			a, b := c.nodes["a"], c.nodes["b"]
 			b.cfg.Accept.Lend = tc.cfg
+			b.cfg.Accept.RealUse = tc.realUse
 			b.start()
 			a.start()
 			var ns proto.NodeState
@@ -110,7 +115,7 @@ func TestCapFromAskAndMeasuredMemory(t *testing.T) {
 // P2): a guest job's --firm and its Docker-socket choice reach the target's
 // admission, are kept in the record of its started jobs, and are the
 // target's again after its daemon restarted while the job ran, so a
-// restored firm job never lends there. Its family's use curve by age does
+// restored firm job keeps its CPU ask and kept place there. Its family's use curve by age does
 // the same, and the run's own memory by age comes back to the origin.
 func TestGuestLendingFactsReachTheTargetAndSurviveARestart(t *testing.T) {
 	_, a, b := twoNodes(t)

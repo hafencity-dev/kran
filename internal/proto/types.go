@@ -454,9 +454,9 @@ type NodeState struct {
 	// version lends memory there; it counts every job's memory at its ask.
 	MemByUse bool `json:"mem_by_use,omitempty"`
 	// BookedByAsk is the part of Booked that jobs book at their full ask
-	// (in a warm-up without a learned need, firm, of the hold class,
-	// without a fresh reading, while the node is short, or on a node that
-	// lends nothing); the rest follows their use or a learned need (SPEC
+	// (in a warm-up without a learned need, without a fresh reading, using
+	// its whole ask, while the node is short, or on a node that lends
+	// nothing; a firm or hold-class job's CPUs); the rest follows their use or a learned need (SPEC
 	// §6.3). nil from an older node.
 	BookedByAsk *Resources `json:"booked_by_ask,omitempty"`
 	// EvictedToday is how many jobs kran's memory lending ended on this

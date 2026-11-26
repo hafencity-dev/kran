@@ -21,7 +21,8 @@ import (
 // Where CPUs are lent (both a and b of this version; the default), A lends
 // what it does not use after its two-minute warm-up and B starts beside it
 // while A still runs, and b's status says it lends CPUs and books less than
-// was asked. Where b lends nothing (lend = []) or either side runs an older
+// was asked (and lends memory: accept.real_use_booking, on by default).
+// Where b lends no CPUs (lend = []) or either side runs an older
 // kran (KRAN_E2E_OLD_BIN), B waits for A, as before. Memory lending is held
 // by unit tests: A's memory would already be booked at its measured need
 // from its history (SPEC §6.6), so a cell could not tell the two apart.
@@ -89,7 +90,8 @@ func TestE2EBookingsAcrossVersions(t *testing.T) {
 					if n.Info.Name != "b" {
 						continue
 					}
-					if !proto.LendsWhat(n.Lends, proto.LendCPUs) || proto.LendsWhat(n.Lends, proto.LendMem) || n.Booked == nil ||
+					// Memory is lent too: accept.real_use_booking is on by default.
+					if !proto.LendsWhat(n.Lends, proto.LendCPUs) || !proto.LendsWhat(n.Lends, proto.LendMem) || n.Booked == nil ||
 						n.AskLimit == nil || n.Booked.CPUs >= n.Allocated.CPUs {
 						t.Errorf("b's status does not show what A lends: lends %q booked %+v allocated %+v ask_limit %+v", n.Lends, n.Booked, n.Allocated, n.AskLimit)
 					}

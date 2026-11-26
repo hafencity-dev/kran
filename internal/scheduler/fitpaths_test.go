@@ -88,7 +88,15 @@ var fitScenarios = []fitScenario{
 			}
 			n.Slots = &proto.SlotState{PerRepo: 4, Repos: []proto.RepoSlots{{Repo: "repo-y", Loc: proto.SlotLocHost, Slots: 4, Busy: 4, Max: 4}}}
 		}},
-	{dim: "firm", name: "a firm job lends nothing", aOpts: []jobOpt{firmJob()}, bOpts: []jobOpt{rerunnable()}},
+	// A firm job's memory is booked by its real use like every job's (the
+	// owner's decision of 2026-11-26): b (1 CPU, 24 GiB, may be started
+	// again) borrows the 44 GiB it does not use. Its CPUs stay booked at
+	// its ask: b of 8 CPUs, 4 GiB (beside the asks, needing no lent memory)
+	// does not fit the 2 CPUs left.
+	{dim: "firm", name: "a firm job's memory is booked by use", aOpts: []jobOpt{firmJob()},
+		bOpts: []jobOpt{rerunnable(), func(j *proto.Job) { j.Estimate.CPUs = 1 }}, want: true},
+	{dim: "firm-cpus", name: "a firm job keeps its CPU ask", aOpts: []jobOpt{firmJob()},
+		bOpts: []jobOpt{rerunnable(), func(j *proto.Job) { j.Estimate.Mem = 4 * gib }}},
 	// Held room lent (SPEC §6.12): 8 of the 14 CPUs held, lent while the
 	// class is away. b (6 CPUs, 4 GiB) does not fit beside the hold ((12 −
 	// 8) × 1.25 = 5) but fits inside the held room on loan (a loan never
@@ -300,7 +308,8 @@ var fitPaths = []fitPath{
 			_, c := e.cand(sc)
 			return c.fits || c.v.fitsShort(c.rt, c.needCPU, c.needMem, c.ak, false)
 		}, na: map[string]string{"slots": "a short job stays on the origin, whose workspace is the caller's own",
-			"hold": "a loan of held room is for other machines' jobs; a short job stays on the origin as its own (the hold rows are held by the other paths and hold_test.go)"}},
+			"hold":      "a loan of held room is for other machines' jobs; a short job stays on the origin as its own (the hold rows are held by the other paths and hold_test.go)",
+			"firm-cpus": "a short job needs only memory on the origin: its CPUs may be overcommitted"}},
 	{name: "relieving a busy origin", callers: []string{"relieveOrigin"}, setup: peerEnv,
 		// Among the candidates that fit (relieveOrigin's fits), the one
 		// that keeps a share spare. The share is 0 here so that the probe

@@ -59,6 +59,11 @@ type AcceptConfig struct {
 	CPUAsks, MemAsks float64
 	// MeasuredBooking is accept.measured_booking (nil: on; SPEC §6.6).
 	MeasuredBooking *bool
+	// RealUse is accept.real_use_booking (SPEC §6.3): memory is booked by
+	// real use and lent here whatever Lend says of memory. Loaded configs
+	// have it on unless turned off; a NodeConfig built by hand without it
+	// lends memory only where Lend names it.
+	RealUse bool
 }
 
 // measuredBooking reports whether this node books flagged jobs by
@@ -77,11 +82,20 @@ const (
 )
 
 // lends is what this node lends (proto.NodeState.Lends).
+//
+// Booking memory by real use (accept.real_use_booking, on by default)
+// lends memory whatever accept.lend says: what a job booked beyond its real
+// use is room other jobs may use (SPEC §6.3). accept.lend then decides the
+// CPUs.
 func (a AcceptConfig) lends() []string {
-	if a.Lend == nil {
-		return []string{proto.LendCPUs}
+	out := []string{proto.LendCPUs}
+	if a.Lend != nil {
+		out = append([]string{}, *a.Lend...)
 	}
-	return append([]string{}, *a.Lend...)
+	if a.RealUse && !proto.LendsWhat(out, proto.LendMem) {
+		out = append(out, proto.LendMem)
+	}
+	return out
 }
 
 // askLimit is the most the jobs here may ask for together.
@@ -102,7 +116,7 @@ const DefaultUIListen = "127.0.0.1:7270"
 func defaultNodeConfig() NodeConfig {
 	return NodeConfig{
 		Name:             defaultNodeName(),
-		Accept:           AcceptConfig{Enabled: true, ReserveCPUs: 2, ReserveMem: 8 << 30, Nice: 10, IOPressureMax: config.DefaultIOPressureMax, IOPressureWindow: 60 * time.Second},
+		Accept:           AcceptConfig{Enabled: true, ReserveCPUs: 2, ReserveMem: 8 << 30, Nice: 10, IOPressureMax: config.DefaultIOPressureMax, IOPressureWindow: 60 * time.Second, RealUse: true},
 		Prefer:           "auto",
 		UIListen:         DefaultUIListen,
 		ContainerEnabled: "auto",
@@ -137,6 +151,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			Lend:            c.Accept.Lend,
 			CPUAsks:         c.Accept.CPUAsks,
 			MemAsks:         c.Accept.MemAsks,
+			RealUse:         c.RealUse(),
 		},
 		Prefer:           c.Submit.Prefer,
 		SlotsPerRepo:     c.Accept.SlotsPerRepo,

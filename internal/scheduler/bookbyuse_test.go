@@ -213,26 +213,30 @@ func TestOnlyRestartableJobsBorrow(t *testing.T) {
 	}
 }
 
-// A firm job is booked at its ask for its whole run and never borrows.
+// A firm job's memory is booked by its real use like every job's (SPEC
+// §6.3, the owner's decision of 2026-11-26: no exception), its CPUs at its
+// ask; it never borrows, keeps the kept place in the kill order, and a
+// second firm job that would need lent room waits.
 func TestFirmJobNeverBorrows(t *testing.T) {
 	e := lendSetup(t, nil, firmJob(), rerunnable())
 	e.step(10*time.Minute, useA)
-	if b := e.booked(); b != askA {
-		t.Fatalf("the firm job books %+v, want its ask", b)
+	if b := e.booked(); b != (proto.Resources{CPUs: askA.CPUs, Mem: useA.Mem}) {
+		t.Fatalf("the firm job books %+v, want its CPU ask and the 4 GiB it uses", b)
 	}
 	// On a machine that lends memory it is the last of kran's jobs the
 	// kernel ends, after the lenders (review A, N2).
 	if pl := e.s.Snapshot().Placements["a"]; !pl.Kept || pl.Borrows || pl.LendsMem {
 		t.Fatalf("the firm job's placement %+v, want kept", pl)
 	}
-	// A second firm job that would need lent room: none is lent, and it may
-	// not borrow anyway.
+	// A second firm job that would need lent room (48 + 13 asked > 60): it
+	// may not borrow.
 	pending(t, e.s.Submit(newJob("f", "y", 1, 13*gib, 600, onNode("there"), firmJob(), rerunnable())))
 }
 
-// The hold class (SPEC §6.12) never lends and never borrows: a ci job that
-// may be started again, whose ask would sit on room another job lent,
-// waits; one that fits beside the asks starts at once, as without lending.
+// The hold class (SPEC §6.12) never borrows: a ci job that may be started
+// again, whose ask would sit on room another job lent, waits; one that fits
+// beside the asks starts at once, as without lending. (Its memory is booked
+// by its use like every job's once it is read; ci2 is never read here.)
 func TestHoldClassNeverBorrows(t *testing.T) {
 	// 62 GiB available: with a at its ask the live memory leaves 14 GiB.
 	e := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib); n.Metrics.MemAvailable = 62 * gib })
@@ -246,11 +250,11 @@ func TestHoldClassNeverBorrows(t *testing.T) {
 	}
 	pl := placed(t, e.s.Submit(newJob("ci2", "y", 1, 12*gib, 600, onNode("there"), classJob(), rerunnable())))
 	if pl.Borrows || pl.LendsMem || !pl.Kept {
-		t.Fatalf("ci2: %+v (the class never borrows or lends, and is kept last in the kill order)", pl)
+		t.Fatalf("ci2: %+v (the class never borrows, has no lender's place, and is kept last in the kill order)", pl)
 	}
 	e.step(lendWarmup, useA)
 	if b := e.bookedOf("ci2"); b.Mem != 12*gib {
-		t.Fatalf("ci2 books %+v, want its ask", b)
+		t.Fatalf("ci2 books %+v, want its ask (not read yet)", b)
 	}
 }
 
