@@ -24,6 +24,9 @@ type lockSetup struct {
 	always bool
 }
 
+// goSetupRun is the auto-detected Go setup (see lockSetups).
+const goSetupRun = "go mod download && { go list -m all >/dev/null || true; }"
+
 var lockSetups = []lockSetup{
 	{"pnpm-lock.yaml", "pnpm install --frozen-lockfile --prefer-offline", "js", false},
 	{"bun.lock", "bun install --frozen-lockfile", "js", false},
@@ -40,7 +43,7 @@ var lockSetups = []lockSetup{
 	// `go list -m` needs; a failure of it alone does not fail the job (a
 	// vendored tree cannot compute "all"). With a warm cache both take
 	// about a second and touch no network.
-	{"go.sum", "go mod download && { go list -m all >/dev/null || true; }", "go", true},
+	{"go.sum", goSetupRun, "go", true},
 }
 
 var jsTools = setOf("node", "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "vitest", "jest",
@@ -183,4 +186,12 @@ func indexOf(xs []string, x string) int {
 		}
 	}
 	return -1
+}
+
+// IsGoSetup reports whether run is the auto-detected Go setup, this
+// version's or an older origin's ("go mod download"), which a target runs
+// before every Go job whatever the job's spec says of Always (SPEC §6.7).
+func IsGoSetup(run string) bool {
+	run = strings.TrimSpace(run)
+	return run == "go mod download" || run == goSetupRun
 }

@@ -200,3 +200,13 @@ func TestRuleTmpfsBytes(t *testing.T) {
 		}
 	}
 }
+
+// The target runs the Go setup before every job also when an older origin
+// sent it, without Always (review): it knows the step by its command.
+func TestIsGoSetup(t *testing.T) {
+	for run, want := range map[string]bool{"go mod download": true, " go mod download ": true, goSetupRun: true, "npm ci": false, "go mod download -x": false} {
+		if got := IsGoSetup(run); got != want {
+			t.Errorf("%q: %v, want %v", run, got, want)
+		}
+	}
+}

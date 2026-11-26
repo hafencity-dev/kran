@@ -85,6 +85,9 @@ func TestVMRoomFromInsideWhenTheHostLevelIsNormal(t *testing.T) {
 			// the Mac below its reserve (20 GiB of 11.4 GB) and waits,
 			// though the VM has room for it.
 			pending(t, s.Submit(newJob("k", "a", 4, 10*gib, 600, onNode("there"))))
+			if r := reason(s, "k"); !strings.Contains(r, "of its live memory") {
+				t.Fatalf("k waits for %q, want the Mac's live memory", r)
+			}
 		})
 	}
 	// One job larger than the Mac has above its reserve waits too.

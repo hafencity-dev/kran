@@ -1937,7 +1937,10 @@ cache, as an older target does.
   of every module of the graph that `go mod download` leaves out; its
   failure alone fails no job (a vendored tree cannot compute "all"). With a
   warm cache the step takes about a second, plus the wait for the next
-  heartbeat (2 s at most). Output streamed as phase `setup`.
+  heartbeat (2 s at most), and in a container runtime the start of its
+  setup container (0.5 to 2 s more in a Mac's VM). A target treats a
+  `go mod download` sent by an older origin the same way. Output streamed
+  as phase `setup`.
 
 ### 6.8 Runtimes and toolchains (`internal/execenv`)
 
