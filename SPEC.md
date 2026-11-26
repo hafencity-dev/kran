@@ -1225,6 +1225,26 @@ applies to it. A runtime with memory of its own has a pool of its own:
   host stays above its owner's reserve (guard, below). The owner's reserve
   keeps protecting the host: against native jobs in full, against the
   charged share, and as the buffer for what kran does not measure.
+  *Without the reading, on a host whose OS gives its own pressure verdict*
+  (macOS `kern.memorystatus_vm_pressure_level`, `mem_pressure_level`:
+  `normal`, `warn`, `critical`): while it says `normal`, the runtime's own
+  room decides, read inside it (its available memory less its headroom and
+  what placed jobs and the containers jobs left running may still take),
+  and a job there is charged nothing new on the host; at `warn` or
+  `critical` the host is short (guard (c)), so nothing more is lent there
+  and a job in the runtime must fit the host in full, which a host under
+  pressure rarely has room for. Why (2026-11-26, macbook-temp, a krunkit
+  VM): the VM's footprint reading failed ("footprint's dirty memory
+  (29510 MiB) and phys_footprint (63443 MiB) disagree"), and the rule
+  above charged the VM's 9.3 GB free, the Mac's 3.6 GB of swap and its
+  18.3 GB compressed (much of it the VM's own idle pages) to the Mac's
+  12.5 GB available: a VM with 35.3 of 37.75 GB available inside offered
+  about 2 GB. macOS's verdict already counts what it compressed and
+  swapped, and a job that makes it hand the VM pages back raises it; what
+  answers that is what answers every job growing on a host: admission
+  stops at `warn`, bookings count their asks again (*never lent*), and the
+  kill order. A node that does not send the level (older, or Linux) keeps
+  the rule above.
 
 **Guard.** A job in such a runtime must fit the host's live memory in
 full, exactly like a native job (the rule before this one), whenever kran
@@ -1236,7 +1256,8 @@ cannot stand behind the charge above:
   is not measured (unknown is not "not short"), or, on a host OS that
   compresses memory in RAM (macOS), `mem_compressed` is absent;
 * (c) the host is short of memory: its memory pressure counts for the
-  score (Linux memory PSI ≥ 10 %, macOS memorystatus pressure above 75),
+  score (Linux memory PSI ≥ 10 %, macOS memorystatus pressure above 75,
+  or macOS's own verdict `warn` or `critical`, `mem_pressure_level`),
   less than a tenth of its memory is available, or its available memory
   is below the owner's reserve; or (c') placed jobs would take it below
   its reserve: its available memory, less what admitted jobs will still
@@ -1313,7 +1334,9 @@ pool.
 
 Mixed versions: `inside`, `inside.vm_touched`, `inside.vm_compressed`,
 `inside.vm_why`, `mem_compressed`, `mem_pressure_measured`,
-`free_by_runtime` and `runtime_guard` are additions. A scheduler that does
+`mem_pressure_level`, `free_by_runtime` and `runtime_guard` are additions
+(a scheduler that does not know `mem_pressure_level` charges the VM as
+without it, the more cautious answer). A scheduler that does
 not know `vm_touched` charges all free memory inside as new; a node that
 does not send it gets that rule from a newer scheduler; the older answer is
 always the more cautious one. A scheduler that

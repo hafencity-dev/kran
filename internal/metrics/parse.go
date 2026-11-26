@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // cpuTimes are the aggregate jiffies of the first /proc/stat line.
@@ -685,4 +687,19 @@ func vmStatCompressed(pageSize int64, pages map[string]int64) (int64, bool) {
 		return 0, false
 	}
 	return max(0, stored-occupied) * pageSize, true
+}
+
+// darwinPressureLevel maps macOS's kern.memorystatus_vm_pressure_level
+// (1 normal, 2 warn, 4 critical) to NodeMetrics.MemPressureLevel; "" for
+// any other value (not a reading).
+func darwinPressureLevel(lvl uint32) string {
+	switch lvl {
+	case 1:
+		return proto.MemLevelNormal
+	case 2:
+		return proto.MemLevelWarn
+	case 4:
+		return proto.MemLevelCritical
+	}
+	return ""
 }

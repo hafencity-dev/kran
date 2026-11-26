@@ -4,6 +4,8 @@ import (
 	"math"
 	"reflect"
 	"testing"
+
+	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // Fixtures are verbatim output recorded on gx10 (NVIDIA GB10, Ubuntu 24.04)
@@ -397,3 +399,11 @@ func TestCgroupCPUUsec(t *testing.T) {
 
 // bytesOf truncates like the parsers do (constant conversion would not compile).
 func bytesOf(f float64) int64 { return int64(f) }
+
+func TestDarwinPressureLevel(t *testing.T) {
+	for lvl, want := range map[uint32]string{0: "", 1: proto.MemLevelNormal, 2: proto.MemLevelWarn, 3: "", 4: proto.MemLevelCritical, 5: ""} {
+		if got := darwinPressureLevel(lvl); got != want {
+			t.Errorf("level %d: %q, want %q", lvl, got, want)
+		}
+	}
+}

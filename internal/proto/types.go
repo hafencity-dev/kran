@@ -227,9 +227,16 @@ type NodeMetrics struct {
 	// MemPressureMeasured: MemPressure was read (0 is then "none", not
 	// "unknown"). A scheduler that needs to know the host is not short of
 	// memory takes an unmeasured pressure as unknown (SPEC §6.3, guard).
-	MemPressureMeasured bool  `json:"mem_pressure_measured,omitempty"`
-	SwapUsed            int64 `json:"swap_used"`
-	SwapTotal           int64 `json:"swap_total"`
+	MemPressureMeasured bool `json:"mem_pressure_measured,omitempty"`
+	// MemPressureLevel is the host OS's own verdict on its memory pressure
+	// where it gives one (macOS kern.memorystatus_vm_pressure_level):
+	// MemLevelNormal, MemLevelWarn or MemLevelCritical; "" where it is not
+	// read (Linux, an older node). A Mac at warn or critical is short of
+	// memory (SPEC §6.3, guard (c)); at normal it vouches for a job in its
+	// VM when what the VM holds is not measured (SPEC §6.3).
+	MemPressureLevel string `json:"mem_pressure_level,omitempty"`
+	SwapUsed         int64  `json:"swap_used"`
+	SwapTotal        int64  `json:"swap_total"`
 	// MemCompressed is memory the host holds compressed in RAM, as the
 	// extra memory it needs to hold it uncompressed again: (pages stored in
 	// the compressor − pages the compressor occupies) × page size (macOS).
@@ -503,6 +510,13 @@ type NodeState struct {
 	ReserveBy string    `json:"reserve_by,omitempty"`
 	ReserveAt time.Time `json:"reserve_at,omitempty"`
 }
+
+// The host OS's memory pressure levels (NodeMetrics.MemPressureLevel).
+const (
+	MemLevelNormal   = "normal"
+	MemLevelWarn     = "warn"
+	MemLevelCritical = "critical"
+)
 
 // What a node lends (NodeState.Lends, accept.lend).
 const (

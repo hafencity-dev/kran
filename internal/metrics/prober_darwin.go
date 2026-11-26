@@ -125,6 +125,12 @@ func (d *darwinPlatform) sample(ctx context.Context, m *proto.NodeMetrics, now t
 		m.MemPressure = float64(100 - lvl)
 		m.MemPressureMeasured = true
 	}
+	// macOS's own verdict (1 normal, 2 warn, 4 critical): what the
+	// scheduler trusts for a job in this machine's Linux VM when what the VM
+	// holds of the machine cannot be read (SPEC §6.3).
+	if lvl, err := unix.SysctlUint32("kern.memorystatus_vm_pressure_level"); err == nil {
+		m.MemPressureLevel = darwinPressureLevel(lvl)
+	}
 	if raw, err := unix.SysctlRaw("vm.swapusage"); err == nil && len(raw) >= 24 {
 		m.SwapTotal = int64(binary.LittleEndian.Uint64(raw[0:]))
 		m.SwapUsed = int64(binary.LittleEndian.Uint64(raw[16:]))

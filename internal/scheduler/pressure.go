@@ -98,7 +98,9 @@ func hostShortOfMemory(m proto.NodeMetrics, info proto.NodeInfo, reserve int64) 
 	}
 	switch info.OS {
 	case "darwin":
-		if m.MemPressure > macMemFloor {
+		// macOS's own verdict counts too: at warn or critical it is short
+		// (SPEC §6.3, guard (c)), whatever its memorystatus level reads.
+		if m.MemPressure > macMemFloor || m.MemPressureLevel == proto.MemLevelWarn || m.MemPressureLevel == proto.MemLevelCritical {
 			return true
 		}
 	default:

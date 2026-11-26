@@ -798,6 +798,17 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 					// can be new to the host (SPEC §6.3).
 					if g, ok := in.VMNewToHost(overhead); ok {
 						v.vmGrow, v.vmMeasured = g, true
+					} else if m.MemPressureLevel == proto.MemLevelNormal {
+						// What the VM holds is not measured, but the host's
+						// own OS says its pressure is normal (warn and
+						// critical are short, hostGuard): the VM's own room,
+						// read inside it, decides, and a job there is
+						// charged nothing new on the host. Charging the VM's
+						// free memory, the host's swap and all it compressed
+						// (much of it the VM's own idle pages) kept a nearly
+						// empty 37.75-GB VM at about 2 GB of room on
+						// 2026-11-26 (SPEC §6.3).
+						v.vmGrow = 0
 					}
 				}
 				if _, ok := in.VMNewToHost(overhead); !ok {
