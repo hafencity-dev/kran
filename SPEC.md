@@ -846,7 +846,13 @@ that does not say (older) never has a booking lent, by any scheduler.
   more and goes back to the ask when its readings stop. There is no fixed
   margin and no floor at the run's earlier peak: a job that holds still
   books what it holds, one that grows books its rise again on top, and one
-  whose build phase is over gives that room back. The learned need floors
+  whose build phase is over gives that room back. A job that uses more than
+  its booking would be (an ask below its need: a walls shard asked
+  `--mem 7G` used 11 GiB on 2026-11-26 while ten jobs were placed beside
+  it) books what it uses, its most in the last 5 minutes, above its ask
+  (it may grow to its cap anyway), also when it is firm, of the hold class
+  or the node is short: wherever the node books memory by use, a booking
+  never says less than the job holds. The learned need floors
   it only during the warm-up.
   Why (2026-11-26, the owner's direction: "block the real use instead of
   the estimated one, or the estimate only until the job has started and

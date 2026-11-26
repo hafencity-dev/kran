@@ -645,10 +645,10 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	}
 	for _, a := range e.allocs {
 		v.allocs = append(v.allocs, a)
-		if a.book.Mem >= a.res.Mem {
+		if a.book.Mem == a.res.Mem {
 			v.byAsk.Mem += a.book.Mem
 		}
-		if a.book.CPUs >= a.res.CPUs {
+		if a.book.CPUs == a.res.CPUs {
 			v.byAsk.CPUs += a.book.CPUs
 		}
 		ownCPU += a.book.CPUs

@@ -246,8 +246,21 @@ func admissionMem(st proto.NodeState, rt proto.RuntimeKind, vm bool, ask, learne
 // Memory (where lent): from admission its learned need (its ask without
 // one) until it has been measured for lendWarmup; then its recent use and
 // rise (recentMem), never above its ask; its ask again when its readings
-// stop, or after a restart until it is read again.
+// stop, or after a restart until it is read again. Wherever the node books
+// memory by use, a job that uses more than that (more than its ask: an
+// ask below its need) books what it uses: its most within lendMemWindow
+// (SPEC §6.3).
 func (a *allocation) booking(st proto.NodeState, now time.Time) proto.Resources {
+	b := a.bookingBelowUse(st, now)
+	if lendsMemory(st) && a.live != nil && now.Sub(a.liveAt) <= lendStale {
+		top, _ := a.recentMem(now)
+		b.Mem = max(b.Mem, top, a.live.Mem)
+	}
+	return b
+}
+
+// bookingBelowUse is booking without its floor at the job's own use.
+func (a *allocation) bookingBelowUse(st proto.NodeState, now time.Time) proto.Resources {
 	b := a.res
 	hold := a.holdClass || inHoldClass(st, a.facts)
 	if a.firm || hold || lendStop(st, a.rt, a.vm) {

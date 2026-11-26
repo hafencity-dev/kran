@@ -101,3 +101,29 @@ func TestBookedByAskOnTheOwnNode(t *testing.T) {
 		t.Fatalf("booked %+v, by ask %+v after its warm-up, want 2 GiB by use and nothing by ask", snap.Booked["there"], got)
 	}
 }
+
+// An ask below the job's need (SPEC §6.3, 2026-11-26: a walls shard at
+// --mem 7G used 11 GiB): where memory is booked by use the job books what
+// it uses above its ask, also while it is firm or the node is short, and a
+// job that fitted beside its ask waits.
+func TestLendBookingNeverBelowUse(t *testing.T) {
+	press := false
+	e := lendSetup(t, func(n *proto.NodeState) {
+		if press {
+			n.Metrics.MemPressure = shortMemPSI + 5
+		}
+	}, firmJob())
+	e.step(lendWarmup, proto.Resources{CPUs: 1, Mem: 52 * gib}) // above its 48 GiB ask
+	if b := e.booked(); b.Mem != 52*gib {
+		t.Fatalf("a (firm) books %s using 52 GiB of a 48 GiB ask, want 52 GiB", fmtBytes(b.Mem))
+	}
+	press = true
+	e.step(2*time.Second, proto.Resources{CPUs: 1, Mem: 52 * gib})
+	if b := e.booked(); b.Mem != 52*gib {
+		t.Fatalf("a books %s with the node short, want what it uses, 52 GiB", fmtBytes(b.Mem))
+	}
+	press = false
+	// 60 GiB kran may book: beside its 48 GiB ask 12 would fit, beside the
+	// 52 it uses only 8.
+	pending(t, e.s.Submit(newJob("k", "y", 1, 10*gib, 600, onNode("there"), rerunnable())))
+}
