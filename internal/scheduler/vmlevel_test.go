@@ -43,21 +43,24 @@ func macbookTemp(now time.Time, level string) proto.NodeState {
 }
 
 // When what the VM holds of the Mac is not measured, the VM's own room
-// decides while macOS says its pressure is normal (SPEC §6.3): today's
-// macbook-temp offered about 2 GB for a VM nearly empty inside, because the
-// VM's free memory, the Mac's swap and all it compressed were charged to the
-// Mac's 12.46 GB available. Now a 20-GiB container job starts there; at warn
-// or critical, or from a node that does not say its level (older), the rule
-// before holds.
+// decides while macOS says its pressure is normal (SPEC §6.3), and the VM's
+// jobs not read yet are bounded by the Mac's available memory above its
+// reserve: today's macbook-temp offered about 2 GB for a VM nearly empty
+// inside, because the VM's free memory, the Mac's swap and all it
+// compressed, and the test servers' peaks, were charged to the Mac's 12.46
+// GB available. Now a 10-GiB container job starts there (11.4 GB above the
+// reserve); at warn or critical, or from a node that does not say its level
+// (older), the rule before holds.
 func TestVMRoomFromInsideWhenTheHostLevelIsNormal(t *testing.T) {
 	headroom := proto.RuntimeHeadroom(37752172544)
 	inside := int64(35288170496) - headroom - (6521133987 - 1874832913)
+	aboveReserve := int64(12461096960) - 1<<30
 	for _, tc := range []struct {
 		name, level string
 		room        func(int64) bool
 		fits        bool
 	}{
-		{"normal", proto.MemLevelNormal, func(r int64) bool { return r == inside }, true},
+		{"normal", proto.MemLevelNormal, func(r int64) bool { return r == min(inside, aboveReserve) }, true},
 		{"not read (older node)", "", func(r int64) bool { return r < 8*gib }, false},
 		{"warn", proto.MemLevelWarn, func(r int64) bool { return r < 8*gib }, false},
 		{"critical", proto.MemLevelCritical, func(r int64) bool { return r < 8*gib }, false},
@@ -70,7 +73,7 @@ func TestVMRoomFromInsideWhenTheHostLevelIsNormal(t *testing.T) {
 			if !tc.room(room) {
 				t.Fatalf("the VM's room is %s (inside it %s less its headroom and what the servers may take again)", fmtBytes(room), fmtBytes(inside))
 			}
-			tk := s.Submit(newJob("j", "a", 4, 20*gib, 600, onNode("there")))
+			tk := s.Submit(newJob("j", "a", 4, 10*gib, 600, onNode("there")))
 			if !tc.fits {
 				pending(t, tk)
 				return
@@ -78,15 +81,23 @@ func TestVMRoomFromInsideWhenTheHostLevelIsNormal(t *testing.T) {
 			if pl := placed(t, tk); pl.Runtime != proto.RuntimeContainer {
 				t.Fatalf("j: %+v", pl)
 			}
+			// The cap: j is not read yet, so a second 10-GiB job would take
+			// the Mac below its reserve (20 GiB of 11.4 GB) and waits,
+			// though the VM has room for it.
+			pending(t, s.Submit(newJob("k", "a", 4, 10*gib, 600, onNode("there"))))
 		})
 	}
+	// One job larger than the Mac has above its reserve waits too.
+	clk0 := &fakeClock{t0}
+	s0 := schedAt(t, clk0, "here", smallOrigin(t0), macbookTemp(t0, proto.MemLevelNormal))
+	pending(t, s0.Submit(newJob("big", "a", 4, 12*gib, 600, onNode("there"))))
 	// Normal, but the Mac short by its other figures (memorystatus above 75):
 	// short wins.
 	clk := &fakeClock{t0}
 	n := macbookTemp(t0, proto.MemLevelNormal)
 	n.Metrics.MemPressure = 80
 	s := schedAt(t, clk, "here", smallOrigin(t0), n)
-	pending(t, s.Submit(newJob("j", "a", 4, 20*gib, 600, onNode("there"))))
+	pending(t, s.Submit(newJob("j", "a", 4, 10*gib, 600, onNode("there"))))
 }
 
 // A Mac's VM disk is judged by its own reading (SPEC §6.3): on 2026-11-26

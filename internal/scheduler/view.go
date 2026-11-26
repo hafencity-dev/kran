@@ -802,13 +802,20 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 						// What the VM holds is not measured, but the host's
 						// own OS says its pressure is normal (warn and
 						// critical are short, hostGuard): the VM's own room,
-						// read inside it, decides, and a job there is
-						// charged nothing new on the host. Charging the VM's
-						// free memory, the host's swap and all it compressed
-						// (much of it the VM's own idle pages) kept a nearly
-						// empty 37.75-GB VM at about 2 GB of room on
-						// 2026-11-26 (SPEC §6.3).
-						v.vmGrow = 0
+						// read inside it, decides, and the VM's jobs not
+						// read yet are bounded together by what the host
+						// has available above its reserve, a real figure:
+						// the most they can take from it before macOS's
+						// verdict can change. Charging the VM's free memory,
+						// the host's swap and all it compressed (much of it
+						// the VM's own idle pages), and the containers jobs
+						// left running at their peaks, kept a nearly empty
+						// 37.75-GB VM at about 2 GB of room on 2026-11-26
+						// (SPEC §6.3).
+						// Every byte they may still take counts in full
+						// against the host's live memory (no growth bound).
+						v.vmGrow = unlimited
+						othersVM = 0 // in the VM's own pool, not the host's
 					}
 				}
 				if _, ok := in.VMNewToHost(overhead); !ok {

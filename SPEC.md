@@ -1236,7 +1236,11 @@ applies to it. A runtime with memory of its own has a pool of its own:
   `normal`, `warn`, `critical`): while it says `normal`, the runtime's own
   room decides, read inside it (its available memory less its headroom and
   what placed jobs and the containers jobs left running may still take),
-  and a job there is charged nothing new on the host; at `warn` or
+  and the runtime's jobs not read yet are bounded together, in full, by
+  what the host has available above its reserve (less what its own jobs
+  have not used yet): the most they can take from it before macOS's
+  verdict can change; the containers jobs left running count in the
+  runtime's pool only; at `warn` or
   `critical` the host is short (guard (c)), so nothing more is lent there
   and a job in the runtime must fit the host in full, which a host under
   pressure rarely has room for. Why (2026-11-26, macbook-temp, a krunkit
