@@ -116,12 +116,17 @@ export function Today({ snap }: { snap: Snapshot }) {
   const extras: string[] = []
   if (st.fallbacks_today) extras.push(`${st.fallbacks_today} fell back to running here when the other machine failed`)
   if (st.failed_infra_today) extras.push(`${st.failed_infra_today} ended because kran lost track of ${st.failed_infra_today === 1 ? 'it' : 'them'}`)
+  const mesh = meshWords(snap)
   return (
     <section class="today" aria-label="Today">
       <div class="today-text">
         <p class="lede">
           {st.jobs_today === 0 ? (
-            'No jobs have gone through kran today.'
+            mesh ? (
+              `Nothing was sent from ${self} today.`
+            ) : (
+              'No jobs have gone through kran today.'
+            )
           ) : (
             <>
               Today kran ran <span class="num">{st.jobs_today}</span> jobs and moved <span class="num">{st.offloaded_today}</span> of them off {self}
@@ -135,6 +140,7 @@ export function Today({ snap }: { snap: Snapshot }) {
           )}
         </p>
         {extras.length > 0 && <p class="lede-extra">{extras.join('. ')}.</p>}
+        {mesh && <p class="lede-extra lede-mesh">{mesh}</p>}
         {snap.activity.length > 0 && (
           <ul class="activity" aria-label="Recent mesh events">
             {snap.activity.slice(0, 3).map(a => (
@@ -165,5 +171,27 @@ export function Today({ snap }: { snap: Snapshot }) {
         </figure>
       )}
     </section>
+  )
+}
+
+/**
+ * What runs and waits on every machine this one sees, when other machines
+ * sent any of it: "Now 15 jobs run, 3 of them here, and 4 wait, sent from
+ * gx10 and this machine." Empty when only this machine's own jobs exist.
+ */
+function meshWords(snap: Snapshot): string {
+  if (snap.meshPlaced.length + snap.meshQueued.length === 0) return ''
+  const placed = [...snap.placed, ...snap.meshPlaced]
+  const queued = snap.queued.length + snap.meshQueued.length
+  const here = placed.filter(j => j.node && j.node === snap.self).length
+  const from = new Set<string>()
+  for (const j of [...snap.meshPlaced, ...snap.meshQueued]) if (j.origin) from.add(j.origin)
+  const origins = [...from].sort()
+  if (snap.placed.length + snap.queued.length > 0) origins.push('this machine')
+  const list = origins.length > 1 ? `${origins.slice(0, -1).join(', ')} and ${origins[origins.length - 1]}` : origins[0]
+  const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`
+  return (
+    `Now ${n(placed.length, 'job runs', 'jobs run')}${placed.length > 0 ? `, ${here === 0 ? 'none' : here} of them here,` : ''}` +
+    ` and ${n(queued, 'waits', 'wait')} across the machines shown, sent from ${list}.`
   )
 }

@@ -208,6 +208,8 @@ export interface Job {
   /** Another origin's job (State.mesh_jobs): its origin has not answered since seen_at. */
   stale?: boolean
   seen_at?: string
+  /** Another origin's job seen through this linked machine (the origin is not linked here). */
+  via?: string
 }
 
 export interface Stats {

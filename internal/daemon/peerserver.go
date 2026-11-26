@@ -126,7 +126,7 @@ func (d *Daemon) servePeerStream(ps *peerSession, c net.Conn) {
 	case proto.PeerMeshNodes:
 		d.handleMeshNodes(pc)
 	case proto.PeerMeshJobs:
-		d.handleMeshJobs(pc)
+		d.handleMeshJobs(ps, pc)
 	case proto.PeerMeshDrain:
 		d.handleMeshDrain(ps, pc, req)
 	case proto.PeerNodeReserve:

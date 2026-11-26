@@ -1953,3 +1953,72 @@ main.is-stale .today {
 .is-stale-row {
   opacity: 0.6;
 }
+
+/* This machine, wherever the dashboard runs: its berth, the jobs it sent
+   ("this machine") and the jobs that run on it ("here"), whoever sent
+   them, wear the one crane yellow; every other machine's jobs show in
+   full beside them, marked with their origin. */
+.berth.is-self {
+  box-shadow: inset 4px 0 0 var(--crane);
+}
+.tag-self,
+.tag-here {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--crane) 22%, var(--surface));
+  border-color: color-mix(in srgb, var(--crane) 70%, var(--rule));
+  white-space: nowrap;
+}
+.cell-where .tag-here {
+  margin-left: 6px;
+}
+.jobs tbody tr.is-here td:first-child {
+  box-shadow: inset 4px 0 0 var(--crane);
+}
+.jobs tbody tr.is-other {
+  cursor: default;
+}
+.on-cmd {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.on-cmd .cmd-link {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.on-origin {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.on-origin-self {
+  color: var(--ink-3);
+  font-weight: 500;
+}
+.blk-stale {
+  opacity: 0.55;
+}
+.is-flash {
+  animation: row-flash 1.6s ease-out;
+}
+@keyframes row-flash {
+  from {
+    background: color-mix(in srgb, var(--crane) 30%, transparent);
+  }
+  to {
+    background: transparent;
+  }
+}
+@media (max-width: 760px) {
+  .jobs tr.is-here {
+    box-shadow: inset 4px 0 0 var(--crane);
+  }
+  .jobs tbody tr.is-here td:first-child {
+    box-shadow: none;
+  }
+}

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,25 @@ import (
 )
 
 type clock struct{ t time.Time }
+
+// lockedClock is a clock another goroutine may move (the HTTP handler
+// reads it while the test steps the simulation).
+type lockedClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *lockedClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *lockedClock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
 
 func (c *clock) now() time.Time { return c.t }
 
@@ -162,4 +182,76 @@ func TestSimReportsRoomPerRuntime(t *testing.T) {
 	if own == 0 {
 		t.Fatal("the mock fleet has no node with a runtime of its own memory")
 	}
+}
+
+// TestViewerSeesTheOriginsJobs: the mock as a machine that sent no job
+// (-as devmac) carries what the dashboard reads there (SPEC §6.10): every
+// job gx10 sent, as another origin's, with gx10 as its origin and the
+// machine it runs on, those running on devmac itself among them; devmac
+// has no jobs of its own, and the event stream sends mesh.jobs, never a
+// job of its own.
+func TestViewerSeesTheOriginsJobs(t *testing.T) {
+	c := &lockedClock{t: time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC)}
+	s := New(Options{Seed: 9, Now: c.now, Viewer: "devmac"})
+	for i := 0; i < 240; i++ {
+		c.add(500 * time.Millisecond)
+		s.Step()
+	}
+	st := s.State()
+	if st.Self != "devmac" || len(st.Jobs) != 0 || len(st.Queue) != 0 {
+		t.Fatalf("viewer: self %q, %d own jobs, queue %v", st.Self, len(st.Jobs), st.Queue)
+	}
+	for _, n := range st.Nodes {
+		if n.Self != (n.Info.Name == "devmac") {
+			t.Fatalf("node %s self=%v", n.Info.Name, n.Self)
+		}
+	}
+	nodes := map[string]bool{}
+	for _, j := range st.MeshJobs {
+		if j.Origin != "gx10" || j.Stale || j.Via != "" {
+			t.Fatalf("mesh job %s: origin %q stale %v via %q", j.Spec.ID, j.Origin, j.Stale, j.Via)
+		}
+		if j.State == proto.JobRunning {
+			nodes[j.Node] = true
+		}
+	}
+	if len(nodes) < 2 {
+		t.Fatalf("running jobs on %v; want them on several machines", nodes)
+	}
+
+	srv := httptest.NewServer(s.Handler(""))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/v1/events", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	go func() {
+		for i := 0; i < 40; i++ {
+			c.add(500 * time.Millisecond)
+			s.Step()
+		}
+	}()
+	sc := bufio.NewScanner(res.Body)
+	sc.Buffer(make([]byte, 1<<20), 4<<20)
+	for sc.Scan() {
+		line, ok := strings.CutPrefix(sc.Text(), "data: ")
+		if !ok {
+			continue
+		}
+		var ev proto.Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatal(err)
+		}
+		switch ev.Type {
+		case proto.EventJob, proto.EventQueue, proto.EventStats:
+			t.Fatalf("the viewer streams an event of its own: %s", ev.Type)
+		case proto.EventMeshJobs:
+			return
+		}
+	}
+	t.Fatal("no mesh.jobs event")
 }

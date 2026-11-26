@@ -1023,9 +1023,11 @@ type State struct {
 	Queue   []string    `json:"queue"` // job IDs in dispatch order
 	Owners  []OwnerStat `json:"owners"`
 	Stats   Stats       `json:"stats"`
-	// MeshJobs are the running and waiting jobs of the directly linked
-	// machines, each as its origin shows it (SPEC §6.10): shown only, never
-	// scheduled, canceled or changed from here. Absent from an older kran.
+	// MeshJobs are the running and waiting jobs of the other origins this
+	// machine sees (the directly linked machines, and through them the
+	// machines they link, marked Via), each as its origin shows it (SPEC
+	// §6.10): shown only, never scheduled, canceled or changed from here.
+	// Absent from an older kran.
 	MeshJobs []MeshJob `json:"mesh_jobs,omitempty"`
 	// MeshJobsMore: per origin, its active jobs its answer left out (over
 	// MeshJobsMax).
@@ -1035,10 +1037,15 @@ type State struct {
 // MeshJob is a job of another origin as that origin showed it at SeenAt
 // (Job.Origin names it). Stale: that origin has not answered since; it is
 // shown so, with SeenAt, for MeshJobsKeep, then left out.
+//
+// Via names the linked machine its origin's jobs were seen through when
+// this machine does not link the origin itself (SPEC §6.10, one hop, as
+// with machines); empty when the origin answered directly.
 type MeshJob struct {
 	Job
 	Stale  bool      `json:"stale,omitempty"`
 	SeenAt time.Time `json:"seen_at"`
+	Via    string    `json:"via,omitempty"`
 }
 
 // MeshJobsKeep is how long the jobs of an origin that stopped answering

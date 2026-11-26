@@ -19,6 +19,40 @@ export function otherOrigin(j: Job, self: string): string {
   return j.origin && j.origin !== self ? j.origin : ''
 }
 
+/** "of gx10", or "of devmac, seen through gx10" for an origin this machine does not link. */
+export function originWords(j: Job, self: string): string {
+  const o = otherOrigin(j, self)
+  if (!o) return `from ${self || 'here'}`
+  return j.via ? `of ${o}, seen through ${j.via}` : `of ${o}`
+}
+
+/** Runs on this machine, whichever machine sent it. */
+export function runsHere(j: Job, self: string): boolean {
+  return !!j.node && !!self && j.node === self && !j.fallback
+}
+
+/** The DOM id of a job's row in the running or waiting list. */
+export function rowId(j: Job): string {
+  return `job-${j.origin || 'here'}-${j.spec.id}`
+}
+
+/**
+ * Another origin's job has no details here (its origin has them): a click
+ * on it in a machine's strip leads to its row, which is marked a moment.
+ */
+export function showJob(j: Job, frames = 30) {
+  const el = document.getElementById(rowId(j))
+  if (!el) {
+    // Just shown again (the filter was on): wait for the row's render.
+    if (frames > 0) requestAnimationFrame(() => showJob(j, frames - 1))
+    return
+  }
+  el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  el.classList.remove('is-flash')
+  void el.offsetWidth
+  el.classList.add('is-flash')
+}
+
 function MineToggle({ scope, others }: { scope: Scope; others: number }) {
   if (others === 0 && !scope.mine) return null
   return (
@@ -48,10 +82,11 @@ function OtherNote({ job: j, origin }: { job: Job; origin: string }) {
 
 function OriginCell({ job: j, self }: { job: Job; self: string }) {
   const o = otherOrigin(j, self)
-  if (!o) return <span class="muted">{self || 'here'}</span>
+  if (!o) return <span class="tag tag-self">this machine</span>
   return (
     <>
       <span class="origin-other">of {o}</span>
+      {j.via && <span class="sub">seen through {j.via}</span>}
       <OtherNote job={j} origin={o} />
     </>
   )
@@ -121,9 +156,12 @@ export function Running({ own, others, scope, onOpen }: { own: Job[]; others: Jo
 const RunningRow = memo(function RunningRow({ job: j, self, onOpen }: { job: Job; self: string; onOpen: Open }) {
   const cmd = command(j.spec.argv, j.spec.shell)
   const other = otherOrigin(j, self)
+  const here = runsHere(j, self)
+  const cls = [other ? 'is-other' : 'is-own', other && j.stale ? 'is-stale-row' : '', here ? 'is-here' : ''].filter(Boolean).join(' ')
   return (
     <tr
-      class={other ? `is-other${j.stale ? ' is-stale-row' : ''}` : undefined}
+      id={rowId(j)}
+      class={cls}
       onClick={e => !other && !(e.target as HTMLElement).closest('button,select,a') && onOpen(j.spec.id)}
     >
       <td class="cell-phase" data-label="Phase">
@@ -151,7 +189,7 @@ const RunningRow = memo(function RunningRow({ job: j, self, onOpen }: { job: Job
       </td>
       <td class="cell-where" data-label="Where">
         <span class="where">{where(j)}</span>
-        {j.local && !j.fallback && <span class="sub">here</span>}
+        {here && <span class="tag tag-here">here</span>}
       </td>
       <td data-label="Time" class="cell-time">
         <Elapsed job={j} />
@@ -272,7 +310,7 @@ const QueueItem = memo(function QueueItem({ job: j, pos, self, onOpen }: { job: 
   const need = `${cores(j.spec.req.cpus || j.estimate.cpus)} cores, ${bytes(j.spec.req.mem || j.estimate.mem)}${j.spec.req.gpu ? ', a GPU' : ''}`
   const other = otherOrigin(j, self)
   return (
-    <li class={`qitem${other ? ' is-other' : ''}${other && j.stale ? ' is-stale-row' : ''}`}>
+    <li id={rowId(j)} class={`qitem${other ? ' is-other' : ' is-own'}${other && j.stale ? ' is-stale-row' : ''}`}>
       <span class="qpos num" aria-label={other ? `Position ${pos} in ${other}'s queue` : `Position ${pos}`}>
         {pos}
       </span>
@@ -288,7 +326,14 @@ const QueueItem = memo(function QueueItem({ job: j, pos, self, onOpen }: { job: 
           <Waited job={j} />
         </div>
         <div class="qmeta">
-          <span class={other ? 'origin-other' : 'sub q-origin'}>{other ? `of ${other}` : `from ${self || 'here'}`}</span>
+          {other ? (
+            <span class="origin-other">
+              of {other}
+              {j.via && <span class="sub"> (seen through {j.via})</span>}
+            </span>
+          ) : (
+            <span class="tag tag-self">from this machine</span>
+          )}
           <OwnerChip owner={j.spec.owner} />
           <span class="sub q-ws">
             {j.spec.workspace.name}

@@ -24,10 +24,15 @@ import (
 //
 // In the same round it asks each peer for its own running and waiting
 // jobs (mesh.jobs) and shows them beside this machine's, each with its
-// origin, as that origin shows it. They too are shown only: the scheduler
-// never learns of them, and nothing here cancels or changes them. An
-// origin that stops answering has its jobs shown stale, with the time of
-// its last answer, for proto.MeshJobsKeep; then they are left out.
+// origin, as that origin shows it. The same answer carries the jobs of
+// the origins that peer links directly, as the peer shows them, so a
+// machine linked only with gx10 still sees every job of the machines it
+// sees through gx10, marked with the peer they came through: one hop, as
+// with machines, served from the peer's last round (no ask fans out
+// further). They too are shown only: the scheduler never learns of them,
+// and nothing here cancels or changes them. An origin that stops
+// answering has its jobs shown stale, with the time of its last answer,
+// for proto.MeshJobsKeep; then they are left out.
 
 // meshOldRetry: how long a peer that does not know mesh.nodes is left
 // alone on the same session before it is asked again.
@@ -55,9 +60,13 @@ type viaEntry struct {
 
 	// The same for mesh.jobs: the peer's own active jobs, how many its
 	// answer left out, and when it last answered.
-	jobs        []proto.Job
-	jobsMore    int
-	jobsAt      time.Time
+	jobs     []proto.Job
+	jobsMore int
+	jobsAt   time.Time
+	// linked, linkedMore: the jobs of the origins the peer links directly,
+	// as it showed them in the same answer.
+	linked      []proto.MeshJob
+	linkedMore  map[string]int
 	jobsOld     time.Time
 	jobsOldSess transport.Session
 }
@@ -103,7 +112,7 @@ func (d *Daemon) refreshMesh(ctx context.Context) {
 			continue
 		}
 		if !e.jobsAt.IsZero() && now.Sub(e.jobsAt) > proto.MeshJobsKeep {
-			e.jobs, e.jobsMore = nil, 0 // shown stale long enough
+			e.jobs, e.jobsMore, e.linked, e.linkedMore = nil, 0, nil, nil // shown stale long enough
 		}
 	}
 	d.mesh.mu.Unlock()
@@ -176,9 +185,11 @@ func (d *Daemon) askMeshJobs(ctx context.Context, p *peer, e *viaEntry) {
 	switch {
 	case err == nil:
 		e.jobs, e.jobsMore, e.jobsAt, e.jobsOld, e.jobsOldSess = ans.Jobs, ans.More, d.meshNow(), time.Time{}, nil
+		e.linked, e.linkedMore = ans.Linked, ans.LinkedMore
 	case isUnknownMethod(err):
 		// An older kran: it contributes no jobs.
 		e.jobs, e.jobsMore, e.jobsAt, e.jobsOld, e.jobsOldSess = nil, 0, time.Time{}, d.meshNow(), s
+		e.linked, e.linkedMore = nil, nil
 	}
 	// Any other failure keeps the last answer; it goes stale by itself.
 }
@@ -187,8 +198,11 @@ func (d *Daemon) askMeshJobs(ctx context.Context, p *peer, e *viaEntry) {
 // waiting jobs as its kran status shows them, placed ones first (oldest
 // first), then the waiting ones in queue order; never the jobs of other
 // origins it runs as a target. Only what a job's view needs goes: no
-// environment, no description of the origin's user and tools.
-func (d *Daemon) handleMeshJobs(pc *peerConn) {
+// environment, no description of the origin's user and tools. Beside
+// them, the jobs of the origins this machine links directly as it shows
+// them now (from its last round: nothing is asked for this answer), never
+// what it sees through others, nor the asker's own (it has them).
+func (d *Daemon) handleMeshJobs(ps *peerSession, pc *peerConn) {
 	snap := d.deps.Sched.Snapshot()
 	pos := queuePositions(snap)
 	now := d.now()
@@ -221,15 +235,53 @@ func (d *Daemon) handleMeshJobs(pc *peerConn) {
 	if ans.Jobs == nil {
 		ans.Jobs = []proto.Job{}
 	}
+	all, allMore := d.meshJobsFrom(false)
+	asker := ps.name()
+	var linked []proto.MeshJob
+	for _, j := range all {
+		if j.Origin != asker {
+			linked = append(linked, j)
+		}
+	}
+	more := map[string]int{}
+	for o, n := range allMore {
+		if o != asker {
+			more[o] = n
+		}
+	}
+	if len(linked) > proto.MeshJobsMax {
+		for _, j := range linked[proto.MeshJobsMax:] {
+			more[j.Origin]++
+		}
+		linked = linked[:proto.MeshJobsMax]
+	}
+	if len(more) == 0 {
+		more = nil
+	}
+	ans.Linked, ans.LinkedMore = linked, more
 	pc.respond(ans)
 }
 
-// meshJobs are the running and waiting jobs of the directly linked
-// machines, by origin, as each showed them last: stale (with the time of
-// that answer) once it has not answered for 3 MeshEvery or is not
-// connected, and left out after proto.MeshJobsKeep. Never this machine's
-// own jobs (they are in State.Jobs).
+// meshJobs are the running and waiting jobs of the other origins this
+// machine sees, as each showed them last (SPEC §6.10): those of the
+// directly linked machines, and through each of them those of the
+// machines it links, marked Via. Never this machine's own jobs (they are
+// in State.Jobs).
 func (d *Daemon) meshJobs() ([]proto.MeshJob, map[string]int) {
+	return d.meshJobsFrom(true)
+}
+
+// meshJobsFrom lists the other origins' jobs; throughPeers adds those seen
+// through a linked peer (a mesh.jobs answer passes on only the direct
+// ones, so nothing travels further than one hop).
+//
+// Each origin is shown from one source: its own answer while it is live,
+// else the first live peer (by name) that passes its jobs on, else the
+// freshest stale one of these. A source is stale once it has not answered
+// for 3 MeshEvery or is not connected, and its jobs are shown with the
+// time of that answer for proto.MeshJobsKeep, then left out; jobs a peer
+// passes on stale stay stale here.
+func (d *Daemon) meshJobsFrom(throughPeers bool) ([]proto.MeshJob, map[string]int) {
 	if d.mesh == nil {
 		return nil, nil
 	}
@@ -245,14 +297,45 @@ func (d *Daemon) meshJobs() ([]proto.MeshJob, map[string]int) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	var out []proto.MeshJob
-	var more map[string]int
+	type source struct {
+		via   string // "" for the origin's own answer
+		fresh bool
+		at    time.Time
+		jobs  []proto.MeshJob
+		more  int
+	}
+	best := map[string]source{}
+	rank := func(s source) int {
+		switch {
+		case s.fresh && s.via == "":
+			return 0
+		case s.fresh:
+			return 1
+		case s.via == "":
+			return 2
+		}
+		return 3
+	}
+	offer := func(origin string, s source) {
+		if origin == "" || origin == d.self {
+			return
+		}
+		b, ok := best[origin]
+		switch {
+		case !ok, rank(s) < rank(b):
+		case rank(s) == rank(b) && rank(s) >= 2 && s.at.After(b.at):
+		default:
+			return
+		}
+		best[origin] = s
+	}
 	for _, name := range names {
 		e := d.mesh.seen[name]
 		if e.jobsAt.IsZero() || now.Sub(e.jobsAt) > proto.MeshJobsKeep {
 			continue
 		}
-		stale := !live[name] || now.Sub(e.jobsAt) > 3*d.t.MeshEvery
+		fresh := live[name] && now.Sub(e.jobsAt) <= 3*d.t.MeshEvery
+		own := source{fresh: fresh, at: e.jobsAt, more: e.jobsMore}
 		for _, j := range e.jobs {
 			if j.Origin == "" {
 				j.Origin = name
@@ -260,13 +343,67 @@ func (d *Daemon) meshJobs() ([]proto.MeshJob, map[string]int) {
 			if j.Origin == d.self {
 				continue
 			}
-			out = append(out, proto.MeshJob{Job: j, Stale: stale, SeenAt: e.jobsAt})
+			own.jobs = append(own.jobs, proto.MeshJob{Job: j, Stale: !fresh, SeenAt: e.jobsAt})
 		}
-		if e.jobsMore > 0 {
+		offer(name, own)
+		if !throughPeers {
+			continue
+		}
+		passed := map[string]source{}
+		for _, j := range e.linked {
+			o := j.Origin
+			if o == "" || o == name || o == d.self || j.Via != "" {
+				continue
+			}
+			s, ok := passed[o]
+			if !ok {
+				s = source{via: name, fresh: fresh, at: e.jobsAt, more: e.linkedMore[o]}
+			}
+			if j.Stale && !j.SeenAt.IsZero() && now.Sub(j.SeenAt) > proto.MeshJobsKeep {
+				continue // shown stale long enough, wherever it was seen
+			}
+			j.Via = name
+			if !fresh {
+				j.Stale = true
+				if j.SeenAt.IsZero() || j.SeenAt.After(e.jobsAt) {
+					j.SeenAt = e.jobsAt
+				}
+			}
+			if j.Stale {
+				s.fresh = false
+			}
+			s.jobs = append(s.jobs, j)
+			passed[o] = s
+		}
+		for o, n := range e.linkedMore {
+			if _, ok := passed[o]; !ok && n > 0 && o != name {
+				passed[o] = source{via: name, fresh: fresh, at: e.jobsAt, more: n}
+			}
+		}
+		pnames := make([]string, 0, len(passed))
+		for o := range passed {
+			pnames = append(pnames, o)
+		}
+		sort.Strings(pnames)
+		for _, o := range pnames {
+			offer(o, passed[o])
+		}
+	}
+	origins := make([]string, 0, len(best))
+	for o := range best {
+		origins = append(origins, o)
+	}
+	sort.Strings(origins)
+	var out []proto.MeshJob
+	var more map[string]int
+	for _, o := range origins {
+		s := best[o]
+		out = append(out, s.jobs...)
+		if s.more > 0 {
 			if more == nil {
 				more = map[string]int{}
 			}
-			more[name] = e.jobsMore
+			more[o] = s.more
 		}
 	}
 	return out, more

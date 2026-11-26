@@ -2627,25 +2627,58 @@ with what it sees through others, so the view reaches exactly one hop.
   after a minute); one that does not know `mesh.drain` makes a drain
   through it fail with `… cannot pass a drain on yet; nothing changed`.
 
-**The jobs of the machines linked directly.** In the same round, with the
+**The jobs of the machines it shows.** In the same round, with the
 same bounds, the daemon asks each connected peer `mesh.jobs`: the peer
 answers with its OWN running and waiting jobs (origin = the peer), exactly
 as its `kran status` shows them: state, where it runs, asked / booked /
 uses, why it waits, its place in the peer's queue, how long it has waited,
 and the command as its origin shows it. Never the jobs of other origins it
-runs as a target, nor anything seen through others: one hop. Left out: the
+runs as a target from its own records. Left out: the
 environment and the description of the origin's user and tools; at most
 `proto.MeshJobsMax` jobs (placed first, then the queue), with a count of
-the rest. The command line goes to every linked machine: machines of one
+the rest. Beside them (`linked`, with `linked_more`) it passes on the jobs of the other origins it
+links directly as it shows them now, with their `stale` and `seen_at`
+(from its last round: nothing is asked for the answer, so no ask fans out
+further), at most `proto.MeshJobsMax`; never what it sees through others:
+one hop, exactly as with machines. A laptop linked only with gx10 so sees
+every job of every machine it shows, also those sent from devmac to
+mariuspc. The command line goes to every machine one hop away: machines of one
 mesh already run each other's commands (a link is that trust; §9, "What a link allows").
 
+* Each origin is shown from one source: its own answer while it is
+  connected and answers, else the first such peer (by name) that passes
+  its jobs on, marked `via` (`kran status`: `of devmac (through gx10)`),
+  else its own last (stale) answer, else the passing peer that answered
+  last. Jobs a peer passes on stale stay stale; a peer that stops
+  answering makes what it passed on stale too. A stale job is left out
+  once its `seen_at` is `proto.MeshJobsKeep` old, whoever passes it on. A
+  peer never passes the asker's own jobs back to it.
+* The trust this adds: an origin's command lines and owner names reach
+  the machines its linked machines link, which it may not link itself,
+  and it cannot keep them from there. kran's mesh is one owner's machines
+  (§9, "What a link allows"), and a machine one hop away can already
+  pause the origin through the machine in between, so showing it the
+  origin's jobs is accepted; a mesh of several owners should not link a
+  machine with two of them.
+
 * `/api/v1/state` carries them as `mesh_jobs` (each a job with `origin`,
-  `seen_at`, `stale`), apart from `jobs`; the dashboard gets
+  `seen_at`, `stale`, `via`), apart from `jobs`; the dashboard gets
   `mesh.jobs` events when they change. `kran status` lists them after this
-  machine's own, the ID marked `of <origin>`; `kran top` marks the command
+  machine's own, the ID marked `of <origin>`, and `(here)` after the
+  machine of every job that runs on this one; `kran top` marks the command
   `of <origin>:`; the dashboard's running and waiting lists show every
   machine's jobs with an Origin column, filter "This machine's only"
-  (remembered per browser).
+  (remembered per browser). The dashboard's machines draw every job it
+  shows in the machine it runs on, whoever sent it, by owner, so every
+  machine's dashboard looks like the origin's; what a machine's allocation
+  holds beyond the jobs shown is "other machines' jobs not listed here".
+  A stale job of another origin is listed there but not drawn, and only
+  the allocation and this machine's own jobs say a machine is
+  overcommitted (another origin's list may be a round behind). A click
+  on another origin's job leads to its row (the filter is switched off
+  when it hid the row); only this machine's jobs have details here.
+  This machine's berth, its own jobs ("this machine") and the jobs running
+  on it ("here", whoever sent them) are marked apart from the others.
 * Shown only: the scheduler never learns of them, and nothing here cancels
   them, changes their priority or follows their output (`kran cancel`,
   `kran top` and the dashboard say to use kran on the origin). No link rule
@@ -2655,7 +2688,8 @@ mesh already run each other's commands (a link is that trust; §9, "What a link 
   09:12:03Z (no answer since)`), for `proto.MeshJobsKeep` (1 min); then they
   are left out. A peer that does not know `mesh.jobs` (older kran) adds no
   job (asked again after a minute or on a new session). Both machines must
-  run a kran that knows it: the answering origin and the asking one.
+  run a kran that knows it: the answering origin and the asking one; a
+  peer older than `linked` passes no other origin's jobs on.
 
 ### 6.11 What a machine takes (`accept.pinned_only`, `refuse`, `take`)
 
@@ -2967,14 +3001,15 @@ is a no-op.
   `restrict` disables forwarding/pty/agent.
 * What a link allows, and nothing more: a linked machine may place jobs on
   this one (within `accept.*`), read its state and metrics and those of the
-  machines it links, and its own running and waiting jobs (§6.10), follow
+  machines it links, its own running and waiting jobs and those of the
+  machines it links (§6.10), follow
   and stop the jobs it placed there, and
   drain or resume this machine or set its reserve, and, through it, those
   of a machine it links (§6.9, §6.10, §6.13): one hop, so linking two machines with a common one lets each pause
   the other. A machine linked with neither cannot. A link
   is the trust of one owner's machines in each other; there is no shell,
   no file access outside a job's slot, and nothing is relayed further than
-  that one hop (jobs are never relayed at all).
+  that one hop (jobs only to be shown, never to be acted on).
 * Secrets never synced (§6.7) nor forwarded (§6.5) by default.
 * Jobs run as the node's user, never root; the daemon refuses to run as
   root (`kran daemon --allow-root` overrides) and `kran service install`

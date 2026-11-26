@@ -29,6 +29,11 @@ type Options struct {
 	// MeshJobs are shown as the jobs of directly linked machines
 	// (State.MeshJobs), unchanged; SeenAt follows the clock unless stale.
 	MeshJobs []proto.MeshJob
+	// Viewer shows the simulation as the named machine of the fleet sees
+	// it (a laptop that sent nothing): every job is the first machine's
+	// (gx10's), shown as another origin's (State.MeshJobs, SPEC §6.10), and
+	// the viewer has no jobs, queue or statistics of its own.
+	Viewer string
 }
 
 // ErrNotFound is returned for unknown jobs or nodes.
@@ -119,6 +124,9 @@ func (s *Sim) State() *proto.State {
 }
 
 func (s *Sim) stateLocked() *proto.State {
+	if s.viewing() {
+		return s.viewerStateLocked()
+	}
 	st := &proto.State{
 		Version: proto.VersionInfo{Version: "0.4.0", Commit: "mock", BuildDate: "2026-10-22", API: proto.APIVersion, Protocol: "1.0"},
 		Self:    s.self().name(),
@@ -210,6 +218,18 @@ func (s *Sim) Subscribe() (<-chan proto.Event, func()) {
 }
 
 func (s *Sim) emit(t proto.EventType, data any) {
+	if s.viewing() {
+		switch t {
+		case proto.EventJob:
+			t, data = proto.EventMeshJobs, proto.MeshJobsEvent{Jobs: s.viewerMeshJobsLocked()}
+		case proto.EventQueue, proto.EventStats:
+			return // the viewer's own: it has none
+		case proto.EventNode:
+			n := data.(proto.NodeState)
+			n.Self = n.Info.Name == s.opt.Viewer
+			data = n
+		}
+	}
 	s.seq++
 	ev := proto.Event{Type: t, Seq: s.seq, Time: s.now().UTC(), Data: data}
 	for id, ch := range s.subs {
@@ -242,6 +262,9 @@ func (s *Sim) Run(done <-chan struct{}) {
 func (s *Sim) Jobs(limit int, owner, node, state string) []proto.Job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.viewing() {
+		return []proto.Job{} // the viewer sent none
+	}
 	all := make([]*simJob, 0, len(s.jobs))
 	for _, j := range s.jobs {
 		all = append(all, j)
@@ -271,7 +294,7 @@ func (s *Sim) Job(id string) (proto.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, ok := s.jobs[id]
-	if !ok {
+	if !ok || s.viewing() {
 		return proto.Job{}, ErrNotFound
 	}
 	return j.job, nil
@@ -370,4 +393,63 @@ func (s *Sim) setDrain(name string, drain bool) error {
 	s.schedule(s.now())
 	s.recompute()
 	return nil
+}
+
+// viewing: the simulation is shown as Options.Viewer sees it.
+func (s *Sim) viewing() bool { return s.opt.Viewer != "" && s.opt.Viewer != s.self().name() }
+
+// viewerStateLocked is /api/v1/state on the viewer: the fleet with the
+// viewer as this machine, and every active job of the origin as another
+// origin's.
+func (s *Sim) viewerStateLocked() *proto.State {
+	st := &proto.State{
+		Version: proto.VersionInfo{Version: "0.4.0", Commit: "mock", BuildDate: "2026-10-22", API: proto.APIVersion, Protocol: "1.0"},
+		Self:    s.opt.Viewer,
+		Jobs:    []proto.Job{},
+		Queue:   []string{},
+		Stats:   proto.Stats{CPUSecondsByNode: map[string]float64{}},
+	}
+	for _, n := range s.nodes {
+		ns := n.st
+		ns.Self = ns.Info.Name == s.opt.Viewer
+		if ns.Info.Name == s.self().name() {
+			ns.Link = proto.LinkInfo{Address: "gx10.lan", Direction: "both", RTTMillis: 0.6, BandwidthBps: 450e6, Connected: true}
+		}
+		st.Nodes = append(st.Nodes, ns)
+	}
+	sort.SliceStable(st.Nodes, func(a, b int) bool { return st.Nodes[a].Self && !st.Nodes[b].Self })
+	st.MeshJobs = s.viewerMeshJobsLocked()
+	return st
+}
+
+// viewerMeshJobsLocked: the origin's active jobs as the viewer shows them,
+// placed first, then the queue in its order.
+func (s *Sim) viewerMeshJobsLocked() []proto.MeshJob {
+	origin := s.self().name()
+	pos := map[string]int{}
+	for i, id := range s.queue {
+		pos[id] = i + 1
+	}
+	out := []proto.MeshJob{}
+	for _, j := range s.jobs {
+		if j.job.State.Terminal() {
+			continue
+		}
+		job := j.job
+		job.Origin = origin
+		job.Local = false
+		job.QueuePos = pos[job.Spec.ID]
+		out = append(out, proto.MeshJob{Job: job, SeenAt: s.now()})
+	}
+	sort.Slice(out, func(a, b int) bool {
+		qa, qb := out[a].State == proto.JobQueued, out[b].State == proto.JobQueued
+		if qa != qb {
+			return !qa
+		}
+		if qa {
+			return out[a].QueuePos < out[b].QueuePos
+		}
+		return out[a].Spec.ID < out[b].Spec.ID
+	})
+	return out
 }

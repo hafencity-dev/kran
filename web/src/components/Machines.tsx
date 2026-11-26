@@ -5,23 +5,28 @@ import { ago, bytes, command, cores, duration, gib, ms, osLabel, pct, rate, shor
 import type { Sample, Snapshot } from '../store'
 import type { Job, NodeState, OwnerKind } from '../types'
 import { CopyCommand, ownerKindLabel, ownerKinds, stateLabel, useNow } from './bits'
-import { startedAt } from './Jobs'
+import { originWords, otherOrigin, startedAt } from './Jobs'
 import { Sparkline } from './Sparkline'
 
 interface Props {
   snap: Snapshot
-  onOpenJob: (id: string) => void
+  /** this machine's job: its details; another origin's: its row */
+  onOpenJob: (j: Job) => void
 }
 
 export function Machines({ snap, onOpenJob }: Props) {
+  // Every job the daemon shows, wherever it was sent from: this machine's
+  // own and those of the other machines it sees (SPEC §6.10), so each
+  // berth shows what runs there on every machine, as on the one that sent it.
+  const all = [...snap.placed, ...snap.meshPlaced]
   const byNode = new Map<string, Job[]>()
-  for (const j of snap.placed) {
+  for (const j of all) {
     const k = j.node ?? ''
     const arr = byNode.get(k)
     if (arr) arr.push(j)
     else byNode.set(k, [j])
   }
-  const kinds = new Set<OwnerKind>(snap.placed.map(j => j.spec.owner.kind))
+  const kinds = new Set<OwnerKind>(all.map(j => j.spec.owner.kind))
   const alone = snap.nodes.length <= 1
   return (
     <section class="section machines" id="machines" aria-labelledby="machines-h">
@@ -31,7 +36,14 @@ export function Machines({ snap, onOpenJob }: Props) {
       </div>
       <div class="berths">
         {snap.nodes.map(n => (
-          <Berth key={n.info.name} node={n} jobs={byNode.get(n.info.name) ?? NONE} samples={snap.samples.get(n.info.name) ?? NONE} onOpenJob={onOpenJob} />
+          <Berth
+            key={n.info.name}
+            node={n}
+            self={snap.self}
+            jobs={byNode.get(n.info.name) ?? NONE}
+            samples={snap.samples.get(n.info.name) ?? NONE}
+            onOpenJob={onOpenJob}
+          />
         ))}
       </div>
       {alone && (
@@ -62,7 +74,7 @@ function Legend({ kinds }: { kinds: Set<OwnerKind> }) {
         ))}
       <li>
         <span class="swatch sw-others" aria-hidden="true" />
-        Jobs from other machines
+        Other machines' jobs not listed here
       </li>
       <li>
         <span class="swatch sw-phase" aria-hidden="true" />
@@ -86,7 +98,21 @@ function Legend({ kinds }: { kinds: Set<OwnerKind> }) {
 
 const statusText: Record<string, string> = { online: 'Online', offline: 'Offline', draining: 'Draining', degraded: 'Degraded' }
 
-const Berth = memo(function Berth({ node: n, jobs, samples, onOpenJob }: { node: NodeState; jobs: Job[]; samples: readonly Sample[]; onOpenJob: (id: string) => void }) {
+type OpenJob = (j: Job) => void
+
+const Berth = memo(function Berth({
+  node: n,
+  self,
+  jobs,
+  samples,
+  onOpenJob,
+}: {
+  node: NodeState
+  self: string
+  jobs: Job[]
+  samples: readonly Sample[]
+  onOpenJob: OpenJob
+}) {
   const i = n.info
   const m = n.metrics
   const offline = n.status === 'offline'
@@ -101,7 +127,7 @@ const Berth = memo(function Berth({ node: n, jobs, samples, onOpenJob }: { node:
   // the machine itself (what a native job gets).
   const vmFree = n.free_by_runtime?.container
   return (
-    <article class={`berth is-${n.status}`} aria-labelledby={`node-${i.name}`}>
+    <article class={`berth is-${n.status}${n.self ? ' is-self' : ''}`} aria-labelledby={`node-${i.name}`}>
       <div class="berth-id">
         <h3 id={`node-${i.name}`} class="node-name">
           {i.name}
@@ -143,9 +169,9 @@ const Berth = memo(function Berth({ node: n, jobs, samples, onOpenJob }: { node:
       </div>
 
       <div class="berth-strips">
-        <Strip kind="cpu" node={n} jobs={jobs} onOpenJob={onOpenJob} />
-        <Strip kind="mem" node={n} jobs={jobs} onOpenJob={onOpenJob} />
-        {jobs.length > 0 && <OnNode jobs={jobs} onOpen={onOpenJob} />}
+        <Strip kind="cpu" node={n} self={self} jobs={jobs} onOpenJob={onOpenJob} />
+        <Strip kind="mem" node={n} self={self} jobs={jobs} onOpenJob={onOpenJob} />
+        {jobs.length > 0 && <OnNode jobs={jobs} self={self} here={!!n.self} onOpen={onOpenJob} />}
         {!offline && <Bookings node={n} />}
         {vm && !offline && (
           <p class="vm-note">
@@ -330,7 +356,7 @@ interface Seg {
   job?: Job
 }
 
-function Strip({ kind, node: n, jobs, onOpenJob }: { kind: 'cpu' | 'mem'; node: NodeState; jobs: Job[]; onOpenJob: (id: string) => void }) {
+function Strip({ kind, node: n, self, jobs, onOpenJob }: { kind: 'cpu' | 'mem'; node: NodeState; self: string; jobs: Job[]; onOpenJob: OpenJob }) {
   const cpu = kind === 'cpu'
   const val = (r: { cpus: number; mem: number } | undefined) => (r ? (cpu ? r.cpus : r.mem) : 0) || 0
   const cap = val(n.capacity)
@@ -338,13 +364,19 @@ function Strip({ kind, node: n, jobs, onOpenJob }: { kind: 'cpu' | 'mem'; node: 
   const alloc = val(n.allocated)
   const offline = n.status === 'offline'
   const free = offline ? 0 : val(n.free)
-  const jobsSum = jobs.reduce((s, j) => s + val(j.alloc), 0)
+  // Other origins' jobs are as their origin showed them, up to a round
+  // behind the machine's own allocation: a stale one is listed but not
+  // drawn, and only the allocation and this machine's own jobs (live)
+  // can say the machine is overcommitted.
+  const drawn = jobs.filter(j => !(j.stale && otherOrigin(j, self)))
+  const jobsSum = drawn.reduce((s, j) => s + val(j.alloc), 0)
+  const ownSum = jobs.filter(j => !otherOrigin(j, self)).reduce((s, j) => s + val(j.alloc), 0)
   const used = Math.max(alloc, jobsSum)
   const outside = offline ? 0 : Math.max(0, cap - used - free)
   const total = Math.max(cap, used + outside + free) + reserve
-  const segs: Seg[] = jobs.map(j => ({ key: j.spec.id, v: val(j.alloc), cls: '', job: j }))
-  // Jobs submitted on other machines run here too; this daemon only sees
-  // them as part of the node's allocation.
+  const segs: Seg[] = drawn.map(j => ({ key: `${j.origin}/${j.spec.id}`, v: val(j.alloc), cls: '', job: j }))
+  // Jobs of machines this one does not see (or an older kran) run here
+  // too; this daemon only sees them as part of the node's allocation.
   const others = offline ? 0 : Math.max(0, alloc - jobsSum)
   if (others > (cpu ? 0.05 : 64 * 1024 * 1024)) segs.push({ key: 'others', v: others, cls: 'seg-others' })
   if (outside > 0) segs.push({ key: 'outside', v: outside, cls: 'seg-outside' })
@@ -352,10 +384,11 @@ function Strip({ kind, node: n, jobs, onOpenJob }: { kind: 'cpu' | 'mem'; node: 
   if (reserve > 0) segs.push({ key: 'reserve', v: reserve, cls: 'seg-reserve' })
   const fmt = (v: number) => (cpu ? cores(v) : gib(v))
   const unit = cpu ? 'cores' : 'GiB'
-  const over = used > cap
+  const overBy = Math.max(alloc, ownSum) - cap
+  const over = overBy > 0
   const summary = offline
     ? `${n.info.name} is offline`
-    : `${fmt(used)} ${unit} allocated to ${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}${others > 0 ? ' from here and more from other machines' : ''}${over ? `, ${fmt(used - cap)} over capacity` : ''}, ${fmt(free)} free, ${fmt(reserve)} kept for you`
+    : `${fmt(used)} ${unit} allocated to ${drawn.length} ${drawn.length === 1 ? 'job' : 'jobs'}${others > 0 ? ' and more from machines not listed here' : ''}${over ? `, ${fmt(overBy)} over capacity` : ''}, ${fmt(free)} free, ${fmt(reserve)} kept for you`
   let x = 0
   return (
     <div class={`strip-row strip-${kind}`}>
@@ -367,7 +400,7 @@ function Strip({ kind, node: n, jobs, onOpenJob }: { kind: 'cpu' | 'mem'; node: 
           ) : (
             <>
               <b>{fmt(free)}</b> of {fmt(cap)} {unit} free
-              {over && <span class="over">, overcommitted by {fmt(used - cap)}</span>}
+              {over && <span class="over">, overcommitted by {fmt(overBy)}</span>}
             </>
           )}
         </span>
@@ -384,27 +417,44 @@ function Strip({ kind, node: n, jobs, onOpenJob }: { kind: 'cpu' | 'mem'; node: 
           x += s.v
           const style = { left: `${left}%`, width: `max(2px, calc(${width}% - 2px))` }
           if (!s.job) return <span key={s.key} class={`seg ${s.cls}`} style={style} />
-          return <JobBlock key={s.key} job={s.job} kind={kind} style={style} right={left + width / 2 > 60} onOpen={onOpenJob} />
+          return <JobBlock key={s.key} job={s.job} self={self} kind={kind} style={style} right={left + width / 2 > 60} onOpen={onOpenJob} />
         })}
       </div>
     </div>
   )
 }
 
-function JobBlock({ job: j, kind, style, right, onOpen }: { job: Job; kind: 'cpu' | 'mem'; style: Record<string, string>; right: boolean; onOpen: (id: string) => void }) {
+function JobBlock({
+  job: j,
+  self,
+  kind,
+  style,
+  right,
+  onOpen,
+}: {
+  job: Job
+  self: string
+  kind: 'cpu' | 'mem'
+  style: Record<string, string>
+  right: boolean
+  onOpen: OpenJob
+}) {
   const cpu = kind === 'cpu'
+  const other = otherOrigin(j, self)
+  const open = () => onOpen(j)
   const alloc = cpu ? j.alloc.cpus : j.alloc.mem
   const live = j.live ? (cpu ? j.live.cpus : j.live.mem) : 0
   const ratio = alloc > 0 ? Math.min(1, live / alloc) : 0
   const phase = j.state !== 'running'
   const cmd = command(j.spec.argv, j.spec.shell)
-  const label = `${cmd}, ${stateLabel[j.state].toLowerCase()} for ${j.spec.owner.name}. Allocated ${cores(j.alloc.cpus)} cores and ${bytes(j.alloc.mem)}${j.live ? `, using ${cores(j.live.cpus)} cores and ${bytes(j.live.mem)}` : ''}.`
-  const cls = `seg blk own-${j.spec.owner.kind}${phase ? ' blk-phase' : ''}`
+  const label = `${cmd}, ${stateLabel[j.state].toLowerCase()} for ${j.spec.owner.name}${other ? `, ${originWords(j, self)}` : ''}. Allocated ${cores(j.alloc.cpus)} cores and ${bytes(j.alloc.mem)}${j.live ? `, using ${cores(j.live.cpus)} cores and ${bytes(j.live.mem)}` : ''}.`
+  const cls = `seg blk own-${j.spec.owner.kind}${phase ? ' blk-phase' : ''}${other ? ' blk-other' : ''}${other && j.stale ? ' blk-stale' : ''}`
   const tip = (
     <span class={`tip${right ? ' tip-right' : ''}`} aria-hidden="true">
       <code>{cmd}</code>
       <span>
         {j.spec.owner.name}, {stateLabel[j.state].toLowerCase()}
+        {other ? `, ${originWords(j, self)}` : ''}
       </span>
       <span class="num">{cpu ? `${cores(live)} of ${cores(alloc)} cores in use` : `${bytes(live)} of ${bytes(alloc)} in use`}</span>
     </span>
@@ -413,13 +463,13 @@ function JobBlock({ job: j, kind, style, right, onOpen }: { job: Job; kind: 'cpu
     // The memory strip repeats the CPU strip's jobs; one keyboard stop per
     // job is enough, so this one is pointer-only.
     return (
-      <span class={cls} style={style} aria-hidden="true" onClick={() => onOpen(j.spec.id)}>
+      <span class={cls} style={style} aria-hidden="true" onClick={open}>
         {tip}
       </span>
     )
   }
   return (
-    <button type="button" class={cls} style={style} aria-label={label} onClick={() => onOpen(j.spec.id)}>
+    <button type="button" class={cls} style={style} aria-label={label} onClick={open}>
       <span class="blk-label">{phase ? stateLabel[j.state] : shortCommand(j.spec.argv, j.spec.shell)}</span>
       {!phase && <span class="blk-live" style={{ transform: `scaleX(${ratio})` }} />}
       {tip}
@@ -429,33 +479,13 @@ function JobBlock({ job: j, kind, style, right, onOpen }: { job: Job; kind: 'cpu
 
 const ON_NODE = 5
 
-/** The jobs in the strip as text: what runs here and what it uses right now. */
-function OnNode({ jobs, onOpen }: { jobs: Job[]; onOpen: (id: string) => void }) {
+/** The jobs in the strip as text: what runs there, who sent it, and what it uses right now. */
+function OnNode({ jobs, self, here, onOpen }: { jobs: Job[]; self: string; here: boolean; onOpen: OpenJob }) {
   const shown = jobs.slice(0, ON_NODE)
   return (
-    <ul class="onnode" aria-label="Jobs on this machine">
+    <ul class="onnode" aria-label={here ? 'Jobs running on this machine' : 'Jobs running there'}>
       {shown.map(j => (
-        <li key={j.spec.id}>
-          <span class={`swatch own-${j.spec.owner.kind}`} aria-hidden="true" />
-          <button type="button" class="cmd-link" onClick={() => onOpen(j.spec.id)} title={`${command(j.spec.argv, j.spec.shell)} (${j.spec.owner.name})`}>
-            <code>{command(j.spec.argv, j.spec.shell)}</code>
-          </button>
-          {j.state === 'running' && j.live ? (
-            <>
-              <span class="num on-cpu">
-                {cores(j.live.cpus)}
-                <span class="muted">/{cores(j.alloc.cpus)} cores</span>
-              </span>
-              <span class="num on-mem">
-                {gib(j.live.mem)}
-                <span class="muted">/{bytes(j.alloc.mem)}</span>
-              </span>
-            </>
-          ) : (
-            <span class="on-phase muted">{stateLabel[j.state].toLowerCase()}</span>
-          )}
-          <OnNodeElapsed job={j} />
-        </li>
+        <OnNodeRow key={`${j.origin}/${j.spec.id}`} job={j} self={self} onOpen={onOpen} />
       ))}
       {jobs.length > ON_NODE && (
         <li class="onnode-more muted">
@@ -463,6 +493,46 @@ function OnNode({ jobs, onOpen }: { jobs: Job[]; onOpen: (id: string) => void })
         </li>
       )}
     </ul>
+  )
+}
+
+function OnNodeRow({ job: j, self, onOpen }: { job: Job; self: string; onOpen: OpenJob }) {
+  const other = otherOrigin(j, self)
+  const cmd = command(j.spec.argv, j.spec.shell)
+  return (
+    <li>
+      <span class={`swatch own-${j.spec.owner.kind}`} aria-hidden="true" />
+      <span class="on-cmd">
+        <button
+          type="button"
+          class="cmd-link"
+          onClick={() => onOpen(j)}
+          title={`${cmd} (${j.spec.owner.name}${other ? `, ${originWords(j, self)}` : ''})`}
+        >
+          <code>{cmd}</code>
+        </button>
+        {other ? (
+          <span class={`on-origin${j.stale ? ' is-stale-row' : ''}`}>of {other}</span>
+        ) : (
+          <span class="on-origin on-origin-self">from here</span>
+        )}
+      </span>
+      {j.state === 'running' && j.live ? (
+        <>
+          <span class="num on-cpu">
+            {cores(j.live.cpus)}
+            <span class="muted">/{cores(j.alloc.cpus)} cores</span>
+          </span>
+          <span class="num on-mem">
+            {gib(j.live.mem)}
+            <span class="muted">/{bytes(j.alloc.mem)}</span>
+          </span>
+        </>
+      ) : (
+        <span class="on-phase muted">{stateLabel[j.state].toLowerCase()}</span>
+      )}
+      <OnNodeElapsed job={j} />
+    </li>
   )
 }
 
