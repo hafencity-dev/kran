@@ -1010,9 +1010,10 @@ that does not say (older) never has a booking lent, by any scheduler.
   machine as a whole, a node that lends memory does not wait for its
   kernel's OOM killer: it ends the *youngest* (last started) of the jobs
   other origins run in that pool that is of *low priority* (`--priority
-  low`), may be started again (`rerun`: `--rerun-evicted`), and is neither
+  low`, as it was admitted there: a priority changed later applies to
+  waiting jobs only), may be started again (`rerun`: `--rerun-evicted`), and is neither
   firm nor of the node's hold class. One at a time: the next only after
-  15 s and a reading taken since the last end. A job of normal or high
+  15 s and a reading taken after the last such job was gone. A job of normal or high
   priority, a firm one, one of the hold class, one that may not be
   started again, and the machine's own local jobs are never ended so;
   with none to end the node logs it once a minute and the kernel's kill
@@ -1575,7 +1576,9 @@ which macOS can only enforce this way: a spike shorter than a sample can
 pass, anything that holds the memory is stopped). A job's need
 (`Usage.peak_mem`, what estimates and asks are learned from) is the most
 its samples showed of memory the kernel cannot take back (§6.3: page
-cache left out where the runtime tells it apart); the most it held with
+cache left out) where a sample told page cache apart (a container whose
+engine reports the file LRUs, a cgroup with file pages); elsewhere (a
+macOS process tree) it stays the exact peak as before; the most it held with
 page cache (`memory.peak`, the `docker stats` figure) stays beside it in
 `peak_mem_cache` as evidence and still judges whether a job ended at its
 own cap. A job too short for a sample reports the figure with page

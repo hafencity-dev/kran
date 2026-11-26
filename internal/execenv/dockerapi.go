@@ -128,7 +128,9 @@ type statsSample struct {
 	// memory, shmem/tmpfs and kernel memory (SPEC §6.3). need == mem when
 	// the engine reports no file LRUs.
 	mem, need int64
-	cpu       float64 // seconds
+	// split: the engine reported the file LRUs, so need leaves page cache out.
+	split bool
+	cpu   float64 // seconds
 }
 
 // statsNeed is what of a container's memory the kernel cannot take back
@@ -177,7 +179,7 @@ func (d *dockerAPI) stats(ctx context.Context, name string) (statsSample, error)
 	if !ok {
 		need = mem
 	}
-	return statsSample{mem: mem, need: min(need, mem), cpu: float64(st.CPUStats.CPUUsage.TotalUsage) / 1e9}, nil
+	return statsSample{mem: mem, need: min(need, mem), split: ok, cpu: float64(st.CPUStats.CPUUsage.TotalUsage) / 1e9}, nil
 }
 
 // apiVersionAtLeast compares "1.45"-style API versions.

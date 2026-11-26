@@ -111,12 +111,21 @@ func (t *targetSide) squeezeLocked(now time.Time) {
 	if !t.squeezeLast.IsZero() && now.Sub(t.squeezeLast) < squeezeSettle {
 		return
 	}
+	// Readings count only from after the last job ended so was gone: a
+	// reading taken while it still held its memory says nothing new.
+	since := t.squeezeLast
 	for _, j := range t.jobs {
-		if j.squeezeEnd != "" && j.started && !j.ended {
+		if j.squeezeEnd == "" {
+			continue
+		}
+		if j.started && !j.ended {
 			return
 		}
+		if j.endedAt.After(since) {
+			since = j.endedAt
+		}
 	}
-	for _, sc := range squeezedPools(d.nodeInfo(), d.deps.Prober.Sample(), now, t.squeezeLast) {
+	for _, sc := range squeezedPools(d.nodeInfo(), d.deps.Prober.Sample(), now, since) {
 		j := youngestSqueezable(t.jobs, sc.kind)
 		if j == nil {
 			if now.Sub(t.squeezeNoneLogged) >= time.Minute {

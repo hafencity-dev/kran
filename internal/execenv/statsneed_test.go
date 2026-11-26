@@ -25,3 +25,16 @@ func TestStatsNeed(t *testing.T) {
 		}
 	}
 }
+
+// A job's need replaces its exact peak only where a sample told page cache
+// apart (review 3): a macOS process tree keeps its exact peak.
+func TestSampledNeedOnlyWhereCacheWasSplit(t *testing.T) {
+	s := &supervisor{needPeak: 3 << 30}
+	if got := s.sampledNeed(); got != 0 {
+		t.Fatalf("need %d without a split sample, want 0 (the exact peak stands)", got)
+	}
+	s.cacheSplit = true
+	if got := s.sampledNeed(); got != 3<<30 {
+		t.Fatalf("need %d with a split sample, want 3 GiB", got)
+	}
+}

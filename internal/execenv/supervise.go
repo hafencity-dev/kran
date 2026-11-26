@@ -86,6 +86,10 @@ type supervisor struct {
 	// cache left out where the runtime tells it apart): the job's need,
 	// proto.Usage.PeakMem. peakMem, with page cache, judges a cap hit.
 	needPeak int64
+	// cacheSplit: a sample told page cache apart (a container whose engine
+	// reports the file LRUs, a cgroup with file pages): only then is
+	// needPeak the job's need; otherwise PeakMem stays the exact peak.
+	cacheSplit bool
 	// ageStart is the job's first reading; memAge the most live memory per
 	// age bucket since (proto.Usage.MemByAge). Setup included: the booking
 	// covers the whole job, and its age is counted from its first reading.
@@ -811,6 +815,7 @@ func (s *supervisor) sample() {
 		var mem int64
 		var cpu float64
 		cache := int64(0) // page cache in mem: peak, not live use
+		split := false    // this sample told page cache apart
 		switch {
 		case container != "":
 			s.readContainerEvents(container)
@@ -819,9 +824,11 @@ func (s *supervisor) sample() {
 				continue
 			}
 			mem, cpu, cache = st.mem, st.cpu, st.mem-st.need
+			split = st.split
 		case s.cg != nil:
 			u := s.cg.usage()
 			mem, cpu, cache = u.mem, u.cpu, min(u.file, u.mem)
+			split = u.file > 0
 			largest := largestInSlice(filepath.Dir(s.cg.dir))
 			s.statMu.Lock()
 			s.largest = largest
@@ -837,6 +844,7 @@ func (s *supervisor) sample() {
 		s.statMu.Lock()
 		s.peakMem = max(s.peakMem, mem)
 		s.needPeak = max(s.needPeak, mem-cache)
+		s.cacheSplit = s.cacheSplit || split
 		s.treeCPU = max(s.treeCPU, cpu)
 		rate := 0.0
 		if !s.lastTime.IsZero() && cpu >= s.lastCPU {
@@ -993,9 +1001,14 @@ func (s *supervisor) sampledPeak() int64 {
 	return s.peakMem
 }
 
+// sampledNeed is the job's sampled need, 0 where no sample told page cache
+// apart (then the exact peak stands as its need).
 func (s *supervisor) sampledNeed() int64 {
 	s.statMu.Lock()
 	defer s.statMu.Unlock()
+	if !s.cacheSplit {
+		return 0
+	}
 	return s.needPeak
 }
 
@@ -1008,7 +1021,7 @@ func (s *supervisor) sampledCPU() float64 {
 // resetPeak forgets the setup's usage so the command's own peak is learned.
 func (s *supervisor) resetPeak() {
 	s.statMu.Lock()
-	s.peakMem, s.needPeak, s.treeCPU, s.lastCPU, s.lastTime = 0, 0, 0, 0, time.Time{}
+	s.peakMem, s.needPeak, s.cacheSplit, s.treeCPU, s.lastCPU, s.lastTime = 0, 0, false, 0, 0, time.Time{}
 	s.statMu.Unlock()
 	if s.cg != nil {
 		// Linux 6.12+ resets memory.peak on write; older kernels refuse.

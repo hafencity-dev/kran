@@ -158,10 +158,12 @@ type tjobRecord struct {
 	// HoldEnd: why this node ends the loan for its class ("" while it does
 	// not): kept so that its exit says so after a restart too (review R7).
 	HoldEnd string `json:"hold_end,omitempty"`
-	// Rerun, Priority and StartedAt decide whether a squeeze may end it
+	// Rerun, Kept (firm or of the hold class where memory is lent),
+	// Priority and StartedAt decide whether a squeeze may end it
 	// (squeeze.go); SqueezeEnd, why one does: kept so that its exit says
 	// so after a restart too. An older record has none: never ended so.
 	Rerun      bool           `json:"rerun,omitempty"`
+	Kept       bool           `json:"kept,omitempty"`
 	Priority   proto.Priority `json:"priority,omitempty"`
 	StartedAt  time.Time      `json:"started_at,omitempty"`
 	SqueezeEnd string         `json:"squeeze_end,omitempty"`
@@ -188,7 +190,7 @@ func (t *targetSide) persistLocked() {
 			recs[id] = tjobRecord{Origin: j.Origin, Alloc: j.Alloc, Runtime: j.Runtime, Slot: j.Slot, Owner: j.Owner, Argv: j.Argv,
 				Labels: j.Labels, Node: j.Node, Firm: j.Firm, LearnedMem: j.LearnedMem, MemCurve: j.MemCurve, NoDocker: j.NoDocker,
 				HoldLoan: j.HoldLoan, HoldEnd: j.holdEnd,
-				Rerun: j.Rerun, Priority: j.Priority, StartedAt: j.startedAt, SqueezeEnd: j.squeezeEnd}
+				Rerun: j.Rerun, Kept: j.Kept, Priority: j.Priority, StartedAt: j.startedAt, SqueezeEnd: j.squeezeEnd}
 		}
 	}
 	b, _ := json.Marshal(recs)
@@ -236,7 +238,7 @@ func (t *targetSide) restore() {
 		j := &tjob{ID: id, Origin: r.Origin, Alloc: r.Alloc, Runtime: r.Runtime, Slot: r.Slot, Owner: r.Owner, Argv: r.Argv,
 			Labels: r.Labels, Node: r.Node, Firm: r.Firm, LearnedMem: r.LearnedMem, MemCurve: r.MemCurve, NoDocker: r.NoDocker,
 			HoldLoan: r.HoldLoan, holdEnd: r.HoldEnd, started: true, phaseCh: make(chan struct{}), reservedAt: t.d.now(),
-			Rerun: r.Rerun, Priority: r.Priority, startedAt: r.StartedAt, squeezeEnd: r.SqueezeEnd}
+			Rerun: r.Rerun, Kept: r.Kept, Priority: r.Priority, startedAt: r.StartedAt, squeezeEnd: r.SqueezeEnd}
 		if j.holdEnd != "" {
 			j.holdEndAt = t.d.now() // the sweep sends its KILL again
 		}

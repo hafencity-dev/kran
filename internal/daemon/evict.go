@@ -29,7 +29,9 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	where := d.memoryWhere(x.Node, job.Runtime)
 	// Its command's use curve is not used for a while: the next runs of
 	// its family are booked by their own peak (SPEC §6.3, by age).
-	if est := d.deps.Est; est != nil {
+	if est := d.deps.Est; est != nil && !x.PressureEvicted {
+		// (A squeeze end is no sign that the family's curve is too low:
+		// the node ended the youngest low-priority job, whatever it used.)
 		est.MemoryEvicted(&job)
 	}
 	allowed := job.Spec.Req.RerunEvicted && !job.Spec.Stdin
