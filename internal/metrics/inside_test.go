@@ -141,8 +141,12 @@ func TestInsideReadingKeepsItsIntervalUnderLoad(t *testing.T) {
 	if missing != 0 {
 		t.Fatalf("under load the reading was missing in %d of 48 samples", missing)
 	}
-	if n := fr.count("exec kran-sync"); n != 48 {
+	if n := fr.count("exec kran-sync cat /proc/meminfo"); n != 48 {
 		t.Fatalf("read %d times in 48 intervals", n)
+	}
+	// The runtime's disk is read every 30 s at most.
+	if n := fr.count("exec kran-sync df"); n > 9 {
+		t.Fatalf("the runtime's disk was read %d times in four minutes", n)
 	}
 	// The container listing, which only feeds a display figure, stays paced.
 	if n := fr.count("stats --no-stream"); n > 9 {
@@ -318,4 +322,40 @@ func (d *dockerProbe) insideAt() time.Time {
 		return time.Time{}
 	}
 	return d.inside.Time
+}
+
+// The runtime's own disk under the job workspaces is read beside its
+// memory (SPEC §6.3: a Mac's VM disk filled up while the Mac had room), at
+// most every proto.RuntimeDiskEvery, the last good figures standing in
+// between and for up to three intervals after reads fail.
+func TestInsideReadingCarriesTheRuntimeDisk(t *testing.T) {
+	fr := &fakeRunner{out: map[string]string{
+		"info --format":                    insideEngineInfo,
+		"stats --no-stream":                insideStats,
+		"exec kran-sync cat /proc/meminfo": insideMeminfo,
+		"exec kran-sync df -B1 --output=avail,size /kran/slots": "   Avail      Size\n5368709120 171798691840\n",
+	}}
+	d, now := insideProbe(t, fr, nil)
+	d.refresh(context.Background())
+	rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: *now})
+	if rm.Inside == nil || rm.Inside.DiskFree != 5<<30 || rm.Inside.DiskTotal != 160<<30 {
+		t.Fatalf("inside = %+v, want 5 GiB of 160 GiB free on the runtime's disk", rm.Inside)
+	}
+	if free, short := rm.Inside.DiskShort(); !short || free != 5<<30 {
+		t.Fatalf("disk short %v (%d free), want short below the 10-GiB floor", short, free)
+	}
+	if got := parseDFOrZero(" Avail Size\n1 2\n"); got != [2]int64{1, 2} {
+		t.Fatalf("parse: %v", got)
+	}
+	if _, _, err := parseDFAvailSize("garbage"); err == nil {
+		t.Fatal("garbage parsed")
+	}
+}
+
+func parseDFOrZero(s string) [2]int64 {
+	f, t, err := parseDFAvailSize(s)
+	if err != nil {
+		return [2]int64{}
+	}
+	return [2]int64{f, t}
 }

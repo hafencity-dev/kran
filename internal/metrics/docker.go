@@ -122,17 +122,21 @@ type dockerProbe struct {
 	// it (0: unknown); nil in tests that fix vm.
 	hostMem func() int64
 
-	mu       sync.Mutex
-	info     DockerInfo
-	infoAt   time.Time
-	failures int // consecutive failed info probes
-	ctxHost  string
-	ctxAt    time.Time
-	statsAt  time.Time
-	cpus     float64 // Σ container cores
-	memUsed  int64   // Σ container memory
-	byName   map[string]dockerStat
-	idByName map[string]string
+	mu sync.Mutex
+	// diskFree, diskTotal: the runtime's own disk at diskAt (its last good
+	// read); diskReadAt: its last attempt (readInsideDisk).
+	diskFree, diskTotal int64
+	diskAt, diskReadAt  time.Time
+	info                DockerInfo
+	infoAt              time.Time
+	failures            int // consecutive failed info probes
+	ctxHost             string
+	ctxAt               time.Time
+	statsAt             time.Time
+	cpus                float64 // Σ container cores
+	memUsed             int64   // Σ container memory
+	byName              map[string]dockerStat
+	idByName            map[string]string
 	// others: the runtime's containers by ID, as far as kran knows them
 	// (others.go): whose they are, when they started, the most they used.
 	others                   map[string]*otherCtr

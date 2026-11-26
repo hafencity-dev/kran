@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A Mac's Linux VM is judged by its own disk too (SPEC §6.3)
+- A node reads its container runtime's own disk under the job workspaces (`df` of `/kran/slots` in its helper container, at most every 30 s; `RuntimeInside.disk_free`, `disk_total`). Below kran's disk floor that runtime takes no job, by placement ("its Linux VM's disk almost full (3.0 GiB free)") and by the node's own admission (`disk_floor`); measured 2026-11-26, a job on macbook-temp ended "no space left on device" with its VM's 160-GiB disk full while the Mac had 450 GiB free. A node or scheduler without the reading keeps the host's disk as the only gate.
+
 ### A Mac whose VM's footprint cannot be read offers its VM's own room while macOS says its pressure is normal (SPEC §6.3)
 - On 2026-11-26 macbook-temp (krunkit VM, 37.75 GB, 35.3 GB available inside) offered about 2 GB: its footprint reading failed ("dirty memory and phys_footprint disagree"), and the VM's free memory, the Mac's swap and all it compressed (18.3 GB) were charged to the Mac's 12.5 GB available. A Mac now reports macOS's own verdict (`kern.memorystatus_vm_pressure_level`, `NodeMetrics.mem_pressure_level`: `normal`, `warn`, `critical`); without the footprint reading and at `normal`, a container job is judged by the VM's room read inside it and charged nothing new on the Mac. At `warn` or `critical` the Mac is short of memory (nothing lent, a job in the VM must fit the Mac in full). A node or scheduler without the level keeps the rule before.
 

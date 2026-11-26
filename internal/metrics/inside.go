@@ -63,8 +63,10 @@ func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.
 		d.insideVerdict(nil, fmt.Sprintf("%s sees %d bytes of memory, the engine reports %d: not the same kernel", helper, total, info.MemTotal))
 	default:
 		held = checkVMHeld(held, total, free)
+		diskFree, diskTotal := d.readInsideDisk(ctx, info, helper, now)
 		d.insideVerdict(&proto.RuntimeInside{Time: now.UTC(), MemTotal: total, MemAvailable: avail, MemFree: free,
-			VMTouched: held.touched, VMCompressed: held.compressed, VMWhy: held.why}, "")
+			VMTouched: held.touched, VMCompressed: held.compressed, VMWhy: held.why,
+			DiskFree: diskFree, DiskTotal: diskTotal}, "")
 		if held.why != "" {
 			d.p.logOnce("vm-held:"+held.kind, "metrics: what this machine holds for its container runtime's VM is not measured: %s; all free memory inside the VM counts as new to the machine", held.why)
 		}
@@ -117,4 +119,38 @@ func (d *dockerProbe) insidePublished(in *proto.RuntimeInside, at time.Time) str
 	}
 	d.insideSaid = d.insideWhy
 	return fmt.Sprintf("metrics: container runtime no longer measured from inside: %s; a job in it must also fit this machine's free memory", why)
+}
+
+// readInsideDisk is the runtime's own disk under the job workspaces
+// (/kran/slots in the helper, a VM's disk and not the host's), read at
+// most every proto.RuntimeDiskEvery; between reads, and after a read that
+// fails, the last good figures stand for up to three intervals, then 0
+// (not read). On 2026-11-26 a job on macbook-temp ended "no space left on
+// device" with its krunkit VM's 160-GiB disk full while the Mac had 450
+// GiB free: the scheduler only knew the Mac's disk (SPEC §6.3).
+func (d *dockerProbe) readInsideDisk(ctx context.Context, info DockerInfo, helper string, now time.Time) (free, total int64) {
+	d.mu.Lock()
+	due := now.Sub(d.diskReadAt) >= proto.RuntimeDiskEvery
+	free, total, at := d.diskFree, d.diskTotal, d.diskAt
+	d.mu.Unlock()
+	if due {
+		d.mu.Lock()
+		d.diskReadAt = now
+		d.mu.Unlock()
+		out, err := d.p.run(ctx, 5*time.Second, info.Binary, hostArgs(info.Host, "exec", helper, "df", "-B1", "--output=avail,size", "/kran/slots")...)
+		if err == nil {
+			if f, t, perr := parseDFAvailSize(string(out)); perr == nil && t > 0 {
+				d.mu.Lock()
+				d.diskFree, d.diskTotal, d.diskAt = f, t, now
+				d.mu.Unlock()
+				return f, t
+			}
+		} else if ctx.Err() == nil {
+			d.p.logOnce("inside-disk", "metrics: the container runtime's own disk is not read (df in %s: %s); only this machine's disk gates its jobs", helper, firstLine(err.Error()))
+		}
+	}
+	if at.IsZero() || now.Sub(at) > 3*proto.RuntimeDiskEvery {
+		return 0, 0
+	}
+	return free, total
 }

@@ -703,3 +703,20 @@ func darwinPressureLevel(lvl uint32) string {
 	}
 	return ""
 }
+
+// parseDFAvailSize reads `df -B1 --output=avail,size` (a header, then one
+// line): free and total bytes.
+func parseDFAvailSize(out string) (free, total int64, err error) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	f := strings.Fields(lines[len(lines)-1])
+	if len(f) != 2 {
+		return 0, 0, strconv.ErrSyntax
+	}
+	if free, err = strconv.ParseInt(f[0], 10, 64); err != nil {
+		return 0, 0, err
+	}
+	if total, err = strconv.ParseInt(f[1], 10, 64); err != nil {
+		return 0, 0, err
+	}
+	return free, total, nil
+}

@@ -53,6 +53,9 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	if !ok {
 		return Placement{}, &AdmitError{Code: "no_runtime", Reason: fmt.Sprintf("%s: no %s runtime available", self, kind)}
 	}
+	if free, low := runtimeDiskShort(st, kind); low {
+		return Placement{}, &AdmitError{Code: "disk_floor", Reason: fmt.Sprintf("%s: %s almost full (%s free)", self, runtimeDiskWords(st, rv.rt), fmtBytes(free))}
+	}
 	if h, ok := s.holds[self]; ok {
 		v.hold(v.heldRuntime(h), h.res)
 	}

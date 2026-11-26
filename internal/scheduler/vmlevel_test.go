@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -86,4 +87,46 @@ func TestVMRoomFromInsideWhenTheHostLevelIsNormal(t *testing.T) {
 	n.Metrics.MemPressure = 80
 	s := schedAt(t, clk, "here", smallOrigin(t0), n)
 	pending(t, s.Submit(newJob("j", "a", 4, 20*gib, 600, onNode("there"))))
+}
+
+// A Mac's VM disk is judged by its own reading (SPEC §6.3): on 2026-11-26
+// a job on macbook-temp ended "no space left on device" with the krunkit
+// VM's 160-GiB disk full while the Mac had 450 GiB free. With the VM's
+// disk below the floor no container job is placed there and the node's own
+// admission refuses one.
+func TestVMDiskBelowTheFloorTakesNoContainerJob(t *testing.T) {
+	full := func(now time.Time) proto.NodeState {
+		n := macbookTemp(now, proto.MemLevelNormal)
+		rm := n.Metrics.Runtimes[proto.RuntimeContainer]
+		in := *rm.Inside
+		in.DiskFree, in.DiskTotal = 3*gib, 160*gib
+		rm.Inside = &in
+		n.Metrics.Runtimes[proto.RuntimeContainer] = rm
+		return n
+	}
+	clk := &fakeClock{t0}
+	s := schedAt(t, clk, "here", smallOrigin(t0), full(t0))
+	tk := s.Submit(newJob("c", "a", 2, 2*gib, 600, onNode("there")))
+	pending(t, tk)
+	if r := reason(s, "c"); !strings.Contains(r, "Linux VM's disk almost full (3.0 GiB free)") {
+		t.Fatalf("reason %q", r)
+	}
+	// The node's own admission says the same.
+	st := full(t0)
+	st.Info.Name = "there"
+	ts := New(Options{Origin: "there", Now: clk.Now, Logf: t.Logf}).(*sched)
+	ts.UpdateNode(st)
+	if _, err := ts.Admit(newJob("d", "a", 2, 2*gib, 600), proto.RuntimeContainer); err == nil || !strings.Contains(err.Error(), "disk almost full") {
+		t.Fatalf("admit: %v, want refused for the VM's disk", err)
+	}
+	// With room on the VM's disk the job starts there.
+	ok := func(now time.Time) proto.NodeState {
+		n := full(now)
+		n.Metrics.Runtimes[proto.RuntimeContainer].Inside.DiskFree = 60 * gib
+		return n
+	}
+	s = schedAt(t, clk, "here", smallOrigin(t0), ok(t0))
+	if pl := placed(t, s.Submit(newJob("c", "a", 2, 2*gib, 600, onNode("there")))); pl.Runtime != proto.RuntimeContainer {
+		t.Fatalf("c: %+v", pl)
+	}
 }

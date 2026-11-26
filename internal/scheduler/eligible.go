@@ -247,6 +247,22 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 		if !m.Time.IsZero() && m.DiskFree > 0 && m.DiskFree < floor {
 			return no(whyDisk, "disk almost full (%s free)", fmtBytes(m.DiskFree))
 		}
+		// A runtime with a disk of its own (a Mac's Linux VM) is judged by
+		// that disk too (SPEC §6.3): the host's free space says nothing
+		// about it.
+		kept := ok[:0:0]
+		var short int64 = -1
+		for _, rv := range ok {
+			if free, low := runtimeDiskShort(st, rv.rt.Kind); low {
+				short = free
+				continue
+			}
+			kept = append(kept, rv)
+		}
+		if len(kept) == 0 && short >= 0 {
+			return no(whyDisk, "%s almost full (%s free)", runtimeDiskWords(st, ok[0].rt), fmtBytes(short))
+		}
+		ok = kept
 	}
 	// Prefer native over container when both may run the job.
 	sort.SliceStable(ok, func(a, b int) bool {

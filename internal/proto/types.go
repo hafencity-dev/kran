@@ -313,6 +313,25 @@ type RuntimeInside struct {
 	VMTouched    int64  `json:"vm_touched,omitempty"`
 	VMCompressed int64  `json:"vm_compressed,omitempty"`
 	VMWhy        string `json:"vm_why,omitempty"`
+	// DiskFree and DiskTotal are the runtime's own disk where kran's job
+	// workspaces live (/kran/slots in the helper container: a VM's own disk,
+	// not the host's), read at most every RuntimeDiskEvery; 0: not read. A
+	// node whose runtime disk is below proto.DiskFloor takes no job in that
+	// runtime (SPEC §6.3).
+	DiskFree  int64 `json:"disk_free,omitempty"`
+	DiskTotal int64 `json:"disk_total,omitempty"`
+}
+
+// RuntimeDiskEvery is how often a node reads its runtime's own disk.
+const RuntimeDiskEvery = 30 * time.Second
+
+// DiskShort reports whether the reading shows the runtime's own disk below
+// kran's floor (proto.DiskFloor), and how much is free.
+func (in *RuntimeInside) DiskShort() (free int64, short bool) {
+	if in == nil || in.DiskTotal <= 0 {
+		return 0, false
+	}
+	return in.DiskFree, in.DiskFree < DiskFloor(in.DiskTotal)
 }
 
 // VMNewToHost is the most a job in the runtime can newly take from the host

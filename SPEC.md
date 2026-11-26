@@ -752,7 +752,13 @@ Eligibility filters, each failing filter gives a reason string:
   would fail with "No such file". Programs after a build step in the same
   command line (`make tool && bin/tool docs check`) are not checked, since the
   command builds them where it runs.
-* disk floor ok on target.
+* disk floor ok on target; and for a runtime with a disk of its own (a
+  Mac's Linux VM, read inside it: `df` of `/kran/slots` in the helper
+  container, `inside.disk_free`/`disk_total`, at most every 30 s) that
+  disk's floor too: below it the runtime takes no job, by placement and
+  by the node's own admission (`disk_floor`), while the host's other
+  runtimes may (2026-11-26: a job on macbook-temp ended "no space left on
+  device" with its VM's 160-GiB disk full and 450 GiB free on the Mac).
 
 Admission (resources): `need = estimate(cpu, mem)` (§6.6). A runtime admits
 when `need.mem <= free_mem` and `need.cpu <= free_cpu × 1.25` where

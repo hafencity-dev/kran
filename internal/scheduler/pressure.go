@@ -178,3 +178,27 @@ func (p pressure) note() string {
 	}
 	return n
 }
+
+// runtimeDiskShort reports whether the node's runtime of kind has a disk of
+// its own (a Mac's Linux VM: RuntimeInside.DiskTotal from a good reading)
+// below kran's floor, and how much is free there.
+func runtimeDiskShort(st proto.NodeState, kind proto.RuntimeKind) (int64, bool) {
+	m := st.Metrics
+	if m.Time.IsZero() {
+		return 0, false
+	}
+	in := m.Runtimes[kind].Inside
+	if !in.Good(m.Time) {
+		return 0, false
+	}
+	return in.DiskShort()
+}
+
+// runtimeDiskWords names the runtime's own disk: "its Linux VM's disk", or
+// "its Docker disk" for an engine on the host's kernel.
+func runtimeDiskWords(st proto.NodeState, rt proto.Runtime) string {
+	if rt.OwnMemory(st.Info) {
+		return "its Linux VM's disk"
+	}
+	return "its Docker disk"
+}
