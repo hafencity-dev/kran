@@ -860,8 +860,18 @@ that does not say (older) never has a booking lent, by any scheduler.
   lent*, below), only a job that may be started again borrows, a
   borrower goes first in the kernel's kill order, and in a squeeze the
   node ends its youngest low-priority job before the kernel has to
-  (*a memory squeeze*, below). The warm-up stays at 2 minutes: <!--
-  WARMUP-DATA -->
+  (*a memory squeeze*, below). The warm-up stays at 2 minutes,
+  a fixed time and not "until its use settles", by measurement
+  (2026-11-26, 08:10 to 10:35 UTC, 10-s samples of 60 finished container jobs
+  on four machines): short jobs reach 90 % of their peak within a minute
+  (median: go test 0.6, vitest 0.9, pnpm install 1.1 minutes), so two
+  minutes cover them; long ones do not settle early at all (median: walls
+  9.7, docs check 33 minutes to 90 % of their peak, at two minutes they
+  held 35 % and 14 % of it), so no warm-up would cover them without
+  booking their ask for most of their run. Over their runs jobs used on
+  average 22 to 62 % of their own peak; that is the room booking by use
+  gives back, and what they grow later the rise, the guards and the
+  squeeze below answer for.
   *By age*, where the job's curve family has a use curve
   (`Estimate.mem_curve`): the history at the job's *age* replaces the
   warm-up and the margin. Every target reports a run's memory by age
