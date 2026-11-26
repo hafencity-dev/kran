@@ -308,7 +308,7 @@ func TestLendMemoryFollowsUseWithoutMargin(t *testing.T) {
 		{"a learned need above its use", 10 * gib, 10 * gib},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			use := proto.Resources{CPUs: 0.2, Mem: gib}
+			use := proto.Resources{CPUs: 0.5, Mem: gib}
 			e := lendSetupUse(t, nil, use, learned(tc.learned))
 			if b := e.booked(); b.Mem != tc.inWarmup {
 				t.Fatalf("a books %s in its warm-up, want %s", fmtBytes(b.Mem), fmtBytes(tc.inWarmup))
