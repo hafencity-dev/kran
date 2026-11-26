@@ -34,11 +34,11 @@ func TestFreshSlotSurvivesRestart(t *testing.T) {
 
 	now = now.Add(time.Hour)
 	p2 := newSlotPool(l, "n", clock, proto.BaseSlotsPerRepo)
-	if gone := p2.stale(3 * 24 * time.Hour); len(gone) != 0 {
+	if gone := p2.stale(3*24*time.Hour, nil); len(gone) != 0 {
 		t.Fatalf("reaper removed a slot acquired an hour ago: %s/%d", gone[0].repo, gone[0].index)
 	}
 	now = now.Add(4 * 24 * time.Hour)
-	if gone := p2.stale(3 * 24 * time.Hour); len(gone) != 1 {
+	if gone := p2.stale(3*24*time.Hour, nil); len(gone) != 1 {
 		t.Fatalf("slot unused for four days kept (%d removed)", len(gone))
 	}
 }
@@ -68,7 +68,7 @@ func TestSlotWithoutLastUsedUsesFileTimes(t *testing.T) {
 		}
 	}
 	p := newSlotPool(l, "n", clock, proto.BaseSlotsPerRepo)
-	gone := p.stale(3 * 24 * time.Hour)
+	gone := p.stale(3*24*time.Hour, nil)
 	if len(gone) != 1 || gone[0].index != 1 {
 		var idx []int
 		for _, s := range gone {
@@ -219,7 +219,7 @@ func TestSlotPoolPerMachineAndDisk(t *testing.T) {
 		p.release(s)
 	}
 	now = now.Add(25 * time.Hour)
-	gone := p.stale(3 * 24 * time.Hour)
+	gone := p.stale(3*24*time.Hour, nil)
 	var idx []int
 	for _, s := range gone {
 		idx = append(idx, s.index)
@@ -360,11 +360,11 @@ func TestSlotBeingRemovedIsNotHandedOut(t *testing.T) {
 	p.release(held[4])
 	p.release(held[5])
 	now = now.Add(25 * time.Hour)
-	gone := p.stale(3 * 24 * time.Hour)
+	gone := p.stale(3*24*time.Hour, nil)
 	if len(gone) != 2 {
 		t.Fatalf("stale took %d slots, want slots 4 and 5", len(gone))
 	}
-	if again := p.stale(3 * 24 * time.Hour); len(again) != 0 {
+	if again := p.stale(3*24*time.Hour, nil); len(again) != 0 {
 		t.Fatal("a slot being removed was taken twice")
 	}
 	s, err := tryAcquire(p, repo, locHost)

@@ -557,19 +557,13 @@ func removeDanglingLinks(dir string) {
 	}
 }
 
-// removeAllForce is os.RemoveAll that also deletes read-only directories
-// (Go's module cache).
+// removeAllForce is os.RemoveAll that also deletes directories a job left
+// without their read, write or search bit (Go's module cache is read-only).
 func removeAllForce(p string) error {
 	if err := os.RemoveAll(p); err == nil {
 		return nil
 	}
-	filepath.WalkDir(p, func(q string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			os.Chmod(q, 0o700)
-		}
-		return nil
-	})
-	return os.RemoveAll(p)
+	return removeTreeForce(p)
 }
 
 // pruneWithTools runs the tools' own pruning where it removes only what

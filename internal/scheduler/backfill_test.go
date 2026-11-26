@@ -207,9 +207,14 @@ var localOnly = withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferLoc
 func TestBackfillUnknownStartLetsNoLongJobPassInvariant(t *testing.T) {
 	clk := &fakeClock{t0}
 	g := self(gx10(t0))
-	g.Metrics.MemAvailable = 44 * gib // 44 − 8 reserve − 20 pre1 = 16 free
+	g.Metrics.MemAvailable = 64 * gib // seen empty with 56 GiB: head fits then
 	s := newTestSched(t, clk, g)
+	clk.Advance(40 * time.Second)
+	g.Metrics.Time = clk.Now()
+	s.UpdateNode(g)
 	placed(t, s.Submit(newJob("pre1", "b1", 2, 20*gib, 25*60, localOnly)))
+	g.Metrics.MemAvailable = 44 * gib // 44 − 8 reserve − 20 pre1 = 16 free
+	s.UpdateNode(g)
 	head := s.Submit(newJob("head", "b2", 2, 40*gib, 600, localOnly))
 	pending(t, head)
 	clk.Advance(3 * time.Minute)

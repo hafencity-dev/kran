@@ -31,6 +31,8 @@ func TestMain(m *testing.M) {
 			os.Exit(CacheTrim(os.Args[3:]))
 		case "nofsync":
 			os.Exit(NoFsync(os.Args[3:]))
+		case "tmpfswatch":
+			os.Exit(TmpfsWatch(os.Args[3:]))
 		}
 		os.Exit(2)
 	}
@@ -88,7 +90,7 @@ func helper(mode string, args []string) int {
 			fmt.Printf("line %04d\n", i)
 			time.Sleep(time.Duration(d) * time.Millisecond)
 		}
-	case "fsync", "fdatasync", "syncfs", "sync_file_range", "msync", "sync", "pipe", "threads", "child", "storm":
+	case "fsync", "fdatasync", "syncfs", "sync_file_range", "msync", "sync", "pipe", "threads", "child", "storm", "listen-then":
 		return fsyncProbe(mode, args)
 	case "pwd":
 		wd, _ := os.Getwd()

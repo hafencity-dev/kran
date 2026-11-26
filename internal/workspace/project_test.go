@@ -128,10 +128,13 @@ priority = "high"
 	}
 
 	for body, wantErr := range map[string]string{
-		`os = "linux"`:           `use "same" or "any"`,
-		"bogus = 1":              "unknown setting",
-		"[setup]\nrun = \"\"":    "needs a run command",
-		"[[rule]]\nmatch = \"\"": "match is empty",
+		`os = "linux"`: `use "same" or "any"`,
+		"[[rule]]\nmatch = \"x\"\ntmpfs = \"lots\"":      "rule 1: ",
+		"[[rule]]\nmatch = \"x\"\ntmpfs = -5":            "rule 1: tmpfs",
+		"[[rule]]\nmatch = \"x\"\ntmpfs = true":          "rule 1: tmpfs",
+		"cpus = ":                                        ".kran.toml:1",
+		"[setup]\nrun = \"\"":                            "needs a run command",
+		"[[rule]]\nmatch = \"\"":                         "match is empty",
 		"[[rule]]\nmatch = \"x\"\npriority = \"urgent\"": "priority",
 		"os = ": ".kran.toml:1",
 	} {
@@ -149,5 +152,51 @@ func TestLoadProjectConfigDocker(t *testing.T) {
 	cfg, err := LoadProjectConfig(root)
 	if err != nil || cfg.Docker == nil || *cfg.Docker {
 		t.Fatalf("%+v %v", cfg, err)
+	}
+}
+
+// A setting this kran does not know is a warning, not an error: a file
+// written for a newer kran still runs; known settings with bad values stay
+// errors.
+func TestLoadProjectConfigUnknownKeyWarns(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, ".kran.toml", "bogus = 1\ndocker = false\n[[rule]]\nmatch = \"go test*\"\nfuture_knob = 3\nmem = \"4GiB\"\n")
+	cfg, err := LoadProjectConfig(root)
+	if err != nil {
+		t.Fatalf("unknown keys refused: %v", err)
+	}
+	if cfg.Docker == nil || *cfg.Docker || len(cfg.Rules) != 1 || cfg.Rules[0].Mem != "4GiB" {
+		t.Errorf("known settings lost: %+v", cfg)
+	}
+	if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "bogus") || !strings.Contains(cfg.Warnings[0], "future_knob") {
+		t.Errorf("warnings %q", cfg.Warnings)
+	}
+	writeFile(t, root, ".kran.toml", "bogus = 1\nos = \"linux\"\n")
+	if _, err := LoadProjectConfig(root); err == nil || !strings.Contains(err.Error(), `use "same" or "any"`) {
+		t.Errorf("a bad value beside an unknown key: %v", err)
+	}
+}
+
+// A rule's tmpfs is a size string or an integer of bytes; 0 means none.
+func TestRuleTmpfsBytes(t *testing.T) {
+	root := t.TempDir()
+	for body, want := range map[string]struct {
+		n   int64
+		set bool
+	}{
+		"[[rule]]\nmatch = \"x\"\ntmpfs = \"512MiB\"": {512 << 20, true},
+		"[[rule]]\nmatch = \"x\"\ntmpfs = 0":          {0, true},
+		"[[rule]]\nmatch = \"x\"\ntmpfs = \"0\"":      {0, true},
+		"[[rule]]\nmatch = \"x\"\ntmpfs = 1048576":    {1 << 20, true},
+		"[[rule]]\nmatch = \"x\"":                     {0, false},
+	} {
+		writeFile(t, root, ".kran.toml", body)
+		cfg, err := LoadProjectConfig(root)
+		if err != nil {
+			t.Fatalf("%q: %v", body, err)
+		}
+		if n, set, err := cfg.Rules[0].TmpfsBytes(); err != nil || n != want.n || set != want.set {
+			t.Errorf("%q: %d %v %v, want %+v", body, n, set, err, want)
+		}
 	}
 }

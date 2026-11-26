@@ -185,7 +185,7 @@ name = "server"               # node name; default: short hostname, lowercased
 enabled = true
 reserve_cpus = 2              # never scheduled; owner's headroom (`kran reserve` sets it from any linked machine, §6.13)
 reserve_mem = "8GiB"
-disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB
+disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB; never below the disk floor
 slots_per_repo = 0            # workspace slots one repository may have here per location; 0 = one per two CPUs, at least 4 (§6.7)
 lend = ["cpus"]               # what running jobs book and do not use, lent to other jobs: [] nothing, ["cpus"], ["cpus", "mem"] (§6.3)
 real_use_booking = true       # book memory by real use after the warm-up and lend the rest, whatever `lend` says of memory; false: memory as `lend` says (§6.3)
@@ -560,8 +560,15 @@ another directory and goes only with `--print-spec`.
   `<colima home>/_lima/colima` or `colima-<profile>`; an instance is a
   directory with `lima.yaml` and `ha.pid`); the instance's `ha.pid` must
   name a running `limactl`; its VM is the qemu its `qemu.pid` names, if
-  qemu's arguments name the instance's directory, or else the one
-  `com.apple.Virtualization.VirtualMachine` process (which holds a
+  qemu's arguments name the instance's directory, or else the
+  `krunkit` process (libkrun, `colima --vm-type krunkit`) that lima's
+  `<instance>/krunkit.pid` names, if it lives and its arguments name the
+  instance's directory (`=<instance>/`: its disk, sockets), or, with no pid
+  file, the one `krunkit` process whose arguments do (a wrapper that adds
+  flags and execs krunkit keeps the process name; if ps cannot read the
+  arguments of one of them, nothing is tied on that read and the next read
+  tries again), or
+  else the one `com.apple.Virtualization.VirtualMachine` process (which holds a
   Virtualization.framework VM's memory) that has the instance's files open
   (`lsof`). The tie is kept while that process lives, at most 5 minutes.
   The node reads it with `footprint -p <pid> -f bytes --swapped`: the TOTAL
@@ -571,7 +578,10 @@ another directory and goes only with `--print-spec`.
   `inside.vm_compressed`. (The process's `ps` RSS is no such figure: on
   Virtualization.framework it was read at up to 1.6 times the VM's size.) A
   VM there never gives memory back, so what it touched it holds until it
-  restarts. Read in that order, a page the VM touches between the two reads
+  restarts; the figure of a krunkit VM may fall again, since libkrun's
+  free page reporting can return pages the guest frees (kran does not
+  check this). A figure that lags behind such a fall errs high, which is
+  safe. Read in that order, a page the VM touches between the two reads
   shows as used inside and not yet as held. No figure is sent, and
   `inside.vm_why` says why, when the runtime is not served by a lima or
   colima instance (Docker Desktop, OrbStack and the like: kran cannot tell
@@ -630,11 +640,14 @@ another directory and goes only with `--print-spec`.
   stopped kran containers that are not a job's (a sync helper or trim left
   by a crash), runner images of other kran versions, and trims the
   container runtime's shared caches (below). Of the other versions' runner
-  images it keeps the two this node used most recently (by kran's own
+  images it keeps the one this node used most recently (by kran's own
   record in the state dir, `runner-images.json`: when this node's kran
   last built an image, found it for a version about to run, or ran on it;
   the engine's build times do not say that): the version it ran before,
-  which is the way back, and one prepared for a next version (§6.8). It
+  which is the way back (§6.8); with the running image that is two. Older
+  ones are removed by their exact image id, only when no container, running
+  or stopped, uses them (kran's own stopped containers and old sync
+  helpers are removed first; anything else that holds one keeps it). It
   removes no runner image, and prunes no dangling one, while this
   version's own image is not built: a build may be reusing the layers of
   the image it would remove (a legacy builder then fails at its first step
@@ -646,11 +659,53 @@ another directory and goes only with `--print-spec`.
   stopped containers on it; while a job of the old version still runs on
   it, it stays and the reaper tries again every 5 minutes.
 * Disk reserve: kran keeps `accept.disk_reserve` free (default max(25 GiB,
-  20%) of the disk, at most 50 GiB, never below the floor) on the disks it
+  20%) of the disk, at most 50 GiB; a configured or default reserve is never
+  below the floor, so idle slots go as soon as a disk reaches its floor) on the disks it
   fills, deleting its own data only: the cache trim's caches (below), then
   idle slots, least recently used first (by last acquisition or release),
   never one in use or acquired for a job about to start, at most 8 per
-  pass, each logged. Above the floor a slot used within the last 30
+  pass, each logged. A slot whose deletion fails does not hold the pass:
+  it is marked in memory and skipped for 10 minutes (doubling per failure,
+  at most 4 hours; logged once per back-off, not every pass) and the pass
+  takes the next least recently used idle slot; the 8 still bound the
+  attempts. Only an error of the slot's own content (permission denied,
+  operation not permitted, directory not empty, busy) marks a slot; an
+  error of the runtime or the disk ends the pass and marks nothing.
+  Deletion copes with what jobs leave in a slot (the slot is kran's): a
+  volume slot is removed as uid 0 (nested containers of a job write files
+  as uid 0, which the helper's own uid cannot remove), in two steps. First
+  the slot is renamed, atomically, to `/kran/slots/.trash/<repo>-<idx>-<nonce>`
+  (a dot-name cannot be a repo id) by a shell step that refuses a symlinked
+  repo directory or slot, a repo directory that does not resolve inside the
+  volume, and any mount point in or at the slot (a bind mount on the same
+  device would let `rm --one-file-system` empty its source); then the slot
+  is forgotten, and only then is the trash entry deleted by relative name (both steps refuse a `.trash` that is a symlink, not a directory or on another device than the slot, so `mv` can never copy and delete; the setup key is deleted before the rename)
+  (`rm -rf --one-file-system --preserve-root=all`). A restart or timeout
+  mid-delete leaves a trash entry, never a half-deleted slot; the first
+  reaper pass of a daemon sweeps `.trash`. A slot whose rename step was cut by a
+  context or signal is parked and looked at again on the next pass (gone:
+  forgotten, still there: handed back); and any failed removal drops
+  the slot's setup key. The step runs in the running sync helper, inspected
+  first (labels `kran.ns`, `kran.role=sync`, the slots volume at
+  `/kran/slots`) and used by id; where none runs, in a throwaway container
+  of the current runner image (else the previous one; its `kran.ns` label
+  checked) with `--pull=never`, `--cap-drop ALL` plus DAC_OVERRIDE and
+  FOWNER, `no-new-privileges`, `--read-only`, 1 CPU, 512 MiB. A slot that a
+  container still mounts (running, or a `kran.job` container with a restart
+  policy; `-v kran-slots:/x` counts as the whole volume; a failed or
+  unreadable look at the containers refuses the removal, it never assumes
+  nobody mounts it)  (a volume mount of its subpath or a bind
+  mount in it, found by `docker inspect`) is skipped and marked stuck. Each
+  removal logs one line naming the full path, uid 0 and the route. Stale
+  (TTL) slots obey the same back-off. A permission error from the Docker
+  socket is not the slot's. Host slots are removed through
+  descriptors, each component opened with O_NOFOLLOW below the one before,
+  making unreadable directories usable first; no link is followed. The sync
+  apply makes a directory writable before it removes or replaces a file in
+  it and puts the mode back when it ends (a manifest directory keeps the
+  manifest's mode). (macbook-main, 2026-11-24: one
+  slot of 49.5 GB in all held a directory `os.RemoveAll` could not open;
+  the pass failed on it every 5 minutes and never reached the others.) Above the floor a slot used within the last 30
   minutes stays: slots are small next to the caches, and on a busy node
   the next job would sync its whole workspace again. This machine's disk (native slots, and container
   slots on Linux) is checked on every reaper pass; the Docker disk of the
@@ -1205,9 +1260,59 @@ applies to it. A runtime with memory of its own has a pool of its own:
   own share, which `mem_total` leaves out, and the hypervisor's
   bookkeeping in the figure), at most `inside.mem_free`; and what the host
   compressed or swapped out of the VM, `inside.vm_compressed`. Their sum
-  replaces `inside.mem_free + swap_used + mem_compressed` below. A fully
+  is the most the jobs in the VM can newly take, and replaces
+  `inside.mem_free + swap_used + mem_compressed` below. A fully
   grown VM is then charged only that headroom and its compressed pages,
-  however much is free inside it. Every page charged so also carries the
+  however much is free inside it. The never-touched pages are charged only
+  where jobs take them: the guest takes the free pages it touched before
+  first (measured, below), so jobs take never-touched pages only beyond T,
+  the free memory the VM touched and holds. With U above (at most
+  `inside.mem_free`), F the free memory a job can use (`inside.mem_free`
+  less the VM's headroom, the figure the VM's live memory is judged by),
+  T = max(0, F - U), c the compressed pages, B half the node's memory
+  reserve and x the memory of the jobs in the VM together (those running
+  and not yet visible as used, those placed in this pass, and the VM's other
+  containers' share), the claim is
+  `charge(x) = max(min(old(x), part(x) + c), old(x) - B)` with
+  `part(x) = min(U, max(0, x - T))` and `old(x) = min(x, U + c)`, the rule
+  before: never-touched pages first, the worst case. A job is charged
+  `charge(claimed + m) - charge(claimed)`, `claimed` being the memory of
+  the jobs counted before it, so the compressed pages are charged once for
+  the VM and a burst whose sum exceeds F claims all of U + c, and no more.
+  U is cut to `inside.mem_free`, not to F: a near-fresh VM (U about F, T
+  about 0) is charged in full, as before.
+  Measured on 2026-11-24 on macbook-main (a Mac, Colima VZ VM of 16 GiB,
+  right after a restart): touching 8 GiB moved the VM's footprint on the
+  host by +8.80 GB (roughly 1:1 on a fresh VM, and the pages stay held after
+  they are released); with U 5.40 GiB, guest MemFree 13.84 GiB and touched
+  free pages T about 8.4 GiB, a plain allocation of 4 GiB in the guest moved
+  the footprint by +2.7 MB and a transparent-huge-page allocation of 4 GiB,
+  fully backed by huge pages, by +0.7 MB. The predictions were 1.56 GiB for
+  a uniform spread, about 0 for touched pages first and 4 GiB for
+  never-touched first: the guest takes touched pages first.
+  What is untested: jobs beyond T (the rule charges x - T, the logical
+  minimum, since the guest has no more touched free pages; reclaiming page
+  cache could make it lower, so the figure errs high), high-order
+  allocations under fragmentation, and guest kernels other than the one
+  measured. The cap B bounds them: the charge is never more than B below the
+  worst case, so the owner's reserve, the buffer for what kran does not
+  measure, takes half of it at the most. After a restart of a 43 GiB VM that
+  touched 26 GiB (U 19.15, F 38.35, T 19.2 GiB, 8 GiB reserve so B = 4 GiB)
+  a job of 10 GiB is below T and touched-first alone would charge it
+  nothing; the cap binds and charges 6.0 GiB (15 GiB: 11.0), and the
+  largest job into 8 GiB of room is 11.9 GiB.
+  Measured on 2026-11-24 on a Mac Studio (96 GiB, Colima VZ VM of 43 GiB,
+  owner's reserve 8 GiB) after two hours: the VM had touched 40.2 GiB;
+  inside it `MemFree` was 13.6 GiB, `Cached` 23 GiB, `MemAvailable` 38.7
+  GiB; the host had 11.2 GiB available, 3.2 GiB above the reserve (a
+  figure that stays as it is). With U 4.95 GiB (2.8 GiB untouched plus the
+  2.15 GiB headroom), F 11.45 and T 6.5 GiB the rule charges a job of 10
+  GiB 3.5 GiB (3.53 with the hypervisor's share): it does not fit the 3.2
+  GiB, as the rule before (about 5 GiB) it did not, and the largest job
+  that fits is 9.675 GiB. The cap, 4.95 - 4 = 0.95 GiB, binds only for jobs
+  between 4 and 7.45 GiB (charged 0.95 GiB, not 0), not for the largest.
+  Every
+  page charged so also carries the
   hypervisor's own memory for it, one part in 128 (its page tables). What
   the calibration showed: on the first step into a freshly started VM the
   host lost 0.3 % less than the VM newly touched on a quiet 16 GiB Mac, and
@@ -1423,7 +1528,50 @@ queued job carries a live `reason`. No job waits behind a job that cannot be
 admitted anywhere (no head-of-line blocking). Starvation guard: a job queued
 > 2 min goes first and holds its best node: later jobs see the room it
 needs as taken ("server is held for a job that has waited longer"; its own
-reason ends "next in line on server"). **Backfill**: a later job still starts
+reason ends "next in line on server").
+
+* *Only where it can start.* A job holds a machine only if it could start
+  there with nothing but the jobs running there gone. While no kran job
+  runs there this is exact: a job that does not fit then is kept out by
+  something no job's end gives back (the owner's programs, the containers
+  jobs left running, counted at their peak), so it holds nothing; it is
+  judged so from 30 s after the last job there ended (or the daemon started
+  and first heard of the machine), with a reading at
+  least 10 s younger than the last one before that end (a job's memory is
+  in the live figure until the next reading). While jobs run there, what they give back is an
+  estimate: the live memory plus what the running jobs are booked at (of
+  other origins' jobs what the node says they use) and what the containers
+  a running job created are counted at. A job that fits by it may hold. One that does not is judged by the
+  room the machine had when it was last seen empty (the same 30 s and
+  reading; kept per runtime for 20 min, since what else used the machine
+  then may be gone): larger than that room
+  too, it holds nothing; otherwise, or where the machine was not seen empty
+  in that time, it may hold, since the estimate may miss what a running job's own
+  programs give back, and the machine running empty for it settles the
+  question (at most once in 20 min, for a job that never fits there). In the 30 s after the last job's end the last estimate stands. A
+  job that may not run on lent memory counts its ask. A first run booked at its family's typical need counts the cap
+  floor it starts with (§6.6). Holding nothing costs a job no place: it is
+  still tried first, starts as soon as it fits, and holds again as soon as
+  it could start. Its reason says so: `…; not next in line on mac: it
+  could not start there with nothing else running (11 CPUs, 7.9 GiB)`.
+  A job larger than any node keeps its rule (it starts alone on an empty
+  machine, so it can start). Measured on 2026-11-25: three low-priority
+  jobs asking 8.0 GiB waited up to 1 h 51 min for a machine whose VM could
+  book 7.9 GiB, and every other job waited behind one that could not start,
+  with nothing running there.
+* *Never against a higher priority.* A hold counts only for jobs of its own
+  priority or a lower one: a job of a higher priority is judged as if it
+  were not there, may take the room, and, starving itself, takes over the
+  hold. So too when another origin's job asks this node (`Admit`): its
+  priority decides whether this node's hold counts against it. A job whose
+  hold was taken over looks for another machine to hold at once. Among jobs
+  of one priority the one that waited longest holds, as before, and a
+  starving low-priority job that fits is still tried, and started, before
+  a younger job of a higher priority. A job of a lower priority that never
+  fits beside the higher ones has no bound on its wait (also normal beside
+  high, the default of a terminal's jobs).
+
+**Backfill**: a later job still starts
 on a held node when that cannot delay the held job by the estimates: it
 fits beside the running jobs with the hold left out, and either ends (sync,
 setup and run) before the held job can start, the earliest time enough
@@ -1443,7 +1591,8 @@ latest when those end, however late their estimates were and however many
 small jobs keep coming. A queued job is placed again on every
 scheduler tick: a failed start excludes the node for that job only for a
 bounded backoff (§6.1 step 6), never for the rest of the job's life. Jobs
-other origins offer this node (`Admit`) do not pass a hold.
+other origins offer this node (`Admit`) do not pass a hold of their own
+priority or a higher one.
 
 ### 6.4 Owner detection (CLI)
 
@@ -1872,6 +2021,27 @@ cache, as an older target does.
     it. Where the filter cannot be installed (a kernel before 5.5, no
     seccomp, no kran binary in the image) the job runs with fsync on and one
     line says why.
+  * **One listener per process tree.** The kernel allows one seccomp
+    notification listener in a task's filter chain for as long as its holder
+    keeps the fd open, and answers EBUSY to a second
+    (`SECCOMP_FILTER_FLAG_NEW_LISTENER`; closing the fd frees it). A layer
+    above kran that holds one takes the feature away from every job below
+    it, and kran cannot give its own up or share it: an enclosing kran job's
+    supervisor (the inner one then says so once and the job stays under the
+    outer filter), or a host whose init holds one. Measured on 2026-11-24 on
+    mariuspc (WSL2): `init-systemd`, the parent of systemd, holds one, so
+    every process of the distro, containers included (bare `docker run`
+    shows one filter more than gx10's, even with `seccomp=unconfined`), got
+    EBUSY, and `fsync = "off"` has never taken effect there. Such a job runs
+    under whatever the layer above does (fsync on under WSL2's init, still
+    answered 0 under an enclosing kran supervisor), and one line says that
+    kran adds no filter of its own and what holds the listener; it no longer
+    says "device or resource busy", nor "fsync stays on", which is untrue in
+    the nested case. A node of this kind needs a mechanism
+    without a listener (SECCOMP_RET_TRACE with a ptrace supervisor) before
+    the setting does anything; until then `kran status` still shows "fsync
+    off" for it, and the container test `TestContainerFsyncOff`
+    (`KRAN_TEST_DOCKER=1`) fails there, as it should.
   * **Robustness.** The supervisor's workers never stop while the job
     lives: a receive that fails with ENOENT (a signal ended the waiting
     call, `seccomp_unotify(2)`) or EINTR is retried, and on Linux 5.19 and
@@ -2085,7 +2255,22 @@ cache, as an older target does.
   `setup`, "preparing the Linux runtime (first use, ~30 s)"); until then
   the runtime reports `first_use` but counts as available whenever Docker
   is reachable. A job that gives up waiting falls back as any prestart
-  failure; the build goes on. The reaper removes `kran-runner` images of other kran versions except the two this node used last (§6.2).
+  failure; the build goes on. The reaper removes `kran-runner` images of other kran versions except the one this node used last (§6.2).
+  Before a runner image is built (a job's first use, or the preparation
+  after an upgrade) the Docker disk must keep its floor plus the image's
+  expected size (the size of the last image built here, `runner-image-size`
+  in the state dir; 2 GiB when unknown). If it would not, the cache trim
+  (in the newest earlier image) and the slot reclaim run first; if it still
+  would not, the build is refused with `disk` and an error naming the disk,
+  its free space, the floor and the image size. A node is never pushed under
+  its floor by its own image. A disk that cannot be measured (no helper yet on a fresh node, no
+  reading younger than twice the cache-trim period) does not hold the build
+  back: it is built and a WARNING line says the floor was not checked. The
+  room aims at max(reserve, floor + image size), taking recently used
+  slots too; slots are removed through the running helper as root, so the
+  room does not wait for the image it makes. The trim runs in the newest
+  earlier image only when that image exists (never pulled); otherwise it is
+  skipped and said so once.
   **Toolchains** via mise into volume `kran-tools`, lazily: the job's mise
   global config lists the origin's native version of every tool kran knows
   (go, node, python — same minor, as distribution pythons are patch
@@ -2103,7 +2288,7 @@ cache, as an older target does.
   tool@ver --`. Caches in volume `kran-cache` (GOCACHE, GOMODCACHE, pnpm
   store, npm cache, uv cache, mise), trimmed to a budget (§6.2). Job = `docker run --rm --init --network
   host --name kran-job-<id> --label kran.job=<id> [--memory <cap>] --cpus <n>
-  --shm-size <cap/2, 2 GiB uncapped> --ulimit nofile=65536:524288 (not on
+  --shm-size <cap/2, 2 GiB uncapped> [--tmpfs /kran/tmp:rw,exec,nosuid,nodev,mode=1777,size=<n>] --ulimit nofile=65536:524288 (not on
   rootless Docker) -v <Docker's socket>:/run/kran/docker-host.sock -e …
   -w <origin cwd> --user 0:0
   --entrypoint kran-init --cap-drop ALL --cap-add SETUID,SETGID,KILL
@@ -2111,7 +2296,14 @@ cache, as an older target does.
   describe the job's machine, then `setpriv`s to the node's `<uid>:<gid>`
   (plus the Docker socket's group) for good: it writes a passwd entry for
   the uid named like the origin's user with `HOME` as its home (and a group
-  entry for the gid), the mise config and shims, `/etc/localtime` for the
+  entry for the gid), the mise config and shims (and, for a tool the image
+  lacks, a wrapper of it in `/usr/local/bin` that gives mise kran's settings;
+  when the job's `HOME` is no directory it also sets `MISE_GLOBAL_CONFIG_ROOT=/`
+  for mise (which otherwise drops its global config, and the wrapper and shim
+  call each other for ever), the tool keeps the job's `HOME`; and a guard that
+  ends 127 with "mise has no <tool> for this job" when the same process runs
+  the same wrapper again, whatever the cause: nested calls have a process of
+  their own), `/etc/localtime` for the
   origin's time zone (`TZ` itself is only what the origin forwarded), builds
   a missing UTF-8 locale named in `LANG`/`LC_*` (≈1 s; one that cannot exist,
   like macOS's `LC_CTYPE=UTF-8`, becomes `C.UTF-8`) and unsets CA bundle and
@@ -2228,6 +2420,51 @@ cache, as an older target does.
   removed otherwise). It is on the Docker disk as the container's writable
   layer was before, so the Docker disk floor below covers it; the cache
   trim never touches it.
+* **The job's own tmpfs** (`KRAN_TMPFS`, `internal/execenv/tmpfs.go`): each
+  container job also gets a tmpfs at `/kran/tmp` made by the runtime
+  (`--tmpfs`, mode 1777, `exec,nosuid,nodev`), and `KRAN_TMPFS=/kran/tmp` is
+  exported. kran never sets `TMPDIR` to it: the repository opts in. `/tmp`
+  (disk) and `/dev/shm` (`noexec`) are unchanged. The setup step runs in a
+  container of its own and gets its own tmpfs: what it leaves there does not
+  carry over to the main step (put what the job needs in the workspace or the
+  caches). Size: `kran run --tmpfs SIZE`, else the matching rule's `tmpfs`
+  (`.kran.toml`: a size string or an integer of bytes), else the lesser of
+  2 GiB and a quarter of the memory the job **books** (not of its memory cap,
+  which is twice the estimate where there is no `--mem`; 2 GiB where the
+  booking is not known), at least 4 MiB; `0` means none (no mount, no
+  `KRAN_TMPFS`). The pages count in the container's cgroup memory, so a job
+  that fills it meets ENOSPC at the size, or the OOM kill if memory ran out
+  first; a size above the job's cap is logged (the job dies before the tmpfs
+  is full) and `kran run` warns about `--tmpfs` above `--mem` or with
+  `--local`. A native job ignores it (logged on the node).
+  **Opting in breaks binds of temp files.** Docker runs on the Docker host,
+  where `/kran/tmp` is not the job's tmpfs but an empty directory: a container
+  the job starts (testcontainers, compose) with a bind of a path under it
+  would see nothing. The Docker proxy therefore refuses such a bind (and a
+  bind-driver volume) with a message; with `TMPDIR=$KRAN_TMPFS` a test that
+  binds `t.TempDir()` must keep that directory elsewhere.
+  **Counting it.** kran runs one `docker exec` of the image's kran binary
+  (`internal tmpfswatch`: statfs in a loop at 40 Hz, no forks; it prints a
+  reading when it changes and twice a second otherwise) from before the main
+  step starts until it ends; failures back off from 20 ms to 1 s, and after
+  20 failures that came 5 s or more after the start it gives up and logs that
+  once. `proto.Usage.TmpfsPeak` keeps the high-water mark, and the last time
+  the tmpfs was at 95 % or more is kept. A failed job whose output carries an
+  ENOSPC mark ends with `tmpfs full: KRAN_TMPFS hit its <size> cap ...` (not
+  `DiskShort`: a rerun fails the same way) when a line with the mark names a
+  path under the tmpfs (Go, cp and tar print it), or, if no such line names
+  another path alone, when the tmpfs was at 95 % within 10 s before the mark:
+  a test's cleanup usually empties it again before the job ends, so its last
+  reading says nothing. A line naming another path is the disk's. A job ended
+  by the OOM killer gets "its tmpfs KRAN_TMPFS held X of Y at the last
+  reading" added to its reason. A job that ends within a fraction of a second
+  of filling the tmpfs, with no path in the message, may leave no reading
+  and then gets the disk-short reason. Native jobs and the daemon machine's
+  local jobs (gx10's `kran run --local`) are not containers: they get no
+  tmpfs and no `KRAN_TMPFS`. Measured on 2026-11-24 (mariuspc, WSL2 on a
+  DRAM-less NVMe): `TMPDIR` on tmpfs instead of the disk cut wall time by
+  53-71 % on fsync-heavy Go test selections, fsync wait from 72-275 s to
+  under 0.2 s, with `TMPDIR` peaking at 237-256 MiB.
 * Docker disk floor: on macOS container jobs write to the Docker VM's disk
   (slots, caches, `/tmp`), not the state dir's. The cache trim and the
   slot check measure it (§6.2); while the last measurement (at most two
@@ -2537,25 +2774,58 @@ with what it sees through others, so the view reaches exactly one hop.
   after a minute); one that does not know `mesh.drain` makes a drain
   through it fail with `… cannot pass a drain on yet; nothing changed`.
 
-**The jobs of the machines linked directly.** In the same round, with the
+**The jobs of the machines it shows.** In the same round, with the
 same bounds, the daemon asks each connected peer `mesh.jobs`: the peer
 answers with its OWN running and waiting jobs (origin = the peer), exactly
 as its `kran status` shows them: state, where it runs, asked / booked /
 uses, why it waits, its place in the peer's queue, how long it has waited,
 and the command as its origin shows it. Never the jobs of other origins it
-runs as a target, nor anything seen through others: one hop. Left out: the
+runs as a target from its own records. Left out: the
 environment and the description of the origin's user and tools; at most
 `proto.MeshJobsMax` jobs (placed first, then the queue), with a count of
-the rest. The command line goes to every linked machine: machines of one
+the rest. Beside them (`linked`, with `linked_more`) it passes on the jobs of the other origins it
+links directly as it shows them now, with their `stale` and `seen_at`
+(from its last round: nothing is asked for the answer, so no ask fans out
+further), at most `proto.MeshJobsMax`; never what it sees through others:
+one hop, exactly as with machines. A laptop linked only with gx10 so sees
+every job of every machine it shows, also those sent from devmac to
+mariuspc. The command line goes to every machine one hop away: machines of one
 mesh already run each other's commands (a link is that trust; §9, "What a link allows").
 
+* Each origin is shown from one source: its own answer while it is
+  connected and answers, else the first such peer (by name) that passes
+  its jobs on, marked `via` (`kran status`: `of devmac (through gx10)`),
+  else its own last (stale) answer, else the passing peer that answered
+  last. Jobs a peer passes on stale stay stale; a peer that stops
+  answering makes what it passed on stale too. A stale job is left out
+  once its `seen_at` is `proto.MeshJobsKeep` old, whoever passes it on. A
+  peer never passes the asker's own jobs back to it.
+* The trust this adds: an origin's command lines and owner names reach
+  the machines its linked machines link, which it may not link itself,
+  and it cannot keep them from there. kran's mesh is one owner's machines
+  (§9, "What a link allows"), and a machine one hop away can already
+  pause the origin through the machine in between, so showing it the
+  origin's jobs is accepted; a mesh of several owners should not link a
+  machine with two of them.
+
 * `/api/v1/state` carries them as `mesh_jobs` (each a job with `origin`,
-  `seen_at`, `stale`), apart from `jobs`; the dashboard gets
+  `seen_at`, `stale`, `via`), apart from `jobs`; the dashboard gets
   `mesh.jobs` events when they change. `kran status` lists them after this
-  machine's own, the ID marked `of <origin>`; `kran top` marks the command
+  machine's own, the ID marked `of <origin>`, and `(here)` after the
+  machine of every job that runs on this one; `kran top` marks the command
   `of <origin>:`; the dashboard's running and waiting lists show every
   machine's jobs with an Origin column, filter "This machine's only"
-  (remembered per browser).
+  (remembered per browser). The dashboard's machines draw every job it
+  shows in the machine it runs on, whoever sent it, by owner, so every
+  machine's dashboard looks like the origin's; what a machine's allocation
+  holds beyond the jobs shown is "other machines' jobs not listed here".
+  A stale job of another origin is listed there but not drawn, and only
+  the allocation and this machine's own jobs say a machine is
+  overcommitted (another origin's list may be a round behind). A click
+  on another origin's job leads to its row (the filter is switched off
+  when it hid the row); only this machine's jobs have details here.
+  This machine's berth, its own jobs ("this machine") and the jobs running
+  on it ("here", whoever sent them) are marked apart from the others.
 * Shown only: the scheduler never learns of them, and nothing here cancels
   them, changes their priority or follows their output (`kran cancel`,
   `kran top` and the dashboard say to use kran on the origin). No link rule
@@ -2565,7 +2835,8 @@ mesh already run each other's commands (a link is that trust; §9, "What a link 
   09:12:03Z (no answer since)`), for `proto.MeshJobsKeep` (1 min); then they
   are left out. A peer that does not know `mesh.jobs` (older kran) adds no
   job (asked again after a minute or on a new session). Both machines must
-  run a kran that knows it: the answering origin and the asking one.
+  run a kran that knows it: the answering origin and the asking one; a
+  peer older than `linked` passes no other origin's jobs on.
 
 ### 6.11 What a machine takes (`accept.pinned_only`, `refuse`, `take`)
 
@@ -2877,14 +3148,15 @@ is a no-op.
   `restrict` disables forwarding/pty/agent.
 * What a link allows, and nothing more: a linked machine may place jobs on
   this one (within `accept.*`), read its state and metrics and those of the
-  machines it links, and its own running and waiting jobs (§6.10), follow
+  machines it links, its own running and waiting jobs and those of the
+  machines it links (§6.10), follow
   and stop the jobs it placed there, and
   drain or resume this machine or set its reserve, and, through it, those
   of a machine it links (§6.9, §6.10, §6.13): one hop, so linking two machines with a common one lets each pause
   the other. A machine linked with neither cannot. A link
   is the trust of one owner's machines in each other; there is no shell,
   no file access outside a job's slot, and nothing is relayed further than
-  that one hop (jobs are never relayed at all).
+  that one hop (jobs only to be shown, never to be acted on).
 * Secrets never synced (§6.7) nor forwarded (§6.5) by default.
 * Jobs run as the node's user, never root; the daemon refuses to run as
   root (`kran daemon --allow-root` overrides) and `kran service install`

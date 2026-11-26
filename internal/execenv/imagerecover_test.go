@@ -258,8 +258,8 @@ func TestPruneImagesWaitsForThisVersionsImage(t *testing.T) {
 		t.Fatalf("next look in %s, want about %s", wait, imageRetryAfter)
 	}
 
-	// Built: of the other versions' images the two this node used last
-	// stay (the way back, and one prepared for a next version); older go.
+	// Built: of the other versions' images the one this node used last
+	// stays (the way back); older go.
 	if err := m.buildImageLocked(context.Background(), dk); err != nil {
 		t.Fatal(err)
 	}
@@ -270,8 +270,8 @@ func TestPruneImagesWaitsForThisVersionsImage(t *testing.T) {
 	if err := m.pruneImages(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "removed")); string(b) != "kran-test-runner:0.0.1\n" {
-		t.Fatalf("removed %q, want only the oldest of three other versions", b)
+	if b, _ := os.ReadFile(filepath.Join(dir, "removed")); string(b) != "kran-test-runner:0.0.3\nkran-test-runner:0.0.1\n" {
+		t.Fatalf("removed %q, want all but the newest of three other versions", b)
 	}
 	// The record now knows this version's image as the one in use, and
 	// has forgotten nothing that is still listed.

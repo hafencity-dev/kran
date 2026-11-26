@@ -223,6 +223,15 @@ for kr_n in MISE_DATA_DIR MISE_CACHE_DIR MISE_STATE_DIR MISE_GLOBAL_CONFIG_FILE 
 	kr_menv="$kr_menv: \"\${$kr_n:=$kr_v}\"; export $kr_n
 "
 done
+# A HOME that is not a directory (a job that points it at a path it has not
+# made) made mise drop its global config without a word, so the shim found no
+# version of the tool and ran the next one it could find, which was this
+# wrapper: wrapper, shim, mise, wrapper, for ever (measured 2026-11-24: go
+# version -m under HOME=/nonexistent hung until the job's timeout, 8 ms with an
+# empty existing HOME). The tool keeps the job's HOME (GOPATH, GOENV and the
+# caches derive from it); only mise is told where its global config root is
+# when HOME is no directory. A HOME that exists changes nothing.
+kr_homefix='[ -d "${HOME:-}" ] || { MISE_GLOBAL_CONFIG_ROOT=/; export MISE_GLOBAL_CONFIG_ROOT; }'
 for kr_b in ${KRAN_INIT_SHIMS:-}; do
 	case $kr_b in '' | .* | *[!A-Za-z0-9._+-]*) continue ;; esac
 	[ -L "$kr_lib/shims/$kr_b" ] || continue
@@ -236,6 +245,12 @@ for kr_b in ${KRAN_INIT_SHIMS:-}; do
 	[ -z "$kr_have" ] || continue
 	{
 		printf '#!/bin/sh\n# kran: the job toolchain'"'"'s %s (runner-init)\n%s' "$kr_b" "$kr_menv"
+		printf '%s\n' "$kr_homefix"
+		# The same tool run again by the same process (shim, mise, this
+		# wrapper: mise found no version of it, whatever the reason) is a
+		# loop, never a nested call, which runs under a process of its own.
+		printf '[ "${KRAN_WRAP_PID:-}" = "$$:%s" ] && { echo "kran: mise has no %s for this job" >&2; exit 127; }\n' "$kr_b" "$kr_b"
+		printf 'KRAN_WRAP_PID="$$:%s"; export KRAN_WRAP_PID\n' "$kr_b"
 		printf 'exec %s "$@"\n' "$kr_lib/shims/$kr_b"
 	} >"/usr/local/bin/$kr_b" && chmod 0755 "/usr/local/bin/$kr_b" ||
 		kr_warn "could not place $kr_b in /usr/local/bin"

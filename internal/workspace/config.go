@@ -30,15 +30,23 @@ func loadProjectConfig(root string) (*ProjectConfig, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		var sm *toml.StrictMissingError
-		if errors.As(err, &sm) {
-			return nil, fmt.Errorf("%s: unknown setting: %s; see the .kran.toml section of the kran docs", file, strings.TrimSpace(sm.String()))
-		}
 		var de *toml.DecodeError
-		if errors.As(err, &de) {
+		switch {
+		case errors.As(err, &sm):
+			// A setting this kran does not know: a warning, so a file
+			// written for a newer kran still runs here. Read again without
+			// the strictness; known settings with bad values stay errors.
+			cfg = ProjectConfig{}
+			if err := toml.Unmarshal(b, &cfg); err != nil {
+				return nil, fmt.Errorf("%s: %w", file, err)
+			}
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: ignoring a setting this kran does not know (a newer kran may): %s", file, strings.Join(strings.Fields(sm.String()), " ")))
+		case errors.As(err, &de):
 			row, col := de.Position()
 			return nil, fmt.Errorf("%s:%d:%d: %s", file, row, col, de.Error())
+		default:
+			return nil, fmt.Errorf("%s: %w", file, err)
 		}
-		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	cfg.Path = file
 	if err := cfg.validate(); err != nil {
@@ -66,6 +74,9 @@ func (c *ProjectConfig) validate() error {
 		case "", proto.PriorityHigh, proto.PriorityNormal, proto.PriorityLow:
 		default:
 			return fmt.Errorf(`rule %d: priority = %q: use "high", "normal" or "low"`, i+1, r.Priority)
+		}
+		if _, _, err := r.TmpfsBytes(); err != nil {
+			return fmt.Errorf("rule %d: %w", i+1, err)
 		}
 		if r.CPUs < 0 {
 			return fmt.Errorf("rule %d: cpus must not be negative", i+1)

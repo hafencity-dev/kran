@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,6 +42,10 @@ func (m *manager) Reap(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 	m.trimBlobs()
+	if !m.trashSwept.Load() && m.sweepTrash(ctx) {
+		m.trashSwept.Store(true) // once per daemon start: before any slot is removed again
+	}
+	m.retryParked(ctx)
 	if err := m.gcSlots(ctx); err != nil {
 		errs = append(errs, err)
 	}
@@ -272,11 +277,15 @@ func (m *manager) trimBlobs() {
 
 func (m *manager) gcSlots(ctx context.Context) error {
 	var errs []error
-	for _, s := range m.pool.stale(m.tun.slotMaxIdle) {
+	for _, s := range m.pool.stale(m.tun.slotMaxIdle, m.slotStuck) {
 		m.logf("removing slot %s/%d unused since %s", short(s.repo), s.index, m.slotLastUsed(s).Format(time.DateTime))
 		if err := m.removeSlot(ctx, s); err != nil {
-			m.pool.unremove(s)
-			errs = append(errs, err)
+			m.giveBackSlot(ctx, s, err)
+			if slotOwnedError(err) {
+				m.markStuck(s, err) // skipped, and logged once, until its back-off ends
+			} else {
+				errs = append(errs, err)
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -284,16 +293,66 @@ func (m *manager) gcSlots(ctx context.Context) error {
 
 // removeSlot deletes a slot the pool no longer hands out (stale or
 // evicted): its files, then its metadata.
-func (m *manager) removeSlot(ctx context.Context, s *slot) error {
+func (m *manager) removeSlot(ctx context.Context, s *slot) (err error) {
 	if h := m.tun.beforeRemoveSlot; h != nil {
 		h(s) // tests: interleave with the deletion
 	}
-	if s.loc == locHost {
-		if err := removeAllForce(m.pool.hostPath(s)); err != nil {
+	defer func() {
+		if err != nil {
+			// A failed removal may have deleted part of the files: the setup
+			// that marked them done must run again.
+			os.Remove(m.pool.setupKeyPath(s))
+		}
+	}()
+	// The setup key goes before anything is renamed or deleted: a crash
+	// between the rename and the forget must not leave a key that says the
+	// setup of a slot that is gone (or half gone) is done.
+	os.Remove(m.pool.setupKeyPath(s))
+	if h := m.tun.removeSlotErr; h != nil {
+		if err := h(s); err != nil {
 			return err
 		}
-	} else if _, err := m.volumeApply(ctx, applyReq{Op: "remove", Slot: m.pool.ref(s).Path}, nil); err != nil {
+	}
+	trash := ""
+	if s.loc == locHost {
+		if err := removeSlotTree(m.l.slotsDir(), filepath.Join(s.repo, strconv.Itoa(s.index))); err != nil {
+			return err
+		}
+	} else if trash, err = m.removeVolumeSlot(ctx, s); err != nil {
 		return err
 	}
-	return m.pool.forget(s)
+	if err := m.pool.forget(s); err != nil {
+		return err
+	}
+	m.clearStuck(s)
+	if trash != "" {
+		// The slot is gone (renamed); the delete may take long and may be
+		// cut short, which the next daemon start's sweep makes good.
+		m.deleteTrash(ctx, trash)
+	}
+	return nil
+}
+
+// uncertainEnd: the removal was cut short (the context ended, a signal
+// killed the command), so how far it got is unknown: the slot is not handed
+// out again by this daemon.
+func uncertainEnd(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		strings.Contains(err.Error(), "signal: ")
+}
+
+// giveBackSlot makes a slot whose removal failed available again. Only when
+// the rename step itself was cut short is it parked (the next pass looks
+// whether it moved: retryParked); every other failure leaves the slot as it
+// was.
+func (m *manager) giveBackSlot(ctx context.Context, s *slot, err error) {
+	var cut *cutShortError
+	if errors.As(err, &cut) {
+		m.logf("slot %s/%d: the removal was cut short (%v); the next pass looks whether it moved", short(s.repo), s.index, err)
+		m.stuckMu.Lock()
+		m.parked = append(m.parked, s)
+		m.stuckMu.Unlock()
+		return
+	}
+	m.pool.unremove(s)
 }

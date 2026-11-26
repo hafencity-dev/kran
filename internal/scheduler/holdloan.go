@@ -173,6 +173,7 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 		before, after := v.liveIn.compute(), w.liveIn.compute()
 		w.vmGuard = after.guard
 		w.vmGrow += after.grow - before.grow
+		w.vmClaimed += after.claimed - before.claimed
 		if w.host.liveMem < unlimited {
 			w.host.liveMem += after.live - before.live
 		}

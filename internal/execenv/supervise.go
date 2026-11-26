@@ -90,6 +90,9 @@ type supervisor struct {
 	// reports the file LRUs, a cgroup with file pages): only then is
 	// needPeak the job's need; otherwise PeakMem stays the exact peak.
 	cacheSplit bool
+	// The job's own tmpfs as last read (tmpfs.go).
+	tmpfs   tmpfsReading
+	tmpfsWG sync.WaitGroup
 	// ageStart is the job's first reading; memAge the most live memory per
 	// age bucket since (proto.Usage.MemByAge). Setup included: the booking
 	// covers the whole job, and its age is counted from its first reading.
@@ -249,6 +252,7 @@ func (s *supervisor) run() int {
 		// take back (SPEC §6.3, §6.6); the reading with it is kept beside.
 		usage.PeakMem, usage.PeakMemCache = res.need, res.peak
 	}
+	usage.TmpfsPeak = s.tmpfsPeak()
 	usage.MemByAge = s.memByAge()
 	exit.Usage = usage
 	s.writeStatus(exit)
@@ -430,6 +434,13 @@ func (s *supervisor) runStep(setup bool) stepResult {
 	if s.cg != nil {
 		cgBefore = s.cg.usage()
 	}
+	if !setup && name != "" {
+		// Before the container runs: the watch retries until it does, so a
+		// job that ends in a fraction of a second is read too.
+		stopWatch := make(chan struct{})
+		defer close(stopWatch)
+		s.watchTmpfs(name, stopWatch)
+	}
 	err = s.startCmd(cmd)
 	if score, ok := oomscore.For(s.spec.Borrower, s.spec.LendsMem, s.spec.Kept, s.spec.NodeLendsMem); err == nil && ok && s.spec.Docker == nil {
 		// A native job on lent memory goes first in the kernel's kill
@@ -585,8 +596,11 @@ func (s *supervisor) pump(wg *sync.WaitGroup, r *os.File, t proto.FrameType, clo
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			if !s.enospc.Load() && sc.see(buf[:n]) {
-				s.enospc.Store(true)
+			if s.spec.Tmpfs > 0 || !s.enospc.Load() {
+				if lines, found := sc.lines(buf[:n]); found {
+					s.enospc.Store(true)
+					s.noteEnospc(lines)
+				}
 			}
 			<-gate
 			if werr := s.spool.write(t, buf[:n]); werr != nil {
@@ -1147,13 +1161,19 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 		exit.State = proto.JobSucceeded
 	default:
 		exit.State = proto.JobFailed
-		if r := s.diskShortReason(); r != "" {
+		if r := s.tmpfsFullReason(); r != "" {
+			// Not DiskShort: a rerun fails the same way.
+			exit.Reason = r
+		} else if r := s.diskShortReason(); r != "" {
 			exit.DiskShort, exit.Reason = true, r
 		} else if res.signal != "" && res.signal != "PIPE" && !s.passedOn(res.signal) {
 			// Nobody asked for it through kran: someone or something on
 			// the node killed the job (SPEC §6.8).
 			exit.Reason = fmt.Sprintf("job ended by signal %s on %s", res.signal, s.spec.Node)
 		}
+	}
+	if res.oom && exit.Reason != "" {
+		exit.Reason += s.tmpfsHeldNote()
 	}
 	return exit
 }

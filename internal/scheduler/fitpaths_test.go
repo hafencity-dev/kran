@@ -341,6 +341,7 @@ var fitPrimitives = map[string]bool{
 
 // reportsOnly call a primitive for figures shown, not to decide.
 var reportsOnly = map[string]string{
+	"couldStart":   "whether a starving job may hold the machine (holdfit_test.go), not whether it fits",
 	"Snapshot":     "the free figures in status (room)",
 	"room":         "the largest job a runtime would admit, for status and the guard's words",
 	"hostBoundsVM": "whether the guard's words apply",

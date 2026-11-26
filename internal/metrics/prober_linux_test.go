@@ -135,6 +135,13 @@ func TestOwnCgroupUsage(t *testing.T) {
 		t.Skip("not a pure cgroup v2 host")
 	}
 	rel := strings.TrimPrefix(path, "/")
+	if rel == "" {
+		// A cgroup namespace (a container job: "0::/") makes the test's own
+		// group the namespace root; a usage reference cannot name it (an
+		// empty CgroupPath means "no cgroup reference"), and the daemon
+		// never needs to: it measures jobs by their host-side path.
+		t.Skip("own cgroup is the cgroup namespace root (inside a container)")
+	}
 	if _, err := os.Stat(filepath.Join(CgroupRoot, rel, "memory.current")); err != nil {
 		t.Skip("memory controller not delegated here")
 	}

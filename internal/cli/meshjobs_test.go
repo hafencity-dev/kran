@@ -43,3 +43,34 @@ func TestStatusMarksJobsOfOtherOrigins(t *testing.T) {
 		t.Fatalf("this machine's jobs come first:\n%s", got)
 	}
 }
+
+// On a machine that sent none of them (a laptop linked only with the
+// machine that submits), kran status lists every job it sees: with its
+// origin, the peer it came through when it is not linked with the origin,
+// and "(here)" where it runs on this machine.
+func TestStatusOnAMachineThatSentNoJob(t *testing.T) {
+	now := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	job := func(id, origin, node string) proto.Job {
+		return proto.Job{Spec: proto.JobSpec{ID: id, Argv: []string{"go", "test", "./..."}}, State: proto.JobRunning, Origin: origin, Node: node, QueuedAt: now.Add(-time.Minute)}
+	}
+	st := &proto.State{Self: "laptop",
+		Nodes: []proto.NodeState{{Info: proto.NodeInfo{Name: "laptop"}, Self: true, Status: proto.NodeOnline}},
+		MeshJobs: []proto.MeshJob{
+			{Job: job("onme", "gx10", "laptop"), SeenAt: now},
+			{Job: job("onpc", "gx10", "pc"), SeenAt: now},
+			{Job: job("far1", "devmac", "pc"), SeenAt: now, Via: "gx10"},
+		},
+	}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, now)
+	got := out.String()
+	for _, want := range []string{"onme of gx10", "laptop (here)", "onpc of gx10", "far1 of devmac (through gx10)"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("status lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "pc (here)") {
+		t.Fatalf("a job elsewhere is marked here:\n%s", got)
+	}
+}

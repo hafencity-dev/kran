@@ -167,16 +167,20 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			active = append(active, proto.MeshJob{Job: j})
 		}
 	}
-	// Then the jobs of the directly linked machines, each marked with its
-	// origin, as that origin shows it (SPEC §6.10).
+	// Then the jobs of the other origins it sees, each marked with its
+	// origin (and the peer it was seen through), as that origin shows it
+	// (SPEC §6.10).
 	active = append(active, st.MeshJobs...)
 	if len(active) > 0 {
 		fmt.Fprintln(a.Out)
 		w = tabwriter.NewWriter(a.Out, 0, 4, 2, ' ', 0)
 		for _, j := range active {
 			where := j.Node
-			if where == "" {
+			switch {
+			case where == "":
 				where = "-"
+			case where == st.Self:
+				where += " (here)" // running on this machine, whoever sent it
 			}
 			age := ""
 			if !j.QueuedAt.IsZero() {
@@ -195,6 +199,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			id := j.Spec.ID
 			if j.Origin != "" && j.Origin != st.Self {
 				id += " of " + j.Origin
+				if j.Via != "" {
+					id += " (through " + j.Via + ")"
+				}
 				if j.Stale {
 					reason = staleWords(j) + reason
 				}

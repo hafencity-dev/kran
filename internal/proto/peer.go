@@ -55,9 +55,11 @@ const (
 	PeerMeshNodes = "mesh.nodes"
 	PeerMeshDrain = "mesh.drain"
 	// PeerMeshJobs asks the peer for its own running and waiting jobs, as
-	// its kran status shows them (MeshJobsAnswer; never the jobs of other
-	// origins it runs or sees). The asker only shows them. An older peer
-	// answers code bad_request (unknown method).
+	// its kran status shows them, and for those of the origins it links
+	// directly as it shows them (MeshJobsAnswer.Linked; never what it sees
+	// through others, never the jobs it runs as a target from its own
+	// records). The asker only shows them. An older peer answers code
+	// bad_request (unknown method).
 	PeerMeshJobs = "mesh.jobs"
 	// PeerNodeReserve asks the peer to set ITS OWN reserve (body {"cpus",
 	// "mem", "clear"}, SPEC §6.13); it answers with its ReserveResult.
@@ -91,7 +93,16 @@ const MeshJobsMax = 1000
 
 // MeshJobsAnswer answers mesh.jobs. More counts the active jobs left out
 // over MeshJobsMax.
+//
+// Linked are the running and waiting jobs of the origins the answering
+// machine links directly, as it shows them itself (its own mesh_jobs that
+// carry no Via; never what it sees through others), so an asker sees the
+// jobs of every machine it sees, one hop further, as with mesh.nodes. At
+// most MeshJobsMax; LinkedMore counts, per origin, the ones left out
+// there. An older peer sends neither; an older asker ignores them.
 type MeshJobsAnswer struct {
-	Jobs []Job `json:"jobs"`
-	More int   `json:"more,omitempty"`
+	Jobs       []Job          `json:"jobs"`
+	More       int            `json:"more,omitempty"`
+	Linked     []MeshJob      `json:"linked,omitempty"`
+	LinkedMore map[string]int `json:"linked_more,omitempty"`
 }

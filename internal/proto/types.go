@@ -341,11 +341,20 @@ func (in *RuntimeInside) DiskShort() (free int64, short bool) {
 // and what the host holds of the VM compressed or swapped out. ok is false
 // without that reading.
 func (in *RuntimeInside) VMNewToHost(margin int64) (grow int64, ok bool) {
+	untouched, compressed, ok := in.VMNewToHostParts(margin)
+	return untouched + compressed, ok
+}
+
+// VMNewToHostParts is VMNewToHost in its two kinds of page: the free memory
+// inside the VM that it never touched, and what the host holds of the VM
+// compressed or swapped out. The scheduler charges the first as a share of a
+// job's memory (SPEC §6.3), the second in full.
+func (in *RuntimeInside) VMNewToHostParts(margin int64) (untouched, compressed int64, ok bool) {
 	if in == nil || in.VMTouched <= 0 {
-		return 0, false
+		return 0, 0, false
 	}
-	untouched := max(0, in.MemTotal-in.VMTouched) + max(0, margin)
-	return min(untouched, max(0, in.MemFree)) + max(0, in.VMCompressed), true
+	untouched = min(max(0, in.MemTotal-in.VMTouched)+max(0, margin), max(0, in.MemFree))
+	return untouched, max(0, in.VMCompressed), true
 }
 
 // The age rule of a RuntimeInside (SPEC §6.2). It is combined with the
@@ -717,6 +726,11 @@ type Requirements struct {
 	// docker = false, --no-docker). The socket is root-equivalent on
 	// rootful Docker.
 	NoDocker bool `json:"no_docker,omitempty"`
+	// Tmpfs is the size in bytes of a container job's own exec tmpfs at
+	// KRAN_TMPFS (kran run --tmpfs, a rule's tmpfs); 0 asks for none, nil
+	// for the default: the lesser of 2 GiB and a quarter of the job's
+	// memory cap (SPEC §6.8).
+	Tmpfs *int64 `json:"tmpfs,omitempty"`
 	// Firm: the job is booked at its --cpus/--mem (or a rule's) whatever
 	// kran measured for it (kran run --firm, a rule's firm = true; SPEC
 	// §6.6).
@@ -929,6 +943,9 @@ type Usage struct {
 	// `docker stats`'s figure) where PeakMem leaves the cache out; 0
 	// otherwise. Evidence only: nothing is booked or learned from it.
 	PeakMemCache int64 `json:"peak_mem_cache,omitempty"`
+	// TmpfsPeak is the most the job's own tmpfs (KRAN_TMPFS) held at any
+	// of kran's readings; 0 for a job without one or never read.
+	TmpfsPeak int64 `json:"tmpfs_peak,omitempty"`
 	// MemByAge is the most memory the job used in each age bucket
 	// (MemAgeEdges), as its live readings count it (page cache the kernel
 	// can take back left out where the runtime tells it apart): what the
@@ -1063,9 +1080,11 @@ type State struct {
 	Queue   []string    `json:"queue"` // job IDs in dispatch order
 	Owners  []OwnerStat `json:"owners"`
 	Stats   Stats       `json:"stats"`
-	// MeshJobs are the running and waiting jobs of the directly linked
-	// machines, each as its origin shows it (SPEC §6.10): shown only, never
-	// scheduled, canceled or changed from here. Absent from an older kran.
+	// MeshJobs are the running and waiting jobs of the other origins this
+	// machine sees (the directly linked machines, and through them the
+	// machines they link, marked Via), each as its origin shows it (SPEC
+	// §6.10): shown only, never scheduled, canceled or changed from here.
+	// Absent from an older kran.
 	MeshJobs []MeshJob `json:"mesh_jobs,omitempty"`
 	// MeshJobsMore: per origin, its active jobs its answer left out (over
 	// MeshJobsMax).
@@ -1075,10 +1094,15 @@ type State struct {
 // MeshJob is a job of another origin as that origin showed it at SeenAt
 // (Job.Origin names it). Stale: that origin has not answered since; it is
 // shown so, with SeenAt, for MeshJobsKeep, then left out.
+//
+// Via names the linked machine its origin's jobs were seen through when
+// this machine does not link the origin itself (SPEC §6.10, one hop, as
+// with machines); empty when the origin answered directly.
 type MeshJob struct {
 	Job
 	Stale  bool      `json:"stale,omitempty"`
 	SeenAt time.Time `json:"seen_at"`
+	Via    string    `json:"via,omitempty"`
 }
 
 // MeshJobsKeep is how long the jobs of an origin that stopped answering

@@ -41,6 +41,13 @@ type tunables struct {
 	// beforeRemoveSlot runs before the reaper deletes a slot's files
 	// (tests: interleave an acquisition with the deletion).
 	beforeRemoveSlot func(*slot)
+	// removeSlotErr, when it returns an error, makes the deletion of that
+	// slot fail before anything is touched (tests: a slot that cannot be
+	// deleted).
+	removeSlotErr func(*slot) error
+	// dockerDisk replaces the measurement of the Docker disk before an
+	// image build (tests).
+	dockerDisk       func() (free, total int64, err error)
 	scope            *bool  // nil: probe systemd-run; tests force a mode
 	probe            bool   // probe the login shell and toolchains
 	probeDocker      bool   // look for a Docker daemon
@@ -93,6 +100,14 @@ type manager struct {
 	now   func() time.Time
 	blobs *blobStore
 	pool  *slotPool
+	// stuck: slots whose deletion failed, skipped by the reclaim until
+	// their back-off ends (slotreclaim.go).
+	stuckMu sync.Mutex
+	// trashSwept: .trash of the slots volume was swept since this start.
+	trashSwept atomic.Bool
+	// parked: slots whose removal was cut in the rename step (stuckMu).
+	parked []*slot
+	stuck  map[*slot]stuckSlot
 
 	jobsMu sync.Mutex
 	jobs   map[string]*jobState
@@ -698,6 +713,9 @@ func (m *manager) nativeSpec(spec *superSpec, req *StartRequest, s *slot, dir st
 		return err
 	}
 	spec.ToolchainNote = tp.note
+	if t := req.Spec.Req.Tmpfs; t != nil && *t > 0 {
+		m.logf("job %s: --tmpfs is ignored: a native job has no tmpfs (only container jobs do)", req.Spec.ID)
+	}
 	tmp := filepath.Join(dir, dirTmp)
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		return fmt.Errorf("job tmp: %w", err)

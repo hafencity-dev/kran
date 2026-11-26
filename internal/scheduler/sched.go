@@ -92,6 +92,9 @@ type sjob struct {
 	// waitFor is what it waits for, as a closed word (proto.WaitMemory, …).
 	waitFor string
 	shape   string // cached shapeKey; reset when priority changes
+	// onceGone: by node, whether the job would fit once the jobs running
+	// there are gone, as last estimated while some ran (holdfit.go).
+	onceGone map[string]bool
 }
 
 // exclusion is one node's failed starts for one job. The node is out for
@@ -208,6 +211,14 @@ type nodeEntry struct {
 	st     proto.NodeState
 	allocs map[string]*allocation
 	brk    breaker
+	// lastEnd is when a kran job was last seen to end there (this
+	// scheduler's, or one the node no longer reports); emptyRoom the
+	// memory each runtime had for jobs when the node was last seen running
+	// none (holdfit.go). endReading is the time of the node's reading at
+	// lastEnd, by its own clock.
+	lastEnd    time.Time
+	endReading time.Time
+	emptyRoom  map[proto.RuntimeKind]emptyRoom
 }
 
 type ownerState struct {
@@ -256,6 +267,10 @@ type hold struct {
 	ask      proto.Resources // what it asks for (SPEC §6.3, the ask bounds)
 	noBorrow bool            // its ask must fit without lent memory (ask.noBorrow)
 	vm       bool
+	// prio: the hold does not count against a job of a higher one.
+	// room is what it took from the pass's views (holdfit.go).
+	prio proto.Priority
+	room []heldRoom
 }
 
 func newScheduler(opts Options) Scheduler {
@@ -526,6 +541,7 @@ func (s *sched) freeAlloc(a *allocation) {
 	}
 	if n := s.nodes[a.node]; n != nil {
 		delete(n.allocs, a.job)
+		n.lastEnd, n.endReading = s.opts.Now(), n.st.Metrics.Time
 	}
 }
 
@@ -670,8 +686,13 @@ func (s *sched) UpdateNode(n proto.NodeState) {
 	}
 	e := s.nodes[name]
 	if e == nil {
-		e = &nodeEntry{allocs: map[string]*allocation{}}
+		// A new entry is judged empty only after a reading of its own, as
+		// after a job's end: jobs there may not be restored yet.
+		e = &nodeEntry{allocs: map[string]*allocation{}, lastEnd: s.opts.Now(), endReading: n.Metrics.Time}
 		s.nodes[name] = e
+	}
+	if endedThere(e.st, n) {
+		e.lastEnd, e.endReading = s.opts.Now(), e.st.Metrics.Time
 	}
 	e.st = n
 	for _, a := range e.allocs {
@@ -680,6 +701,24 @@ func (s *sched) UpdateNode(n proto.NodeState) {
 		}
 	}
 	s.dispatch(s.opts.Now())
+}
+
+// endedThere reports whether a job the node reported before is gone from
+// its report.
+func endedThere(old, cur proto.NodeState) bool {
+	if cur.Running < old.Running {
+		return true
+	}
+	now := make(map[string]bool, len(cur.AllocatedJobs))
+	for _, id := range cur.AllocatedJobs {
+		now[id] = true
+	}
+	for _, id := range old.AllocatedJobs {
+		if !now[id] {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *sched) RemoveNode(name string) {

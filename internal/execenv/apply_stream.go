@@ -215,7 +215,7 @@ func handleApply(base string, req *applyReq, r io.Reader, w io.Writer, res *appl
 	root := filepath.Join(base, filepath.FromSlash(sub))
 	switch req.Op {
 	case "remove":
-		return os.RemoveAll(root)
+		return removeSlotTree(base, sub)
 	case "commit", "check", "sync":
 	default:
 		return fmt.Errorf("unknown op %q", req.Op)
@@ -279,7 +279,11 @@ func handleApply(base string, req *applyReq, r io.Reader, w io.Writer, res *appl
 			return err
 		}
 	}
-	return s.finishMeta(p)
+	if err := s.finishMeta(p); err != nil {
+		return err
+	}
+	s.restoreLoosened()
+	return nil
 }
 
 // writeStreamed writes the first path needing hdr.Hash from the stream and

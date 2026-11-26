@@ -24,6 +24,9 @@ type superSpec struct {
 	Stdin bool       `json:"stdin"`
 
 	MemMax int64 `json:"mem_max"` // 0 = no cap
+	// Tmpfs is the size of a container job's own exec tmpfs at ctrTmpfs
+	// (0 = none; tmpfs.go).
+	Tmpfs int64 `json:"tmpfs,omitempty"`
 	// RuntimeMem is all the memory of the kernel the job runs on (a
 	// container job: the engine's, the Linux VM's on a Mac); 0 = not known.
 	// A cap at or above it can never be what ended the job.

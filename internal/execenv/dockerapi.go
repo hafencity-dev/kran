@@ -86,6 +86,7 @@ type dockerInfo struct {
 	Architecture  string `json:"Architecture"`
 	ServerVersion string `json:"ServerVersion"`
 	Name          string `json:"Name"`
+	DockerRootDir string `json:"DockerRootDir"`
 	// SecurityOptions lists e.g. "name=rootless" for a rootless daemon.
 	SecurityOptions []string `json:"SecurityOptions"`
 }

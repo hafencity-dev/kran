@@ -84,19 +84,38 @@ func TestVMHeldFreshVMIsChargedInFull(t *testing.T) {
 	if r := reason(s, "j"); !strings.HasSuffix(r, "and its Linux VM would take 4.0 GiB more of it") {
 		t.Errorf("reason %q", r)
 	}
+	// Exactly: untouched 5333525720 bytes (6196555776 - 1399900968 + the
+	// 512 MiB headroom) against F = 5 GiB - 512 MiB = 4831838208 free for
+	// a job: U is cut to F, so a 2 GiB job is charged its 2 GiB and the
+	// hypervisor's 2 GiB / 128, in bytes.
+	s = schedAt(t, clk, "here", origin(t0), smallMac(t0, 8*gib, fgib(5.0), 1399900968, 0, ""))
+	placed(t, s.Submit(newJob("k", "a", 2, 2*gib, 600, onNode("there"))))
+	if got, want := s.Snapshot().Free["there"].Mem, int64(4278190080); got != want {
+		t.Errorf("host free = %d, want %d", got, want)
+	}
 }
 
 // What the host compressed of the VM comes back when a job touches it: it
 // is charged, and the reserve bounds the charge.
 func TestVMHeldCompressedPagesAreCharged(t *testing.T) {
 	clk := &fakeClock{t0}
-	// 3 GiB compressed: 0.5 + 3 GiB to take, 3.8 GiB above the reserve.
+	// 3 GiB compressed: a 4 GiB job is charged 3 GiB (below the 3.8 GiB
+	// above the reserve).
 	s := schedAt(t, clk, "here", origin(t0), grown(t0, 3*gib))
 	placed(t, s.Submit(newJob("fits", "a", 4, 4*gib, 600, onNode("there"))))
-	// 3.5 GiB compressed: 4 GiB to take, more than the host has above it.
-	s = schedAt(t, clk, "here", origin(t0), grown(t0, fgib(3.5)))
+	// 3.9 GiB compressed: 3.9 GiB to take, more than the host has above it.
+	s = schedAt(t, clk, "here", origin(t0), grown(t0, fgib(3.9)))
 	pending(t, s.Submit(newJob("waits", "a", 4, 4*gib, 600, onNode("there"))))
-	if r := reason(s, "waits"); !strings.HasSuffix(r, "and its Linux VM would take 4.0 GiB more of it") {
+	// U = 512 MiB (the VM touched all its 6196555776 bytes; the headroom is
+	// untouched), F = 5.4 GiB free less the 512 MiB headroom = 5261334937
+	// bytes, so T = 4.4 GiB: a 4 GiB job is below it and takes no
+	// never-touched page, only the compressed 3.9 GiB = 4187593113 bytes
+	// (the old rule less half the 2 GiB reserve, 3 GiB, is below it).
+	sh := vmShare{untouched: 536870912, free: 5261334937, compressed: 4187593113, slack: gib}
+	if got, want := sh.charge(4*gib), int64(4187593113); got != want {
+		t.Errorf("charge of the 4 GiB job = %d, want %d", got, want)
+	}
+	if r := reason(s, "waits"); !strings.HasSuffix(r, "and its Linux VM would take 3.9 GiB more of it") {
 		t.Errorf("reason %q", r)
 	}
 	// The room is the host's 3.8 GiB above its reserve, less the
@@ -190,7 +209,9 @@ func TestVMHeldNoVMUnchanged(t *testing.T) {
 // pass until its pages show, not only in the pass that placed it.
 func TestVMHeldShareChargedInEveryPass(t *testing.T) {
 	clk := &fakeClock{t0}
-	fresh := func(now time.Time) proto.NodeState { return smallMac(now, 8*gib, fgib(5.0), 1399900968, 0, "") }
+	fresh := func(now time.Time) proto.NodeState {
+		return smallMac(now, 8*gib, fgib(5.0), 1399900968, 0, "")
+	}
 	s := schedAt(t, clk, "here", origin(t0), fresh(t0))
 	placed(t, s.Submit(newJob("j", "a", 2, 2*gib, 600, onNode("there"))))
 	want := 8*gib - 2*gib - (2*gib + 2*gib/128) // available, reserve, the job and its share

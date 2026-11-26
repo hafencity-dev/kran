@@ -22,6 +22,8 @@ func main() {
 			os.Exit(execenv.CacheTrim(os.Args[3:]))
 		case "nofsync":
 			os.Exit(execenv.NoFsync(os.Args[3:]))
+		case "tmpfswatch":
+			os.Exit(execenv.TmpfsWatch(os.Args[3:]))
 		}
 	}
 	// `fsyncprobe <path|pipe>`: one fsync, its errno on stdout (the nofsync

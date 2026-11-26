@@ -145,11 +145,24 @@ func installFilter() (int, error) {
 	if e == unix.EINVAL { // a kernel before 5.19: the receive loop retries instead
 		fd, _, e = unix.Syscall(unix.SYS_SECCOMP, seccompSetModeFilter, filterFlagNewListener, uintptr(unsafe.Pointer(&fprog)))
 	}
+	if e == unix.EBUSY {
+		return -1, errInheritedListener
+	}
 	if e != 0 {
 		return -1, fmt.Errorf("seccomp: %w", e)
 	}
 	return int(fd), nil
 }
+
+// errInheritedListener is what seccomp(2) answers (EBUSY, the only way it
+// does for SECCOMP_FILTER_FLAG_NEW_LISTENER) when a filter of the calling
+// task's tree already has a notification listener: the kernel allows one
+// per tree, and a listener cannot be given up or shared. It is not a fault
+// of the job: the holder is a layer above kran, such as an enclosing kran
+// job's own supervisor, or the host's init (measured on 2026-11-24 on a WSL2
+// node: its init-systemd, the parent of systemd, holds one for every process
+// of the distro, containers included). The job runs with fsync on.
+var errInheritedListener = errors.New("a seccomp notification listener is already installed in this process tree by a layer above kran (the kernel allows one per tree: an enclosing kran job, or the host's init, as WSL2's does), so kran cannot install its own")
 
 func notifSizes() (seccompNotifSizes, error) {
 	var s seccompNotifSizes
@@ -324,7 +337,12 @@ func nofsyncSupervise(argv []string, rules fsyncRules, quiet bool, trace string)
 			go sup.serve()
 		}
 	}
-	if listener < 0 {
+	if listener < 0 && strings.Contains(why, errInheritedListener.Error()) {
+		// not "fsync stays on": an enclosing kran supervisor still answers
+		// the job's syncs; only on a host whose own layer holds the listener
+		// (WSL2's init) do they reach the disk
+		fmt.Fprintf(os.Stderr, "kran: kran adds no fsync filter of its own in this job: %s; whatever that layer does with fsync still applies\n", why)
+	} else if listener < 0 {
 		fmt.Fprintf(os.Stderr, "kran: fsync stays on in this job: %s\n", why)
 	} else if !quiet {
 		fmt.Fprintln(os.Stderr, "kran: fsync is off on this node (runtime.container.fsync): fsync, fdatasync, sync_file_range, msync, syncfs and sync return 0 for the job's own files without reaching the disk, so a test that depends on durability can fail here and nowhere else; the shared caches, toolchains and home still sync")
