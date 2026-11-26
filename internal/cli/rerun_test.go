@@ -79,7 +79,7 @@ func TestRerunNoticeKeepsRunAttached(t *testing.T) {
 		s.push(proto.FramePhase, proto.Phase{State: proto.JobRunning})
 		s.push(proto.FrameStdout, []byte("partial\n"))
 		s.push(proto.FrameNotice, proto.Notice{Kind: "rerun", JobID: "j1",
-			Message: "mac's Linux VM ran short of memory other jobs had lent this job, and the kernel ended it there (kran's lending, not the command); attempt 2 starts, booked at its full ask"})
+			Message: "mac's Linux VM ran short of memory other jobs had lent this job, and the kernel ended it there (kran's lending, not the command); attempt 2 starts, never on borrowed memory"})
 		s.push(proto.FrameDecision, proto.Decision{JobID: "j1", Mode: "remote", Node: "box", Runtime: proto.RuntimeNative})
 		s.push(proto.FramePhase, proto.Phase{State: proto.JobRunning})
 		s.push(proto.FrameStdout, []byte("done\n"))
@@ -108,7 +108,7 @@ func TestRerunOfALocalJob(t *testing.T) {
 		waitFor(t, func() bool { return s.count(proto.FrameSubmit) == 1 })
 		s.push(proto.FrameDecision, proto.Decision{JobID: "jl", Mode: "local", Envelope: &proto.LocalEnvelope{Borrower: true}})
 		waitFor(t, func() bool { return s.count(proto.FrameExit) == 1 })
-		s.push(proto.FrameNotice, proto.Notice{Kind: "rerun", JobID: "jl", Message: "here ran short of memory other jobs had lent this job; attempt 2 starts, booked at its full ask"})
+		s.push(proto.FrameNotice, proto.Notice{Kind: "rerun", JobID: "jl", Message: "here ran short of memory other jobs had lent this job; attempt 2 starts, never on borrowed memory"})
 		s.push(proto.FrameDecision, proto.Decision{JobID: "jl", Mode: "local", Envelope: &proto.LocalEnvelope{}})
 		waitFor(t, func() bool { return s.count(proto.FrameExit) == 2 })
 		s.push(proto.FrameExit, proto.Exit{JobID: "jl", Code: 0, State: proto.JobSucceeded})

@@ -359,3 +359,34 @@ func parseDFOrZero(s string) [2]int64 {
 	}
 	return [2]int64{f, t}
 }
+
+// A df that fails leaves the last good figures for up to three intervals,
+// then none (review): the memory reading stays good throughout.
+func TestInsideDiskKeepsItsLastFigureForThreeIntervals(t *testing.T) {
+	fr := &fakeRunner{out: map[string]string{
+		"info --format":                    insideEngineInfo,
+		"stats --no-stream":                insideStats,
+		"exec kran-sync cat /proc/meminfo": insideMeminfo,
+		"exec kran-sync df -B1 --output=avail,size /kran/slots": "Avail Size\n5368709120 171798691840\n",
+	}}
+	d, now := insideProbe(t, fr, nil)
+	d.refresh(context.Background())
+	fr.mu.Lock()
+	fr.err = map[string]error{"exec kran-sync df": errors.New("exit status 1: df: /kran/slots: No such file or directory")}
+	fr.mu.Unlock()
+	start := *now
+	for _, tc := range []struct {
+		after time.Duration
+		want  int64
+	}{{proto.RuntimeDiskEvery, 5 << 30}, {3 * proto.RuntimeDiskEvery, 5 << 30}, {3*proto.RuntimeDiskEvery + dockerStatsEvery, 0}} {
+		*now = start.Add(tc.after)
+		d.refresh(context.Background())
+		rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: *now})
+		if rm.Inside == nil {
+			t.Fatalf("after %s: no memory reading (a failed df must not cost it)", tc.after)
+		}
+		if rm.Inside.DiskFree != tc.want {
+			t.Fatalf("after %s: disk free %d, want %d", tc.after, rm.Inside.DiskFree, tc.want)
+		}
+	}
+}

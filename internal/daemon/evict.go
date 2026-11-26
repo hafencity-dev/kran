@@ -69,7 +69,7 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 		case allowed && caplessNative:
 			x.Reason += fmt.Sprintf("; it was started %d times, the most kran does for a job without a cap of its own; give it one with --mem", attempt)
 		case allowed:
-			x.Reason += fmt.Sprintf("; it was started %d times, the most kran does; run it again with --firm", attempt)
+			x.Reason += fmt.Sprintf("; it was started %d times, the most kran does; run it again with --firm (it then never runs on lent memory)", attempt)
 		default:
 			x.Reason += "; run it again (kran run --rerun-evicted lets kran do that by itself)"
 		}
@@ -103,8 +103,9 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 		j.Attempt, j.AttemptOutput = next, out
 		j.Evicted = append(j.Evicted, firstNonEmpty(x.Reason, "ended on "+x.Node+" for memory it had borrowed"))
 		j.EvictedBy = append(j.EvictedBy, kind)
-		// Booked at its full ask from now on: it lends nothing and never
-		// borrows again (SPEC §6.3), so it cannot be ended twice for this.
+		// Firm from now on: it never borrows again and is kept last in the
+		// kill order (SPEC §6.3), so it cannot be ended twice for this; its
+		// CPUs stay booked at its ask, its memory follows its real use.
 		j.Spec.Req.Firm = true
 		j.State = proto.JobQueued
 		j.Reason = "queued again in front: " + short
@@ -115,7 +116,7 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	if x.RuntimeOOM || x.PressureEvicted {
 		ended = "" // short already says who ended it
 	}
-	msg := fmt.Sprintf("%s%s (%s); attempt %d starts, booked at its full ask", short, ended, whose, next)
+	msg := fmt.Sprintf("%s%s (%s); attempt %d starts, never on borrowed memory", short, ended, whose, next)
 	d.logf("job %s: %s", e.id, msg)
 	e.notice(noticeRerun, msg)
 	j := e.snapshot()

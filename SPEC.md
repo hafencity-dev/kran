@@ -426,8 +426,8 @@ another directory and goes only with `--print-spec`.
      its real use after its warm-up like every job's, §6.3). Its `kran run` stays attached and
      prints one line, also with `--quiet` (`kran: mac's Linux VM ran short
      of memory other jobs had lent this job, and the kernel ended it there
-     (kran's lending, not the command); attempt 2 starts, booked at its full
-     ask`; a `rerun` notice); the restart is marked on stdout too, between
+     (kran's lending, not the command); attempt 2 starts, never on
+     borrowed memory`; a `rerun` notice); the restart is marked on stdout too, between
      the attempts (`kran: attempt 1 ended here: …; attempt 2 starts below`;
      `kran run --rerun-mark stderr` keeps a stdout a program reads clean);
      the next attempt's decision follows, its output after the first
@@ -1027,7 +1027,7 @@ never has a booking lent, by any scheduler.
   or run the jobs that must not be squeezed with --firm`. The origin
   passes `borrows` and `lends_mem` with the start; a target decides them
   by its own admission. kran starts it again where its caller allows (§6.1
-  step 8: only such a job is ever a borrower), booked firmly at its ask;
+  step 8: only such a job is ever a borrower), firm (its CPUs at its ask, never on lent memory);
   its exit says `evicted`. What "never worse than local" means here: a
   lender, a job that got its room first, is not the one ended for
   lending (unless it alone fills nearly the whole machine, above); a
@@ -1061,8 +1061,8 @@ never has a booking lent, by any scheduler.
   command's): `<node> ended it under memory pressure (its Linux VM had
   0.4 GiB of 15.6 GiB available, below the 0.8 GiB its own system keeps):
   it was the youngest low-priority job there; kran's doing, not the
-  command's`. Its origin starts it again in front, booked firmly at its
-  ask, at most twice as for lending (§6.1 step 8; `evicted_by` /
+  command's`. Its origin starts it again in front, firm (never on lent
+  memory), at most twice as for lending (§6.1 step 8; `evicted_by` /
   `ended_by` `pressure`), and its `kran run` reads `kran: attempt 1 ended
   here: kran ended it under memory pressure on mac's Linux VM (the
   youngest low-priority job there) (kran's doing, not the command's);
@@ -2347,7 +2347,7 @@ cache, as an older target does.
   starts it again where its caller allows`, exit 137, and is the machine's
   books (`Exit.runtime_oom`, with `evicted`), not the command's: its origin
   starts it again like a lending end (§6.1 step 8: where the caller allows
-  it, booked at its full ask, at most twice), with a restart mark and a
+  it, firm: never on lent memory, at most twice), with a restart mark and a
   notice that say the machine ran out (`… ran out of memory as a whole
   and its kernel took this job`), and a job that may not start again ends
   as kran's (125) saying so. Its curve family is careful as after a

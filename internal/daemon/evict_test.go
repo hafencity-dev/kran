@@ -64,7 +64,7 @@ func TestEvictedBorrowerStartsAgain(t *testing.T) {
 		t.Fatalf("output %q: want the restart marked between the attempts", out)
 	}
 	ns := rerunNotices(res)
-	if len(ns) != 1 || !strings.Contains(ns[0].Message, "attempt 2 starts, booked at its full ask") ||
+	if len(ns) != 1 || !strings.Contains(ns[0].Message, "attempt 2 starts, never on borrowed memory") ||
 		!strings.Contains(ns[0].Message, "kran's lending, not the command") {
 		t.Fatalf("rerun notices %+v", ns)
 	}

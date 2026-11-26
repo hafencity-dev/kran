@@ -130,3 +130,35 @@ func TestVMDiskBelowTheFloorTakesNoContainerJob(t *testing.T) {
 		t.Fatalf("c: %+v", pl)
 	}
 }
+
+// macOS's own verdict makes the Mac short also where what the VM holds is
+// measured (review): fully grown, the VM serves a 20-GiB job from memory
+// it holds, so at normal the job starts; at warn or critical the Mac is
+// short, the job must fit the Mac's 11.5 GB above its reserve in full, and
+// waits.
+func TestMacPressureLevelWarnIsShort(t *testing.T) {
+	for _, tc := range []struct {
+		level string
+		fits  bool
+	}{{proto.MemLevelNormal, true}, {proto.MemLevelWarn, false}, {proto.MemLevelCritical, false}, {"", true}} {
+		t.Run("level "+tc.level, func(t *testing.T) {
+			n := macbookTemp(t0, tc.level)
+			rm := n.Metrics.Runtimes[proto.RuntimeContainer]
+			in := *rm.Inside
+			in.VMTouched, in.VMWhy = in.MemTotal, "" // fully grown, measured
+			rm.Inside = &in
+			n.Metrics.Runtimes[proto.RuntimeContainer] = rm
+			clk := &fakeClock{t0}
+			s := schedAt(t, clk, "here", smallOrigin(t0), n)
+			tk := s.Submit(newJob("j", "a", 4, 20*gib, 600, onNode("there")))
+			if !tc.fits {
+				pending(t, tk)
+				if r := reason(s, "j"); !strings.Contains(r, "is short of memory") {
+					t.Fatalf("reason %q", r)
+				}
+				return
+			}
+			placed(t, tk)
+		})
+	}
+}

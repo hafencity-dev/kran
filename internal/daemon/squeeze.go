@@ -16,7 +16,7 @@ import (
 // system keeps (proto.RuntimeHeadroom), the node does not wait for its
 // kernel's OOM killer, which picks by size and score: it ends the youngest
 // low-priority job there that may be started again, one at a time, and
-// its origin starts it again elsewhere or later, booked at its full ask.
+// its origin starts it again elsewhere or later, never on lent memory.
 // A job of normal or high priority, a firm one, one of the node's hold
 // class, or one that may not be started again is never ended so; with
 // none to end, the kernel's kill order (borrowers first) stays the last
