@@ -117,8 +117,11 @@ type Snapshot struct {
 	// where lent, SPEC §6.3); InUse node → what they use, as last measured.
 	Allocated map[string]proto.Resources
 	Booked    map[string]proto.Resources
-	InUse     map[string]proto.Resources
-	Free      map[string]proto.Resources // node → admissible now (the host pool)
+	// BookedByAsk: of Booked, what jobs book at their ask (SPEC §6.3);
+	// only for this scheduler's own node, whose every job it knows.
+	BookedByAsk map[string]proto.Resources
+	InUse       map[string]proto.Resources
+	Free        map[string]proto.Resources // node → admissible now (the host pool)
 	// FreeByRuntime is what a job of a runtime with memory of its own
 	// (proto.Runtime.OwnMemory) would be admitted with now, node → runtime
 	// → room. Runtimes that share the host pool are not listed.

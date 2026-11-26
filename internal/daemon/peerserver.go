@@ -696,6 +696,7 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 	j.slotOps--
 	j.started = true
 	j.startedHere = true
+	j.startedAt = t.d.now()
 	canceled := j.canceled
 	t.persistLocked()
 	// From here watch owns the slot and the allocation, also for a job the
@@ -1012,6 +1013,9 @@ func (t *targetSide) streamJob(pc *peerConn, j *tjob, proc execenv.Process, offs
 		if j.holdEnd != "" {
 			// Ended for the class this node holds room for (SPEC §6.12).
 			ex = j.holdExit(ex)
+		} else if j.squeezeEnd != "" {
+			// Ended in a memory squeeze (SPEC §6.3).
+			ex = j.squeezeExit(ex)
 		}
 		t.mu.Unlock()
 		if err := pc.writeJSONFrame(proto.FrameExit, ex); err != nil {

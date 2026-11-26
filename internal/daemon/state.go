@@ -152,6 +152,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		HoldLoans:       d.target.holdLoans(snap),
 		KnowsHoldLoans:  true,
 		Booked:          resourcesPtr(snap.Booked[d.self]),
+		BookedByAsk:     bookedByAsk(snap, d.self),
 	}
 	ns.AskLimit = d.cfg.Accept.askLimit(ns.Capacity)
 	ns.IOGate = d.ioGate.state(d.now())
@@ -372,4 +373,14 @@ func (t *statsTracker) rebuild(d *Daemon) {
 			t.record(j)
 		}
 	}
+}
+
+// bookedByAsk is what of the node's bookings its jobs book at their ask
+// (proto.NodeState.BookedByAsk, SPEC §6.3), nil while nothing is booked.
+func bookedByAsk(snap scheduler.Snapshot, self string) *proto.Resources {
+	b, ok := snap.BookedByAsk[self]
+	if !ok || snap.Booked[self] == (proto.Resources{}) {
+		return nil
+	}
+	return &b
 }

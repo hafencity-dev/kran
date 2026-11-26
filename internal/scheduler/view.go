@@ -235,8 +235,10 @@ type nodeView struct {
 	vm      *pool
 	vmRT    rtView // the runtime behind vm
 	running int
-	rts     []rtView
-	allocs  []*allocation // sorted by expected end
+	// byAsk is what of its bookings jobs book at their ask (self only).
+	byAsk  proto.Resources
+	rts    []rtView
+	allocs []*allocation // sorted by expected end
 	// vmGuard says why jobs in the VM count against the host's live memory
 	// in full; guardNone: they count with their charge. vmGrow is then the
 	// VM's free memory plus what the host holds swapped out or compressed,
@@ -643,6 +645,12 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	}
 	for _, a := range e.allocs {
 		v.allocs = append(v.allocs, a)
+		if a.book.Mem >= a.res.Mem {
+			v.byAsk.Mem += a.book.Mem
+		}
+		if a.book.CPUs >= a.res.CPUs {
+			v.byAsk.CPUs += a.book.CPUs
+		}
 		ownCPU += a.book.CPUs
 		ownMem += a.book.Mem
 		ownAskCPU += a.res.CPUs
@@ -741,7 +749,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			continue
 		}
 		// The VM keeps some memory for its own kernel and Docker.
-		overhead := max(512*mib, rv.rt.Mem/20)
+		overhead := proto.RuntimeHeadroom(rv.rt.Mem)
 		// The runtime's other containers (not kran's: a test database a
 		// job left running, the owner's own) at the most each used since it
 		// started: booked by nobody, so kran's ledger there is that much

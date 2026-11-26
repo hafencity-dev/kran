@@ -37,6 +37,11 @@ type targetSide struct {
 	// holdEnded: loans of the held room ended before they started, job →
 	// why (SPEC §6.12): their origin's next step is told busy, with why.
 	holdEnded map[string]heldEnd
+	// squeezeLast: when this node last ended a job in a memory squeeze;
+	// squeezeNoneLogged: when it last logged a squeeze with none to end
+	// (squeeze.go).
+	squeezeLast       time.Time
+	squeezeNoneLogged time.Time
 	// holdEvictions counts the loans ended for the class today.
 	holdEvictions evictCount
 }
@@ -116,6 +121,18 @@ type tjob struct {
 	holdKilling bool
 	holdKillAt  time.Time
 	holdLate    bool
+	// Priority is its queue priority (admitBody.Priority); startedAt when
+	// its command was started here (zero: restored, or not started). A
+	// node in a memory squeeze ends the youngest low-priority job that may
+	// be started again (squeeze.go, SPEC §6.3): squeezeEnd is why ("" while
+	// it does not), squeezeAt since when; squeezeKilling, squeezeKillAt as
+	// holdKilling, holdKillAt.
+	Priority       proto.Priority
+	startedAt      time.Time
+	squeezeEnd     string
+	squeezeAt      time.Time
+	squeezeKilling bool
+	squeezeKillAt  time.Time
 	// victims are the loans this job of the class ended at its admission:
 	// its command starts once they are gone (or after holdVictimWait).
 	victims []string
@@ -141,6 +158,13 @@ type tjobRecord struct {
 	// HoldEnd: why this node ends the loan for its class ("" while it does
 	// not): kept so that its exit says so after a restart too (review R7).
 	HoldEnd string `json:"hold_end,omitempty"`
+	// Rerun, Priority and StartedAt decide whether a squeeze may end it
+	// (squeeze.go); SqueezeEnd, why one does: kept so that its exit says
+	// so after a restart too. An older record has none: never ended so.
+	Rerun      bool           `json:"rerun,omitempty"`
+	Priority   proto.Priority `json:"priority,omitempty"`
+	StartedAt  time.Time      `json:"started_at,omitempty"`
+	SqueezeEnd string         `json:"squeeze_end,omitempty"`
 }
 
 const targetJobsKey = "target.jobs"
@@ -163,7 +187,8 @@ func (t *targetSide) persistLocked() {
 		if j.started && !j.ended {
 			recs[id] = tjobRecord{Origin: j.Origin, Alloc: j.Alloc, Runtime: j.Runtime, Slot: j.Slot, Owner: j.Owner, Argv: j.Argv,
 				Labels: j.Labels, Node: j.Node, Firm: j.Firm, LearnedMem: j.LearnedMem, MemCurve: j.MemCurve, NoDocker: j.NoDocker,
-				HoldLoan: j.HoldLoan, HoldEnd: j.holdEnd}
+				HoldLoan: j.HoldLoan, HoldEnd: j.holdEnd,
+				Rerun: j.Rerun, Priority: j.Priority, StartedAt: j.startedAt, SqueezeEnd: j.squeezeEnd}
 		}
 	}
 	b, _ := json.Marshal(recs)
@@ -210,9 +235,13 @@ func (t *targetSide) restore() {
 		r := recs[id]
 		j := &tjob{ID: id, Origin: r.Origin, Alloc: r.Alloc, Runtime: r.Runtime, Slot: r.Slot, Owner: r.Owner, Argv: r.Argv,
 			Labels: r.Labels, Node: r.Node, Firm: r.Firm, LearnedMem: r.LearnedMem, MemCurve: r.MemCurve, NoDocker: r.NoDocker,
-			HoldLoan: r.HoldLoan, holdEnd: r.HoldEnd, started: true, phaseCh: make(chan struct{}), reservedAt: t.d.now()}
+			HoldLoan: r.HoldLoan, holdEnd: r.HoldEnd, started: true, phaseCh: make(chan struct{}), reservedAt: t.d.now(),
+			Rerun: r.Rerun, Priority: r.Priority, startedAt: r.StartedAt, squeezeEnd: r.SqueezeEnd}
 		if j.holdEnd != "" {
 			j.holdEndAt = t.d.now() // the sweep sends its KILL again
+		}
+		if j.squeezeEnd != "" {
+			j.squeezeAt = t.d.now() // the sweep sends its KILL again
 		}
 		t.jobs[id] = j
 		// Account for it again; it runs whether or not it still fits.
@@ -324,7 +353,7 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 	// older origin sends none of them.
 	j := &tjob{ID: id, Origin: origin, Alloc: b.Alloc, Runtime: b.Runtime, Owner: b.Owner, Argv: b.Argv,
 		Labels: b.Labels, Node: b.Node, Firm: b.Firm, LearnedMem: b.LearnedMem, MemCurve: b.MemCurve, NoDocker: b.NoDocker,
-		Rerun: b.Rerun, HoldLoan: b.HoldLoan, HoldEvicted: b.HoldEvicted,
+		Rerun: b.Rerun, HoldLoan: b.HoldLoan, HoldEvicted: b.HoldEvicted, Priority: b.Priority,
 		sess: sess, reservedAt: d.now(), phaseCh: make(chan struct{})}
 	job := j.asJob()
 	job.Estimate.Duration = b.Duration
@@ -641,6 +670,11 @@ func (t *targetSide) sweep() {
 	// again to those that still live (review R4).
 	t.endHoldLoansLocked()
 	t.retryHoldKillsLocked(now)
+	// A memory squeeze ends the youngest low-priority job that may be
+	// started again (squeeze.go, SPEC §6.3), and KILL again to those that
+	// still live.
+	t.squeezeLocked(now)
+	t.retrySqueezeKillsLocked(now)
 }
 
 // offeredInfo is this node's info as other machines see it: without its
@@ -699,6 +733,7 @@ func (t *targetSide) status() peerStatus {
 		HoldLoans:       t.holdLoans(snap),
 		KnowsHoldLoans:  true,
 		Booked:          resourcesPtr(snap.Booked[d.self]),
+		BookedByAsk:     bookedByAsk(snap, d.self),
 	}
 	if on, by, at := d.peers.selfDrain(); on {
 		st.DrainedBy, st.DrainedAt = by, at
@@ -856,10 +891,13 @@ func (t *targetSide) watch(ctx context.Context, j *tjob) {
 	t.d.deps.Sched.Release(j.ID, &u)
 	t.mu.Lock()
 	held := j.holdEnd != "" && ex.State != proto.JobSucceeded
+	squeezed := j.squeezeEnd != "" && ex.State != proto.JobSucceeded
 	t.mu.Unlock()
 	switch {
 	case held:
 		t.holdEvictions.record(t.d.now())
+	case squeezed:
+		t.d.evictions.record(t.d.now()) // a squeeze end (SPEC §6.3)
 	case ex.RuntimeOOM:
 		t.d.runtimeOOMs.record(t.d.now())
 	case ex.OwnCap:

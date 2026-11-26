@@ -171,10 +171,11 @@ type allocation struct {
 	live     *proto.Resources
 	liveAt   time.Time
 	// liveSince is the first of the readings since which the job has been
-	// measured without a gap; peakMem the most memory it used; cpuPeaks the
-	// most CPUs per lendCPUBucket of the last lendCPUWindow (lend.go).
+	// measured without a gap; memSpans the least and most memory it used
+	// per lendMemBucket of the last lendMemWindow; cpuPeaks the most CPUs
+	// per lendCPUBucket of the last lendCPUWindow (lend.go).
 	liveSince time.Time
-	peakMem   int64
+	memSpans  []memSpan
 	cpuPeaks  []cpuPeak
 	foreign   bool // admitted for another origin (Admit), or restored (Restore)
 	vmKnown   bool // vm was derived from the node's runtimes (false: restored before they were known)
@@ -759,6 +760,7 @@ func (s *sched) Snapshot() Snapshot {
 		WaitFor:       make(map[string]string, len(s.order)),
 		Allocated:     make(map[string]proto.Resources, len(s.nodes)),
 		Booked:        make(map[string]proto.Resources, len(s.nodes)),
+		BookedByAsk:   map[string]proto.Resources{},
 		InUse:         make(map[string]proto.Resources, len(s.nodes)),
 		Free:          make(map[string]proto.Resources, len(s.nodes)),
 		FreeByRuntime: map[string]map[proto.RuntimeKind]proto.Resources{},
@@ -779,6 +781,9 @@ func (s *sched) Snapshot() Snapshot {
 		// What the jobs there asked for (as before), and their bookings.
 		snap.Allocated[name] = proto.Resources{CPUs: v.host.askCPU, Mem: v.host.askMem}
 		snap.Booked[name] = proto.Resources{CPUs: v.host.allocCPU, Mem: v.host.allocMem}
+		if v.self {
+			snap.BookedByAsk[name] = v.byAsk
+		}
 		// Free is what a job of the node's hold class gets (SPEC §6.12):
 		// room lent from its hold counts as free.
 		fv := v.forClass()

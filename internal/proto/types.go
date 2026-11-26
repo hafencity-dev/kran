@@ -345,6 +345,11 @@ func (in *RuntimeInside) Good(at time.Time) bool {
 	return age <= RuntimeInsideFresh && age >= -RuntimeInsideAhead
 }
 
+// RuntimeHeadroom is what a kernel's own system keeps of mem: 5 %, at
+// least 512 MiB (SPEC §6.3). kran never books it, and a node whose
+// available memory falls below it is in a squeeze.
+func RuntimeHeadroom(mem int64) int64 { return max(512<<20, mem/20) }
+
 // OwnMemory reports whether the runtime has memory of its own, apart
 // from host's: it does not run on the host's kernel (SPEC §6.3). That is a
 // container runtime whose engine reports another OS than the host's or
@@ -448,6 +453,12 @@ type NodeState struct {
 	// ended (Exit.Evicted) (SPEC §6.3). false (older): no scheduler of this
 	// version lends memory there; it counts every job's memory at its ask.
 	MemByUse bool `json:"mem_by_use,omitempty"`
+	// BookedByAsk is the part of Booked that jobs book at their full ask
+	// (in a warm-up without a learned need, firm, of the hold class,
+	// without a fresh reading, while the node is short, or on a node that
+	// lends nothing); the rest follows their use or a learned need (SPEC
+	// §6.3). nil from an older node.
+	BookedByAsk *Resources `json:"booked_by_ask,omitempty"`
 	// EvictedToday is how many jobs kran's memory lending ended on this
 	// machine since its local midnight (Exit.Evicted; counted by the
 	// machine, from its daemon's start): ends of kran's memory lending only.
@@ -871,7 +882,15 @@ type Estimate struct {
 
 type Usage struct {
 	CPUSeconds float64 `json:"cpu_seconds"`
-	PeakMem    int64   `json:"peak_mem"`
+	// PeakMem is the most memory the job needed: without page cache the
+	// kernel can take back (anonymous memory, shmem/tmpfs, kernel memory)
+	// where the target sampled it so (SPEC §6.3, §6.6); an older target, or
+	// a job too short for a sample, reports its reading with page cache.
+	PeakMem int64 `json:"peak_mem"`
+	// PeakMemCache is the most it held with page cache (memory.peak, or
+	// `docker stats`'s figure) where PeakMem leaves the cache out; 0
+	// otherwise. Evidence only: nothing is booked or learned from it.
+	PeakMemCache int64 `json:"peak_mem_cache,omitempty"`
 	// MemByAge is the most memory the job used in each age bucket
 	// (MemAgeEdges), as its live readings count it (page cache the kernel
 	// can take back left out where the runtime tells it apart): what the
@@ -936,7 +955,7 @@ type Job struct {
 	Evicted       []string `json:"evicted,omitempty"`
 	AttemptOutput int64    `json:"attempt_output,omitempty"`
 	// EvictedBy is, for each entry of Evicted in its order, which of kran's
-	// three kinds of end it was (EndLending, EndHold, EndRuntimeOOM);
+	// kinds of end it was (EndLending, EndHold, EndRuntimeOOM, EndPressure, …);
 	// EndedBy the kind of the last attempt's end when kran ended it and did
 	// not start it again. An older record has neither.
 	EvictedBy []string `json:"evicted_by,omitempty"`
@@ -1141,6 +1160,10 @@ const (
 	EndLending    = "lending"
 	EndHold       = "hold"
 	EndRuntimeOOM = "runtime_oom"
+	// EndPressure: a node in a memory squeeze ended the job, the youngest
+	// low-priority one there that may be started again, before its kernel
+	// had to end anything (SPEC §6.3).
+	EndPressure = "pressure"
 	// EndLost: a job that had started was lost for good (its node did not
 	// come back within the lease or hand-over, or no longer knew it), and
 	// kran started it again or, where its caller did not allow that, ended

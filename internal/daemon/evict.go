@@ -39,7 +39,12 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	// VM) as a whole, whose kernel took this job below its own cap (SPEC
 	// §6.8, Exit.RuntimeOOM).
 	short, whose, kind := fmt.Sprintf("%s ran short of memory other jobs had lent it", where), "kran's lending, not the command", proto.EndLending
-	if x.RuntimeOOM {
+	switch {
+	case x.PressureEvicted:
+		// The node ended it in a memory squeeze before its kernel had to
+		// (SPEC §6.3): the youngest low-priority job there.
+		short, whose, kind = fmt.Sprintf("kran ended it under memory pressure on %s (the youngest low-priority job there)", where), "kran's doing, not the command's", proto.EndPressure
+	case x.RuntimeOOM:
 		short, whose, kind = fmt.Sprintf("%s ran out of memory as a whole and its kernel took this job", where), "the machine's memory, not the command", proto.EndRuntimeOOM
 	}
 	// A native job without a cap that the machine's OOM killer ended runs
@@ -55,7 +60,7 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 	if !allowed || attempt-job.Spec.Req.HoldEvicted > limit {
 		x.State, x.Code, x.Evicted = proto.JobInfraErr, proto.ExitInfra, true
 		x.Reason = "kran ended the job, not the command: " + short
-		if !x.RuntimeOOM {
+		if !x.RuntimeOOM && !x.PressureEvicted {
 			x.Reason += ", and they grew back into it"
 		}
 		switch {
@@ -105,8 +110,8 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 		j.Node, j.Runtime, j.Local = "", "", false
 	})
 	ended := ", and the kernel ended it there"
-	if x.RuntimeOOM {
-		ended = "" // short already says the kernel took it
+	if x.RuntimeOOM || x.PressureEvicted {
+		ended = "" // short already says who ended it
 	}
 	msg := fmt.Sprintf("%s%s (%s); attempt %d starts, booked at its full ask", short, ended, whose, next)
 	d.logf("job %s: %s", e.id, msg)

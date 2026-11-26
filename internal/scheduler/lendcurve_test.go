@@ -17,8 +17,8 @@ func curve(c []int64) jobOpt { return func(j *proto.Job) { j.Estimate.MemCurve =
 
 // The booking follows the curve: from admission its first entry (not the
 // learned need), then its entry at the job's age, never below the run's own
-// peak so far × 1.25, and past the curve's last entry (an age too few runs
-// lived to) today's rule.
+// recent use and growth, and past the curve's last entry (an age too few
+// runs lived to) today's rule.
 func TestLendBooksByTheCurveAtTheJobsAge(t *testing.T) {
 	c := []int64{8 * gib, 8 * gib, 8 * gib, 8 * gib, 3 * gib, gib * 3 / 2} // to 8 minutes
 	one := proto.Resources{CPUs: 1, Mem: gib}
@@ -34,41 +34,47 @@ func TestLendBooksByTheCurveAtTheJobsAge(t *testing.T) {
 	if b := e.booked(); b.Mem != gib*3/2 {
 		t.Fatalf("a books %s at %s, want the curve's 1.5 GiB", fmtBytes(b.Mem), e.age())
 	}
-	// Past 8 minutes no entry: today's rule, max(1.5 × 1, 1 + 1) GiB.
+	// Past 8 minutes no entry: today's rule, its use (1 GiB, no growth).
 	e.step(4*time.Minute, one)
-	if b := e.booked(); b.Mem != 2*gib {
-		t.Fatalf("a books %s at %s, past its curve, want today's rule (2 GiB)", fmtBytes(b.Mem), e.age())
+	if b := e.booked(); b.Mem != gib {
+		t.Fatalf("a books %s at %s, past its curve, want today's rule (1 GiB)", fmtBytes(b.Mem), e.age())
 	}
 }
 
-// The run's own peak so far × 1.25 is the floor: a build of 4 GiB at 20 s
-// keeps 5 GiB booked through tests the curve puts at 3 GiB (review fix 1).
-func TestLendCurveNeverBelowTheRunsOwnPeak(t *testing.T) {
+// The run's own recent use is the floor (review fix 1, SPEC §6.3 since
+// 2026-11-26): a build of 4 GiB at 20 s keeps 4 GiB booked over the
+// curve's 3 while it is within the last five minutes, then the curve's 2
+// GiB books it.
+func TestLendCurveNeverBelowTheRunsRecentUse(t *testing.T) {
 	c := []int64{8 * gib, 8 * gib, 8 * gib, 8 * gib, 3 * gib, 2 * gib}
 	e := lendSetupUse(t, nil, proto.Resources{CPUs: 1, Mem: gib}, curve(c))
 	e.step(20*time.Second, proto.Resources{CPUs: 4, Mem: 4 * gib})
 	e.step(130*time.Second, proto.Resources{CPUs: 1, Mem: gib})
-	if b := e.booked(); b.Mem != 5*gib {
-		t.Fatalf("a books %s at %s after a 4 GiB peak, want 5 GiB (peak × 1.25 over the curve's 3)", fmtBytes(b.Mem), e.age())
+	if b := e.booked(); b.Mem != 4*gib {
+		t.Fatalf("a books %s at %s after a 4 GiB peak, want 4 GiB (its recent use over the curve's 3)", fmtBytes(b.Mem), e.age())
+	}
+	e.step(5*time.Minute, proto.Resources{CPUs: 1, Mem: gib})
+	if b := e.booked(); b.Mem != 2*gib {
+		t.Fatalf("a books %s at %s, want the curve's 2 GiB once its peak left the window", fmtBytes(b.Mem), e.age())
 	}
 }
 
 // A reading above the curve at the job's age shows a run unlike its family:
-// from then on it is booked by its own peak, as without a curve, also when
-// its use falls back below the curve.
-func TestLendOffTheCurveBooksByTheRunsOwnPeak(t *testing.T) {
+// from then on it is booked by its own recent use and growth, as without a
+// curve, also when its use falls back below the curve.
+func TestLendOffTheCurveBooksByItsOwnRecentUse(t *testing.T) {
 	e := lendSetupUse(t, nil, proto.Resources{CPUs: 1, Mem: gib}, curve(buildThenTests))
 	e.step(3*time.Minute, proto.Resources{CPUs: 1, Mem: gib})
 	if b := e.booked(); b.Mem != 3*gib {
 		t.Fatalf("a books %s, want 3 GiB", fmtBytes(b.Mem))
 	}
 	e.step(2*time.Second, proto.Resources{CPUs: 1, Mem: 5 * gib}) // above the 3 GiB
-	if b := e.booked(); b.Mem != 7*gib+gib/2 {
-		t.Fatalf("a books %s after 5 GiB above its curve, want 1.5 × 5 GiB", fmtBytes(b.Mem))
+	if b := e.booked(); b.Mem != 9*gib {
+		t.Fatalf("a books %s after 5 GiB above its curve, want 9 GiB (5 used, 4 grown)", fmtBytes(b.Mem))
 	}
-	e.step(5*time.Minute, proto.Resources{CPUs: 1, Mem: gib})
-	if b := e.booked(); b.Mem != 7*gib+gib/2 {
-		t.Fatalf("a books %s, want its own peak's booking kept", fmtBytes(b.Mem))
+	e.step(6*time.Minute, proto.Resources{CPUs: 1, Mem: gib})
+	if b := e.booked(); b.Mem != gib {
+		t.Fatalf("a books %s, want the 1 GiB it uses: off its curve, its own use books it", fmtBytes(b.Mem))
 	}
 }
 

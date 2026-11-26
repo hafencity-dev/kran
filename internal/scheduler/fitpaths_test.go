@@ -72,13 +72,13 @@ var fitScenarios = []fitScenario{
 		mut:   func(n *proto.NodeState) { *n = holdOn(*n, 4, 0) },
 		bOpts: []jobOpt{func(j *proto.Job) { j.Estimate.CPUs, j.Estimate.Mem = 1, gib }}},
 	{dim: "reserve", name: "the live bound keeps the reserve", bOpts: []jobOpt{rerunnable()},
-		// 29 GiB available: 29 − 4 (reserve) − 2 (a's unused booking) = 23
-		// GiB live, b needs 24.
+		// 27 GiB available: 27 − 4 (reserve) − 0 (a books the 4 GiB it
+		// uses) = 23 GiB live, b needs 24.
 		// (after a was placed: a may not be started again, so it needs its
 		// 48 GiB ask in the live memory when it starts, review A delta D2).
 		mut: func(n *proto.NodeState) {
 			if n.Metrics.Time.After(t0) {
-				n.Metrics.MemAvailable = 29 * gib
+				n.Metrics.MemAvailable = 27 * gib
 			}
 		}},
 	{dim: "slots", name: "no free workspace slot", bOpts: []jobOpt{rerunnable()},

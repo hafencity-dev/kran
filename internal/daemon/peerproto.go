@@ -192,6 +192,11 @@ type admitBody struct {
 	// held room.
 	HoldLoan    bool `json:"hold_loan,omitempty"`
 	HoldEvicted int  `json:"hold_evicted,omitempty"`
+	// Priority: the job's queue priority (proto.JobSpec.Priority). A node
+	// in a memory squeeze ends only a low-priority job that may be started
+	// again (SPEC §6.3). An older origin sends none: its jobs are never
+	// ended so.
+	Priority proto.Priority `json:"priority,omitempty"`
 }
 
 type slotAcquireBody struct {
@@ -290,6 +295,8 @@ type peerStatus struct {
 	// MemByUse: proto.NodeState.MemByUse (SPEC §6.3); absent from an
 	// older node, whose memory lending no scheduler of this version uses.
 	MemByUse bool `json:"mem_by_use,omitempty"`
+	// BookedByAsk: proto.NodeState.BookedByAsk; absent from an older node.
+	BookedByAsk *proto.Resources `json:"booked_by_ask,omitempty"`
 	// EvictedToday, RuntimeOOMToday: proto.NodeState's.
 	EvictedToday    int `json:"evicted_today,omitempty"`
 	RuntimeOOMToday int `json:"runtime_oom_today,omitempty"`

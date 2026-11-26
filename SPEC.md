@@ -766,7 +766,14 @@ process group; `cpu.stat`, and `memory.current` without the file page
 cache, `memory.stat` `active_file` + `inactive_file`, which the kernel can
 give back and `live_available` already counts as available; anonymous
 memory, shmem/tmpfs and kernel memory stay counted), a remote native Linux
-job by its job cgroup the same way, a container job by Docker's stats; a local job without a scope (no
+job by its job cgroup the same way, a container job by Docker's stats the
+same way: `memory_stats.usage` less the file LRUs of its `memory.stat`
+(`active_file` + `inactive_file`; cgroup v1: `total_active_file` +
+`total_inactive_file`), which is its anonymous memory, shmem/tmpfs and
+kernel memory. (`docker stats` leaves out only `inactive_file`: a build
+that reads its module cache showed gigabytes of active page cache as use;
+measured 2026-11-26, a docs check read 3.8 GiB that way and needed 3.1, a
+test database 3.7 and needed 0.9.) A local job without a scope (no
 systemd user session, macOS) by its process group, which misses children
 that left the group. Memory is never overcommitted against bookings
 (below). A job larger than
@@ -822,21 +829,39 @@ that does not say (older) never has a booking lent, by any scheduler.
 * *Memory* (off by default; a machine turns it on with
   `lend = ["cpus", "mem"]`). Every job that is not firm, not of the
   node's hold class and not a native job on macOS (no kill order to rank
-  it by, below) is booked by what it shows: from its admission at its
-  learned need where it has one and asked for more (`Estimate.learned_mem`,
-  from 3 or more runs of the same command, else from 10 or more runs of
-  its family in its repository, both by one rule: the largest peak, p90
-  from 10 runs, × 1.25, at least 0.6 × the largest), else at its ask;
-  after 2 minutes of fresh readings at `min(ask, max(peak × 1.5, peak +
-  1 GiB))`, `peak` the most it used in this run. It grows at the next
-  reading that shows more, never falls below the run's own peak (its next
-  phase, a link or the next package, is as large as its last), and goes
-  back to the ask when its readings stop. The learned need floors it only
-  during the warm-up. Why the run's own peak and not the history's: at a
-  random reading jobs held a median of a quarter of their final peak, so
-  a floor from history lends almost nothing; what protects the lent room
-  is not the headroom but that bookings grow back at once, that only a
-  job that may be started again borrows, and that a borrower goes first.
+  it by, below) is booked by what it really uses: from its admission at
+  its learned need where it has one and asked for more
+  (`Estimate.learned_mem`, from 3 or more runs of the same command, else
+  from 10 or more runs of its family in its repository, both by one rule:
+  the largest peak, p90 from 10 runs, × 1.25, at least 0.6 × the
+  largest), else at its ask, for its *warm-up* (2 minutes of fresh
+  readings); then at `min(ask, top + rise)`, `top` the most it used in the
+  last 5 minutes and `rise` the most it grew within 30 s there after its
+  warm-up (readings kept per 30 s as the CPUs' are: from the least to the
+  most of one bucket, or from the most of one to the most of the next;
+  its start-up ramp is no growth to expect again): its own recent growth,
+  what it may add before the next reading shows it, and nothing else. "Used" is what the
+  kernel cannot take back (above: anonymous memory, shmem/tmpfs, kernel
+  memory; never page cache). It grows at the next reading that shows
+  more and goes back to the ask when its readings stop. There is no fixed
+  margin and no floor at the run's earlier peak: a job that holds still
+  books what it holds, one that grows books its rise again on top, and one
+  whose build phase is over gives that room back. The learned need floors
+  it only during the warm-up.
+  Why (2026-11-26, the owner's direction: "block the real use instead of
+  the estimated one, or the estimate only until the job has started and
+  then its real use"): the earlier rule booked `min(ask, max(peak × 1.5,
+  peak + 1 GiB))` and kept the run's peak, which `docker stats` read with
+  active page cache. A docs check that needed 3 GiB was booked at its
+  whole 11.4 GiB ask for hours, and the mesh reported "13 jobs wait for
+  memory while 56.6 GiB are booked and not used". The margins were made-up
+  numbers standing in for safety; the safety is now explicit: bookings
+  grow back at once, admission stops while a node is short (*never
+  lent*, below), only a job that may be started again borrows, a
+  borrower goes first in the kernel's kill order, and in a squeeze the
+  node ends its youngest low-priority job before the kernel has to
+  (*a memory squeeze*, below). The warm-up stays at 2 minutes: <!--
+  WARMUP-DATA -->
   *By age*, where the job's curve family has a use curve
   (`Estimate.mem_curve`): the history at the job's *age* replaces the
   warm-up and the margin. Every target reports a run's memory by age
@@ -857,11 +882,12 @@ that does not say (older) never has a booking lent, by any scheduler.
   command whose own runs (3 or more) needed more than the curve's first
   entry gets the curve scaled up to its own need; a wrapper with no runs
   of its own gets none from the repository's other wrappers. The job is
-  booked, from its admission, at `min(ask, max(curve at its age, its own
-  peak so far × 1.25))`, its age counted from its first reading: no
-  warm-up, and no margin of × 1.5 or 1 GiB. Older than the curve's last
-  entry, or after a reading above the curve at its age (a run unlike its
-  family), it is booked by its own peak as above for the rest of its run.
+  booked, from its admission, at `min(ask, max(curve at its age, top +
+  rise))`, `top` and `rise` its own recent use and growth as above, its
+  age counted from its first reading: no warm-up. Older than the curve's
+  last entry, or after a reading above the curve at its age (a run unlike
+  its family), it is booked by its own recent use as above for the rest
+  of its run.
   After kran's lending ended a run for memory (§6.1 step 8), its curve
   family gets no curve for 24 hours, each such end starting the time
   again, also across a restart: its runs are booked by their own peak, so
@@ -875,11 +901,10 @@ that does not say (older) never has a booking lent, by any scheduler.
   run's peak was 82 to 89 %, the warm-up at the learned need 9 to 15 %,
   and callers' `--mem` for commands kran had not seen about 3 % (a lower
   bound, with the peak standing in for use); the run's earlier peak kept
-  for the rest of the run comes on top (a build at 2.7 GiB held a 4 GiB
-  booking through tests at 0.8 GiB). The curve is the history the
-  paragraph above found too weak as a floor, taken at the job's age; the
-  run's own peak stays the floor, with a margin of a quarter instead of a
-  half or 1 GiB. What protects the lent room is unchanged.
+  for the rest of the run came on top (a build at 2.7 GiB held a 4 GiB
+  booking through tests at 0.8 GiB). Both are gone since 2026-11-26
+  (above). The curve is the history taken at the job's age. What protects
+  the lent room is unchanged, and the squeeze below is added to it.
   The memory the jobs there *asked* for stays at most
   `accept.mem_asks` (default 1.25) × kran's capacity there, so a wave of
   jobs growing back into their asks exceeds what kran may book by at
@@ -974,6 +999,39 @@ that does not say (older) never has a booking lent, by any scheduler.
   place they had before lending: after kran's jobs.
 * *A booking grows back* at the next reading when the job uses more,
   never above its ask, and later checks of room read the grown figure.
+* *A memory squeeze.* Booked by use, the jobs on a node may together grow
+  past what it holds. Admission stops first (*never lent* above: while the
+  host is short, or a VM has under a tenth of its memory available, every
+  job counts its ask again, so only a job that fits beside every other at
+  its full ask still starts, which a short node rarely has room for). If the available memory still
+  falls below what the kernel's own system keeps (the runtime headroom:
+  5 %, at least 512 MiB, `proto.RuntimeHeadroom`) in a runtime with
+  memory of its own, by a good reading from inside it, or on a Linux
+  machine as a whole, a node that lends memory does not wait for its
+  kernel's OOM killer: it ends the *youngest* (last started) of the jobs
+  other origins run in that pool that is of *low priority* (`--priority
+  low`), may be started again (`rerun`: `--rerun-evicted`), and is neither
+  firm nor of the node's hold class. One at a time: the next only after
+  15 s and a reading taken since the last end. A job of normal or high
+  priority, a firm one, one of the hold class, one that may not be
+  started again, and the machine's own local jobs are never ended so;
+  with none to end the node logs it once a minute and the kernel's kill
+  order above stays the last resort. A Mac's own memory is not judged
+  (kran's jobs there run in its VM). The node sends KILL (again every
+  second while the job lives) and the job's exit says
+  `pressure_evicted` with `evicted` (exit 125, kran's, never the
+  command's): `<node> ended it under memory pressure (its Linux VM had
+  0.4 GiB of 15.6 GiB available, below the 0.8 GiB its own system keeps):
+  it was the youngest low-priority job there; kran's doing, not the
+  command's`. Its origin starts it again in front, booked firmly at its
+  ask, at most twice as for lending (§6.1 step 8; `evicted_by` /
+  `ended_by` `pressure`), and its `kran run` reads `kran: attempt 1 ended
+  here: kran ended it under memory pressure on mac's Linux VM (the
+  youngest low-priority job there) (kran's doing, not the command's);
+  attempt 2 starts below`. An older origin reads such an exit as an end
+  for lending and starts it again the same way; an older origin sends no
+  priority, so its jobs are never ended so. Every such end counts in the
+  node's `evicted_today`.
 
 Every check of room reads bookings and the ask bounds: placement, a
 pinned job, the wait estimate, the short-job rule, backfill, relieving
@@ -997,7 +1055,13 @@ before), `booked` (their bookings now: less where it lends), `in_use`
 (what they use, measured), `lends` and `ask_limit` (the ask bounds as
 CPUs and bytes). `kran status`, `kran top` and the dashboard show
 per machine `asked 12 cpus, 48.0 GiB · booked 6 cpus, 12.0 GiB · using
-1.2 cpus, 3.4 GiB` (without "asked" where nothing is lent), and per
+1.2 cpus, 3.4 GiB` (without "asked" where nothing is lent; where memory is lent, also how
+much of the booked memory follows use and how much jobs book at their
+ask: `booked 6 cpus, 12.0 GiB (memory by use 4.0 GiB, by ask 8.0 GiB)`,
+from `booked_by_ask`, the bookings of jobs at their full ask: in a
+warm-up without a learned need, firm, of the hold class, without a fresh
+reading, or while the node is short; reported by the node itself, which
+knows every job on it), and per
 running job what it asked for, is booked at now and uses (§6.6;
 `Job.booked`). While jobs wait for memory, `kran status` says how much
 the running jobs booked and do not use, the machines with the most
@@ -1505,10 +1569,17 @@ above; everything else still comes from history and defaults.
 `family:<family>`, `flag`, `rule`, or a measured source `capped by flag`), `duration_source` where the duration
 came from, `repo_samples` how many runs a `repo:` estimate rests on.
 Usage is measured per job: Linux cgroup (`memory.peak`, `cpu.stat`),
-container (`docker stats` sampling / cgroup), macOS (1 s sampling of the
+container (Docker's stats sampling / cgroup), macOS (1 s sampling of the
 process tree RSS + CPU time; every 200 ms when the job has a memory cap,
 which macOS can only enforce this way: a spike shorter than a sample can
-pass, anything that holds the memory is stopped).
+pass, anything that holds the memory is stopped). A job's need
+(`Usage.peak_mem`, what estimates and asks are learned from) is the most
+its samples showed of memory the kernel cannot take back (§6.3: page
+cache left out where the runtime tells it apart); the most it held with
+page cache (`memory.peak`, the `docker stats` figure) stays beside it in
+`peak_mem_cache` as evidence and still judges whether a job ended at its
+own cap. A job too short for a sample reports the figure with page
+cache, as an older target does.
 
 ### 6.7 Workspace sync (`internal/workspace` + `internal/execenv`)
 
@@ -2233,7 +2304,7 @@ pass, anything that holds the memory is stopped).
   kran keeps its three kinds of end apart, and apart from a job's own cap,
   in each job's record (`evicted_by`, one entry per earlier attempt;
   `ended_by` for a last attempt kran ended and did not start again:
-  `lending`, `hold`, `runtime_oom`, and `own_cap` for a job that hit its
+  `lending`, `hold`, `runtime_oom`, `pressure` (a squeeze, §6.3), and `own_cap` for a job that hit its
   own memory cap, `Exit.own_cap`, which is the command's need and never
   started again) and in what each machine counts since its local midnight
   (`evicted_today`: lending ends only; `runtime_oom_today`: the machine

@@ -10,31 +10,76 @@ import (
 // Bookings follow use (SPEC §6.3). A job is placed with its ask (what it
 // was admitted with) and books it in full at first (memory: its learned
 // need where it has one). Once it has been measured for lendWarmup, what it
-// booked and does not use is lent to other jobs: its booking becomes half
-// again its peak, at least lendMemMargin (memory) or lendCPUMargin (CPUs)
-// more, never more than its ask. Memory keeps its peak for the job's whole
-// run (its next phase is as large as its last); CPU forgets it after
-// lendCPUWindow. Every check of room reads the booking (allocation.book),
-// never the ask; the ask (allocation.res, Placement.Alloc) stays what the
-// job's cap is derived from.
+// booked and does not use is lent to other jobs.
+//
+// CPUs: half again the most it used in the last lendCPUWindow, at least
+// lendCPUMargin more, never more than its ask.
+//
+// Memory: what it uses now that the kernel cannot take back (anonymous
+// memory, shmem/tmpfs, kernel memory; never page cache) at its highest in
+// the last lendMemWindow, plus the most it grew within one lendMemBucket
+// there after its warm-up (its own recent growth), never more than its
+// ask. No fixed margin and no
+// floor at the run's earlier peak: a job that stops growing books what it
+// holds, and one that grows books its rise again on top. A job that grows
+// faster than its bookings follow is met by the node's memory guards
+// (lendStop: nothing more is admitted there) and, in a squeeze, by the
+// node ending its youngest low-priority job that may be started again
+// (SPEC §6.3, daemon/squeeze.go).
 //
 // Memory by age: a job whose curve family has a use curve
 // (Estimate.MemCurve) is booked, from its admission, at the curve's entry
 // for its age (what runs of its family still used from that age on, p90 ×
-// 1.25), at least its own peak so far × curveOwnPeak: no warm-up and no
-// margin of × 1.5 or 1 GiB. Older than the curve's last entry (an age too
-// few runs lived to), or after a reading above the curve at its age (a run
-// unlike its family), it is booked by its own peak as above.
+// 1.25), at least its own recent use and rise as above: no warm-up. Older
+// than the curve's last entry (an age too few runs lived to), or after a
+// reading above the curve at its age (a run unlike its family), it is
+// booked by its own recent use as above.
 const (
 	lendWarmup    = 2 * time.Minute
 	lendStale     = 20 * time.Second
 	lendFactor    = 1.5
-	lendMemMargin = gib
 	lendCPUMargin = 1.0
 	lendCPUWindow = 5 * time.Minute
 	// lendCPUBucket: CPU peaks are kept per bucket of this length.
 	lendCPUBucket = 30 * time.Second
+	// lendMemWindow: memory is booked by its use and rise within this
+	// long; lendMemBucket: readings are kept per bucket of this length.
+	lendMemWindow = 5 * time.Minute
+	lendMemBucket = 30 * time.Second
 )
+
+// memSpan is the least and the most memory a job used in one bucket of
+// time (lendMemBucket).
+type memSpan struct {
+	at     time.Time // start of the bucket
+	lo, hi int64
+}
+
+// recentMem is the most memory the job used within lendMemWindow (top)
+// and the most it grew within one lendMemBucket there (rise): from the
+// least to the most of one bucket, or from the most of a bucket to the
+// most of the next. Only buckets that start after its warm-up count
+// toward the rise: its start-up ramp is no growth to expect again. The
+// rise is what it may add before a reading shows it, since a booking
+// follows every reading.
+func (a *allocation) recentMem(now time.Time) (top, rise int64) {
+	settled := a.liveSince.Add(lendWarmup)
+	prevHi, havePrev := int64(0), false
+	for _, b := range a.memSpans {
+		if now.Sub(b.at) > lendMemWindow+lendMemBucket {
+			continue
+		}
+		top = max(top, b.hi)
+		if !b.at.Before(settled) {
+			rise = max(rise, b.hi-b.lo)
+			if havePrev {
+				rise = max(rise, b.hi-prevHi)
+			}
+		}
+		prevHi, havePrev = b.hi, true
+	}
+	return top, rise
+}
 
 // cpuPeak is the most CPUs a job used in one bucket of time.
 type cpuPeak struct {
@@ -51,7 +96,15 @@ func (a *allocation) observe(live proto.Resources, now time.Time) {
 	}
 	l := live
 	a.live, a.liveAt = &l, now
-	a.peakMem = max(a.peakMem, live.Mem)
+	if n := len(a.memSpans); n > 0 && now.Sub(a.memSpans[n-1].at) < lendMemBucket {
+		a.memSpans[n-1].lo = min(a.memSpans[n-1].lo, live.Mem)
+		a.memSpans[n-1].hi = max(a.memSpans[n-1].hi, live.Mem)
+	} else {
+		a.memSpans = append(a.memSpans, memSpan{at: now, lo: live.Mem, hi: live.Mem})
+	}
+	for len(a.memSpans) > 0 && now.Sub(a.memSpans[0].at) > lendMemWindow+lendMemBucket {
+		a.memSpans = a.memSpans[1:]
+	}
 	if a.curveStart.IsZero() {
 		a.curveStart = now
 	}
@@ -155,8 +208,8 @@ func admissionNeed(est proto.Estimate) int64 {
 }
 
 // curveBooking is what the allocation's family curve books it at now (lend.go,
-// memory by age): the curve's entry at its age, at least its own peak so
-// far × curveOwnPeak; false when the curve does not book it: none, a
+// memory by age): the curve's entry at its age, at least its own recent use
+// and rise (recentMem); false when the curve does not book it: none, a
 // reading above it, or an age past its last entry (then the run's own
 // peak books it, as without a curve). Before its first reading: the first
 // entry.
@@ -171,12 +224,9 @@ func (a *allocation) curveBooking(now time.Time) (int64, bool) {
 	if !ok {
 		return 0, false
 	}
-	return max(c, int64(float64(a.peakMem)*curveOwnPeak)), true
+	top, rise := a.recentMem(now)
+	return max(c, top+rise), true
 }
-
-// curveOwnPeak: a run on its curve is never booked below its own peak so
-// far × this.
-const curveOwnPeak = 1.25
 
 // admissionMem is the memory a job is booked at when it is placed: its
 // ask, or its learned need where the node lends memory to it and it asked
@@ -194,10 +244,9 @@ func admissionMem(st proto.NodeState, rt proto.RuntimeKind, vm bool, ask, learne
 // CPUs: after lendWarmup of fresh readings, half again the most it used in
 // the last lendCPUWindow, at least lendCPUMargin more, never above its ask.
 // Memory (where lent): from admission its learned need (its ask without
-// one) until it has been measured for lendWarmup; then half again the most
-// it used in this run, at least lendMemMargin more, never above its ask;
-// its ask again when its readings stop, or after a restart until it is
-// read again.
+// one) until it has been measured for lendWarmup; then its recent use and
+// rise (recentMem), never above its ask; its ask again when its readings
+// stop, or after a restart until it is read again.
 func (a *allocation) booking(st proto.NodeState, now time.Time) proto.Resources {
 	b := a.res
 	hold := a.holdClass || inHoldClass(st, a.facts)
@@ -219,8 +268,9 @@ func (a *allocation) booking(st proto.NodeState, now time.Time) proto.Resources 
 	} else if lendsMem(st, a.firm, hold, a.noMemLend || noMemLendOn(st, a.rt)) {
 		switch {
 		case fresh:
-			peak := max(a.peakMem, a.live.Mem)
-			shown := max(int64(float64(peak)*lendFactor), peak+lendMemMargin)
+			top, rise := a.recentMem(now)
+			top = max(top, a.live.Mem)
+			shown := top + rise
 			switch {
 			case now.Sub(a.liveSince) >= lendWarmup:
 				b.Mem = min(a.res.Mem, shown)

@@ -82,6 +82,10 @@ type supervisor struct {
 
 	statMu  sync.Mutex
 	peakMem int64
+	// needPeak is the most of it the kernel could not take back (page
+	// cache left out where the runtime tells it apart): the job's need,
+	// proto.Usage.PeakMem. peakMem, with page cache, judges a cap hit.
+	needPeak int64
 	// ageStart is the job's first reading; memAge the most live memory per
 	// age bucket since (proto.Usage.MemByAge). Setup included: the booking
 	// covers the whole job, and its age is counted from its first reading.
@@ -236,6 +240,11 @@ func (s *supervisor) run() int {
 	usage.WallSeconds = time.Since(t0).Seconds()
 	exit = s.mainExit(res)
 	usage.CPUSeconds, usage.PeakMem = res.cpu, res.peak
+	if res.need > 0 {
+		// What the job needs: its peak without page cache the kernel can
+		// take back (SPEC §6.3, §6.6); the reading with it is kept beside.
+		usage.PeakMem, usage.PeakMemCache = res.need, res.peak
+	}
 	usage.MemByAge = s.memByAge()
 	exit.Usage = usage
 	s.writeStatus(exit)
@@ -350,6 +359,9 @@ type stepResult struct {
 	oom    bool
 	cpu    float64
 	peak   int64
+	// need is the most of peak the kernel could not take back (sampled,
+	// page cache left out; 0 without a sample): proto.Usage.PeakMem.
+	need int64
 	// peakSeen: peak is the job's own measured use (cgroup memory.peak,
 	// docker stats or the process-tree sampler), not only the rusage of
 	// the process kran waited for (the docker CLI for a container job).
@@ -521,6 +533,7 @@ func (s *supervisor) runStep(setup bool) stepResult {
 	if s.reason() == killOOM {
 		res.oom = true
 	}
+	res.need = s.sampledNeed()
 	return res
 }
 
@@ -805,7 +818,7 @@ func (s *supervisor) sample() {
 			if !ok {
 				continue
 			}
-			mem, cpu = st.mem, st.cpu
+			mem, cpu, cache = st.mem, st.cpu, st.mem-st.need
 		case s.cg != nil:
 			u := s.cg.usage()
 			mem, cpu, cache = u.mem, u.cpu, min(u.file, u.mem)
@@ -823,6 +836,7 @@ func (s *supervisor) sample() {
 		now := time.Now()
 		s.statMu.Lock()
 		s.peakMem = max(s.peakMem, mem)
+		s.needPeak = max(s.needPeak, mem-cache)
 		s.treeCPU = max(s.treeCPU, cpu)
 		rate := 0.0
 		if !s.lastTime.IsZero() && cpu >= s.lastCPU {
@@ -979,6 +993,12 @@ func (s *supervisor) sampledPeak() int64 {
 	return s.peakMem
 }
 
+func (s *supervisor) sampledNeed() int64 {
+	s.statMu.Lock()
+	defer s.statMu.Unlock()
+	return s.needPeak
+}
+
 func (s *supervisor) sampledCPU() float64 {
 	s.statMu.Lock()
 	defer s.statMu.Unlock()
@@ -988,7 +1008,7 @@ func (s *supervisor) sampledCPU() float64 {
 // resetPeak forgets the setup's usage so the command's own peak is learned.
 func (s *supervisor) resetPeak() {
 	s.statMu.Lock()
-	s.peakMem, s.treeCPU, s.lastCPU, s.lastTime = 0, 0, 0, time.Time{}
+	s.peakMem, s.needPeak, s.treeCPU, s.lastCPU, s.lastTime = 0, 0, 0, 0, time.Time{}
 	s.statMu.Unlock()
 	if s.cg != nil {
 		// Linux 6.12+ resets memory.peak on write; older kernels refuse.

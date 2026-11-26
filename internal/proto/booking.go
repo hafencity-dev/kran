@@ -17,6 +17,10 @@ func (n NodeState) BookingSummary() string {
 	s := "booked " + resWords(n.Allocated)
 	if b := n.Booked; b != nil && resWords(*b) != resWords(n.Allocated) {
 		s = "asked " + resWords(n.Allocated) + " · booked " + resWords(*b)
+		if a := n.BookedByAsk; a != nil && b.Mem > 0 {
+			// Memory booked by use vs by ask (SPEC §6.3).
+			s += fmt.Sprintf(" (memory by use %s, by ask %s)", fmtGiBWords(max(0, b.Mem-a.Mem)), fmtGiBWords(min(a.Mem, b.Mem)))
+		}
 	}
 	return s + " · using " + resWords(*n.InUse)
 }
@@ -67,3 +71,6 @@ func resWords(r Resources) string {
 	c := strings.TrimSuffix(fmt.Sprintf("%.1f", r.CPUs), ".0")
 	return fmt.Sprintf("%s cpus, %.1f GiB", c, float64(r.Mem)/(1<<30))
 }
+
+// fmtGiBWords renders memory as resWords does: "3.4 GiB".
+func fmtGiBWords(b int64) string { return fmt.Sprintf("%.1f GiB", float64(b)/(1<<30)) }

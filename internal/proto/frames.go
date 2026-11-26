@@ -180,6 +180,11 @@ type Exit struct {
 	// holds for a class (the job ran there on loan) to a job of that class
 	// (SPEC §6.12), not for memory.
 	HoldEvicted bool `json:"hold_evicted,omitempty"`
+	// PressureEvicted: with Evicted, the node ended the job in a memory
+	// squeeze, before its kernel had to: it was the youngest low-priority
+	// job there that may be started again (SPEC §6.3). An older origin
+	// reads it as an end for lending, which it restarts the same way.
+	PressureEvicted bool `json:"pressure_evicted,omitempty"`
 	// RuntimeOOM: with Evicted, the machine (or the Linux VM the job ran in)
 	// ran out of memory as a whole and its kernel ended the job, which did
 	// not run on lent memory and was below its own cap: kran's doing as the

@@ -122,8 +122,34 @@ func (d *dockerAPI) containersWhere(ctx context.Context, filters map[string][]st
 }
 
 type statsSample struct {
-	mem int64
-	cpu float64 // seconds
+	// mem is what `docker stats` shows (usage less inactive page cache);
+	// need is what the kernel cannot take back: usage less all of the page
+	// cache on the file LRUs (active_file + inactive_file), i.e. anonymous
+	// memory, shmem/tmpfs and kernel memory (SPEC §6.3). need == mem when
+	// the engine reports no file LRUs.
+	mem, need int64
+	cpu       float64 // seconds
+}
+
+// statsNeed is what of a container's memory the kernel cannot take back
+// (statsSample.need), from Docker's memory_stats: cgroup v2 names the file
+// LRUs active_file and inactive_file, v1 total_active_file and
+// total_inactive_file.
+func statsNeed(usage int64, st map[string]int64) (int64, bool) {
+	act, okA := st["active_file"]
+	inact, okI := st["inactive_file"]
+	if !okA && !okI {
+		act, okA = st["total_active_file"]
+		inact, okI = st["total_inactive_file"]
+	}
+	if !okA && !okI {
+		return 0, false
+	}
+	n := usage - act - inact
+	if n < 0 {
+		return 0, true
+	}
+	return n, true
 }
 
 // stats returns one stats sample of a running container.
@@ -147,7 +173,11 @@ func (d *dockerAPI) stats(ctx context.Context, name string) (statsSample, error)
 	if mem < 0 {
 		mem = st.MemoryStats.Usage
 	}
-	return statsSample{mem: mem, cpu: float64(st.CPUStats.CPUUsage.TotalUsage) / 1e9}, nil
+	need, ok := statsNeed(st.MemoryStats.Usage, st.MemoryStats.Stats)
+	if !ok {
+		need = mem
+	}
+	return statsSample{mem: mem, need: min(need, mem), cpu: float64(st.CPUStats.CPUUsage.TotalUsage) / 1e9}, nil
 }
 
 // apiVersionAtLeast compares "1.45"-style API versions.

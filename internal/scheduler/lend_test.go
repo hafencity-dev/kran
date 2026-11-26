@@ -18,8 +18,9 @@ import (
 //
 // From admission a books its learned need, 5 GiB, and all 12 CPUs. So b
 // waits for CPUs only: 2 free (× 1.25). After the warm-up a books
-// max(1.5, 2) = 2 CPUs and max(5, 4 × 1.5, 4 + 1) = 6 GiB, and b fits on
-// every bound: 12 CPUs, a ledger of 54 GiB, live 56 − 4 − 2 = 50 GiB, and
+// max(1.5, 2) = 2 CPUs and the 4 GiB it uses (it did not grow after its
+// warm-up), and b fits on every bound: 12 CPUs, a ledger of 56 GiB, live
+// 56 − 4 = 52 GiB, and
 // asks of 20 CPUs and 72 GiB within the limit.
 
 func lender(now time.Time) proto.NodeState {
@@ -130,8 +131,8 @@ func bJob(opts ...jobOpt) *proto.Job {
 // and it runs on lent room (Borrows): the asks there exceed capacity.
 func TestLendFirstPlacementOfPinnedJob(t *testing.T) {
 	e := lendSetup(t, nil)
-	if b := e.booked(); b != (proto.Resources{CPUs: 12, Mem: 6 * gib}) {
-		t.Fatalf("a books %+v after its first reading, want 12 CPUs and 6 GiB (4 GiB used × 1.5)", b)
+	if b := e.booked(); b != (proto.Resources{CPUs: 12, Mem: 5 * gib}) {
+		t.Fatalf("a books %+v after its first reading, want 12 CPUs and its learned 5 GiB (it uses 4)", b)
 	}
 	e.step(lendWarmup-4*time.Second, useA)
 	if b := e.booked(); b.CPUs != 12 {
@@ -143,8 +144,8 @@ func TestLendFirstPlacementOfPinnedJob(t *testing.T) {
 		t.Fatalf("reason %q", r)
 	}
 	e.step(4*time.Second, useA)
-	if b := e.booked(); b != (proto.Resources{CPUs: 2, Mem: 6 * gib}) {
-		t.Fatalf("a books %+v after its warm-up, want 2 CPUs and 6 GiB", b)
+	if b := e.booked(); b != (proto.Resources{CPUs: 2, Mem: 4 * gib}) {
+		t.Fatalf("a books %+v after its warm-up, want 2 CPUs and the 4 GiB it uses", b)
 	}
 	pl := placed(t, tb)
 	if pl.Node != "there" || pl.Alloc != (proto.Resources{CPUs: 8, Mem: 24 * gib}) {
@@ -272,39 +273,41 @@ func TestLendNoMemoryWhereKranDoesNotSeeIt(t *testing.T) {
 }
 
 // A booking grows back at the next reading when the job uses more, never
-// above its ask; memory keeps its peak, CPU forgets it after five minutes.
-func TestLendGrowsBackAndKeepsMemoryPeak(t *testing.T) {
+// above its ask: memory books its use and its own growth within 30 s on
+// top (4 to 20 GiB: 20 + 16), and both forget a peak after five minutes
+// (SPEC §6.3, 2026-11-26: no floor at the run's earlier peak).
+func TestLendGrowsBackAndFollowsUse(t *testing.T) {
 	e := lendSetup(t, nil)
 	e.step(lendWarmup, useA)
 	e.step(2*time.Second, proto.Resources{CPUs: 6, Mem: 20 * gib})
-	if b := e.booked(); b != (proto.Resources{CPUs: 9, Mem: 30 * gib}) {
-		t.Fatalf("after a reading of 6 CPUs and 20 GiB a books %+v, want 9 CPUs, 30 GiB", b)
+	if b := e.booked(); b != (proto.Resources{CPUs: 9, Mem: 36 * gib}) {
+		t.Fatalf("after a reading of 6 CPUs and 20 GiB a books %+v, want 9 CPUs, 36 GiB (20 used, 16 grown)", b)
 	}
 	e.step(2*time.Second, proto.Resources{CPUs: 11, Mem: 40 * gib})
 	if b := e.booked(); b != askA {
 		t.Fatalf("a books %+v, want at most its ask", b)
 	}
-	// Back to little use: memory stays at its peak's booking, CPU after
-	// its window drops back.
+	// Back to little use: after their windows both drop back to what it
+	// uses now.
 	e.step(lendCPUWindow+2*lendCPUBucket, useA)
-	if b := e.booked(); b.Mem != askA.Mem || b.CPUs != 2 {
-		t.Fatalf("a books %+v, want its memory ask (peak 40 GiB) and 2 CPUs", b)
+	if b := e.booked(); b.Mem != useA.Mem || b.CPUs != 2 {
+		t.Fatalf("a books %+v, want the 4 GiB it uses (its 40 GiB peak forgotten) and 2 CPUs", b)
 	}
 }
 
-// The memory margin: a job using little books at least 1 GiB more than its
-// peak (review P14). After the warm-up its learned need is no floor any
+// No margin (SPEC §6.3, 2026-11-26): a job using little and holding still
+// books what it uses. After the warm-up its learned need is no floor any
 // more (R4: what it shows decides, with or without a learned need); during
-// the warm-up it is.
-func TestLendMemoryMarginWithoutLearnedFloor(t *testing.T) {
+// the warm-up it is, and what it shows above it.
+func TestLendMemoryFollowsUseWithoutMargin(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		learned  int64
 		inWarmup int64
 	}{
 		{"no learned need", 0, 48 * gib},
-		{"a learned need below the margin", gib / 2, 2 * gib},
-		{"a learned need above peak and margin", 10 * gib, 10 * gib},
+		{"a learned need below its use", gib / 2, gib},
+		{"a learned need above its use", 10 * gib, 10 * gib},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			use := proto.Resources{CPUs: 0.2, Mem: gib}
@@ -313,8 +316,8 @@ func TestLendMemoryMarginWithoutLearnedFloor(t *testing.T) {
 				t.Fatalf("a books %s in its warm-up, want %s", fmtBytes(b.Mem), fmtBytes(tc.inWarmup))
 			}
 			e.step(lendWarmup, use)
-			if b := e.booked(); b.Mem != 2*gib {
-				t.Fatalf("a books %s using 1 GiB after its warm-up, want 2 GiB", fmtBytes(b.Mem))
+			if b := e.booked(); b.Mem != gib {
+				t.Fatalf("a books %s using 1 GiB after its warm-up, want 1 GiB", fmtBytes(b.Mem))
 			}
 		})
 	}
@@ -326,7 +329,7 @@ func TestLendMemoryMarginWithoutLearnedFloor(t *testing.T) {
 func TestLendStopsWhenReadingsStop(t *testing.T) {
 	e := lendSetup(t, nil)
 	e.step(lendWarmup, useA)
-	if b := e.booked(); b.Mem != 6*gib {
+	if b := e.booked(); b.Mem != 4*gib {
 		t.Fatalf("a books %+v", b)
 	}
 	e.clk.Advance(lendStale + time.Second)
@@ -335,11 +338,11 @@ func TestLendStopsWhenReadingsStop(t *testing.T) {
 		t.Fatalf("a books %+v without a fresh reading, want its ask", b)
 	}
 	e.step(lendWarmup-2*time.Second, useA)
-	if b := e.booked(); b != (proto.Resources{CPUs: 12, Mem: 6 * gib}) {
+	if b := e.booked(); b != (proto.Resources{CPUs: 12, Mem: 5 * gib}) {
 		t.Fatalf("a books %+v before a new warm-up ended", b)
 	}
 	e.step(2*time.Second, useA)
-	if b := e.booked(); b != (proto.Resources{CPUs: 2, Mem: 6 * gib}) {
+	if b := e.booked(); b != (proto.Resources{CPUs: 2, Mem: 4 * gib}) {
 		t.Fatalf("a books %+v after the new warm-up", b)
 	}
 }
@@ -356,7 +359,7 @@ func TestLendKeepsAskAndReportsBooked(t *testing.T) {
 	if got := snap.Allocated["there"]; got != askA {
 		t.Errorf("allocated %+v, want the asks", got)
 	}
-	if got := snap.Booked["there"]; got != (proto.Resources{CPUs: 2, Mem: 6 * gib}) {
+	if got := snap.Booked["there"]; got != (proto.Resources{CPUs: 2, Mem: 4 * gib}) {
 		t.Errorf("booked %+v", got)
 	}
 	if got := snap.InUse["there"]; got != useA {
@@ -415,10 +418,10 @@ func TestLendHeldRoomCountsAsks(t *testing.T) {
 	// (review A, B1), so c (4 GiB beside the 8 held) fits by asks there too.
 	e := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib); n.Metrics.MemAvailable = 62 * gib })
 	e.step(lendWarmup, useA)
-	if b := e.booked(); b.Mem != 6*gib {
+	if b := e.booked(); b.Mem != 4*gib {
 		t.Fatalf("a books %+v", b)
 	}
-	// Bookings: 6 + 10 + 8 held = 24 of 60. Asks: 48 + 10 + 8 = 66 > 60.
+	// Bookings: 4 + 10 + 8 held = 22 of 60. Asks: 48 + 10 + 8 = 66 > 60.
 	tk := e.s.Submit(newJob("b", "y", 1, 10*gib, 600, onNode("there")))
 	pending(t, tk)
 	if r := reason(e.s, "b"); !strings.Contains(r, "the room it holds back would be lent") {
@@ -643,7 +646,7 @@ func TestLendRestoreKeepsFirmAndAsk(t *testing.T) {
 		opts []jobOpt
 		want proto.Resources // after a warm-up of readings
 	}{
-		{"lends", nil, proto.Resources{CPUs: 2, Mem: 6 * gib}},
+		{"lends", nil, proto.Resources{CPUs: 2, Mem: 4 * gib}},
 		{"firm", []jobOpt{firmJob()}, askA},
 		{"hold class", []jobOpt{classJob()}, askA},
 	} {
@@ -843,7 +846,7 @@ func TestLendStopsWhenTheVMIsShort(t *testing.T) {
 				s.view("there", clk.Now())
 				return s.jobs["a"].alloc.book
 			}
-			if b := book(); b != (proto.Resources{CPUs: 2, Mem: 3 * gib}) {
+			if b := book(); b != (proto.Resources{CPUs: 2, Mem: 2 * gib}) {
 				t.Fatalf("a books %+v while the VM is fine", b)
 			}
 			short = true

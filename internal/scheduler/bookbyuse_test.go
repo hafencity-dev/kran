@@ -17,9 +17,10 @@ import (
 // 75 GiB; "a" asks 12 CPUs and 48 GiB.
 
 // A wrapped script (no learned need, booked at its flag) shrinks to what
-// it shows once warmed up, grows back at the next reading that shows more,
-// never below its own peak in the run, and counts its ask again when its
-// readings stop.
+// it shows once warmed up, grows back at the next reading that shows more
+// (plus what it grew, SPEC §6.3 since 2026-11-26), keeps that while it is
+// within the last five minutes, and counts its ask again when its readings
+// stop.
 func TestBookByUseShrinksAndGrowsBack(t *testing.T) {
 	use := proto.Resources{CPUs: 1, Mem: 2 * gib}
 	e := lendSetupUse(t, nil, use, learned(0))
@@ -27,16 +28,16 @@ func TestBookByUseShrinksAndGrowsBack(t *testing.T) {
 		t.Fatalf("in its warm-up a job without a learned need books %+v, want its ask", b)
 	}
 	e.step(lendWarmup, use)
-	if b := e.booked(); b.Mem != 3*gib {
-		t.Fatalf("after its warm-up, using 2 GiB: booked %s, want 3 GiB (× 1.5)", fmtBytes(b.Mem))
+	if b := e.booked(); b.Mem != 2*gib {
+		t.Fatalf("after its warm-up, using 2 GiB: booked %s, want 2 GiB (no margin)", fmtBytes(b.Mem))
 	}
 	e.step(2*time.Second, proto.Resources{CPUs: 1, Mem: 10 * gib})
-	if b := e.booked(); b.Mem != 15*gib {
-		t.Fatalf("the next reading shows 10 GiB: booked %s, want 15 GiB", fmtBytes(b.Mem))
+	if b := e.booked(); b.Mem != 18*gib {
+		t.Fatalf("the next reading shows 10 GiB: booked %s, want 18 GiB (10 used, 8 grown)", fmtBytes(b.Mem))
 	}
 	e.step(time.Minute, use)
-	if b := e.booked(); b.Mem != 15*gib {
-		t.Fatalf("back at 2 GiB: booked %s, want its run's peak booking, 15 GiB", fmtBytes(b.Mem))
+	if b := e.booked(); b.Mem != 18*gib {
+		t.Fatalf("back at 2 GiB a minute later: booked %s, want 18 GiB (its 10 GiB and its rise are within five minutes)", fmtBytes(b.Mem))
 	}
 	e.step(2*time.Second, proto.Resources{CPUs: 1, Mem: 40 * gib})
 	if b := e.booked(); b.Mem != askA.Mem {
@@ -57,12 +58,12 @@ func TestBookByUseReserveIsNeverCrossedInvariant(t *testing.T) {
 	avail := int64(56 * gib)
 	e := lendSetup(t, func(n *proto.NodeState) { n.Metrics.MemAvailable = avail }, learned(0))
 	e.step(lendWarmup, useA)
-	if b := e.booked(); b.Mem != 6*gib {
+	if b := e.booked(); b.Mem != 4*gib {
 		t.Fatalf("a books %+v", b)
 	}
-	// Bookings leave 54 GiB; the machine's own programs take memory: 12
-	// GiB available, less the 4-GiB reserve and a's 2 unused: 6 GiB.
-	avail = 12 * gib
+	// Bookings leave 56 GiB; the machine's own programs take memory: 10
+	// GiB available, less the 4-GiB reserve (a books what it uses): 6 GiB.
+	avail = 10 * gib
 	e.step(2*time.Second, useA)
 	tb := e.s.Submit(newJob("b", "y", 1, 7*gib, 600, onNode("there"), rerunnable()))
 	pending(t, tb)
@@ -236,7 +237,7 @@ func TestHoldClassNeverBorrows(t *testing.T) {
 	// 62 GiB available: with a at its ask the live memory leaves 14 GiB.
 	e := lendSetup(t, func(n *proto.NodeState) { *n = holdOn(*n, 1, 8*gib); n.Metrics.MemAvailable = 62 * gib })
 	e.step(lendWarmup, useA)
-	if b := e.booked(); b.Mem != 6*gib {
+	if b := e.booked(); b.Mem != 4*gib {
 		t.Fatalf("a (outside the class) books %+v", b)
 	}
 	pending(t, e.s.Submit(newJob("ci1", "y", 1, 16*gib, 600, onNode("there"), classJob(), rerunnable())))
