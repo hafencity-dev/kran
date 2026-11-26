@@ -136,11 +136,11 @@ func TestLendBookingNeverBelowUse(t *testing.T) {
 // little CPU is booked by its use, and one idle reading among busy ones
 // changes nothing.
 func TestLendIdleReadingIsNotAMeasurement(t *testing.T) {
-	idle := proto.Resources{CPUs: 0, Mem: 40 << 20}
+	idle := proto.Resources{CPUs: 0.09, Mem: 40 << 20} // its peaks; mostly 0.004
 	e := lendSetupUse(t, nil, idle)
 	e.step(10*time.Minute, idle)
-	if b := e.booked(); b.Mem != askA.Mem || b.CPUs != 1 {
-		t.Fatalf("a job reading 0 CPUs for 10 minutes books %+v, want its memory ask and 1 CPU", b)
+	if b := e.booked(); b.Mem != askA.Mem || b.CPUs != 1.09 {
+		t.Fatalf("a job reading 0.09 CPUs at most for 10 minutes books %+v, want its memory ask and 1.09 CPUs", b)
 	}
 	pending(t, e.s.Submit(bJob(rerunnable())))
 

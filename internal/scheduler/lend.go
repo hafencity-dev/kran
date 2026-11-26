@@ -50,8 +50,9 @@ const (
 	lendMemBucket = 30 * time.Second
 	// lendIdleCPU: a job whose readings showed less than this many CPUs at
 	// their most over lendCPUWindow, after its warm-up, is not measured by
-	// them (unmeasuredUse).
-	lendIdleCPU = 0.02
+	// them (unmeasuredUse). The job of 2026-11-26 read about 0.004 CPUs
+	// with peaks of 0.09; a docs check that works reads 0.3 steadily.
+	lendIdleCPU = 0.25
 )
 
 // unmeasuredUse reports a job whose readings, after its warm-up, show it

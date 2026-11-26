@@ -74,7 +74,10 @@ func TestE2EBookByUseAcrossVersions(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer os.Remove(hold)
-			cmdA := fmt.Sprintf(`echo a-started; while [ -e %s ]; do sleep 0.2; done`, hold)
+			// A works (a shell loop, about one CPU): a job that reads idle
+			// keeps its memory ask (SPEC §6.3, an idle reading is no
+			// measurement).
+			cmdA := fmt.Sprintf(`echo a-started; i=0; while [ -e %s ]; do i=$((i+1)); done`, hold)
 			pa := a.startKran(runOpts{dir: repo, timeout: 8 * time.Minute}, "run", "--remote", "-n", "b", "--mem", fmt.Sprintf("%dG", askA), "--sh", cmdA)
 			defer stopProc(pa)
 			if !pa.waitStdout("a-started", 2*time.Minute) {
