@@ -838,7 +838,22 @@ another directory and goes only with `--print-spec`.
   `kran-cache/.kran-lock` for its lifetime (kran-init, through a process
   outside the job's tree); the trim takes it exclusively or skips, so it
   never runs while any job (of any daemon sharing the Docker) uses the
-  caches, and a container job that starts stops a running trim first. The
+  caches, and a container job that starts stops a running trim first.
+  A stopped trim resumes where it stopped: a pass writes its plan, the
+  entries it would delete in least-recently-used order (as many as twice
+  what the target needs), to `kran-cache/.kran-trim-plan.json` once, and
+  how far it got to `.kran-trim-progress.json` every 16 entries (a stop
+  kills the trim, so at most 16 are looked at again). The next pass, when
+  the plan is younger than 6 hours, deletes on from there without scanning
+  the cache volume again (only the small tools volume, for the cut mise
+  installs above): an entry that is gone counts as deleted, one a job used
+  since the plan was made stays (unless the disk is below the floor), and
+  a completed plan is removed. Why (2026-11-27, mariuspc): a pass stopped
+  by a job start began again with a scan of the whole cache volume, the
+  longest part of it, and the caches grew from 20 to 60 GB of a 150 GB
+  disk until the node was degraded below its disk floor. A pass still
+  starts only while no job holds the lock; a node whose container jobs
+  never all end does not trim at all (the pause above is its bound). The
   daemon logs what it reclaimed; `kran doctor` shows the caches' size,
   budget, the Docker disk and the last reclaim (`proto.Runtime.caches`).
   Native jobs use the node user's own caches, which kran never trims.

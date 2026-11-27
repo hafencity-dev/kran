@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A cache trim that a starting job stops resumes where it stopped (SPEC §6.2)
+- On 2026-11-27 mariuspc's container caches grew from 20 to 60 GB of its 150 GB disk and the node went below its 10 GiB disk floor: its trim passes were stopped by starting jobs, and each new pass began again with a scan of the whole cache volume. A pass now writes its least-recently-used plan once and its progress every 16 entries into the cache volume; the next pass (plan younger than 6 hours) deletes on from there without a new scan of the cache volume, skipping entries that are gone or that a job used since. A pass still needs the caches to itself (the shared job lock): a node whose container jobs never all end still does not trim.
+
 ### A slow scan no longer costs a job its reservation (SPEC §6.1 step 6)
 - On 2026-11-27 18:21Z a job pinned to devmac ended after 64 s with exit 125, "devmac failed to start the job (workspace slot: devmac holds no reservation for job … (it expired or was released)) and no other node can run it": the origin admitted it there, then scanned the workspace on a loaded machine for longer than the target's 30 s reservation, and the slot request found none. The origin now scans before it asks the target for room, and a target's `no_reservation` answer to a step before `job.start` (new code; an older target's `unknown_job` with the same words is read the same) places the job again, there too, at most 3 times per start, without counting against the node. Before, a `--remote` job ended with 125, and a pinned one either ended with 125 or ran on the origin instead of its pinned node (the incident: 125; the test harness, whose origin can run it: the origin).
 

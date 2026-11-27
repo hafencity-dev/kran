@@ -34,7 +34,56 @@ import (
 const (
 	cacheLockFile = ".kran-lock"
 	cacheTrashDir = ".kran-trash"
+	// A trim that a starting job stops resumes where it stopped (SPEC
+	// §6.2): cachePlanFile is its plan, the entries it would delete in
+	// least-recently-used order, written once per pass; cacheProgressFile
+	// is how far it got, written as it goes. The next pass, if the plan
+	// is younger than cachePlanMaxAge, deletes on from there without
+	// scanning the cache volume again (a scan of a large one was most of
+	// a pass, and a job that started during it cost the whole of it).
+	cachePlanFile     = ".kran-trim-plan.json"
+	cacheProgressFile = ".kran-trim-progress.json"
+	cachePlanMaxAge   = 6 * time.Hour
+	// cacheProgressEvery: progress is saved after this many entries (the
+	// trim is killed, not asked, when a job starts: at most these are
+	// looked at again, and found gone).
+	cacheProgressEvery = 16
 )
+
+// Test hooks: afterTrimRemove runs after each entry a trim deleted,
+// onCacheScan before each volume scan.
+var (
+	afterTrimRemove = func() {}
+	onCacheScan     = func(root string) {}
+)
+
+// trimPlan is a pass's deletions in order, kept for the next pass.
+type trimPlan struct {
+	Made    time.Time   `json:"made"`
+	Cache   string      `json:"cache"`
+	Tools   string      `json:"tools"`
+	Used    int64       `json:"used"`   // the caches when it was made
+	Target  int64       `json:"target"` // what they should use after it
+	Short   bool        `json:"short"`  // the disk was below its floor: recent entries go too
+	Entries []planEntry `json:"entries"`
+}
+
+type planEntry struct {
+	Path    string    `json:"path"`
+	Root    string    `json:"root"`
+	Size    int64     `json:"size"`
+	Last    time.Time `json:"last"`
+	Mise    bool      `json:"mise,omitempty"`
+	Members []string  `json:"members,omitempty"`
+}
+
+// trimProgress is how far the plan made at Made got: the next entry, and
+// what the caches still use by its count.
+type trimProgress struct {
+	Made time.Time `json:"made"`
+	Next int       `json:"next"`
+	Cur  int64     `json:"cur"`
+}
 
 // cacheReport is what one trim did; the daemon logs it and shows it in
 // the container runtime's status (kran doctor).
@@ -242,6 +291,7 @@ func cacheUnitDepth(tools bool, parts []string) int {
 
 // cacheScan walks root: total bytes (hard links once) and its units.
 func cacheScan(root string, tools bool, seen map[[2]uint64]bool) (int64, map[string]*cacheUnit, error) {
+	onCacheScan(root)
 	var total int64
 	units := map[string]*cacheUnit{}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -377,6 +427,9 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 		rep.Reserve = diskReserve(total)
 	}
 	rep.Reserve = max(rep.Reserve, rep.Floor)
+	if p, pr, ok := loadTrimPlan(o); ok {
+		return resumeTrim(ctx, o, rep, p, pr, free)
+	}
 	used, units, err := scanCaches(o)
 	if err != nil {
 		return rep, err
@@ -428,16 +481,78 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 		}
 		return list[i].path < list[j].path
 	})
-	cur := used
+	p := newTrimPlan(o, used, target, short, list)
+	saveTrimPlan(o, p)
+	cur, complete := runTrimPlan(ctx, o, p, 0, used, units, false, &rep)
+	if complete {
+		dropTrimPlan(o)
+	}
+	rep.After = max(cur, 0)
+	rep.Reclaimed = used - rep.After
+	if f, _, err := o.DiskSpace(o.Cache); err == nil {
+		rep.Free = f
+	}
+	rep.Futile = rep.Free < rep.Reserve && deletable-rep.Reclaimed <= 0
+	return rep, nil
+}
+
+// newTrimPlan keeps the entries a pass may delete, in order, as far as
+// they could be needed: what brings the caches to the target, and as much
+// again for entries a resumed pass skips because a job used them since.
+func newTrimPlan(o cacheTrimOpts, used, target int64, short bool, list []*cacheUnit) *trimPlan {
+	p := &trimPlan{Made: o.Now(), Cache: o.Cache, Tools: o.Tools, Used: used, Target: target, Short: short}
+	need, sum := 2*(used-target), int64(0)
 	for _, u := range list {
-		if cur <= target || ctx.Err() != nil {
+		if sum >= need {
 			break
 		}
 		if !short && o.Now().Sub(u.last) < o.Recent {
+			break
+		}
+		p.Entries = append(p.Entries, planEntry{Path: u.path, Root: u.root, Size: u.size, Last: u.last, Mise: u.mise, Members: u.members})
+		sum += u.size
+	}
+	return p
+}
+
+// runTrimPlan deletes p's entries from index next on until the caches
+// use no more than its target, and reports whether the plan is done (not
+// stopped by ctx). recheck: the plan is from an earlier pass, so an entry
+// is looked at again first: one that is gone counts as deleted, one a job
+// used since stays (unless the disk is short).
+func runTrimPlan(ctx context.Context, o cacheTrimOpts, p *trimPlan, next int, cur int64, units map[string]*cacheUnit, recheck bool, rep *cacheReport) (int64, bool) {
+	short := p.Short || rep.Free < rep.Floor
+	save := func(i int) {
+		saveTrimProgress(o, trimProgress{Made: p.Made, Next: i, Cur: max(cur, 0)})
+	}
+	i := next
+	for ; i < len(p.Entries); i++ {
+		if cur <= p.Target {
+			break
+		}
+		if ctx.Err() != nil {
+			save(i)
+			return cur, false
+		}
+		e := p.Entries[i]
+		u := units[e.Path]
+		if u == nil {
+			u = &cacheUnit{path: e.Path, root: e.Root, size: e.Size, last: e.Last, mise: e.Mise, members: e.Members}
+		}
+		if !short && o.Now().Sub(e.Last) < o.Recent {
 			break // everything from here on was used just now
 		}
 		if u.gone {
 			continue
+		}
+		if recheck {
+			if !unitExists(u) {
+				cur -= u.size // deleted by the pass that stopped, or by its tool
+				continue
+			}
+			if last := unitLast(u); !short && o.Now().Sub(last) < o.Recent {
+				continue // a job used it since the plan was made
+			}
 		}
 		// A cut mise install goes before the marker that tells mise so.
 		for _, h := range cutMiseInstalls(u, o.Tools, units) {
@@ -453,14 +568,125 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 		u.gone = true
 		cur -= u.size
 		rep.Removed++
+		afterTrimRemove()
+		if (i+1-next)%cacheProgressEvery == 0 {
+			save(i + 1)
+		}
+	}
+	return cur, true
+}
+
+// resumeTrim continues the plan an earlier pass left (SPEC §6.2).
+func resumeTrim(ctx context.Context, o cacheTrimOpts, rep cacheReport, p *trimPlan, pr trimProgress, free int64) (cacheReport, error) {
+	units := map[string]*cacheUnit{}
+	if o.Tools != "" {
+		// The tools volume (mise installs) is small: scanned for the
+		// installs a cut marker in the plan takes along.
+		if _, tu, err := cacheScan(o.Tools, true, map[[2]uint64]bool{}); err == nil {
+			for k, u := range tu {
+				units[k] = u
+			}
+		}
+	}
+	rep.Used = pr.Cur
+	cur, complete := runTrimPlan(ctx, o, p, pr.Next, pr.Cur, units, true, &rep)
+	if complete {
+		dropTrimPlan(o)
 	}
 	rep.After = max(cur, 0)
-	rep.Reclaimed = used - rep.After
+	rep.Reclaimed = rep.Used - rep.After
 	if f, _, err := o.DiskSpace(o.Cache); err == nil {
 		rep.Free = f
+	} else {
+		rep.Free = free
 	}
-	rep.Futile = rep.Free < rep.Reserve && deletable-rep.Reclaimed <= 0
+	rep.Futile = complete && rep.Free < rep.Reserve && rep.After > p.Target
 	return rep, nil
+}
+
+// loadTrimPlan returns the plan an earlier pass left with its progress,
+// when it is of these volumes and younger than cachePlanMaxAge.
+func loadTrimPlan(o cacheTrimOpts) (*trimPlan, trimProgress, bool) {
+	var p trimPlan
+	var pr trimProgress
+	b, err := os.ReadFile(filepath.Join(o.Cache, cachePlanFile))
+	if err != nil || json.Unmarshal(b, &p) != nil {
+		return nil, pr, false
+	}
+	if p.Cache != o.Cache || p.Tools != o.Tools || o.Now().Sub(p.Made) > cachePlanMaxAge || o.Now().Before(p.Made) {
+		dropTrimPlan(o)
+		return nil, pr, false
+	}
+	pr = trimProgress{Made: p.Made, Cur: p.Used}
+	if b, err := os.ReadFile(filepath.Join(o.Cache, cacheProgressFile)); err == nil {
+		var got trimProgress
+		if json.Unmarshal(b, &got) == nil && got.Made.Equal(p.Made) && got.Next >= 0 && got.Next <= len(p.Entries) {
+			pr = got
+		}
+	}
+	return &p, pr, true
+}
+
+// saveTrimPlan and saveTrimProgress write atomically; a write that fails
+// (a disk too full for it) only costs the next pass its scan.
+func saveTrimPlan(o cacheTrimOpts, p *trimPlan) {
+	if len(p.Entries) == 0 {
+		return
+	}
+	if b, err := json.Marshal(p); err == nil {
+		writeFileAtomic(filepath.Join(o.Cache, cachePlanFile), b, 0o644)
+		os.Remove(filepath.Join(o.Cache, cacheProgressFile))
+	}
+}
+
+func saveTrimProgress(o cacheTrimOpts, pr trimProgress) {
+	if b, err := json.Marshal(pr); err == nil {
+		writeFileAtomic(filepath.Join(o.Cache, cacheProgressFile), b, 0o644)
+	}
+}
+
+func dropTrimPlan(o cacheTrimOpts) {
+	os.Remove(filepath.Join(o.Cache, cachePlanFile))
+	os.Remove(filepath.Join(o.Cache, cacheProgressFile))
+}
+
+// unitExists: some part of u is still there.
+func unitExists(u *cacheUnit) bool {
+	for _, m := range append([]string{u.path}, u.members...) {
+		if _, err := os.Lstat(m); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// unitLast is u's latest access or change of a file, as cacheScan reads it.
+func unitLast(u *cacheUnit) time.Time {
+	var last time.Time
+	paths := u.members
+	if len(paths) == 0 {
+		paths = []string{u.path}
+	}
+	for _, root := range paths {
+		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			var st unix.Stat_t
+			if unix.Lstat(p, &st) != nil {
+				return nil
+			}
+			t := time.Unix(st.Atim.Unix())
+			if mt := time.Unix(st.Mtim.Unix()); mt.After(t) {
+				t = mt
+			}
+			if t.After(last) {
+				last = t
+			}
+			return nil
+		})
+	}
+	return last
 }
 
 func scanCaches(o cacheTrimOpts) (int64, map[string]*cacheUnit, error) {

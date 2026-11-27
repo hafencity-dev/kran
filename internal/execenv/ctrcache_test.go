@@ -3,6 +3,7 @@ package execenv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -617,5 +618,119 @@ func TestGoModPartialBelongsToItsUnit(t *testing.T) {
 	key, ex, ok := goModVersionKey(strings.Split("gomod/cache/download/example.com/m/@v/v1.0.0.partial", "/"))
 	if !ok || ex || key != "gomod/example.com/m@v1.0.0" {
 		t.Fatalf("%q %v %v", key, ex, ok)
+	}
+}
+
+// A container job that starts stops a trim (it is killed); the next pass
+// goes on with the same plan, in least-recently-used order, without
+// scanning the cache volume again, and completes; an entry of the plan
+// that a job used in between stays (SPEC §6.2, 2026-11-27: mariuspc's
+// caches grew from 20 to 60 GB while each pass was stopped).
+func TestTrimResumesWhereAStartingJobStoppedIt(t *testing.T) {
+	now := time.Date(2026, 11, 27, 22, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	base := t.TempDir()
+	cache, tools := filepath.Join(base, "cache"), filepath.Join(base, "tools")
+	t.Cleanup(func() { removeAllForce(base) })
+	cacheFixture(t, cache, cacheLockFile, 0, now)
+	const n = 40
+	entry := func(i int) string { return fmt.Sprintf("go-build/%02x/entry", i) }
+	for i := 0; i < n; i++ { // entry 0 is the least recently used
+		cacheFixture(t, cache, entry(i), 1<<20, now.Add(-time.Duration(n-i)*day))
+	}
+	clock := now
+	o := cacheTrimOpts{Cache: cache, Tools: tools, Budget: 10 << 20, Floor: 1 << 20, Reserve: 1 << 20, Recent: time.Hour,
+		Now: func() time.Time { return clock }, DiskSpace: func(string) (int64, int64, error) { return 50 * gib, 100 * gib, nil }}
+	scans := 0
+	oldScan, oldRemove := onCacheScan, afterTrimRemove
+	t.Cleanup(func() { onCacheScan, afterTrimRemove = oldScan, oldRemove })
+	onCacheScan = func(root string) {
+		if root == cache {
+			scans++
+		}
+	}
+
+	// Pass 1: a job starts after 20 deletions (the trim is stopped).
+	ctx, cancel := context.WithCancel(context.Background())
+	removed := 0
+	afterTrimRemove = func() {
+		if removed++; removed == 20 {
+			cancel()
+		}
+	}
+	rep1, err := trimCaches(ctx, o)
+	if err != nil || rep1.Removed != 20 {
+		t.Fatalf("pass 1: %+v %v", rep1, err)
+	}
+	if !exists(filepath.Join(cache, cachePlanFile)) || !exists(filepath.Join(cache, cacheProgressFile)) {
+		t.Fatal("a stopped pass left no plan to resume")
+	}
+	for i := 0; i < 20; i++ {
+		if exists(filepath.Join(cache, entry(i))) {
+			t.Fatalf("pass 1 kept %s, not least recently used first", entry(i))
+		}
+	}
+	// Between the passes a job uses entry 25 (in the plan, not reached).
+	cacheFixture(t, cache, entry(25), 1<<20, now.Add(30*time.Minute))
+	clock = now.Add(40 * time.Minute)
+
+	// Pass 2: nothing stops it.
+	afterTrimRemove = func() {}
+	scans = 0
+	rep2, err := trimCaches(context.Background(), o)
+	if err != nil {
+		t.Fatalf("pass 2: %v", err)
+	}
+	if scans != 0 {
+		t.Errorf("pass 2 scanned the cache volume %d times instead of resuming", scans)
+	}
+	if exists(filepath.Join(cache, cachePlanFile)) || exists(filepath.Join(cache, cacheProgressFile)) {
+		t.Error("a completed pass left its plan")
+	}
+	if rep2.Removed == 0 || rep2.After > rep2.Budget*8/10+(1<<20) {
+		t.Errorf("pass 2 did not complete the trim: %+v", rep2)
+	}
+	if !exists(filepath.Join(cache, entry(25))) {
+		t.Error("an entry a job used since the plan was made was removed")
+	}
+	// Least recently used first across both passes: whatever stays is
+	// newer than whatever went (entry 25 aside).
+	lastGone, firstKept := -1, n
+	for i := 0; i < n; i++ {
+		if i == 25 {
+			continue
+		}
+		if exists(filepath.Join(cache, entry(i))) {
+			firstKept = min(firstKept, i)
+		} else {
+			lastGone = i
+		}
+	}
+	if lastGone > firstKept {
+		t.Errorf("entry %d went while the older entry %d stayed", lastGone, firstKept)
+	}
+	// A fresh scan agrees with the report.
+	used, _, _ := scanCaches(o)
+	if used > o.Budget {
+		t.Errorf("caches use %d bytes after both passes, over the %d budget", used, o.Budget)
+	}
+
+	// A plan older than cachePlanMaxAge is not resumed: a new pass scans.
+	for i := 0; i < n; i++ {
+		cacheFixture(t, cache, entry(i), 1<<20, now.Add(-time.Duration(n-i)*day))
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	removed = 0
+	afterTrimRemove = func() {
+		if removed++; removed == 5 {
+			cancel()
+		}
+	}
+	trimCaches(ctx, o)
+	afterTrimRemove = func() {}
+	clock = clock.Add(cachePlanMaxAge + time.Minute)
+	scans = 0
+	if _, err := trimCaches(context.Background(), o); err != nil || scans == 0 {
+		t.Errorf("an old plan was resumed (scans %d, %v)", scans, err)
 	}
 }
