@@ -147,6 +147,14 @@ type UIConfig struct {
 }
 
 type RuntimeConfig struct {
+	// JobSpoolBudget bounds the bytes that finished jobs' dirs hold on this
+	// machine, e.g. "5GiB" (output spools go first, then whole dirs, oldest
+	// first; running jobs never); "" = 5 GiB, "0" = no bound.
+	JobSpoolBudget string `toml:"job_spool_budget"`
+	// BlobCap bounds the blob cache of synced files, e.g. "8GiB"; "" = 20
+	// GiB (8 GiB on a Mac, whose Linux VM's disk shares the volume), at
+	// most a tenth of the disk.
+	BlobCap string `toml:"blob_cap"`
 	// Native: whether other machines' jobs may run natively here, with
 	// the owner's own toolchains, caches and volume (auto | true | false;
 	// false: they run here only in the Linux container). This machine's
@@ -359,6 +367,16 @@ func (c *Config) Validate() error {
 	if b := c.Accept.DiskReserve; b != "" {
 		if _, err := ParseSize(b); err != nil {
 			errs = append(errs, fmt.Errorf("accept.disk_reserve: %w", err))
+		}
+	}
+	if b := c.Runtime.JobSpoolBudget; b != "" {
+		if _, err := ParseSize(b); err != nil {
+			errs = append(errs, fmt.Errorf("runtime.job_spool_budget: %w", err))
+		}
+	}
+	if b := c.Runtime.BlobCap; b != "" {
+		if n, err := ParseSize(b); err != nil || n <= 0 {
+			errs = append(errs, fmt.Errorf("runtime.blob_cap: %q is not a size above zero (e.g. \"8GiB\")", b))
 		}
 	}
 	if b := c.Runtime.Container.CacheBudget; b != "" {

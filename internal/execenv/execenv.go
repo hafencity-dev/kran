@@ -132,8 +132,12 @@ type Options struct {
 	NodeName    string
 	Self        string // path of the running kran binary (for `kran internal supervise`)
 	LinuxBinary string // path to a linux kran binary of the node arch (container runtime on darwin)
-	BlobCap     int64  // bytes; 0 = default
-	DiskFloor   int64  // bytes; 0 = default max(10 GiB, 5%)
+	BlobCap     int64  // bytes; 0 = default (20 GiB, 8 GiB on a host of a VM, at most a tenth of the disk)
+	// JobSpoolBudget bounds the bytes finished jobs' dirs hold (their
+	// output spools go first, then whole dirs, oldest first); 0 =
+	// DefaultJobSpoolBudget, below zero = no bound.
+	JobSpoolBudget int64
+	DiskFloor      int64 // bytes; 0 = default max(10 GiB, 5%)
 	// CacheBudget bounds the container runtime's shared caches (bytes;
 	// 0 = min(20 GiB, a quarter of the Docker disk)).
 	CacheBudget int64
@@ -170,6 +174,14 @@ type Options struct {
 	// disk off until then (runtime.container.host_trim_off_until; zero:
 	// on). The placement bound holds regardless.
 	HostTrimOffUntil time.Time
+}
+
+// Trimmer is the optional part of a Manager that runs the trim pass on
+// demand (`kran trim`): idle workspaces, finished job spool over its
+// budget, blobs over their cap. It never removes a volume, an image or a
+// running job's dir. dry removes nothing.
+type Trimmer interface {
+	Trim(ctx context.Context, dry bool) proto.TrimResult
 }
 
 // New returns the production Manager.

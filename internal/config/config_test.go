@@ -374,3 +374,32 @@ func TestHostTrimOffUntilSetting(t *testing.T) {
 		t.Fatalf("a bad value: %v", err)
 	}
 }
+
+// runtime.job_spool_budget and runtime.blob_cap are sizes; the budget may
+// be 0 (no bound), the cap may not.
+func TestHostBoundSettings(t *testing.T) {
+	for _, v := range []string{"", "0", "5GiB", "512M"} {
+		c := Defaults()
+		c.Runtime.JobSpoolBudget = v
+		if err := c.Validate(); err != nil {
+			t.Errorf("job_spool_budget = %q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"", "8GiB"} {
+		c := Defaults()
+		c.Runtime.BlobCap = v
+		if err := c.Validate(); err != nil {
+			t.Errorf("blob_cap = %q: %v", v, err)
+		}
+	}
+	c := Defaults()
+	c.Runtime.JobSpoolBudget = "lots"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "job_spool_budget") {
+		t.Fatalf("a bad budget: %v", err)
+	}
+	c = Defaults()
+	c.Runtime.BlobCap = "0"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "blob_cap") {
+		t.Fatalf("a zero cap: %v", err)
+	}
+}

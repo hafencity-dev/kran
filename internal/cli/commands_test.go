@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -384,6 +385,40 @@ func TestReserveCommand(t *testing.T) {
 	cl.drainErr = &client.APIError{Status: 409, Message: "laptop runs kran 0.1.12, which does not know this yet (…); nothing changed"}
 	if code := a.Execute(context.Background(), []string{"reserve", "laptop", "--cpus", "4"}); code != 1 || !strings.Contains(errb.String(), "nothing changed") {
 		t.Fatal(code, errb.String())
+	}
+}
+
+// Trim is the daemon client's trim (an optional part of the interface).
+func (c *stateClient) Trim(_ context.Context, node string, req proto.TrimRequest) (proto.TrimResult, error) {
+	c.got = append(c.got, fmt.Sprintf("trim:%s:%v", node, req.DryRun))
+	if c.drainErr != nil {
+		return proto.TrimResult{}, c.drainErr
+	}
+	return proto.TrimResult{Node: "devmac", DryRun: req.DryRun, JobOuts: 12, JobOutsFreed: 5 << 30, Blobs: 2, BlobsFreed: 3 << 30,
+		JobSpoolBound: 5 << 30, SpoolBefore: 19 << 30, SpoolAfter: 5 << 30}, nil
+}
+
+// kran trim asks for this machine or --node, passes --dry-run, and says
+// what went and how much that freed; a refusal exits 1 with its reason.
+func TestTrimCommand(t *testing.T) {
+	cl := &stateClient{}
+	a, out, errb := testApp(cl)
+	if code := a.Execute(context.Background(), []string{"trim", "--node", "devmac", "--dry-run"}); code != 0 || cl.got[len(cl.got)-1] != "trim:devmac:true" ||
+		!strings.Contains(out.String(), "devmac: would remove 0 idle workspaces, 12 job output spools (5.0 GiB)") ||
+		!strings.Contains(out.String(), "8.0 GiB freed in all") || !strings.Contains(out.String(), "dry run: nothing was removed") ||
+		!strings.Contains(out.String(), "19.0 GiB before, 5.0 GiB after, budget 5.0 GiB") {
+		t.Fatal(code, cl.got, out.String(), errb.String())
+	}
+	out.Reset()
+	if code := a.Execute(context.Background(), []string{"trim"}); code != 0 || cl.got[len(cl.got)-1] != "trim::false" || !strings.Contains(out.String(), "devmac: removed ") || strings.Contains(out.String(), "dry run") {
+		t.Fatal(code, cl.got, out.String())
+	}
+	cl.drainErr = &client.APIError{Status: 409, Message: "devmac runs kran 0.1.12, which does not know `kran trim` yet"}
+	if code := a.Execute(context.Background(), []string{"trim", "-n", "devmac"}); code != 1 || !strings.Contains(errb.String(), "cannot trim devmac") || !strings.Contains(errb.String(), "does not know") {
+		t.Fatal(code, errb.String())
+	}
+	if code := a.Execute(context.Background(), []string{"trim", "extra"}); code != 2 {
+		t.Fatalf("an argument: exit %d", code)
 	}
 }
 

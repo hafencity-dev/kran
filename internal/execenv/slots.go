@@ -601,6 +601,33 @@ func (p *slotPool) evictLRUSkipping(loc slotLoc, usedBefore time.Time, skip func
 	return best
 }
 
+// idleCount is how many slots at loc evictLRUSkipping would hand out one
+// after the other: none busy or being removed, none used after usedBefore,
+// none skipped. It removes nothing.
+func (p *slotPool) idleCount(loc slotLoc, usedBefore time.Time, skip func(*slot) bool) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ents, err := os.ReadDir(p.l.slotsDir()); err == nil {
+		for _, e := range ents {
+			if e.IsDir() && validRepoID(e.Name()) == nil {
+				p.load(e.Name())
+			}
+		}
+	}
+	n := 0
+	for _, ss := range p.repos {
+		for _, s := range ss {
+			if s.busy || s.removing || s.loc != loc || (skip != nil && skip(s)) {
+				continue
+			}
+			if p.lastUsed(s).Before(usedBefore) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // lastUsed is the slot's last use (caller holds mu). Metadata without one
 // (written by an older kran, or missing) counts from the latest change of
 // the slot's files we can see, else from now: an unknown age never makes

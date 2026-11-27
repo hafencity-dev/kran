@@ -46,7 +46,9 @@ type hostTrimState struct {
 	mu      sync.Mutex
 	last    *proto.VMHostTrim
 	passAt  time.Time
-	offSaid bool // the pass being off was logged
+	offSaid bool       // the pass being off was logged
+	spoolAt time.Time  // the last bound of the job spool (jobspool.go)
+	trimMu  sync.Mutex // one trim by hand at a time (trim.go)
 }
 
 // vmHostDisk is the node's fresh reading of the host under its VM's disk,
@@ -244,18 +246,24 @@ func (m *manager) hostTrimGuestSlots(ctx context.Context, want int64) (int, int6
 // gained want. Without a reading of that disk it removes nothing: it
 // could not tell when to stop.
 func (m *manager) trimIdleSlotsFor(ctx context.Context, loc slotLoc, space func() (int64, error), want int64) (int, int64) {
+	return m.trimIdleSlotsMax(ctx, loc, space, want, slotReclaimMax)
+}
+
+// trimIdleSlotsMax is trimIdleSlotsFor with its own bound on the slots
+// removed (a trim asked for by hand takes more than the reaper's pass).
+func (m *manager) trimIdleSlotsMax(ctx context.Context, loc slotLoc, space func() (int64, error), want int64, most int) (int, int64) {
 	start, err := space()
 	if err != nil {
 		m.logf("disk: the VM's disk is not read (%v); its idle workspaces stay", err)
 		return 0, 0
 	}
 	free, n := start, 0
-	for i := 0; i < slotReclaimMax && free-start < want && ctx.Err() == nil; i++ {
+	for i := 0; i < most && free-start < want && ctx.Err() == nil; i++ {
 		s := m.pool.evictLRUSkipping(loc, m.pool.now().Add(-slotReclaimMinIdle), m.slotStuck)
 		if s == nil {
 			break
 		}
-		m.logf("disk: removing idle slot %s/%d (last used %s) in the Linux VM: the host under its disk is short", short(s.repo), s.index, m.slotLastUsed(s).Format(time.DateTime))
+		m.logf("disk: removing idle slot %s/%d (last used %s) for a trim of the disk it is on", short(s.repo), s.index, m.slotLastUsed(s).Format(time.DateTime))
 		if err := m.removeSlot(ctx, s); err != nil {
 			m.giveBackSlot(ctx, s, err)
 			if !slotOwnedError(err) {
@@ -328,21 +336,30 @@ func (m *manager) hostTrimJobDirs(want int64) (int, int64) {
 			}
 		}
 		size := dirSize(dir)
-		var spec superSpec
-		if readJSON(filepath.Join(dir, fileSpec), &spec) == nil && spec.CtlPath != "" && !strings.HasPrefix(spec.CtlPath, dir) {
-			os.Remove(spec.CtlPath)
-		}
-		if err := os.RemoveAll(dir); err != nil {
+		if err := m.dropJobDir(c.id, dir); err != nil {
 			m.logf("disk: removing job dir %s: %v", c.id, err)
 			continue
 		}
-		m.jobsMu.Lock()
-		delete(m.jobs, c.id)
-		m.jobsMu.Unlock()
 		freed += size
 		n++
 	}
 	return n, freed
+}
+
+// dropJobDir removes a finished job's dir (and its control socket when
+// that lies outside) and forgets the job.
+func (m *manager) dropJobDir(id, dir string) error {
+	var spec superSpec
+	if readJSON(filepath.Join(dir, fileSpec), &spec) == nil && spec.CtlPath != "" && !strings.HasPrefix(spec.CtlPath, dir) {
+		os.Remove(spec.CtlPath)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	m.jobsMu.Lock()
+	delete(m.jobs, id)
+	m.jobsMu.Unlock()
+	return nil
 }
 
 // dirSize is the bytes the regular files under dir hold on the disk.

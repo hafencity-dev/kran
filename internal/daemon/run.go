@@ -132,6 +132,7 @@ func run(ctx context.Context, opts Options) error {
 		StateDir: dirs.State, NodeName: cfg.Name, Self: self, Logf: logf, Namespace: ns,
 		Container: cfg.ContainerEnabled, CacheBudget: cfg.CacheBudget, DiskReserve: cfg.DiskReserve, SlotsPerRepo: cfg.SlotsPerRepo,
 		FreshHomeFor: cfg.FreshHomeFor, FsyncOff: cfg.FsyncOff,
+		JobSpoolBudget: cfg.JobSpoolBudget, BlobCap: cfg.BlobCap,
 		// Placed there by `kran link`/`kran upgrade`; the Docker VM runs the
 		// host's architecture (Apple Silicon → linux/arm64).
 		LinuxBinary: linuxBinary(),

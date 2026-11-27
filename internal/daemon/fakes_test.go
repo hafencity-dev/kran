@@ -488,6 +488,7 @@ type fakeExec struct {
 	startNoHandover bool
 
 	mu           sync.Mutex
+	trims        []bool // the dry flag of each Trim (trim_test.go)
 	blobs        map[string][]byte
 	slots        map[string]bool
 	procs        map[string]*fakeProc
