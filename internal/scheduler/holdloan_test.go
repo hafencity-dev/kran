@@ -696,6 +696,11 @@ func TestHoldLoanLendsWhatARunningClassJobLeaves(t *testing.T) {
 	if _, err := s.Admit(newJob("walls", "z", 2, 2*gib, 3600, classJob()), proto.RuntimeContainer); err != nil {
 		t.Fatal(err)
 	}
+	// 9 CPUs would fit the 10 left, but not what is left of them after the
+	// room kept for one more side.
+	if ae := admitErr(t, s, loanJob("w0", 9, 300)); !strings.Contains(ae.Reason, "after what one more job of the class would take") {
+		t.Fatalf("w0: %q, the kept room is lent", ae.Reason)
+	}
 	pl, err := s.Admit(loanJob("w1", 6, 300), proto.RuntimeContainer)
 	if err != nil || !pl.HoldLoan {
 		t.Fatalf("w1: %+v %v, want a loan beside the running class job", pl, err)
@@ -731,6 +736,9 @@ func TestHoldLoanLendsWhatARunningClassJobLeaves(t *testing.T) {
 func TestHoldLoanOriginLendsBesideARunningClassJob(t *testing.T) {
 	s, _ := lendingOrigin(t, true)
 	placed(t, s.Submit(newJob("walls", "z", 2, 2*gib, 3600, remoteOnly(), classJob())))
+	// 9 CPUs fit the 10 left of the hold, not what is left after the room
+	// kept for one more side (8).
+	pending(t, s.Submit(newJob("big", "y", 9, gib, 300, remoteOnly(), rerun())))
 	pl := placed(t, s.Submit(newJob("a", "x", 6, gib, 300, remoteOnly(), rerun())))
 	if pl.Node != "devmac" || !pl.HoldLoan {
 		t.Fatalf("a: %+v, want a loan beside the class job", pl)
