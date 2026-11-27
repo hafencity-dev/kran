@@ -29,7 +29,8 @@ func sparseFile(t *testing.T, path string, size int64) {
 }
 
 // On a Mac the node reads the host side of its lima VM's disk (SPEC §6.3):
-// the instance's diffdisk and colima's data disk of the same instance, how
+// the instance's disk (lima 2; the fixture's is empty) or diffdisk and
+// colima's data disk of the same instance, how
 // much more they may grow, and the volume under them; another instance's
 // data disk is not its own. The reading needs no helper container and
 // travels with the container runtime's metrics.
@@ -46,7 +47,7 @@ func TestVMDiskReadFromTheInstanceFiles(t *testing.T) {
 	if h == nil {
 		t.Fatal("no VM disk reading")
 	}
-	want := []string{filepath.Join(inst, "diffdisk"), filepath.Join(filepath.Dir(inst), "_disks", "colima", "datadisk")}
+	want := []string{filepath.Join(inst, "disk"), filepath.Join(inst, "diffdisk"), filepath.Join(filepath.Dir(inst), "_disks", "colima", "datadisk")}
 	if strings.Join(h.Files, ",") != strings.Join(want, ",") || h.Instance != inst {
 		t.Fatalf("files %q of %q, want %q", h.Files, h.Instance, want)
 	}
@@ -71,7 +72,7 @@ func TestVMDiskReadWithoutTheHelper(t *testing.T) {
 	sparseFile(t, filepath.Join(inst, "diffdisk"), 3<<30)
 	d.refresh(context.Background())
 	rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: d.p.now()})
-	if rm.Inside != nil || rm.VMDisk == nil || len(rm.VMDisk.Files) != 1 {
+	if rm.Inside != nil || rm.VMDisk == nil || len(rm.VMDisk.Files) != 2 {
 		t.Fatalf("inside %+v, VM disk %+v", rm.Inside, rm.VMDisk)
 	}
 }

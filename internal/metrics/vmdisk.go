@@ -14,8 +14,8 @@ import (
 )
 
 // The host side of kran's VM disk (SPEC §6.3): a lima VM's disk is a file
-// in its instance directory (diffdisk; colima adds a data disk under the
-// lima home's _disks/<instance>/datadisk) that grows on the host as the
+// in its instance directory (diffdisk; "disk" since lima 2; colima adds a
+// data disk under the lima home's _disks/<instance>/datadisk) that grows on the host as the
 // guest writes, up to its apparent size. The node reads the volume
 // holding the files and how much more they may grow, so that a VM with
 // room inside never outgrows the Mac around it (devmac 2026-11-27: 46 GB
@@ -24,6 +24,7 @@ import (
 // vmDiskFiles are the disk files of a lima instance that exist.
 func vmDiskFiles(inst string) []string {
 	cands := []string{
+		filepath.Join(inst, "disk"),
 		filepath.Join(inst, "diffdisk"),
 		filepath.Join(filepath.Dir(inst), "_disks", filepath.Base(inst), "datadisk"),
 	}

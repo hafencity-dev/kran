@@ -864,7 +864,7 @@ Eligibility filters, each failing filter gives a reason string:
   `diffdisk` 220 GB apparent and 172 GB allocated, 46 GB free in the guest
   and 28 GB free on the Mac's Data volume, falling 16 GB in 3.5 h. A Mac
   node finds its VM's disk files through the lima instance behind its
-  engine socket (`<instance>/diffdisk`, and a colima data disk
+  engine socket (`<instance>/diffdisk`, `<instance>/disk` since lima 2, and a colima data disk
   `<lima home>/_disks/<instance>/datadisk`) and reads, at most every 30 s,
   the host volume holding them (statfs) and how much they may still grow
   (apparent size, a qcow2 image's virtual size, less allocated blocks): `RuntimeMetrics.vm_disk`
