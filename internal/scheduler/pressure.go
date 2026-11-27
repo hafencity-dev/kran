@@ -115,6 +115,14 @@ func hostShortOfMemory(m proto.NodeMetrics, info proto.NodeInfo, reserve int64) 
 	return info.MemTotal > 0 && m.MemAvailable < info.MemTotal/10
 }
 
+// HostShortOfMemory is hostShortOfMemory for the node's own use: a Mac
+// gives its VM's page cache back while its host is short (SPEC §6.3,
+// "returning a VM's memory"), by the same test that binds the VM's jobs to
+// the host's live memory.
+func HostShortOfMemory(m proto.NodeMetrics, info proto.NodeInfo, reserve int64) bool {
+	return hostShortOfMemory(m, info, reserve)
+}
+
 // vmPressure is the contention a job in the node's Linux VM sees: the
 // host's (the VM's cores, memory and disk are the host's) plus the VM's
 // own CPU saturation.

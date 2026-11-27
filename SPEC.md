@@ -583,8 +583,13 @@ another directory and goes only with `--print-spec`.
   Virtualization.framework it was read at up to 1.6 times the VM's size.) A
   VM there never gives memory back, so what it touched it holds until it
   restarts; the figure of a krunkit VM may fall again, since libkrun's
-  free page reporting can return pages the guest frees (kran does not
-  check this). A figure that lags behind such a fall errs high, which is
+  free page reporting can return pages the guest frees. Whether the tied
+  process does is read from its arguments when it is tied (krunkit's
+  `--free-page-reporting`, a qemu virtio-balloon's
+  `free-page-reporting=on`) and sent as `inside.vm_returns_free`, also when
+  its figures are refused below; the reading also carries the guest's file
+  page cache (`inside.file_cache`, `Active(file)` + `Inactive(file)`) and
+  its swap (`inside.swap_total`), for returning a VM's memory (§6.3). A figure that lags behind such a fall errs high, which is
   safe. Read in that order, a page the VM touches between the two reads
   shows as used inside and not yet as held. No figure is sent, and
   `inside.vm_why` says why, when the runtime is not served by a lima or
@@ -1558,6 +1563,48 @@ once: a job that was admitted keeps running when the host runs short
 afterwards (kran stops no job for it); it is slowed like everything on
 that host, the score carries the host's contention into the runtime
 (below), and new jobs meet the guard.
+
+**Returning a VM's memory.** A guest kernel keeps what it read as page
+cache until something inside needs the memory; the host's shortage is not
+the guest's, so nothing does. A hypervisor with free page reporting takes
+back only what the guest frees, in free blocks of 2 MiB (the guest's
+`page_reporting_order` 9), so a guest whose memory is page cache holds the
+host's memory as if jobs used it. On a node whose reading says
+`vm_returns_free` and whose guest has no swap, the node therefore keeps the
+guest's page cache small, every minute, judged by a reading taken after its
+last step: beyond a quarter of the VM's memory always, and, while the host
+is short of memory by the guard's own test (c), beyond a thirty-second of
+it (at least 512 MiB). A step asks the guest's kernel to reclaim what is
+beyond (at least 1 GiB, 256 MiB while short, at most 8 GiB a step:
+`memory.reclaim` on the guest's cgroup2 root, the kernel's own reclaim,
+coldest pages first, which without swap takes page cache and slab only,
+never a process's memory) and then compacts the guest's memory
+(`vm.compact_memory`), so the freed pages form blocks the hypervisor takes;
+while the host is short and nothing is left to reclaim, it compacts at
+most every five minutes if 1 GiB or more is free inside. The step is a
+one-shot container of the runner image (`kran.role=memreturn`): root of
+the guest with no capability, no network, a read-only root, the guest's
+`/sys/fs/cgroup` and `/proc/sys/vm` bind-mounted and nothing else; it needs
+no `--privileged`, since both files are written through their owner's
+permission bits. The log sums the steps up every ten minutes at most.
+`[runtime.container] vm_return = "off"` turns it off. A VM that keeps
+every page it touched (Virtualization.framework) gets no step: it would
+cost the jobs their cache and give the host nothing. The guard does not
+change: while the host is short it binds the VM, and it lets go when the
+host's own verdict does.
+Why (2026-11-27 17:15Z, macbook-temp, Mac of 48 GiB, krunkit VM of 35.2
+GiB with free page reporting, one job): inside the VM 4.6 GiB free, 21.8
+GiB `Cached` (18.5 GiB of it `Inactive(file)`); the krunkit process held 30
+GB (footprint's Dirty), the Mac had 13 GB available, 3.5 of 4 GiB swap
+used and 21.5 GB occupied by its compressor (much of it the guest's idle
+page cache), at macOS's `warn` since 13:47Z; kran showed the VM as 0 of 11
+CPUs and 0 B free, bound by the Mac. The pilot's timer in that guest
+(drop the clean page cache, then compact, every ten minutes but only while
+no job ran) had last acted at 10:20Z; when it did (05:41Z), the krunkit
+footprint fell from 28.8 GB to 11.1 GB in 60 s and the Mac went from
+`warn` to `normal` (free 50 % to 70 %, by `memory_pressure`). Waiting for
+an idle VM gives nothing back on a node that is never idle; reclaiming
+what is beyond a share, coldest first, does, while a job runs.
 
 A node reports its room per pool: `NodeState.free` is the host pool
 (what a native job gets), `NodeState.free_by_runtime` what a job of each

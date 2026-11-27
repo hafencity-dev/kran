@@ -65,7 +65,8 @@ func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.
 		held = checkVMHeld(held, total, free)
 		diskFree, diskTotal := d.readInsideDisk(ctx, info, helper, now)
 		d.insideVerdict(&proto.RuntimeInside{Time: now.UTC(), MemTotal: total, MemAvailable: avail, MemFree: free,
-			VMTouched: held.touched, VMCompressed: held.compressed, VMWhy: held.why,
+			VMTouched: held.touched, VMCompressed: held.compressed, VMWhy: held.why, VMReturnsFree: held.returns,
+			FileCache: max(0, mi["Active(file)"]) + max(0, mi["Inactive(file)"]), SwapTotal: max(0, mi["SwapTotal"]),
 			DiskFree: diskFree, DiskTotal: diskTotal}, "")
 		if held.why != "" {
 			d.p.logOnce("vm-held:"+held.kind, "metrics: what this machine holds for its container runtime's VM is not measured: %s; all free memory inside the VM counts as new to the machine", held.why)

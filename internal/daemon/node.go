@@ -346,6 +346,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.goLoop(d.sliceLoop)
 	}
 	if d.deps.Exec != nil {
+		d.goLoop(d.vmReturnLoop)
 		d.goLoop(func(ctx context.Context) {
 			if err := d.deps.Exec.Run(ctx); err != nil && ctx.Err() == nil {
 				d.logf("execenv: background loops ended: %v", err)

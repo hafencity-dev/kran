@@ -326,6 +326,25 @@ func TestContainerFsyncSetting(t *testing.T) {
 	}
 }
 
+// runtime.container.vm_return is "on" (default) or "off" (SPEC §6.3).
+func TestContainerVMReturnSetting(t *testing.T) {
+	for _, v := range []string{"", "on", "off"} {
+		c := Defaults()
+		c.Runtime.Container.VMReturn = v
+		if err := c.Validate(); err != nil {
+			t.Errorf("vm_return = %q: %v", v, err)
+		}
+	}
+	c := Defaults()
+	c.Runtime.Container.VMReturn = "auto"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "runtime.container.vm_return") {
+		t.Fatalf("a bad value: %v", err)
+	}
+	if Defaults().Runtime.Container.VMReturn == "off" {
+		t.Fatal("vm_return must default to on")
+	}
+}
+
 func TestAcceptEnvAllowIsValidated(t *testing.T) {
 	c := Defaults()
 	c.Accept.EnvAllow = []string{"GOFLAGS", "MYAPP_*"}

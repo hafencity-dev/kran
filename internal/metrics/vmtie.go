@@ -44,6 +44,31 @@ type vmTie struct {
 	pid  int
 	comm string
 	at   time.Time
+	// returns: the process takes back what its guest frees (returnsFree).
+	returns bool
+}
+
+// returnsFree reports whether a hypervisor started with these arguments
+// takes back the memory its guest frees: krunkit (libkrun >= 1.19.8) with
+// --free-page-reporting, qemu with a virtio-balloon device whose
+// free-page-reporting is on. Virtualization.framework has no such device:
+// its VMs keep every page they touched (SPEC §6.2).
+func returnsFree(comm, args string) bool {
+	switch {
+	case comm == krunkitProcess:
+		for _, f := range strings.Fields(args) {
+			if f == "--free-page-reporting" || strings.HasPrefix(f, "--free-page-reporting=") {
+				return true
+			}
+		}
+	case strings.HasPrefix(comm, "qemu-system-"):
+		for _, f := range strings.Fields(args) {
+			if strings.Contains(f, "virtio-balloon") && strings.Contains(f, "free-page-reporting=on") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // limaInstance finds the lima instance whose VM serves the engine socket.
@@ -112,16 +137,16 @@ func (d *dockerProbe) tieVM(ctx context.Context, endpoint string, now time.Time)
 	t := d.tie
 	d.mu.Unlock()
 	if t.inst == inst && procs[t.pid] == t.comm && now.Sub(t.at) < tieEvery {
-		return t.pid, vmHeld{}
+		return t.pid, vmHeld{returns: t.returns}
 	}
 	pid, h := d.findVMProcess(ctx, inst, procs)
 	if h.why != "" {
 		return 0, h
 	}
 	d.mu.Lock()
-	d.tie = vmTie{inst: inst, pid: pid, comm: procs[pid], at: now}
+	d.tie = vmTie{inst: inst, pid: pid, comm: procs[pid], at: now, returns: h.returns}
 	d.mu.Unlock()
-	return pid, vmHeld{}
+	return pid, vmHeld{returns: h.returns}
 }
 
 func (d *dockerProbe) findVMProcess(ctx context.Context, inst string, procs map[int]string) (int, vmHeld) {
@@ -134,7 +159,7 @@ func (d *dockerProbe) findVMProcess(ctx context.Context, inst string, procs map[
 		if err != nil || !strings.Contains(string(args), inst+"/") {
 			return 0, refused("tie", fmt.Sprintf("the qemu named by lima instance %q does not run that instance", name))
 		}
-		return qp, vmHeld{}
+		return qp, vmHeld{returns: returnsFree(procs[qp], string(args))}
 	}
 	// krunkit: lima writes <instance>/krunkit.pid and removes it when krunkit
 	// exits. The pid file names the process; its arguments must still name
@@ -148,7 +173,7 @@ func (d *dockerProbe) findVMProcess(ctx context.Context, inst string, procs map[
 		if err != nil || !strings.Contains(string(args), anchor) {
 			return 0, refused("tie", fmt.Sprintf("the krunkit named by lima instance %q does not run that instance", name))
 		}
-		return kp, vmHeld{}
+		return kp, vmHeld{returns: returnsFree(krunkitProcess, string(args))}
 	}
 	// No pid file: the krunkit process whose arguments name the directory.
 	// If any candidate's arguments cannot be read, the count of processes
@@ -162,6 +187,7 @@ func (d *dockerProbe) findVMProcess(ctx context.Context, inst string, procs map[
 	if len(kr) > 0 {
 		sort.Strings(kr)
 		var held []int
+		returns := false
 		for _, p := range kr {
 			args, err := d.p.run(ctx, 3*time.Second, psPath(), "-ww", "-o", "args=", "-p", p)
 			if err != nil {
@@ -170,11 +196,12 @@ func (d *dockerProbe) findVMProcess(ctx context.Context, inst string, procs map[
 			if strings.Contains(string(args), anchor) {
 				pid, _ := strconv.Atoi(p)
 				held = append(held, pid)
+				returns = returnsFree(krunkitProcess, string(args))
 			}
 		}
 		switch len(held) {
 		case 1:
-			return held[0], vmHeld{}
+			return held[0], vmHeld{returns: returns}
 		case 0:
 			// Another instance's krunkit; the VZ rules below may still tie ours.
 		default:

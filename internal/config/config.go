@@ -178,6 +178,13 @@ type RuntimeConfig struct {
 		// (a seccomp filter; files that outlive the job still sync,
 		// SPEC §6.8, "fsync off").
 		Fsync string `toml:"fsync"`
+		// VMReturn is "on" (default) or "off": on a Mac whose VM takes
+		// back what its guest frees (free page reporting), the node
+		// reclaims the guest's page cache beyond a quarter of the VM, and
+		// beyond a thirty-second while the Mac is short of memory, and
+		// compacts the guest's free memory so the hypervisor can take it
+		// (SPEC §6.3, "returning a VM's memory").
+		VMReturn string `toml:"vm_return"`
 		// HostTrimOffUntil (RFC 3339) keeps the reaper's trim for the host
 		// under a Mac's VM disk off until then, e.g. through a measurement
 		// window on that Mac; "" = on. The placement bound holds
@@ -308,6 +315,11 @@ func (c *Config) Validate() error {
 	case "", "on", "off":
 	default:
 		errs = append(errs, fmt.Errorf("runtime.container.fsync: %q is not \"on\" or \"off\"", c.Runtime.Container.Fsync))
+	}
+	switch c.Runtime.Container.VMReturn {
+	case "", "on", "off":
+	default:
+		errs = append(errs, fmt.Errorf("runtime.container.vm_return: %q is not \"on\" or \"off\"", c.Runtime.Container.VMReturn))
 	}
 	for _, t := range c.Runtime.Container.FreshHomeFor {
 		if !proto.ValidAcceptTerm(t) {

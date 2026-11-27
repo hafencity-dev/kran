@@ -321,6 +321,18 @@ type RuntimeInside struct {
 	VMTouched    int64  `json:"vm_touched,omitempty"`
 	VMCompressed int64  `json:"vm_compressed,omitempty"`
 	VMWhy        string `json:"vm_why,omitempty"`
+	// VMReturnsFree: the hypervisor tied to the runtime (above) takes back
+	// the memory its guest frees (free page reporting: krunkit started with
+	// --free-page-reporting, qemu with a virtio-balloon whose
+	// free-page-reporting is on). Only then does reclaiming the guest's page
+	// cache give the host memory back (SPEC §6.3, "returning a VM's
+	// memory"); a Virtualization.framework VM keeps every page it touched.
+	VMReturnsFree bool `json:"vm_returns_free,omitempty"`
+	// FileCache is the guest kernel's file page cache (Active(file) +
+	// Inactive(file): clean or dirty file pages, never shared memory) and
+	// SwapTotal its swap; 0: none, or an older node.
+	FileCache int64 `json:"file_cache,omitempty"`
+	SwapTotal int64 `json:"swap_total,omitempty"`
 	// DiskFree and DiskTotal are the runtime's own disk where kran's job
 	// workspaces live (/kran/slots in the helper container: a VM's own disk,
 	// not the host's), read at most every RuntimeDiskEvery; 0: not read. A

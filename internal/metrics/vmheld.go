@@ -17,6 +17,9 @@ type vmHeld struct {
 	// kind names the check that refused it, without figures: the log says
 	// each kind once, however the figures in why move.
 	kind string
+	// returns: the tied process takes back what its guest frees; known
+	// once the process is tied, whatever the checks of its figures say.
+	returns bool
 }
 
 func refused(kind, why string) vmHeld { return vmHeld{why: why, kind: kind} }
@@ -35,9 +38,13 @@ func (d *dockerProbe) readVMHeld(ctx context.Context, endpoint string, now time.
 	}
 	out, err := d.p.run(ctx, 5*time.Second, "/usr/bin/footprint", "-p", strconv.Itoa(pid), "-f", "bytes", "--swapped")
 	if err != nil {
-		return refused("footprint", "footprint failed: "+firstLine(err.Error()))
+		r := refused("footprint", "footprint failed: "+firstLine(err.Error()))
+		r.returns = h.returns
+		return r
 	}
-	return parseFootprint(string(out))
+	r := parseFootprint(string(out))
+	r.returns = h.returns
+	return r
 }
 
 // parseFootprint reads `footprint -p <pid> -f bytes --swapped`: the TOTAL
@@ -81,13 +88,17 @@ func checkVMHeld(h vmHeld, total, free int64) vmHeld {
 	if h.why != "" {
 		return h
 	}
-	if used := total - free; h.touched < used-256<<20 {
-		return refused("less", fmt.Sprintf("the hypervisor process holds %d MiB, less than the %d MiB its VM uses: not this VM's", h.touched>>20, used>>20))
+	var r vmHeld
+	switch used := total - free; {
+	case h.touched < used-256<<20:
+		r = refused("less", fmt.Sprintf("the hypervisor process holds %d MiB, less than the %d MiB its VM uses: not this VM's", h.touched>>20, used>>20))
+	case h.touched > total+max(1<<30, total/10):
+		r = refused("more", fmt.Sprintf("the hypervisor process holds %d MiB, more than the VM's %d MiB: not this VM's", h.touched>>20, total>>20))
+	default:
+		return h
 	}
-	if h.touched > total+max(1<<30, total/10) {
-		return refused("more", fmt.Sprintf("the hypervisor process holds %d MiB, more than the VM's %d MiB: not this VM's", h.touched>>20, total>>20))
-	}
-	return h
+	r.returns = h.returns
+	return r
 }
 
 func absDiff(a, b int64) int64 {
