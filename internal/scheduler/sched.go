@@ -368,6 +368,9 @@ func (s *sched) Submit(job *proto.Job) Ticket {
 	if err := s.validate(j); err != nil {
 		return resolvedTicket(id, Placement{}, err)
 	}
+	if why := s.neverFits(j, now); why != "" {
+		return resolvedTicket(id, Placement{}, &UnplaceableError{Reason: why})
+	}
 	s.jobs[id] = j
 	s.enqueueOwner(j)
 	s.dispatch(now)

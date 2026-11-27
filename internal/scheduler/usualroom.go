@@ -84,9 +84,9 @@ func (v *nodeView) seeUsual(now time.Time) {
 	for _, rt := range v.rts {
 		mem := v.room(rt).Mem
 		for _, a := range v.allocs {
-			if rt.vm && !a.vm {
-				continue
-			}
+			// Every job counts, also a host job beside a VM runtime: it
+			// takes from the host's ledger the VM's room is judged by too,
+			// and jobs that pass the held one must not keep the peak low.
 			// What the job gives back: its booking, or what it uses where
 			// the node says so (its programs may hold more than it is
 			// booked at: a machine the owner's programs left looks empty).
@@ -119,33 +119,39 @@ func (v *nodeView) beyondUsual(vm bool, need int64, now time.Time) (int64, bool)
 	return p, ok && need > p
 }
 
-// neverFits is why a job pinned to a machine is refused at once: it asks
-// for more than the machine can ever offer in any runtime (its VM or its
-// memory less the reserve). "" for a job that is not pinned, a machine not
-// yet reported, or one that may fit when room is free. Unpinned jobs larger
-// than every machine still run alone on the largest (SPEC §6.3).
-func (s *sched) neverFits(j *sjob, views map[string]*nodeView, now time.Time) string {
-	if j.req.Node == "" {
+// neverFits is why a job pinned to a machine is refused at submit: it asks
+// for more than the machine can ever offer in any runtime (its VM's size, or
+// the memory less the reserve). Judged by the sizes, not by what other
+// containers hold now: that comes back. "" for a job that is not pinned, a
+// machine not yet reported, or one that may fit when room is free. Unpinned
+// jobs larger than every machine still run alone on the largest (SPEC §6.3).
+func (s *sched) neverFits(j *sjob, now time.Time) string {
+	if j.req.Node == "" || s.nodes[j.req.Node] == nil {
 		return ""
 	}
-	v := views[j.req.Node]
-	if v == nil || v.e.st.Info.CPUs == 0 && v.e.st.Info.MemTotal == 0 {
+	if st := s.nodes[j.req.Node].st; st.Info.CPUs == 0 && st.Info.MemTotal == 0 {
 		return ""
 	}
+	v := s.view(j.req.Node, now)
 	rts, why := s.eligible(j, v, now)
 	if why != nil || len(rts) == 0 {
 		return ""
 	}
+	ask := j.est.Mem
+	if !v.e.st.MeasuredBooking && j.req.Mem > 0 {
+		ask = j.req.Mem
+	}
 	var most int64
-	var ask int64
 	for _, rt := range rts {
-		c := s.candidate(j, v, rt, now)
-		if !c.oversize {
+		ever := v.host.capMem
+		if v.inVM(rt) && rt.rt.Mem < ever {
+			ever = rt.rt.Mem
+		}
+		if ask <= ever {
 			return ""
 		}
-		most = max(most, v.capMem(rt))
-		ask = max(ask, c.ak.mem)
+		most = max(most, ever)
 	}
-	return fmt.Sprintf("needs %s, but %s can never offer more than %s (its memory less the reserve); pin it to a larger machine or ask for less",
+	return fmt.Sprintf("needs %s, but %s can never offer more than %s (its memory or VM size less the reserve); pin it to a larger machine or ask for less",
 		fmtBytes(ask), j.req.Node, fmtBytes(most))
 }

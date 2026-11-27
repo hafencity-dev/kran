@@ -94,11 +94,7 @@ func (s *sched) dispatch(now time.Time) {
 	// bursts) then cost one evaluation per shape, not per job.
 	memo := map[string][2]string{}
 	for _, j := range queue {
-		why := s.refusedEverywhere(j)
-		if why == "" {
-			why = s.neverFits(j, views, now)
-		}
-		if why != "" {
+		if why := s.refusedEverywhere(j); why != "" {
 			s.removeQueued(j)
 			j.t.resolve(Placement{}, &UnplaceableError{Reason: why})
 			continue
