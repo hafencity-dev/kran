@@ -164,6 +164,22 @@ func (s *sched) mayPass(j *sjob, c *cand, holds map[string]hold, now time.Time, 
 		c.passNote = fmt.Sprintf("ends in ~%s, before %s can start (~%s)", fmtDur(c.total()), h.job, fmtDur(sh.start))
 		return true
 	}
+	// The held job asks for more than the machine usually has (usualroom.go):
+	// it is not plausibly next, so nothing it waits for is taken that it
+	// could use soon. It keeps its place and its hold; a job that fits
+	// beside it starts. Once the machine shows the room again, the peak
+	// rises and the hold binds as before.
+	if !sh.frozen && math.IsInf(sh.start, 1) {
+		need := h.res.Mem
+		if h.noBorrow {
+			need = max(need, h.ask.Mem)
+		}
+		if peak, beyond := c.v.beyondUsual(h.vm, need, now); beyond {
+			c.passes, c.passFirst = h.job, true
+			c.passNote = fmt.Sprintf("%s needs %s, more than %s has had free in the last hour (%s)", h.job, fmtBytes(need), c.v.name, fmtBytes(peak))
+			return true
+		}
+	}
 	if sh.extra == nil || c.v.e.st.MaxJobs > 0 {
 		return false
 	}

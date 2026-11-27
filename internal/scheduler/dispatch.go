@@ -83,6 +83,7 @@ func (s *sched) dispatch(now time.Time) {
 	for _, n := range names {
 		views[n] = s.view(n, now)
 		views[n].seeEmpty(now)
+		views[n].seeUsual(now)
 	}
 	queue := s.ordered(now)
 	holds := map[string]hold{}
@@ -93,7 +94,11 @@ func (s *sched) dispatch(now time.Time) {
 	// bursts) then cost one evaluation per shape, not per job.
 	memo := map[string][2]string{}
 	for _, j := range queue {
-		if why := s.refusedEverywhere(j); why != "" {
+		why := s.refusedEverywhere(j)
+		if why == "" {
+			why = s.neverFits(j, views, now)
+		}
+		if why != "" {
 			s.removeQueued(j)
 			j.t.resolve(Placement{}, &UnplaceableError{Reason: why})
 			continue
@@ -1087,6 +1092,18 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 			sep = "; "
 		}
 		r = "waiting: needs " + need + sep + strings.Join(parts, ", ")
+	}
+	// Where the ask is more than the machine usually has, say so: the caller
+	// can pin it elsewhere (usualroom.go).
+	now, said := s.opts.Now(), map[string]bool{}
+	for _, c := range cands {
+		if c.fits || c.oversize || said[c.v.name] || c.capRoom != "" || c.noSlot != "" {
+			continue
+		}
+		if peak, beyond := c.v.beyondUsual(c.rt.vm, c.startNeed(), now); beyond {
+			said[c.v.name] = true
+			r += fmt.Sprintf("; %s has had at most %s free in the last hour", c.v.name, fmtBytes(peak))
+		}
 	}
 	switch {
 	case j.req.Prefer == proto.PreferLocal:

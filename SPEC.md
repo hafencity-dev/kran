@@ -1690,7 +1690,18 @@ compared without the overcommit factor, since the held job gets that factor
 when it starts). With no known end that frees enough (non-kran load, jobs
 of other origins, a job larger than any node, which holds the whole node)
 the held job's start is unknown: then only the second rule applies, and
-nothing passes it by ending first. Its placement
+nothing passes it by ending first, with one exception: a held job whose
+memory is more than the machine's runtime could have offered kran in the
+last hour (the most it could book: free room plus what kran's own jobs give
+back, kept in five-minute slots, trusted after ten minutes of watching) is
+not plausibly next, and a job that fits beside it passes it. It keeps its
+hold, and binds again as soon as the machine shows the room. Its waiting
+reason then says "needs 12.0 GiB; macbook-main has had at most 9.6 GiB free
+in the last hour", so the caller can pin it elsewhere. A job pinned to a
+machine (`-n`) that asks for more than the machine can ever offer (its VM or
+its memory less the reserve) is refused at submit: "needs 100.0 GiB, but
+there can never offer more than 56.0 GiB"; an unpinned job larger than any
+node still runs alone on the largest. Its placement
 reason is its own; the daemon log says it went ahead of which job and why.
 **Aging bound**: once the held job would fit if the jobs that passed it by
 ending first were gone, no job passes it any more except into room it does

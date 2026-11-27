@@ -219,6 +219,9 @@ type nodeEntry struct {
 	lastEnd    time.Time
 	endReading time.Time
 	emptyRoom  map[proto.RuntimeKind]emptyRoom
+	// usual is what each runtime (VM or not) could book in the last hour
+	// (usualroom.go).
+	usual map[bool]*usualRoom
 }
 
 type ownerState struct {
