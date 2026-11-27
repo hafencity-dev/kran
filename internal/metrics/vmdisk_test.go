@@ -2,10 +2,12 @@ package metrics
 
 import (
 	"context"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
 )
@@ -71,5 +73,22 @@ func TestVMDiskReadWithoutTheHelper(t *testing.T) {
 	rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: d.p.now()})
 	if rm.Inside != nil || rm.VMDisk == nil || len(rm.VMDisk.Files) != 1 {
 		t.Fatalf("inside %+v, VM disk %+v", rm.Inside, rm.VMDisk)
+	}
+}
+
+// A qcow2 disk (lima under qemu) may grow to its virtual size, which its
+// header names: its own file size follows only what it holds.
+func TestVMDiskQcow2GrowsToItsVirtualSize(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "diffdisk")
+	hdr := make([]byte, 64<<10)
+	copy(hdr, "QFI\xfb")
+	binary.BigEndian.PutUint64(hdr[24:32], 100<<30)
+	if err := os.WriteFile(f, hdr, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, ok := statVMDisk(dir, []string{f}, time.Now())
+	if !ok || h.Apparent != 100<<30 || !h.Bounds() {
+		t.Fatalf("reading %+v", h)
 	}
 }

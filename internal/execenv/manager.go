@@ -547,6 +547,11 @@ func (m *manager) Diff(ctx context.Context, ref proto.SlotRef, mf *proto.Manifes
 		if !m.blobs.has(h) {
 			plan.Missing = append(plan.Missing, h)
 			plan.Bytes += sizes[h]
+		} else {
+			// Used now: the plan relies on it until its Commit, and a trim
+			// for the host under a VM's disk deletes blobs unused for an
+			// hour (hostbound.go).
+			m.blobs.touch(h)
 		}
 	}
 	return plan, nil

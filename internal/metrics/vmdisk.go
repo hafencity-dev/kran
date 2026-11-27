@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,10 +65,27 @@ func statVMDisk(inst string, files []string, now time.Time) (*proto.VMHostDisk, 
 			continue
 		}
 		h.Files = append(h.Files, f)
-		h.Apparent += fi.Size()
+		h.Apparent += max(fi.Size(), qcow2Size(f))
 		h.Allocated += int64(st.Blocks) * 512 // st_blocks counts 512-byte units on Linux and macOS
 	}
 	return h, len(h.Files) > 0
+}
+
+// qcow2Size is the virtual size of a qcow2 image (lima's disk under qemu),
+// 0 for any other file: a qcow2 file's own size follows what it holds, so
+// what it may still grow to is its virtual size (header magic "QFI\xfb",
+// the size a big-endian uint64 at byte 24).
+func qcow2Size(path string) int64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	var hdr [32]byte
+	if _, err := f.ReadAt(hdr[:], 0); err != nil || string(hdr[:4]) != "QFI\xfb" {
+		return 0
+	}
+	return int64(min(binary.BigEndian.Uint64(hdr[24:32]), 1<<62))
 }
 
 // readVMDisk reads the host side of the VM disk behind the engine socket,

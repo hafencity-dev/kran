@@ -44,13 +44,18 @@ const (
 	hostFstrimTimeout = 10 * time.Minute
 )
 
-// hostTrimState is the last pass and the fstrim's last attempt.
+// hostTrimState is the last pass and the fstrim's last attempt. The fstrim
+// runs in a goroutine of its own (it may take minutes; the reaper's other
+// work must not wait for it); fstrimWord is its last word.
 type hostTrimState struct {
-	mu        sync.Mutex
-	last      *proto.VMHostTrim
-	passAt    time.Time
-	fstrimTry time.Time
-	fstrimAt  time.Time
+	mu            sync.Mutex
+	last          *proto.VMHostTrim
+	passAt        time.Time
+	fstrimTry     time.Time
+	fstrimAt      time.Time
+	fstrimWord    string
+	fstrimRunning bool
+	fstrimWG      sync.WaitGroup // tests wait for it
 }
 
 // vmHostDisk is the node's fresh reading of the host under its VM's disk,
@@ -158,21 +163,40 @@ func (m *manager) trimForHost(ctx context.Context) {
 		blobs:      func(want int64) (int, int64) { return m.blobs.trimOlder(want, m.now().Add(-hostTrimMinAge)) },
 	}
 	if fstrimDue {
-		steps.fstrim = func(ctx context.Context) string { return m.fstrimGuest(ctx, h.Instance) }
+		steps.fstrim = func(ctx context.Context) string { return m.startFstrim(ctx, h.Instance) }
 	}
 	r := runHostTrim(ctx, steps, before)
 	r.At = now.UTC()
 	m.ht.mu.Lock()
-	if strings.HasPrefix(r.Fstrim, "fstrim ran") {
-		m.ht.fstrimAt = now
-	}
-	r.FstrimAt = m.ht.fstrimAt.UTC()
-	if r.Fstrim == "" && m.ht.last != nil {
-		r.Fstrim = m.ht.last.Fstrim // the last attempt's word stands until the next one
-	}
 	m.ht.last = &r
 	m.ht.mu.Unlock()
 	m.logf("disk: trim for the host under the Linux VM's disk: %s", hostTrimWords(r))
+}
+
+// startFstrim starts the guest fstrim in a goroutine of its own, once at a
+// time; its word goes to the status when it ends.
+func (m *manager) startFstrim(ctx context.Context, inst string) string {
+	m.ht.mu.Lock()
+	defer m.ht.mu.Unlock()
+	if m.ht.fstrimRunning {
+		return "fstrim still running in the VM"
+	}
+	m.ht.fstrimRunning = true
+	m.ht.fstrimWord = "fstrim running in the VM since " + m.now().UTC().Format("15:04") + " UTC"
+	m.ht.fstrimWG.Add(1)
+	go func() {
+		defer m.ht.fstrimWG.Done()
+		s := m.fstrimGuest(ctx, inst)
+		m.ht.mu.Lock()
+		m.ht.fstrimRunning = false
+		m.ht.fstrimWord = s
+		if strings.HasPrefix(s, "fstrim ran") {
+			m.ht.fstrimAt = m.now()
+		}
+		m.ht.mu.Unlock()
+		m.logf("disk: %s", s)
+	}()
+	return "fstrim started in the VM"
 }
 
 // hostTrimWords says what a pass did, in its order.
@@ -204,6 +228,12 @@ func (m *manager) hostTrimStatus() *proto.VMHostTrim {
 		return nil
 	}
 	r := *m.ht.last
+	if m.ht.fstrimWord != "" {
+		r.Fstrim = m.ht.fstrimWord
+	}
+	if !m.ht.fstrimAt.IsZero() {
+		r.FstrimAt = m.ht.fstrimAt.UTC()
+	}
 	return &r
 }
 

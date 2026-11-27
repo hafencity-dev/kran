@@ -737,7 +737,10 @@ another directory and goes only with `--print-spec`.
   removes no volume (test databases' included), no image and no container
   for this, and never prunes Docker. `kran status` and the container
   runtime's `host_trim` (`proto.VMHostTrim`) say when the last such pass
-  ran, what each step removed and freed, and what fstrim did.
+  ran, what each step removed and freed, and what fstrim did. The fstrim
+  runs in a goroutine of its own, one at a time, so the reaper's other work
+  never waits for it. A sync's diff marks the blobs its plan relies on as
+  used, so this trim never deletes one between the diff and its commit.
 * Cache trim (container runtime): the volumes `kran-cache` and
   `kran-tools` only grow as jobs use them, so once an hour (when no
   container job of the node runs or starts) the reaper runs `kran internal
@@ -864,10 +867,11 @@ Eligibility filters, each failing filter gives a reason string:
   engine socket (`<instance>/diffdisk`, and a colima data disk
   `<lima home>/_disks/<instance>/datadisk`) and reads, at most every 30 s,
   the host volume holding them (statfs) and how much they may still grow
-  (apparent size less allocated blocks): `RuntimeMetrics.vm_disk`
+  (apparent size, a qcow2 image's virtual size, less allocated blocks): `RuntimeMetrics.vm_disk`
   (`proto.VMHostDisk`). For a file that can still grow by 1 GiB or more,
-  the disk free for jobs in that runtime is the smaller of the guest's free
-  space and the host's free space less `proto.VMHostDiskFloor` (30 GiB:
+  the disk free for jobs in that runtime (shown, and in reasons; placement
+  itself goes by the floors, as for the guest's disk) is the smaller of the
+  guest's free space and the host's free space less `proto.VMHostDiskFloor` (30 GiB:
   the Mac's own appliance, its measurements and its owner need room the VM
   must never take), and below that host floor the runtime takes no new job,
   by placement and by the node's own admission (`disk_floor`) and slot

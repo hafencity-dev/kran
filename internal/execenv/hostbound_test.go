@@ -309,6 +309,7 @@ func TestTrimForHostPacedAndReported(t *testing.T) {
 	os.WriteFile(filepath.Join(inst, "ha.pid"), []byte("4100\n"), 0o600)
 	writeJobDir(t, m, "old", clock.Add(-48*time.Hour), 1<<20)
 	m.trimForHost(context.Background())
+	m.ht.fstrimWG.Wait()
 	r := m.hostTrimStatus()
 	if r == nil || r.JobDirs != 1 || runs != 1 || !strings.HasPrefix(r.Fstrim, "fstrim ran") || r.FstrimAt.IsZero() {
 		t.Fatalf("first pass %+v, fstrim runs %d", r, runs)
@@ -321,6 +322,7 @@ func TestTrimForHostPacedAndReported(t *testing.T) {
 	}
 	clock = clock.Add(hostTrimEvery)
 	m.trimForHost(context.Background())
+	m.ht.fstrimWG.Wait()
 	if _, err := os.Stat(m.l.job("old2")); err == nil || runs != 1 {
 		t.Fatalf("pass after hostTrimEvery: old2 kept %v, fstrim runs %d (want 1: once an hour)", err == nil, runs)
 	}
@@ -332,5 +334,38 @@ func TestTrimForHostPacedAndReported(t *testing.T) {
 		if rt.Kind == proto.RuntimeContainer && rt.HostTrim == nil {
 			t.Fatal("container runtime's status lacks the trim")
 		}
+	}
+}
+
+// A sync's Diff marks the blobs its plan relies on as used now (review):
+// the trim for the host deletes blobs unused for an hour, and one deleted
+// between Diff and Commit failed the commit with a missing blob.
+func TestDiffTouchesTheBlobsItNeeds(t *testing.T) {
+	te := newTestEnv(t)
+	m := te.m
+	ctx := context.Background()
+	ref, err := m.AcquireSlot(ctx, testRepo, "wt", proto.RuntimeNative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	have, missing := "stored long ago", "not stored yet"
+	if err := m.PutBlob(ctx, hashOf(have), int64(len(have)), strings.NewReader(have)); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-5 * time.Hour)
+	if err := os.Chtimes(m.l.blob(hashOf(have)), old, old); err != nil {
+		t.Fatal(err)
+	}
+	mt := time.Date(2025, 1, 2, 3, 4, 5, 6, time.UTC).UnixNano()
+	mf := &proto.Manifest{RepoID: testRepo, Root: "/origin/" + testRepo}
+	for p, c := range map[string]string{"a": have, "b": missing} {
+		mf.Entries = append(mf.Entries, proto.ManifestEntry{Path: p, Kind: proto.EntryFile, Mode: 0o644, Size: int64(len(c)), MTime: mt, Hash: hashOf(c)})
+	}
+	plan, err := m.Diff(ctx, ref, mf)
+	if err != nil || plan.Committed || len(plan.Missing) != 1 {
+		t.Fatalf("plan %+v, %v", plan, err)
+	}
+	if n, _ := m.blobs.trimOlder(1<<30, time.Now().Add(-hostTrimMinAge)); n != 0 || !m.blobs.has(hashOf(have)) {
+		t.Fatalf("the trim removed %d blobs, the one the plan needs among them", n)
 	}
 }
