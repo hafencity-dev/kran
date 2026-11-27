@@ -166,6 +166,10 @@ type Options struct {
 	// none). Below proto.VMHostDiskFloor container slots are refused and
 	// the reaper trims kran's own state (SPEC §6.2).
 	VMDisk func() *proto.VMHostDisk
+	// HostTrimOffUntil keeps the reaper's trim for the host under the VM's
+	// disk off until then (runtime.container.host_trim_off_until; zero:
+	// on). The placement bound holds regardless.
+	HostTrimOffUntil time.Time
 }
 
 // New returns the production Manager.

@@ -16,8 +16,8 @@ import (
 
 // The trim for a host short under the VM's disk runs in its order (SPEC
 // §6.2): the guest's idle workspaces, then the host's job dirs, then its
-// blobs, each only while the host still lacks room, then fstrim; the host
-// steps only where kran's state dir is on that volume.
+// blobs, each only while the host still lacks room; the host steps only
+// where kran's state dir is on that volume.
 func TestHostTrimOrder(t *testing.T) {
 	target := proto.VMHostDiskFloor + hostTrimMargin
 	for _, tc := range []struct {
@@ -26,9 +26,9 @@ func TestHostTrimOrder(t *testing.T) {
 		jobsFree   int64 // what the job dirs give back on the host
 		want       string
 	}{
-		{"all steps", true, 1 * gib, "guest,jobs,blobs,fstrim"},
-		{"job dirs enough", true, 10 * gib, "guest,jobs,fstrim"},
-		{"state dir elsewhere", false, 10 * gib, "guest,fstrim"},
+		{"all steps", true, 1 * gib, "guest,jobs,blobs"},
+		{"job dirs enough", true, 10 * gib, "guest,jobs"},
+		{"state dir elsewhere", false, 10 * gib, "guest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var order []string
@@ -40,7 +40,7 @@ func TestHostTrimOrder(t *testing.T) {
 				guestSlots: func(_ context.Context, want int64) (int, int64) {
 					order = append(order, "guest")
 					guestWant = want
-					return 2, 6 * gib // freed in the guest: the host sees it only after fstrim
+					return 2, 6 * gib // freed in the guest: the guest reuses it before the file grows
 				},
 				jobDirs: func(want int64) (int, int64) {
 					order = append(order, "jobs")
@@ -54,10 +54,6 @@ func TestHostTrimOrder(t *testing.T) {
 					free += want
 					return 4, want
 				},
-				fstrim: func(context.Context) string {
-					order = append(order, "fstrim")
-					return "fstrim ran in the VM: /var/lib/docker: 6 GiB trimmed"
-				},
 			}
 			r := runHostTrim(context.Background(), s, free)
 			if got := strings.Join(order, ","); got != tc.want {
@@ -66,10 +62,10 @@ func TestHostTrimOrder(t *testing.T) {
 			if guestWant != target-28*gib {
 				t.Errorf("guest asked for %s, want %s", fmtGiB(guestWant), fmtGiB(target-28*gib))
 			}
-			if tc.want == "guest,jobs,blobs,fstrim" && (jobsWant != target-28*gib || blobsWant != target-29*gib) {
+			if tc.want == "guest,jobs,blobs" && (jobsWant != target-28*gib || blobsWant != target-29*gib) {
 				t.Errorf("job dirs asked for %s, blobs for %s", fmtGiB(jobsWant), fmtGiB(blobsWant))
 			}
-			if r.HostFreeBefore != 28*gib || r.HostFreeAfter != free || r.Slots != 2 || r.Fstrim == "" {
+			if r.HostFreeBefore != 28*gib || r.HostFreeAfter != free || r.Slots != 2 {
 				t.Errorf("record %+v", r)
 			}
 		})
@@ -229,114 +225,6 @@ func TestHostShortRefusesContainerSlots(t *testing.T) {
 	}
 }
 
-// The guest fstrim goes through the instance's own limactl (its host
-// agent's binary), from /, with the instance's LIMA_HOME, sudo -n and the
-// Docker root dir named, never --all; it is left out, saying why, without
-// a host agent, with a root dir under /Users and when sudo wants a password.
-func TestFstrimGuest(t *testing.T) {
-	te := newTestEnv(t)
-	m := te.m
-	inst := filepath.Join(t.TempDir(), "_lima", "colima")
-	if err := os.MkdirAll(inst, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(inst, "ha.pid"), []byte("4100\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	agent := "/usr/local/lokalaise/tools/bin/limactl"
-	m.tun.procPath = func(pid int) string {
-		if pid == 4100 {
-			return agent
-		}
-		return ""
-	}
-	root := "/var/lib/docker"
-	m.tun.dockerRoot = func(context.Context) (string, error) { return root, nil }
-	var got []string
-	out, rerr := "/var/lib/docker: 6.1 GiB (6549843968 bytes) trimmed on /dev/vda1\n", error(nil)
-	m.tun.fstrimRun = func(_ context.Context, limactl, limaHome, name, r string) (string, error) {
-		got = []string{limactl, limaHome, name, r}
-		return out, rerr
-	}
-	if s := m.fstrimGuest(context.Background(), inst); !strings.HasPrefix(s, "fstrim ran in the VM: /var/lib/docker: 6.1 GiB") {
-		t.Fatalf("ran: %q", s)
-	}
-	if strings.Join(got, " ") != agent+" "+filepath.Dir(inst)+" colima /var/lib/docker" {
-		t.Fatalf("called with %q", got)
-	}
-	out, rerr = "sudo: a password is required\n", errors.New("exit status 1")
-	if s := m.fstrimGuest(context.Background(), inst); s != "fstrim left out: sudo in the VM asks for a password" {
-		t.Fatalf("password: %q", s)
-	}
-	got = nil
-	root = "/Users/x/docker"
-	if s := m.fstrimGuest(context.Background(), inst); !strings.HasPrefix(s, "fstrim left out") || got != nil {
-		t.Fatalf("root under /Users: %q, ran %q", s, got)
-	}
-	root = "/var/lib/docker"
-	agent = "/usr/bin/qemu-system-aarch64"
-	if s := m.fstrimGuest(context.Background(), inst); !strings.Contains(s, "host agent") || got != nil {
-		t.Fatalf("no agent: %q, ran %q", s, got)
-	}
-	if s := m.fstrimGuest(context.Background(), ""); !strings.Contains(s, "not a lima instance") {
-		t.Fatalf("no instance: %q", s)
-	}
-}
-
-// A pass runs at most every hostTrimEvery while the host stays short,
-// fstrim at most every hostFstrimEvery, nothing while the host has room,
-// and the runtime's status says what the last pass did.
-func TestTrimForHostPacedAndReported(t *testing.T) {
-	te := newTestEnv(t)
-	m := te.m
-	clock := time.Now()
-	m.now = func() time.Time { return clock }
-	runs := 0
-	m.tun.dockerRoot = func(context.Context) (string, error) { return "/var/lib/docker", nil }
-	m.tun.procPath = func(int) string { return "/opt/lima/bin/limactl" }
-	m.tun.fstrimRun = func(context.Context, string, string, string, string) (string, error) {
-		runs++
-		return "/var/lib/docker: 1 GiB (1073741824 bytes) trimmed", nil
-	}
-	m.opts.VMDisk = vmDiskAt(t, m.now, t.TempDir(), 40*gib)
-	m.trimForHost(context.Background())
-	if m.hostTrimStatus() != nil {
-		t.Fatal("trimmed with room on the host")
-	}
-	m.opts.VMDisk = vmDiskAt(t, m.now, t.TempDir(), 28*gib)
-	m.tun.hostFree = func(string) (int64, error) { return 28 * gib, nil }
-	inst := filepath.Dir(m.opts.VMDisk().Files[0])
-	os.WriteFile(filepath.Join(inst, "ha.pid"), []byte("4100\n"), 0o600)
-	writeJobDir(t, m, "old", clock.Add(-48*time.Hour), 1<<20)
-	m.trimForHost(context.Background())
-	m.ht.fstrimWG.Wait()
-	r := m.hostTrimStatus()
-	if r == nil || r.JobDirs != 1 || runs != 1 || !strings.HasPrefix(r.Fstrim, "fstrim ran") || r.FstrimAt.IsZero() {
-		t.Fatalf("first pass %+v, fstrim runs %d", r, runs)
-	}
-	writeJobDir(t, m, "old2", clock.Add(-48*time.Hour), 1<<20)
-	clock = clock.Add(time.Minute)
-	m.trimForHost(context.Background())
-	if _, err := os.Stat(m.l.job("old2")); err != nil {
-		t.Fatal("a second pass ran within hostTrimEvery")
-	}
-	clock = clock.Add(hostTrimEvery)
-	m.trimForHost(context.Background())
-	m.ht.fstrimWG.Wait()
-	if _, err := os.Stat(m.l.job("old2")); err == nil || runs != 1 {
-		t.Fatalf("pass after hostTrimEvery: old2 kept %v, fstrim runs %d (want 1: once an hour)", err == nil, runs)
-	}
-	if r := m.hostTrimStatus(); !strings.HasPrefix(r.Fstrim, "fstrim ran") {
-		t.Fatalf("the last fstrim's word lost: %+v", r)
-	}
-	rts := m.Runtimes(context.Background())
-	for _, rt := range rts {
-		if rt.Kind == proto.RuntimeContainer && rt.HostTrim == nil {
-			t.Fatal("container runtime's status lacks the trim")
-		}
-	}
-}
-
 // A sync's Diff marks the blobs its plan relies on as used now (review):
 // the trim for the host deletes blobs unused for an hour, and one deleted
 // between Diff and Commit failed the commit with a missing blob.
@@ -367,5 +255,68 @@ func TestDiffTouchesTheBlobsItNeeds(t *testing.T) {
 	}
 	if n, _ := m.blobs.trimOlder(1<<30, time.Now().Add(-hostTrimMinAge)); n != 0 || !m.blobs.has(hashOf(have)) {
 		t.Fatalf("the trim removed %d blobs, the one the plan needs among them", n)
+	}
+}
+
+// A pass runs at most every hostTrimEvery while the host stays short,
+// nothing while the host has room or while runtime.container.
+// host_trim_off_until has not passed (the placement bound holds then too),
+// and the runtime's status says what the last pass did, or until when it
+// is off. kran never opens a shell into the VM for it: no guest fstrim.
+func TestTrimForHostPacedOffAndReported(t *testing.T) {
+	te := newTestEnv(t)
+	m := te.m
+	clock := time.Now()
+	m.now = func() time.Time { return clock }
+	m.opts.VMDisk = vmDiskAt(t, m.now, t.TempDir(), 40*gib)
+	m.trimForHost(context.Background())
+	if m.hostTrimStatus() != nil {
+		t.Fatal("trimmed with room on the host")
+	}
+	m.opts.VMDisk = vmDiskAt(t, m.now, t.TempDir(), 28*gib)
+	m.tun.hostFree = func(string) (int64, error) { return 28 * gib, nil }
+	writeJobDir(t, m, "old", clock.Add(-48*time.Hour), 1<<20)
+	exists := func(id string) bool { _, err := os.Stat(m.l.job(id)); return err == nil }
+
+	// Off until 15:15 (a measurement window): no pass, the slot refused all the same.
+	m.opts.HostTrimOffUntil = clock.Add(3 * time.Hour)
+	m.trimForHost(context.Background())
+	if !exists("old") {
+		t.Fatal("a pass ran while the trim is off")
+	}
+	if r := m.hostTrimStatus(); r == nil || !r.OffUntil.Equal(m.opts.HostTrimOffUntil.UTC()) || !r.At.IsZero() {
+		t.Fatalf("status while off: %+v", r)
+	}
+	if err := m.checkHostDiskFloor(); !errors.Is(err, ErrDiskFloor) {
+		t.Fatalf("slot check while the trim is off: %v", err)
+	}
+	if !strings.Contains(te.log.String(), "off until") {
+		t.Errorf("not logged:\n%s", te.log.String())
+	}
+
+	clock = clock.Add(3*time.Hour + time.Second)
+	m.trimForHost(context.Background())
+	r := m.hostTrimStatus()
+	if r == nil || r.JobDirs != 1 || exists("old") || !r.OffUntil.IsZero() {
+		t.Fatalf("first pass %+v", r)
+	}
+	writeJobDir(t, m, "old2", clock.Add(-48*time.Hour), 1<<20)
+	clock = clock.Add(time.Minute)
+	m.trimForHost(context.Background())
+	if !exists("old2") {
+		t.Fatal("a second pass ran within hostTrimEvery")
+	}
+	clock = clock.Add(hostTrimEvery)
+	m.trimForHost(context.Background())
+	if exists("old2") {
+		t.Fatal("no pass after hostTrimEvery")
+	}
+	for _, rt := range m.Runtimes(context.Background()) {
+		if rt.Kind == proto.RuntimeContainer && rt.HostTrim == nil {
+			t.Fatal("container runtime's status lacks the trim")
+		}
+	}
+	if strings.Contains(te.log.String(), "fstrim") || strings.Contains(te.log.String(), "limactl") {
+		t.Fatalf("the trim reached into the VM:\n%s", te.log.String())
 	}
 }

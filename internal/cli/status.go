@@ -752,15 +752,19 @@ func vmDiskWords(n proto.NodeState, now time.Time) string {
 		return ""
 	}
 	for _, rt := range n.Info.Runtimes {
-		if t := rt.HostTrim; rt.Kind == proto.RuntimeContainer && t != nil && now.Sub(t.At) < time.Hour {
+		t := rt.HostTrim
+		if rt.Kind != proto.RuntimeContainer || t == nil {
+			continue
+		}
+		if !t.At.IsZero() && now.Sub(t.At) < time.Hour {
 			out += fmt.Sprintf("; trimmed at %s: %d idle %s in the VM (%s), %d job %s (%s), %d %s (%s), host %s -> %s",
 				t.At.Local().Format("15:04"), t.Slots, plural(t.Slots, "workspace", "workspaces"), humanBytes(t.SlotsFreed),
 				t.JobDirs, plural(t.JobDirs, "dir", "dirs"), humanBytes(t.JobDirsFreed),
 				t.Blobs, plural(t.Blobs, "blob", "blobs"), humanBytes(t.BlobsFreed),
 				humanBytes(t.HostFreeBefore), humanBytes(t.HostFreeAfter))
-			if t.Fstrim != "" {
-				out += "; " + t.Fstrim
-			}
+		}
+		if now.Before(t.OffUntil) {
+			out += "; kran's trim for it is off until " + t.OffUntil.UTC().Format("15:04") + " UTC"
 		}
 	}
 	return out

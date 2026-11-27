@@ -66,12 +66,6 @@ type tunables struct {
 	// accessAtRefresh runs the access check (access.go) in Refresh once
 	// the runner image is built; the job path runs it anyway.
 	accessAtRefresh bool
-	// fstrimRun replaces the guest fstrim through limactl, procPath the
-	// lookup of the lima host agent's binary (tests).
-	fstrimRun func(ctx context.Context, limactl, limaHome, name, root string) (string, error)
-	procPath  func(pid int) string
-	// dockerRoot replaces `docker info`'s DockerRootDir (tests).
-	dockerRoot func(ctx context.Context) (string, error)
 	// hostFree replaces the statfs of the host volume under the VM's disk
 	// in the trim for it (tests).
 	hostFree func(file string) (int64, error)

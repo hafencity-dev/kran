@@ -170,6 +170,11 @@ type RuntimeConfig struct {
 		// (a seccomp filter; files that outlive the job still sync,
 		// SPEC §6.8, "fsync off").
 		Fsync string `toml:"fsync"`
+		// HostTrimOffUntil (RFC 3339) keeps the reaper's trim for the host
+		// under a Mac's VM disk off until then, e.g. through a measurement
+		// window on that Mac; "" = on. The placement bound holds
+		// regardless (SPEC §6.2, §6.3).
+		HostTrimOffUntil string `toml:"host_trim_off_until"`
 	} `toml:"container"`
 }
 
@@ -284,6 +289,11 @@ func (c *Config) Validate() error {
 	for _, n := range c.Accept.PauseFrom {
 		if !ValidName(n) {
 			errs = append(errs, fmt.Errorf("accept.pause_from: %q is not a machine name (1-32 chars of a-z, 0-9, - and _)", n))
+		}
+	}
+	if v := c.Runtime.Container.HostTrimOffUntil; v != "" {
+		if _, err := time.Parse(time.RFC3339, v); err != nil {
+			errs = append(errs, fmt.Errorf("runtime.container.host_trim_off_until: %q is not an RFC 3339 time (e.g. 2026-11-27T15:15:00Z)", v))
 		}
 	}
 	switch c.Runtime.Container.Fsync {

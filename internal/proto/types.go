@@ -416,8 +416,8 @@ func VMDiskRoom(guestFree int64, guestShort bool, host *VMHostDisk) (free int64,
 }
 
 // VMHostTrim is what the reaper's last pass for a host short under a VM's
-// disk did (SPEC §6.2), in its order: idle slots in the guest, finished
-// job dirs and blobs on the host, then fstrim in the guest.
+// disk did (SPEC §6.2), in its order: idle slots in the guest, then
+// finished job dirs and blobs on the host.
 type VMHostTrim struct {
 	At             time.Time `json:"at"`
 	HostFreeBefore int64     `json:"host_free_before"`
@@ -428,11 +428,9 @@ type VMHostTrim struct {
 	JobDirsFreed   int64     `json:"job_dirs_freed,omitempty"`
 	Blobs          int       `json:"blobs,omitempty"` // blobs removed on the host
 	BlobsFreed     int64     `json:"blobs_freed,omitempty"`
-	// Fstrim says what the guest fstrim did or why it was left out, one
-	// sentence ("" when it was not due).
-	Fstrim string `json:"fstrim,omitempty"`
-	// FstrimAt is when fstrim last ran (zero: never in this daemon).
-	FstrimAt time.Time `json:"fstrim_at,omitzero"`
+	// OffUntil: the passes are off until then
+	// (runtime.container.host_trim_off_until); At is zero when none ran.
+	OffUntil time.Time `json:"off_until,omitzero"`
 }
 
 // DiskShort reports whether the reading shows the runtime's own disk below

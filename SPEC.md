@@ -216,6 +216,7 @@ enabled = "auto"              # "false": other machines' jobs never run natively
 [runtime.container]
 enabled = "auto"              # auto = when docker reachable and needed
 cache_budget = ""             # container jobs' shared caches; "" = min(20GiB, 1/4 of the Docker disk)
+host_trim_off_until = ""      # RFC 3339: no trim for the host under a Mac's VM disk until then (a measurement window); "" = on; the placement bound holds regardless (§6.2)
 ```
 
 ### `peers.toml` (written by `kran link`, never edited by hand)
@@ -725,22 +726,22 @@ another directory and goes only with `--print-spec`.
   finished jobs (their output spool `out` with them) older than 1 hour,
   oldest first, beyond the 7-day retention, never one whose supervisor
   lives; (3) blobs not used in the last hour, least recently used first,
-  beyond the blob cap; (4) a guest `fstrim` of the filesystem holding
-  Docker's root dir, so blocks the guest freed go back to the Mac, at most
-  once an hour while the host stays short: through the lima instance's
-  own `limactl` (the host agent's binary, `ha.pid`), `limactl shell
-  --workdir / <instance> sudo -n fstrim -v <docker root>` with the
-  instance's `LIMA_HOME`, 10 minutes at most. It runs live: the VM is
-  never stopped, restarted or resized, it never walks `/Users` (no
-  `--all`, cwd `/`), and with no lima instance, no `limactl` or a `sudo`
-  that asks for a password it is left out and the status says why. kran
-  removes no volume (test databases' included), no image and no container
-  for this, and never prunes Docker. `kran status` and the container
-  runtime's `host_trim` (`proto.VMHostTrim`) say when the last such pass
-  ran, what each step removed and freed, and what fstrim did. The fstrim
-  runs in a goroutine of its own, one at a time, so the reaper's other work
-  never waits for it. A sync's diff marks the blobs its plan relies on as
-  used, so this trim never deletes one between the diff and its commit.
+  beyond the blob cap. Passes run at most every 5 minutes while the host
+  stays short. What the guest frees is reused by the guest before the file
+  grows on the host; it goes back to the Mac only through the guest's own
+  discard. kran runs no guest `fstrim`: it never opens a shell into the VM
+  (`limactl shell`, `colima ssh`), which has frozen these Macs before (ssh
+  mux, TCC prompts on the virtiofs home share); it works only through
+  Docker and its own helper container. It removes no volume (test
+  databases' included), no image and no container for this, never prunes
+  Docker, and never stops, restarts or resizes the VM.
+  `runtime.container.host_trim_off_until` (RFC 3339) keeps the passes off
+  until then, for a measurement window on that Mac; the placement bound
+  holds regardless. `kran status` and the container runtime's `host_trim`
+  (`proto.VMHostTrim`) say when the last pass ran and what each step
+  removed and freed, or until when the passes are off. A sync's diff marks
+  the blobs its plan relies on as used, so this trim never deletes one
+  between the diff and its commit.
 * Cache trim (container runtime): the volumes `kran-cache` and
   `kran-tools` only grow as jobs use them, so once an hour (when no
   container job of the node runs or starts) the reaper runs `kran internal

@@ -358,3 +358,19 @@ func TestIOPressureGateConfig(t *testing.T) {
 		}
 	}
 }
+
+// runtime.container.host_trim_off_until is an RFC 3339 time or empty.
+func TestHostTrimOffUntilSetting(t *testing.T) {
+	for _, v := range []string{"", "2026-11-27T15:15:00Z"} {
+		c := Defaults()
+		c.Runtime.Container.HostTrimOffUntil = v
+		if err := c.Validate(); err != nil {
+			t.Errorf("host_trim_off_until = %q: %v", v, err)
+		}
+	}
+	c := Defaults()
+	c.Runtime.Container.HostTrimOffUntil = "15:15"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "host_trim_off_until") {
+		t.Fatalf("a bad value: %v", err)
+	}
+}

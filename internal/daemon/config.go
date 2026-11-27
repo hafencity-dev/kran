@@ -31,9 +31,11 @@ type NodeConfig struct {
 	// FreshHomeFor: runtime.container.fresh_home_for (SPEC §6.8).
 	FreshHomeFor []string
 	// FsyncOff: runtime.container.fsync = "off" (SPEC §6.8).
-	FsyncOff     bool
-	DiskReserve  int64 // accept.disk_reserve in bytes (0 = automatic)
-	SlotsPerRepo int   // accept.slots_per_repo (0 = one per two CPUs, at least 4)
+	FsyncOff bool
+	// HostTrimOffUntil: runtime.container.host_trim_off_until (zero: on).
+	HostTrimOffUntil time.Time
+	DiskReserve      int64 // accept.disk_reserve in bytes (0 = automatic)
+	SlotsPerRepo     int   // accept.slots_per_repo (0 = one per two CPUs, at least 4)
 }
 
 type AcceptConfig struct {
@@ -163,6 +165,9 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 	}
 	if h := c.Accept.Hold; h.Set() {
 		nc.Accept.Rule.Hold = &proto.AcceptHold{CPUs: float64(h.CPUs), Mem: h.MemBytes(), For: h.For, Lend: h.Lend()}
+	}
+	if v := c.Runtime.Container.HostTrimOffUntil; v != "" {
+		nc.HostTrimOffUntil, _ = time.Parse(time.RFC3339, v)
 	}
 	if b := c.Runtime.Container.CacheBudget; b != "" {
 		nc.CacheBudget, _ = config.ParseSize(b)

@@ -6,11 +6,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,10 +21,13 @@ import (
 // it keeps less than proto.VMHostDiskFloor free, the runtime takes no new
 // job (checkHostDiskFloor, and the scheduler by the same reading) and each
 // trim pass deletes kran's own state, in this order: idle workspace slots
-// in the guest, finished job dirs and blobs on the host, then a guest
-// fstrim so the blocks the guest freed go back to the Mac. It never removes
-// a volume, an image or a container, never prunes Docker, and never stops,
-// restarts or resizes the VM.
+// in the guest (through kran's own helper container), then finished job
+// dirs and blobs on the host. It never removes a volume, an image or a
+// container, never prunes Docker, never opens a shell into the VM
+// (`limactl shell` and `colima ssh` have frozen these Macs: ssh mux, TCC
+// prompts), so it runs no guest fstrim, and never stops, restarts or
+// resizes the VM. runtime.container.host_trim_off_until
+// keeps the passes off until a time (a measurement window on the Mac).
 
 const (
 	// hostTrimMargin: a pass trims towards the floor plus this, so the next
@@ -39,23 +39,14 @@ const (
 	// hostTrimMinAge: job dirs that finished, and blobs used, within this
 	// stay (a job's output is still read, a sync may commit a blob soon).
 	hostTrimMinAge = time.Hour
-	// hostFstrimEvery and hostFstrimTimeout bound the guest fstrim.
-	hostFstrimEvery   = time.Hour
-	hostFstrimTimeout = 10 * time.Minute
 )
 
-// hostTrimState is the last pass and the fstrim's last attempt. The fstrim
-// runs in a goroutine of its own (it may take minutes; the reaper's other
-// work must not wait for it); fstrimWord is its last word.
+// hostTrimState is the last pass.
 type hostTrimState struct {
-	mu            sync.Mutex
-	last          *proto.VMHostTrim
-	passAt        time.Time
-	fstrimTry     time.Time
-	fstrimAt      time.Time
-	fstrimWord    string
-	fstrimRunning bool
-	fstrimWG      sync.WaitGroup // tests wait for it
+	mu      sync.Mutex
+	last    *proto.VMHostTrim
+	passAt  time.Time
+	offSaid bool // the pass being off was logged
 }
 
 // vmHostDisk is the node's fresh reading of the host under its VM's disk,
@@ -92,15 +83,14 @@ type hostTrimSteps struct {
 	guestSlots func(ctx context.Context, want int64) (n int, freed int64)
 	jobDirs    func(want int64) (n int, freed int64)
 	blobs      func(want int64) (n int, freed int64)
-	// fstrim is nil when it is not due.
-	fstrim func(ctx context.Context) string
 }
 
 // runHostTrim runs the steps in their order towards the floor plus the
-// margin: the guest's idle slots first (what the guest frees comes back to
-// the host only through fstrim, so they count by the guest's own figure),
-// then the host's job dirs and blobs while the host still lacks room, then
-// fstrim.
+// margin: the guest's idle slots first (what the guest frees is reused by
+// the guest before the file grows on the host, and comes back to the host
+// only through the guest's own discard, so they count by the guest's own
+// figure), then the host's job dirs and blobs while the host still lacks
+// room.
 func runHostTrim(ctx context.Context, s hostTrimSteps, before int64) proto.VMHostTrim {
 	target := proto.VMHostDiskFloor + hostTrimMargin
 	r := proto.VMHostTrim{HostFreeBefore: before}
@@ -118,9 +108,6 @@ func runHostTrim(ctx context.Context, s hostTrimSteps, before int64) proto.VMHos
 			free = s.hostFree()
 		}
 	}
-	if s.fstrim != nil && ctx.Err() == nil {
-		r.Fstrim = s.fstrim(ctx)
-	}
 	r.HostFreeAfter = s.hostFree()
 	return r
 }
@@ -132,14 +119,21 @@ func (m *manager) trimForHost(ctx context.Context) {
 		return
 	}
 	now := m.now()
+	if off := m.opts.HostTrimOffUntil; now.Before(off) {
+		m.ht.mu.Lock()
+		say := !m.ht.offSaid
+		m.ht.offSaid = true
+		m.ht.mu.Unlock()
+		if say {
+			m.logf("disk: the volume under the Linux VM's disk on %s has %s free, below the %s kran keeps there; its VM takes no new job, and kran's trim for it is off until %s (runtime.container.host_trim_off_until)",
+				m.opts.NodeName, fmtGiB(h.HostFree), fmtGiB(proto.VMHostDiskFloor), off.UTC().Format(time.RFC3339))
+		}
+		return
+	}
 	m.ht.mu.Lock()
 	due := m.ht.passAt.IsZero() || now.Sub(m.ht.passAt) >= hostTrimEvery
-	fstrimDue := m.ht.fstrimTry.IsZero() || now.Sub(m.ht.fstrimTry) >= hostFstrimEvery
 	if due {
 		m.ht.passAt = now
-		if fstrimDue {
-			m.ht.fstrimTry = now
-		}
 	}
 	m.ht.mu.Unlock()
 	if !due {
@@ -153,7 +147,7 @@ func (m *manager) trimForHost(ctx context.Context) {
 		return h.HostFree
 	}
 	before := hostFree()
-	m.logf("disk: the volume under the Linux VM's disk on %s has %s free, below the %s kran keeps there: trimming kran's own idle workspaces in the VM, then its old job dirs and blobs, then fstrim in the VM",
+	m.logf("disk: the volume under the Linux VM's disk on %s has %s free, below the %s kran keeps there: trimming kran's own idle workspaces in the VM, then its old job dirs and blobs",
 		m.opts.NodeName, fmtGiB(before), fmtGiB(proto.VMHostDiskFloor))
 	steps := hostTrimSteps{
 		hostFree:   hostFree,
@@ -161,9 +155,6 @@ func (m *manager) trimForHost(ctx context.Context) {
 		guestSlots: m.hostTrimGuestSlots,
 		jobDirs:    m.hostTrimJobDirs,
 		blobs:      func(want int64) (int, int64) { return m.blobs.trimOlder(want, m.now().Add(-hostTrimMinAge)) },
-	}
-	if fstrimDue {
-		steps.fstrim = func(ctx context.Context) string { return m.startFstrim(ctx, h.Instance) }
 	}
 	r := runHostTrim(ctx, steps, before)
 	r.At = now.UTC()
@@ -173,32 +164,6 @@ func (m *manager) trimForHost(ctx context.Context) {
 	m.logf("disk: trim for the host under the Linux VM's disk: %s", hostTrimWords(r))
 }
 
-// startFstrim starts the guest fstrim in a goroutine of its own, once at a
-// time; its word goes to the status when it ends.
-func (m *manager) startFstrim(ctx context.Context, inst string) string {
-	m.ht.mu.Lock()
-	defer m.ht.mu.Unlock()
-	if m.ht.fstrimRunning {
-		return "fstrim still running in the VM"
-	}
-	m.ht.fstrimRunning = true
-	m.ht.fstrimWord = "fstrim running in the VM since " + m.now().UTC().Format("15:04") + " UTC"
-	m.ht.fstrimWG.Add(1)
-	go func() {
-		defer m.ht.fstrimWG.Done()
-		s := m.fstrimGuest(ctx, inst)
-		m.ht.mu.Lock()
-		m.ht.fstrimRunning = false
-		m.ht.fstrimWord = s
-		if strings.HasPrefix(s, "fstrim ran") {
-			m.ht.fstrimAt = m.now()
-		}
-		m.ht.mu.Unlock()
-		m.logf("disk: %s", s)
-	}()
-	return "fstrim started in the VM"
-}
-
 // hostTrimWords says what a pass did, in its order.
 func hostTrimWords(r proto.VMHostTrim) string {
 	parts := []string{
@@ -206,11 +171,7 @@ func hostTrimWords(r proto.VMHostTrim) string {
 		fmt.Sprintf("%d job %s (%s)", r.JobDirs, plural(r.JobDirs, "dir", "dirs"), fmtGiB(r.JobDirsFreed)),
 		fmt.Sprintf("%d %s (%s)", r.Blobs, plural(r.Blobs, "blob", "blobs"), fmtGiB(r.BlobsFreed)),
 	}
-	s := "removed " + strings.Join(parts, ", ") + fmt.Sprintf("; host free %s before, %s after", fmtGiB(r.HostFreeBefore), fmtGiB(r.HostFreeAfter))
-	if r.Fstrim != "" {
-		s += "; " + r.Fstrim
-	}
-	return s
+	return "removed " + strings.Join(parts, ", ") + fmt.Sprintf("; host free %s before, %s after", fmtGiB(r.HostFreeBefore), fmtGiB(r.HostFreeAfter))
 }
 
 func plural(n int, one, many string) string {
@@ -220,19 +181,19 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// hostTrimStatus is the last pass for the runtime's status (nil: none ran).
+// hostTrimStatus is the last pass for the runtime's status, and the time
+// the passes are off until while they are (nil: none ran, none off).
 func (m *manager) hostTrimStatus() *proto.VMHostTrim {
 	m.ht.mu.Lock()
 	defer m.ht.mu.Unlock()
-	if m.ht.last == nil {
+	var r proto.VMHostTrim
+	if m.ht.last != nil {
+		r = *m.ht.last
+	}
+	if off := m.opts.HostTrimOffUntil; m.now().Before(off) {
+		r.OffUntil = off.UTC()
+	} else if m.ht.last == nil {
 		return nil
-	}
-	r := *m.ht.last
-	if m.ht.fstrimWord != "" {
-		r.Fstrim = m.ht.fstrimWord
-	}
-	if !m.ht.fstrimAt.IsZero() {
-		r.FstrimAt = m.ht.fstrimAt.UTC()
 	}
 	return &r
 }
@@ -401,129 +362,6 @@ func dirSize(dir string) int64 {
 		return nil
 	})
 	return n
-}
-
-// dockerRootRe is a docker root dir kran passes to a shell in the guest:
-// an absolute path of plain characters only.
-var dockerRootRe = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
-
-// fstrimGuest runs fstrim in the VM on the filesystem holding Docker's root
-// dir, through the lima instance's own limactl and sudo -n, live: the VM
-// keeps running, cwd is /, no --all (it never walks /Users). It says what
-// it did, or why it was left out, in one sentence.
-func (m *manager) fstrimGuest(ctx context.Context, inst string) string {
-	if inst == "" {
-		return "fstrim left out: the VM is not a lima instance, so kran has no privileged way into it"
-	}
-	limactl := m.limaAgentPath(inst)
-	if limactl == "" {
-		return "fstrim left out: the lima host agent of " + filepath.Base(inst) + " does not run, so kran has no limactl for it"
-	}
-	ictx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	root, err := m.dockerRootDir(ictx)
-	cancel()
-	if err != nil {
-		return "fstrim left out: Docker's root dir in the VM is not known (" + oneLine(err.Error()) + ")"
-	}
-	if !dockerRootRe.MatchString(root) || strings.HasPrefix(root, "/Users") {
-		return fmt.Sprintf("fstrim left out: Docker's root dir in the VM is not a plain path (%q)", root)
-	}
-	run := m.tun.fstrimRun
-	if run == nil {
-		run = runLimaFstrim
-	}
-	before := int64(-1)
-	if h := m.vmHostDisk(); h != nil {
-		if f, err := m.hostFreeOf(h.Files[0]); err == nil {
-			before = f
-		}
-	}
-	fctx, fcancel := context.WithTimeout(ctx, hostFstrimTimeout)
-	res, err := run(fctx, limactl, filepath.Dir(inst), filepath.Base(inst), root)
-	fcancel()
-	line := oneLine(res)
-	if err != nil {
-		if strings.Contains(res, "password is required") || strings.Contains(res, "a terminal is required") {
-			return "fstrim left out: sudo in the VM asks for a password"
-		}
-		if line == "" {
-			line = oneLine(err.Error())
-		}
-		return "fstrim failed: " + line
-	}
-	s := "fstrim ran in the VM: " + line
-	if h := m.vmHostDisk(); h != nil && before >= 0 {
-		if f, err := m.hostFreeOf(h.Files[0]); err == nil {
-			s += fmt.Sprintf(" (host free %s before, %s after)", fmtGiB(before), fmtGiB(f))
-		}
-	}
-	return s
-}
-
-// dockerRootDir is Docker's root dir in the VM (`docker info`).
-func (m *manager) dockerRootDir(ctx context.Context) (string, error) {
-	if f := m.tun.dockerRoot; f != nil {
-		return f(ctx)
-	}
-	dk, why := m.docker()
-	if dk == nil {
-		return "", errors.New("Docker is not reachable: " + why)
-	}
-	out, err := dk.run(ctx, nil, "info", "--format", "{{.DockerRootDir}}")
-	return strings.TrimSpace(string(out)), err
-}
-
-// runLimaFstrim is `limactl shell --workdir / <name> sudo -n fstrim -v
-// <root>` with the instance's LIMA_HOME, run from /.
-func runLimaFstrim(ctx context.Context, limactl, limaHome, name, root string) (string, error) {
-	cmd := exec.CommandContext(ctx, limactl, "shell", "--workdir", "/", name, "sudo", "-n", "fstrim", "-v", root)
-	cmd.Dir = "/"
-	cmd.Env = append(os.Environ(), "LIMA_HOME="+limaHome)
-	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
-
-// limaAgentPath is the binary of the instance's running host agent
-// (ha.pid): the limactl that runs the VM, "" when none runs.
-func (m *manager) limaAgentPath(inst string) string {
-	b, err := os.ReadFile(filepath.Join(inst, "ha.pid"))
-	if err != nil {
-		return ""
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 0 {
-		return ""
-	}
-	look := m.tun.procPath
-	if look == nil {
-		look = procCommPath
-	}
-	p := look(pid)
-	if !filepath.IsAbs(p) || filepath.Base(p) != "limactl" {
-		return ""
-	}
-	return p
-}
-
-// procCommPath is the executable path of pid as ps reports it (macOS: the
-// full path in comm).
-func procCommPath(pid int) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "/bin/ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func oneLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	return s
 }
 
 // trimOlder deletes blobs last used before cut, least recently used first,
