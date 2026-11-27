@@ -66,6 +66,15 @@ type tunables struct {
 	// accessAtRefresh runs the access check (access.go) in Refresh once
 	// the runner image is built; the job path runs it anyway.
 	accessAtRefresh bool
+	// fstrimRun replaces the guest fstrim through limactl, procPath the
+	// lookup of the lima host agent's binary (tests).
+	fstrimRun func(ctx context.Context, limactl, limaHome, name, root string) (string, error)
+	procPath  func(pid int) string
+	// dockerRoot replaces `docker info`'s DockerRootDir (tests).
+	dockerRoot func(ctx context.Context) (string, error)
+	// hostFree replaces the statfs of the host volume under the VM's disk
+	// in the trim for it (tests).
+	hostFree func(file string) (int64, error)
 }
 
 func defaultTunables() tunables {
@@ -135,6 +144,7 @@ type manager struct {
 
 	img runnerImage
 	ct  cacheTrim
+	ht  hostTrimState // the host under the VM's disk (hostbound.go)
 
 	binMu  sync.Mutex // guards binKey, binSum
 	binKey struct {
@@ -296,6 +306,7 @@ func (m *manager) Runtimes(ctx context.Context) []proto.Runtime {
 		}
 		if rts[i].Kind == proto.RuntimeContainer {
 			rts[i].Caches = m.cacheStatus()
+			rts[i].HostTrim = m.hostTrimStatus()
 			if paused != "" && rts[i].Available {
 				rts[i].Available, rts[i].Reason = false, paused
 			}
@@ -437,6 +448,9 @@ func (m *manager) AcquireSlot(ctx context.Context, repoID, hint string, rt proto
 	}
 	if rt == proto.RuntimeContainer {
 		if err := m.checkDockerDiskFloor(); err != nil {
+			return proto.SlotRef{}, err
+		}
+		if err := m.checkHostDiskFloor(); err != nil {
 			return proto.SlotRef{}, err
 		}
 		if r := m.cachePauseReason(); r != "" {

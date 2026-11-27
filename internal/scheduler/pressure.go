@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"math"
 	"strings"
 
@@ -179,19 +180,56 @@ func (p pressure) note() string {
 	return n
 }
 
-// runtimeDiskShort reports whether the node's runtime of kind has a disk of
-// its own (a Mac's Linux VM: RuntimeInside.DiskTotal from a good reading)
-// below kran's floor, and how much is free there.
-func runtimeDiskShort(st proto.NodeState, kind proto.RuntimeKind) (int64, bool) {
+// runtimeDisk is the disk free for the jobs of the node's runtime of kind
+// (SPEC §6.3): a disk of its own (a Mac's Linux VM: RuntimeInside.DiskTotal
+// from a good reading) is short below kran's floor, and a VM disk file
+// whose host keeps less than proto.VMHostDiskFloor (RuntimeMetrics.VMDisk,
+// a fresh reading) is short too.
+func runtimeDisk(st proto.NodeState, kind proto.RuntimeKind) diskBound {
 	m := st.Metrics
 	if m.Time.IsZero() {
-		return 0, false
+		return diskBound{}
 	}
-	in := m.Runtimes[kind].Inside
-	if !in.Good(m.Time) {
-		return 0, false
+	rm := m.Runtimes[kind]
+	var guestFree int64
+	var guestShort bool
+	if in := rm.Inside; in.Good(m.Time) {
+		guestFree, guestShort = in.DiskShort()
 	}
-	return in.DiskShort()
+	host := rm.VMDisk
+	if !host.Fresh(m.Time) {
+		host = nil
+	}
+	free, short, byHost, _ := proto.VMDiskRoom(guestFree, guestShort, host)
+	return diskBound{free: free, short: short, byHost: byHost, host: host}
+}
+
+// diskBound is the disk free for a runtime's jobs and what binds it.
+type diskBound struct {
+	free   int64
+	short  bool
+	byHost bool // the host's free space under the VM's disk file binds it
+	host   *proto.VMHostDisk
+}
+
+// runtimeDiskReason says why the runtime's disk takes no job: "its Linux
+// VM's disk almost full (3.0 GiB free)", or, bound by the host, "its Linux
+// VM's disk is bound by the Mac: 25.0 GiB free there, below the 30.0 GiB
+// kran keeps".
+func runtimeDiskReason(st proto.NodeState, rt proto.Runtime, b diskBound) string {
+	if b.host != nil && b.host.Short() {
+		return fmt.Sprintf("%s is bound by %s: %s free there, below the %s kran keeps",
+			runtimeDiskWords(st, rt), hostWords(st), fmtBytes(b.host.HostFree), fmtBytes(proto.VMHostDiskFloor))
+	}
+	return fmt.Sprintf("%s almost full (%s free)", runtimeDiskWords(st, rt), fmtBytes(b.free))
+}
+
+// hostWords names the machine around a VM: "the Mac" on macOS.
+func hostWords(st proto.NodeState) string {
+	if st.Info.OS == "darwin" {
+		return "the Mac"
+	}
+	return "the host"
 }
 
 // runtimeDiskWords names the runtime's own disk: "its Linux VM's disk", or

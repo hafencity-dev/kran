@@ -714,6 +714,30 @@ another directory and goes only with `--print-spec`.
   on top. Others' data on the disk (images of other projects, the
   owner's files) is never touched; when only that is left, the log says
   so.
+* Host under a VM's disk (§6.3): when the volume holding a Mac's Linux
+  VM disk file keeps less than `proto.VMHostDiskFloor` (30 GiB) free, each
+  reaper pass trims kran's own state, in this order, towards the floor
+  plus 5 GiB (`hostTrimMargin`), and stops a step once that is reached:
+  (1) in the guest, idle workspace slots of the kran-slots volume (none in
+  use, none used in the last 30 minutes, least recently used first, at most
+  8 per pass, through the same removal as the reserve's); (2) on the host,
+  and only when kran's state dir is on that same volume, the job dirs of
+  finished jobs (their output spool `out` with them) older than 1 hour,
+  oldest first, beyond the 7-day retention, never one whose supervisor
+  lives; (3) blobs not used in the last hour, least recently used first,
+  beyond the blob cap; (4) a guest `fstrim` of the filesystem holding
+  Docker's root dir, so blocks the guest freed go back to the Mac, at most
+  once an hour while the host stays short: through the lima instance's
+  own `limactl` (the host agent's binary, `ha.pid`), `limactl shell
+  --workdir / <instance> sudo -n fstrim -v <docker root>` with the
+  instance's `LIMA_HOME`, 10 minutes at most. It runs live: the VM is
+  never stopped, restarted or resized, it never walks `/Users` (no
+  `--all`, cwd `/`), and with no lima instance, no `limactl` or a `sudo`
+  that asks for a password it is left out and the status says why. kran
+  removes no volume (test databases' included), no image and no container
+  for this, and never prunes Docker. `kran status` and the container
+  runtime's `host_trim` (`proto.VMHostTrim`) say when the last such pass
+  ran, what each step removed and freed, and what fstrim did.
 * Cache trim (container runtime): the volumes `kran-cache` and
   `kran-tools` only grow as jobs use them, so once an hour (when no
   container job of the node runs or starts) the reaper runs `kran internal
@@ -832,6 +856,26 @@ Eligibility filters, each failing filter gives a reason string:
   by the node's own admission (`disk_floor`), while the host's other
   runtimes may (2026-11-26: a job on macbook-temp ended "no space left on
   device" with its VM's 160-GiB disk full and 450 GiB free on the Mac).
+  The other way round, a VM whose disk is a growable file on the host
+  must not outgrow the host: measured 2026-11-27 on devmac (Colima, VZ),
+  `diffdisk` 220 GB apparent and 172 GB allocated, 46 GB free in the guest
+  and 28 GB free on the Mac's Data volume, falling 16 GB in 3.5 h. A Mac
+  node finds its VM's disk files through the lima instance behind its
+  engine socket (`<instance>/diffdisk`, and a colima data disk
+  `<lima home>/_disks/<instance>/datadisk`) and reads, at most every 30 s,
+  the host volume holding them (statfs) and how much they may still grow
+  (apparent size less allocated blocks): `RuntimeMetrics.vm_disk`
+  (`proto.VMHostDisk`). For a file that can still grow by 1 GiB or more,
+  the disk free for jobs in that runtime is the smaller of the guest's free
+  space and the host's free space less `proto.VMHostDiskFloor` (30 GiB:
+  the Mac's own appliance, its measurements and its owner need room the VM
+  must never take), and below that host floor the runtime takes no new job,
+  by placement and by the node's own admission (`disk_floor`) and slot
+  check, while running jobs finish ("its Linux VM's disk is bound by the
+  Mac: 25.0 GiB free there, below the 30.0 GiB kran keeps"). `kran status`
+  shows the bound while it is the smaller one ("disk bound by the host:
+  43 GiB free on the Mac"). Reading the host side needs no helper; a node
+  or scheduler without the reading keeps the guest's floor only.
 
 Small origin-only jobs under the reserve: a job that may run only on its
 origin (`--local`, or origin-only by the reasons above) and asks for at

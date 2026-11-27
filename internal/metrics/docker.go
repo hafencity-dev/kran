@@ -151,6 +151,11 @@ type dockerProbe struct {
 	insidePub  bool   // the last sample carried a reading
 	insideSaid string // the last "not measured" reason logged
 	tie        vmTie  // the process tied to kran's VM (vmtie.go)
+
+	// The host side of the VM's disk (vmdisk.go): the last reading and the
+	// last attempt.
+	vmDisk       *proto.VMHostDisk
+	vmDiskReadAt time.Time
 }
 
 func newDockerProbe(p *prober) *dockerProbe {
@@ -227,6 +232,7 @@ func (d *dockerProbe) refresh(ctx context.Context) {
 	if !info.Reachable || !d.ownMemory(info) {
 		return
 	}
+	d.readVMDisk(info, now)
 	if d.statsGate.allow(now, stressed) {
 		stats, err := d.stats(ctx, info.Binary, info.Host)
 		if ctx.Err() != nil {
@@ -381,6 +387,7 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 		in := *d.inside
 		rm.Inside = &in
 	}
+	rm.VMDisk = d.vmDiskFor(host.Time)
 	// The other containers' peaks do not get old: they are reported while
 	// the containers are known, also when the last stats read is stale (a
 	// stressed machine reads every 30 s, up to 2 min after a failed read;

@@ -17,6 +17,7 @@ import (
 	"github.com/hafencity-dev/kran/internal/execenv"
 	"github.com/hafencity-dev/kran/internal/metrics"
 	"github.com/hafencity-dev/kran/internal/paths"
+	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/scheduler"
 	"github.com/hafencity-dev/kran/internal/selfexe"
 	"github.com/hafencity-dev/kran/internal/store"
@@ -134,6 +135,8 @@ func run(ctx context.Context, opts Options) error {
 		// Placed there by `kran link`/`kran upgrade`; the Docker VM runs the
 		// host's architecture (Apple Silicon → linux/arm64).
 		LinuxBinary: linuxBinary(),
+		// The host under the container runtime's VM disk (SPEC §6.2, §6.3).
+		VMDisk: func() *proto.VMHostDisk { return prober.Sample().Runtimes[proto.RuntimeContainer].VMDisk },
 	}); err != nil {
 		logf("execenv: %v; this node will not run jobs for other nodes", err)
 	} else {

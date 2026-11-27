@@ -150,6 +150,9 @@ type Runtime struct {
 	// Caches: the container runtime's shared caches as its last trim
 	// found them (nil until one ran).
 	Caches *CacheStatus `json:"caches,omitempty"`
+	// HostTrim: the last reaper pass for a host short under the runtime's
+	// VM disk (SPEC §6.2); nil until one ran.
+	HostTrim *VMHostTrim `json:"host_trim,omitempty"`
 	// Problem: a defect of the node itself (not of Docker) that keeps this
 	// runtime unavailable and that an operator fixes by hand. Reason carries
 	// the same thing as one sentence.
@@ -261,6 +264,11 @@ type RuntimeMetrics struct {
 	// from inside (no good reading, or a node that does not take one); the
 	// scheduler then keeps the host as the gate (SPEC §6.3, guard).
 	Inside *RuntimeInside `json:"inside,omitempty"`
+	// VMDisk is the host side of the runtime's VM disk where that is a file
+	// on this machine (a Mac's lima/colima instance): the host volume under
+	// it and how much more the file may grow, read at most every
+	// RuntimeDiskEvery (SPEC §6.3). nil: not such a runtime, or not read.
+	VMDisk *VMHostDisk `json:"vm_disk,omitempty"`
 	// OthersBooked and OthersUsed are, for a runtime with memory of its own,
 	// the containers in it that kran jobs created and left running (they
 	// carry kran.created_by: a test database server left for later jobs):
@@ -324,6 +332,108 @@ type RuntimeInside struct {
 
 // RuntimeDiskEvery is how often a node reads its runtime's own disk.
 const RuntimeDiskEvery = 30 * time.Second
+
+// VMHostDiskFloor is the free space kran keeps on the host volume that
+// holds a VM's growable disk file (SPEC §6.3): below it that VM takes no
+// new job and the reaper trims kran's own state (SPEC §6.2). The VM's
+// guest floor (DiskFloor, 10-20 GiB) protects the jobs in the VM; this
+// one protects the Mac around it: the appliance and the measurements it
+// runs, and its owner, need room that a VM file growing into the last
+// free gigabytes would take (2026-11-27, devmac: 46 GB free in the guest
+// with 28 GB left on the Mac, falling 16 GB in 3.5 h). 30 GiB is about
+// six hours of that fall, time for an owner to act.
+const VMHostDiskFloor int64 = 30 << 30
+
+// VMDiskGrowMin is the headroom (apparent size less allocated blocks)
+// below which a VM disk file counts as fully allocated: it cannot take
+// more from the host, so the host does not bound it.
+const VMDiskGrowMin int64 = 1 << 30
+
+// VMHostDisk is what the host says about a VM disk that is a file on it
+// (RuntimeMetrics.VMDisk).
+type VMHostDisk struct {
+	Time time.Time `json:"time"` // when it was read (the node's clock)
+	// Instance is the lima instance directory the files belong to; Files
+	// the disk files found there (diffdisk, a colima data disk).
+	Instance string   `json:"instance,omitempty"`
+	Files    []string `json:"files"`
+	// HostFree and HostTotal are the host volume holding the files
+	// (statfs: free for an unprivileged user).
+	HostFree  int64 `json:"host_free"`
+	HostTotal int64 `json:"host_total"`
+	// Apparent and Allocated are the files' sizes and the blocks they hold
+	// on the host, summed.
+	Apparent  int64 `json:"apparent"`
+	Allocated int64 `json:"allocated"`
+}
+
+// Grow is how much more the files may still take from the host.
+func (h *VMHostDisk) Grow() int64 {
+	if h == nil {
+		return 0
+	}
+	return max(0, h.Apparent-h.Allocated)
+}
+
+// Fresh reports whether the reading counts for a sample taken at: at most
+// three RuntimeDiskEvery old.
+func (h *VMHostDisk) Fresh(at time.Time) bool {
+	if h == nil || h.Time.IsZero() || h.HostTotal <= 0 {
+		return false
+	}
+	age := at.Sub(h.Time)
+	return age <= 3*RuntimeDiskEvery && age >= -RuntimeInsideAhead
+}
+
+// Bounds reports whether the host bounds the VM's disk: its files can
+// still grow by VMDiskGrowMin or more.
+func (h *VMHostDisk) Bounds() bool { return h.Grow() >= VMDiskGrowMin }
+
+// HostRoom is the host's free space a VM's jobs may still fill: HostFree
+// less VMHostDiskFloor (negative below the floor).
+func (h *VMHostDisk) HostRoom() int64 { return h.HostFree - VMHostDiskFloor }
+
+// Short reports whether the host keeps less than VMHostDiskFloor free
+// under a VM disk that can still grow.
+func (h *VMHostDisk) Short() bool { return h.Bounds() && h.HostFree < VMHostDiskFloor }
+
+// VMDiskRoom is the disk free for jobs in a runtime (SPEC §6.3): the
+// guest's free space (guestFree, 0 = not read), and for a VM disk the host
+// bounds (VMHostDisk.Bounds) the host's room less its floor when that is
+// smaller. short: the guest is below its floor (guestShort) or the host
+// below VMHostDiskFloor. byHost: the host's figure is the binding one.
+// known: anything was read.
+func VMDiskRoom(guestFree int64, guestShort bool, host *VMHostDisk) (free int64, short, byHost, known bool) {
+	free, short, known = guestFree, guestShort, guestFree > 0
+	if host == nil || !host.Bounds() {
+		return free, short, false, known
+	}
+	room := max(0, host.HostRoom())
+	if !known || room < free {
+		free, byHost = room, true
+	}
+	return free, short || host.Short(), byHost, true
+}
+
+// VMHostTrim is what the reaper's last pass for a host short under a VM's
+// disk did (SPEC §6.2), in its order: idle slots in the guest, finished
+// job dirs and blobs on the host, then fstrim in the guest.
+type VMHostTrim struct {
+	At             time.Time `json:"at"`
+	HostFreeBefore int64     `json:"host_free_before"`
+	HostFreeAfter  int64     `json:"host_free_after"`
+	Slots          int       `json:"slots,omitempty"`       // idle workspace slots removed in the guest
+	SlotsFreed     int64     `json:"slots_freed,omitempty"` // guest bytes they held (the guest's free space before and after)
+	JobDirs        int       `json:"job_dirs,omitempty"`    // finished job dirs removed on the host
+	JobDirsFreed   int64     `json:"job_dirs_freed,omitempty"`
+	Blobs          int       `json:"blobs,omitempty"` // blobs removed on the host
+	BlobsFreed     int64     `json:"blobs_freed,omitempty"`
+	// Fstrim says what the guest fstrim did or why it was left out, one
+	// sentence ("" when it was not due).
+	Fstrim string `json:"fstrim,omitempty"`
+	// FstrimAt is when fstrim last ran (zero: never in this daemon).
+	FstrimAt time.Time `json:"fstrim_at,omitzero"`
+}
 
 // DiskShort reports whether the reading shows the runtime's own disk below
 // kran's floor (proto.DiskFloor), and how much is free.

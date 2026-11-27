@@ -161,6 +161,11 @@ type Options struct {
 	// "kran". Tests and side-by-side installs use their own (e.g.
 	// "kran-test") so reapers never touch each other's resources.
 	Namespace string
+	// VMDisk returns the node's latest reading of the host under its
+	// container runtime's VM disk (metrics, RuntimeMetrics.VMDisk; nil:
+	// none). Below proto.VMHostDiskFloor container slots are refused and
+	// the reaper trims kran's own state (SPEC §6.2).
+	VMDisk func() *proto.VMHostDisk
 }
 
 // New returns the production Manager.

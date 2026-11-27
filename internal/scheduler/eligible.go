@@ -251,16 +251,16 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 		// that disk too (SPEC §6.3): the host's free space says nothing
 		// about it.
 		kept := ok[:0:0]
-		var short int64 = -1
+		var short *diskBound
 		for _, rv := range ok {
-			if free, low := runtimeDiskShort(st, rv.rt.Kind); low {
-				short = free
+			if b := runtimeDisk(st, rv.rt.Kind); b.short {
+				short = &b
 				continue
 			}
 			kept = append(kept, rv)
 		}
-		if len(kept) == 0 && short >= 0 {
-			return no(whyDisk, "%s almost full (%s free)", runtimeDiskWords(st, ok[0].rt), fmtBytes(short))
+		if len(kept) == 0 && short != nil {
+			return no(whyDisk, "%s", runtimeDiskReason(st, ok[0].rt, *short))
 		}
 		ok = kept
 	}

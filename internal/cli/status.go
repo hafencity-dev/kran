@@ -111,6 +111,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			if w := othersWords(n); w != "" {
 				detail += " · " + w
 			}
+			if w := vmDiskWords(n, now); w != "" {
+				detail += " · " + w
+			}
 			if b := n.BookingSummary(); b != "" {
 				detail += " · " + b
 			}
@@ -710,4 +713,55 @@ func othersWords(n proto.NodeState) string {
 		parts = append(parts, p)
 	}
 	return fmt.Sprintf("counts %s jobs created at their peak, %s: %s", plural(len(all), "1 container", fmt.Sprintf("%d containers", len(all))), humanBytes(sum), strings.Join(parts, ", "))
+}
+
+// vmDiskWords says when the host under a Mac's VM disk bounds the disk free
+// for jobs in that VM (SPEC §6.3), and what kran's last trim for it did
+// (SPEC §6.2): "disk bound by the host: 43.0 GiB free on the Mac (13.0
+// GiB above the 30.0 GiB kran keeps there; 50.0 GiB free in the VM)". ""
+// while the guest's own free space is the smaller figure.
+func vmDiskWords(n proto.NodeState, now time.Time) string {
+	rm := n.Metrics.Runtimes[proto.RuntimeContainer]
+	h := rm.VMDisk
+	if !h.Fresh(n.Metrics.Time) || !h.Bounds() {
+		return ""
+	}
+	var guestFree int64
+	var guestShort bool
+	if rm.Inside.Good(n.Metrics.Time) {
+		guestFree, guestShort = rm.Inside.DiskShort()
+	}
+	_, _, byHost, _ := proto.VMDiskRoom(guestFree, guestShort, h)
+	where := "the host"
+	if n.Info.OS == "darwin" {
+		where = "the Mac"
+	}
+	var out string
+	switch {
+	case h.Short():
+		out = fmt.Sprintf("disk bound by the host: %s free on %s, below the %s kran keeps there: no new jobs in its Linux VM",
+			humanBytes(h.HostFree), where, humanBytes(proto.VMHostDiskFloor))
+	case byHost:
+		out = fmt.Sprintf("disk bound by the host: %s free on %s (%s above the %s kran keeps there",
+			humanBytes(h.HostFree), where, humanBytes(h.HostRoom()), humanBytes(proto.VMHostDiskFloor))
+		if guestFree > 0 {
+			out += fmt.Sprintf("; %s free in the VM", humanBytes(guestFree))
+		}
+		out += ")"
+	default:
+		return ""
+	}
+	for _, rt := range n.Info.Runtimes {
+		if t := rt.HostTrim; rt.Kind == proto.RuntimeContainer && t != nil && now.Sub(t.At) < time.Hour {
+			out += fmt.Sprintf("; trimmed at %s: %d idle %s in the VM (%s), %d job %s (%s), %d %s (%s), host %s -> %s",
+				t.At.Local().Format("15:04"), t.Slots, plural(t.Slots, "workspace", "workspaces"), humanBytes(t.SlotsFreed),
+				t.JobDirs, plural(t.JobDirs, "dir", "dirs"), humanBytes(t.JobDirsFreed),
+				t.Blobs, plural(t.Blobs, "blob", "blobs"), humanBytes(t.BlobsFreed),
+				humanBytes(t.HostFreeBefore), humanBytes(t.HostFreeAfter))
+			if t.Fstrim != "" {
+				out += "; " + t.Fstrim
+			}
+		}
+	}
+	return out
 }

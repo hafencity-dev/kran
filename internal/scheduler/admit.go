@@ -53,8 +53,8 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	if !ok {
 		return Placement{}, &AdmitError{Code: "no_runtime", Reason: fmt.Sprintf("%s: no %s runtime available", self, kind)}
 	}
-	if free, low := runtimeDiskShort(st, kind); low {
-		return Placement{}, &AdmitError{Code: "disk_floor", Reason: fmt.Sprintf("%s: %s almost full (%s free)", self, runtimeDiskWords(st, rv.rt), fmtBytes(free))}
+	if b := runtimeDisk(st, kind); b.short {
+		return Placement{}, &AdmitError{Code: "disk_floor", Reason: fmt.Sprintf("%s: %s", self, runtimeDiskReason(st, rv.rt, b))}
 	}
 	if h, ok := s.holds[self]; ok && prioRank[h.prio] >= prioRank[foreignPrio(job.Spec)] {
 		// A hold of a lower priority than the job's does not count against

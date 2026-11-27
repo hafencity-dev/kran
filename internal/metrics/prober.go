@@ -221,6 +221,11 @@ func cloneMetrics(m proto.NodeMetrics) proto.NodeMetrics {
 				in := *v.Inside
 				v.Inside = &in
 			}
+			if v.VMDisk != nil {
+				h := *v.VMDisk
+				h.Files = append([]string(nil), h.Files...)
+				v.VMDisk = &h
+			}
 			rt[k] = v
 		}
 		m.Runtimes = rt
