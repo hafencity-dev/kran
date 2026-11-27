@@ -3103,9 +3103,15 @@ held room to jobs outside the class while no job of the class needs it
   (`Requirements.HoldLoan`) only when the machine says it lends now
   (`hold_loans.open`); the machine's admission judges it again. A loan is
   first in the kernel's kill order (`Placement.Borrows`).
-* When: no job of the class runs there, the last one ended at least
+* When: no job of the class runs there and the last one ended at least
   `lend_after_quiet` ago (default 3 min; the daemon's start counts as an
-  end), and every connected linked machine says `knows_hold_loans`. A job
+  end), or a job of the class runs there and lends what it leaves: the held
+  room less the class bookings, less room for one more side of the class
+  (as much as the running ones book, at most half the hold; a docs side
+  beside walls), is lent to jobs that may be started again; a new class job
+  ends them as any other time. Held whole for what cannot start, devmac's VM
+  stood idle beside waiting jobs on 2026-11-27. Every connected linked
+  machine must also say `knows_hold_loans`. A job
   that kept running over a restart or an upgrade of the daemon is judged by
   its facts (labels, pin, owner: the node's record of it keeps them since
   §6.11) against the rule now, whatever version admitted it; a record older

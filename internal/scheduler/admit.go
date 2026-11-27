@@ -115,9 +115,10 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 			}
 		case !loanable(job.Spec.MayBorrow(), job.Spec.Req.HoldEvicted, est.Duration, holdLend(st)):
 			ak.loanWhy = "; this job is not one it lends that room to (it must be one that may be started again, estimated to end within the rule's bound, and ended there for the class fewer than 2 times)"
-		case !withinHold(book, held, st.AcceptRule.HeldFrom(facts)):
-			ak.loanWhy = fmt.Sprintf("; what is left of that room (%s CPUs, %s) is less than this job needs, and a loan never takes more than the held room",
-				fmtNum(held.CPUs), fmtBytes(held.Mem))
+		case !withinHold(book, v.loanRoom(held, st.AcceptRule.HeldFrom(facts)), st.AcceptRule.HeldFrom(facts)):
+			room := v.loanRoom(held, st.AcceptRule.HeldFrom(facts))
+			ak.loanWhy = fmt.Sprintf("; what is left of that room (%s CPUs, %s, after what one more job of the class would take) is less than this job needs, and a loan never takes more than the held room",
+				fmtNum(room.CPUs), fmtBytes(room.Mem))
 		case v.fits(rv, book.CPUs, book.Mem, free, false):
 			loan, held, ak = true, proto.Resources{}, free
 			reason = "admitted on held room, lent until a job of the class needs it"

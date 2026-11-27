@@ -298,7 +298,7 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	if !c.oversize {
 		c.fits = v.fits(rt, c.needCPU, c.needMem, c.ak, false)
 		c.fitsNoHold = c.fits || v.fits(rt, c.needCPU, c.needMem, c.ak, true)
-		if c.outside && !c.fits && s.mayLoan(j, v) && withinHold(proto.Resources{CPUs: c.cpu, Mem: c.mem}, c.held, c.hold) {
+		if c.outside && !c.fits && s.mayLoan(j, v) && withinHold(proto.Resources{CPUs: c.cpu, Mem: c.mem}, v.loanRoom(c.held, c.hold), c.hold) {
 			// On loan: the held room may take it while no job of the class
 			// needs it, never more than what is left of it (SPEC §6.12).
 			ak := c.ak

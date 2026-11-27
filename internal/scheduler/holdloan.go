@@ -3,6 +3,7 @@ package scheduler
 import (
 	"fmt"
 	"maps"
+	"math"
 	"sort"
 	"time"
 
@@ -236,7 +237,12 @@ func (s *sched) holdLendState(now time.Time) (bool, string) {
 	}
 	for _, a := range e.allocs {
 		if ofClass(e.st, a) {
-			return false, "a job of the class runs here"
+			// A class job runs: the room it does not book stays lent, less
+			// what one more side of the class would take (sideReserve), to
+			// jobs that end when the class needs it. Holding all of it for
+			// what cannot start left a devmac's VM idle beside waiting
+			// jobs (2026-11-27).
+			return true, ""
 		}
 	}
 	quiet := time.Duration(l.Quiet * float64(time.Second))
@@ -474,4 +480,23 @@ func (v *nodeView) twins() []*nodeView {
 		out = append(out, v.class)
 	}
 	return out
+}
+
+// sideReserve is the room kept from loans while a job of the class runs:
+// what one more side of the class would take, as much as the running ones
+// book (a docs side beside walls), at most half the hold (it serves at
+// least two sides). Nothing while no class job runs: then the whole hold
+// lends, as before (SPEC §6.12).
+func (v *nodeView) sideReserve(hold proto.Resources) proto.Resources {
+	if v.classUse == (proto.Resources{}) {
+		return proto.Resources{}
+	}
+	return proto.Resources{CPUs: math.Min(v.classUse.CPUs, hold.CPUs/2), Mem: min(v.classUse.Mem, hold.Mem/2)}
+}
+
+// loanRoom is what is left of the held room for a loan: the held room
+// less the room kept for one more side of the class.
+func (v *nodeView) loanRoom(held, hold proto.Resources) proto.Resources {
+	r := v.sideReserve(hold)
+	return proto.Resources{CPUs: math.Max(0, held.CPUs-r.CPUs), Mem: max(0, held.Mem-r.Mem)}
 }

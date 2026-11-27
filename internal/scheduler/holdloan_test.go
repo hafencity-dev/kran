@@ -90,8 +90,8 @@ func TestHoldLoanClassGetsItsRoomAtOnce(t *testing.T) {
 		t.Fatalf("told twice: %+v", again)
 	}
 	h := s.Snapshot().HoldLoans
-	if h == nil || h.Open || !strings.Contains(h.Why, "a job of the class runs here") {
-		t.Fatalf("hold loans while the class runs: %+v", h)
+	if h == nil || !h.Open {
+		t.Fatalf("hold loans while the class runs: %+v, want open for what is left", h)
 	}
 	ending := 0
 	for _, l := range h.Jobs {
@@ -127,8 +127,13 @@ func TestHoldLoanQuietTimeAndRunBound(t *testing.T) {
 	if _, err := s.Admit(newJob("ci", "z", 2, gib, 600, classJob()), proto.RuntimeContainer); err != nil {
 		t.Fatal(err)
 	}
-	if ae := admitErr(t, s, loanJob("during", 6, 300)); !strings.Contains(ae.Reason, "a job of the class runs here") {
-		t.Fatalf("while the class runs: %q", ae.Reason)
+	// A class job runs: what it does not book stays lent, less one more
+	// side of the class (2 CPUs kept of the 10 left).
+	if pl, err := s.Admit(loanJob("during", 6, 300), proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+		t.Fatalf("while the class runs: %+v %v", pl, err)
+	}
+	if ae := admitErr(t, s, loanJob("toomuch", 6, 300)); !strings.Contains(ae.Reason, "after what one more job of the class would take") {
+		t.Fatalf("beyond the room kept for one more side: %q", ae.Reason)
 	}
 	s.Release("ci", nil)
 	clk.Advance(2 * time.Minute)
@@ -339,10 +344,11 @@ func TestHoldLoanNoLendingWhileARestoredClassJobRuns(t *testing.T) {
 	s, clk := lendingNode(t, lendingHold())
 	s.Restore(newJob("ci", "z", 4, 4*gib, 3600, classJob()), Placement{Node: "devmac", Runtime: proto.RuntimeContainer, Alloc: proto.Resources{CPUs: 4, Mem: 4 * gib}})
 	clk.Advance(10 * time.Minute)
-	if h := s.Snapshot().HoldLoans; h == nil || h.Open || !strings.Contains(h.Why, "a job of the class runs here") {
+	if h := s.Snapshot().HoldLoans; h == nil || !h.Open {
 		t.Fatalf("hold loans with a restored class job running: %+v", h)
 	}
-	if ae := admitErr(t, s, loanJob("l", 6, 300)); !strings.Contains(ae.Reason, "a job of the class runs here") {
+	// 12 held, 4 booked by the class, 4 kept for one more side: 4 lend.
+	if ae := admitErr(t, s, loanJob("l", 6, 300)); !strings.Contains(ae.Reason, "after what one more job of the class would take") {
 		t.Fatalf("%q", ae.Reason)
 	}
 	s.Release("ci", nil)
@@ -675,5 +681,63 @@ func TestHoldLoanLocalClassJobEndsLoans(t *testing.T) {
 	}
 	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "l2" || !strings.Contains(ev[0].Why, "(job ci)") {
 		t.Fatalf("evictions %+v, want l2", ev)
+	}
+}
+
+// TestHoldLoanLendsWhatARunningClassJobLeaves (2026-11-27, devmac): while a
+// class job runs, the held room it does not book, less one more side of the
+// class, goes to jobs that may be started again; a new class job still gets
+// its room at once by ending them.
+func TestHoldLoanLendsWhatARunningClassJobLeaves(t *testing.T) {
+	s, clk := lendingNode(t, lendingHold())
+	clk.Advance(4 * time.Minute)
+	// The walls side: 2 CPUs, 2 GiB. 12 − 2 = 10 held room left, 2 kept for
+	// one more side: 8 CPUs lend (6 never fit beside the hold otherwise).
+	if _, err := s.Admit(newJob("walls", "z", 2, 2*gib, 3600, classJob()), proto.RuntimeContainer); err != nil {
+		t.Fatal(err)
+	}
+	pl, err := s.Admit(loanJob("w1", 6, 300), proto.RuntimeContainer)
+	if err != nil || !pl.HoldLoan {
+		t.Fatalf("w1: %+v %v, want a loan beside the running class job", pl, err)
+	}
+	if ae := admitErr(t, s, loanJob("w2", 6, 300)); ae.Code != "busy" || !strings.Contains(ae.Reason, "after what one more job of the class would take") {
+		t.Fatalf("w2: %+v, the room kept for one more side is not lent", ae)
+	}
+	// The docs side arrives: it fits, no loan ends.
+	if _, err := s.Admit(newJob("docs", "z", 2, gib, 600, classJob()), proto.RuntimeContainer); err != nil {
+		t.Fatalf("docs side: %v", err)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 0 {
+		t.Fatalf("a side that fits ended loans: %+v", ev)
+	}
+	// A larger class job needs the loan's room: it is admitted at once and
+	// the loan ends.
+	if _, err := s.Admit(newJob("more", "z", 8, gib, 600, classJob()), proto.RuntimeContainer); err != nil {
+		t.Fatalf("class job: %v", err)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "w1" {
+		t.Fatalf("evictions %+v, want w1", ev)
+	}
+	// Nothing is held back from a job that is not restartable: it is never lent.
+	if ae := admitErr(t, s, newJob("plain", "q", 9, gib, 300)); ae.Code != "busy" {
+		t.Fatalf("plain: %+v", ae)
+	}
+}
+
+// TestHoldLoanOriginLendsBesideARunningClassJob (2026-11-27, devmac): jobs
+// of this origin that wait for room start on the held room beside a class
+// job that runs there, up to what is left after one more side of the
+// class; the next one waits and says so.
+func TestHoldLoanOriginLendsBesideARunningClassJob(t *testing.T) {
+	s, _ := lendingOrigin(t, true)
+	placed(t, s.Submit(newJob("walls", "z", 2, 2*gib, 3600, remoteOnly(), classJob())))
+	pl := placed(t, s.Submit(newJob("a", "x", 6, gib, 300, remoteOnly(), rerun())))
+	if pl.Node != "devmac" || !pl.HoldLoan {
+		t.Fatalf("a: %+v, want a loan beside the class job", pl)
+	}
+	pending(t, s.Submit(newJob("b", "y", 6, gib, 300, remoteOnly(), rerun())))
+	// A new class job still gets its room at once.
+	if ci := placed(t, s.Submit(newJob("ci", "z", 12, 8*gib, 600, remoteOnly(), classJob()))); ci.Node != "devmac" || ci.HoldLoan {
+		t.Fatalf("class job: %+v", ci)
 	}
 }
