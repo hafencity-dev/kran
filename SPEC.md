@@ -318,6 +318,11 @@ another directory and goes only with `--print-spec`.
       calls that list the tree's files may take up to 60 s (an overloaded
       origin is slow, not broken; other git calls keep 10 s), and from 3 s
       on the job's waiting line says "scanning the working tree (Ns so far)";
+      only then is the target asked for room (admission: a reservation it
+      lets go after 30 s, `ReservationTTL`, without a step of the job or
+      `job.start`), so however long a scan takes it holds nothing there
+      (2026-11-27: a scan of over 30 s on a loaded origin outlasted the
+      reservation, and a job pinned to its target ended with 125);
    b. asks the target to acquire a slot and diff the manifest → missing blob
       hashes; uploads missing blobs (zstd); target commits the slot
       (writes/deletes files, restores modes + mtimes) — phase `syncing`; a
@@ -347,7 +352,13 @@ another directory and goes only with `--print-spec`.
    failed start. `kran status` and the wait reasons name the cause, the tree,
    and the time it is tried again in UTC with how long until then (`trying
    again at 07:54:48Z (in 34s)`). A job that may run nowhere else
-   (`--remote`, `--no-fallback`) still fails at once. When a job is started
+   (`--remote`, `--no-fallback`) still fails at once, with one exception:
+   a target that answers a step before `job.start` with `no_reservation`
+   (it let the reservation go: it expired, or the target restarted; an
+   older target says `unknown_job` "holds no reservation for job …" or
+   "reservation of job … ended while waiting for a slot") ran nothing of
+   it, so the job is placed again like one a busy node turned away, there
+   too, never counted as the node's failure, at most 3 times per start. When a job is started
    again on a machine where an earlier attempt of it has ended (its setup
    failed there, say), that machine removes the earlier attempt's record,
    job directory and containers (`<ns>-job-<id>`, `<ns>-job-<id>-setup`),

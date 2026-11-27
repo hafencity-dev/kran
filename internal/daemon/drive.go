@@ -283,6 +283,26 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			return
 		}
 		code := peerCode(pe.err)
+		if reservationLost(pe.err) && w.reservationLosses < maxReservationLosses {
+			// Nothing of it ran there: place it again, there too, like a
+			// job a busy node turned away; never a failure of the node
+			// (2026-11-27: a job pinned to a node ended "no other node can
+			// run it" with 125 after its reservation there expired).
+			w.reservationLosses++
+			why := fmt.Sprintf("%s let the job's reservation go before it started (%v); placing it again", p.Node, pe.err)
+			d.logf("job %s: %s", e.id, why)
+			e.unplace()
+			e.setState(proto.JobQueued, "waiting: "+why)
+			e.notice("queued", "waiting: "+why)
+			d.deps.Sched.Release(e.id, nil)
+			if !d.pauseBeforeRequeue(ctx, e) {
+				return
+			}
+			j := e.snapshot()
+			ticket = d.deps.Sched.Submit(&j)
+			d.publishQueue()
+			continue
+		}
 		if slotsBusy(pe.err) {
 			// Every slot of the repository stayed in use there (SPEC §6.7):
 			// full for this job, like a busy node, never a failure.
@@ -402,6 +422,25 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 // slotsBusy reports a slot.acquire that found every workspace slot of the
 // repository in use for SlotWait: code slots_busy, or from an older target
 // code slot with its "no free workspace slot" message.
+// reservationLost reports whether the target answered a step before
+// job.start with "no reservation": it let the job's reservation go (it
+// expired, the target restarted), so nothing of the job ran there.
+func reservationLost(err error) bool {
+	switch peerCode(err) {
+	case codeNoReservation:
+		return true
+	case codeUnknownJob: // an older target
+		m := err.Error()
+		return strings.Contains(m, "holds no reservation for job") || strings.Contains(m, "ended while waiting for a slot")
+	}
+	return false
+}
+
+// maxReservationLosses bounds how often one start is placed again after
+// its target let the reservation go; beyond it the loss counts as the
+// node's failure, as before.
+const maxReservationLosses = 3
+
 func slotsBusy(err error) bool {
 	switch peerCode(err) {
 	case codeSlotsBusy:
@@ -480,10 +519,11 @@ func (d *Daemon) pauseFor(ctx context.Context, e *jobEntry, pause time.Duration)
 // their deadline (SyncRetryWait). A job started again after kran's lending
 // or a lost node begins with nothing waited.
 type startWaits struct {
-	transportSince time.Time // first transport failure of this start
-	transportFails int
-	stepSpent      time.Duration // time of the steps that ran out their deadline, and of the pauses between them
-	stepFails      int
+	transportSince    time.Time // first transport failure of this start
+	transportFails    int
+	reservationLosses int
+	stepSpent         time.Duration // time of the steps that ran out their deadline, and of the pauses between them
+	stepFails         int
 }
 
 func (w *startWaits) reset() { *w = startWaits{} }

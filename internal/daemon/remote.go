@@ -111,6 +111,33 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		StdinLimit: e.stdinLimit(),
 	})
 
+	// The workspace is scanned before the target is asked for room: a
+	// scan holds nothing there, so a slow one (a loaded origin, a large
+	// tree) cannot outlast the reservation (ReservationTTL), which a
+	// target lets go without job.start (2026-11-27: a scan of over 30 s on
+	// a loaded origin, and a job pinned to its target ended with 125).
+	e.setState(proto.JobSyncing, "syncing to "+node)
+	e.phase(proto.Phase{State: proto.JobSyncing, Message: "scanning workspace"})
+	if d.deps.Scanner == nil {
+		return fail(errors.New("this node cannot scan workspaces"))
+	}
+	syncStart := d.now()
+	// A scan that takes long (a loaded origin, a large tree) says so in
+	// the job's waiting line instead of nothing.
+	scanCtx, scanDone := context.WithCancel(pctx)
+	scanTick := time.NewTicker(time.Second)
+	go watchScan(scanCtx, e, syncStart, scanTick.C, d.now)
+	m, err := d.deps.Scanner.Scan(pctx, spec.Workspace, spec.SyncInclude, spec.SyncExclude)
+	scanDone()
+	scanTick.Stop()
+	if err != nil {
+		return fail(&treeFailure{fmt.Errorf("scan workspace: %w", err)})
+	}
+	repoID := m.RepoID
+	if repoID == "" {
+		repoID = spec.Workspace.RepoID
+	}
+
 	actx, cancel := rpc(30 * time.Second)
 	err = peerOneShot(actx, sess, proto.PeerAdmit, rid, admitBody{Origin: d.self, Alloc: p.Alloc, Runtime: p.Runtime,
 		Duration: job.Estimate.Duration, RepoID: spec.Workspace.RepoID, Owner: spec.Owner, Argv: spec.Argv,
@@ -146,30 +173,6 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 			return
 		}
 		abandon()
-	}
-
-	e.setState(proto.JobSyncing, "syncing to "+node)
-	e.phase(proto.Phase{State: proto.JobSyncing, Message: "scanning workspace"})
-	if d.deps.Scanner == nil {
-		leave()
-		return fail(errors.New("this node cannot scan workspaces"))
-	}
-	syncStart := d.now()
-	// A scan that takes long (a loaded origin, a large tree) says so in
-	// the job's waiting line instead of nothing.
-	scanCtx, scanDone := context.WithCancel(pctx)
-	scanTick := time.NewTicker(time.Second)
-	go watchScan(scanCtx, e, syncStart, scanTick.C, d.now)
-	m, err := d.deps.Scanner.Scan(pctx, spec.Workspace, spec.SyncInclude, spec.SyncExclude)
-	scanDone()
-	scanTick.Stop()
-	if err != nil {
-		leave()
-		return fail(&treeFailure{fmt.Errorf("scan workspace: %w", err)})
-	}
-	repoID := m.RepoID
-	if repoID == "" {
-		repoID = spec.Workspace.RepoID
 	}
 
 	// On macOS the first container job prepares the runtime while it

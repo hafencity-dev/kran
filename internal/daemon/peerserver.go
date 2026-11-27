@@ -294,7 +294,11 @@ func (t *targetSide) begin(id, origin string, usesSlot bool) (*tjob, error) {
 		// §6.12): busy, so its origin places it again.
 		return nil, &peerError{Code: codeBusy, Msg: fmt.Sprintf("%s: %s", t.d.self, h.why)}
 	}
-	if j == nil || j.ended || j.Origin != origin {
+	if j == nil || (j.ended && !j.started && j.Origin == origin) {
+		// Never started here: nothing of it ran (SPEC §6.1).
+		return nil, &peerError{Code: codeNoReservation, Msg: fmt.Sprintf("%s holds no reservation for job %s (it expired or was released)", t.d.self, id)}
+	}
+	if j.ended || j.Origin != origin {
 		return nil, &peerError{Code: codeUnknownJob, Msg: fmt.Sprintf("%s holds no reservation for job %s (it expired or was released)", t.d.self, id)}
 	}
 	if j.started {
@@ -367,7 +371,7 @@ func (t *targetSide) handleSlotAcquire(ps *peerSession, pc *peerConn, req rawPee
 	if t.jobs[j.ID] != j || j.Slot != nil {
 		t.mu.Unlock()
 		t.d.deps.Exec.ReleaseSlot(slot)
-		pc.fail(codeUnknownJob, "reservation of job %s ended while waiting for a slot", j.ID)
+		pc.fail(codeNoReservation, "reservation of job %s ended while waiting for a slot", j.ID)
 		return
 	}
 	j.Slot = &slot

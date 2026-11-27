@@ -601,7 +601,9 @@ func TestReservationExpires(t *testing.T) {
 		return len(b.daemon().target.status().Allocs) == 0 && b.exec.heldSlots() == 0
 	})
 	err = peerOneShot(ctx, s, proto.PeerSlotCommit, "job1", nil, nil)
-	if peerCode(err) != codeUnknownJob {
+	// Never started: no_reservation, which its origin places again
+	// (SPEC §6.1 step 6).
+	if peerCode(err) != codeNoReservation || !reservationLost(err) {
 		t.Fatalf("commit after expiry: %v", err)
 	}
 }

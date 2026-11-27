@@ -79,10 +79,15 @@ const (
 	codeBusy           = "busy"
 	codeMaxJobs        = "max_jobs"
 	codeUnknownJob     = "unknown_job"
-	codeJobStarted     = "job_started"
-	codeBadRequest     = "bad_request"
-	codeInternal       = "internal"
-	codeNoSlot         = "slot"
+	// codeNoReservation: the target holds no reservation for a job that
+	// never started there (it expired, the target restarted): nothing of
+	// it ran, so its origin places it again (SPEC §6.1). An older target
+	// answers codeUnknownJob with the same words (reservationLost).
+	codeNoReservation = "no_reservation"
+	codeJobStarted    = "job_started"
+	codeBadRequest    = "bad_request"
+	codeInternal      = "internal"
+	codeNoSlot        = "slot"
 	// codeSlotsBusy: every workspace slot of the job's repository stayed
 	// in use for SlotWait (SPEC §6.7): the node is full for that job, not
 	// broken. An older target answers codeNoSlot with "no free workspace

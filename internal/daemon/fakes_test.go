@@ -405,6 +405,10 @@ type fakeScanner struct {
 	changeOpens int
 	// failRoot: a scan of this workspace root fails (a broken tree).
 	failRoot string
+	// scanGate: a scan waits until it is closed (nil: no wait); scanned
+	// is told (non-blocking) when a scan reached the gate.
+	scanGate chan struct{}
+	scanned  chan struct{}
 }
 
 func newFakeScanner() *fakeScanner { return &fakeScanner{paths: map[string]string{}} }
@@ -414,7 +418,21 @@ func (s *fakeScanner) Scan(ctx context.Context, ws proto.Workspace, include, exc
 	s.mu.Lock()
 	s.scans++
 	broken := s.failRoot != "" && s.failRoot == ws.Root
+	gate, scanned := s.scanGate, s.scanned
 	s.mu.Unlock()
+	if gate != nil {
+		if scanned != nil {
+			select {
+			case scanned <- struct{}{}:
+			default:
+			}
+		}
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if broken {
 		return nil, fmt.Errorf("list files in %s: git ls-files -z --cached --others --exclude-standard: exit status 128", ws.Root)
 	}
