@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 // hostEnv is the node's own environment for native jobs, captured once at
@@ -483,6 +484,38 @@ func nativeEnv(e *hostEnv, req *StartRequest, node, slotRoot, tmp string, tp too
 	sort.Strings(out)
 	return out
 }
+
+// leadingCdToSlot rewrites a --sh command line's leading `cd <dir>` into
+// the origin's workspace (originRoot or below, as the origin wrote it) to
+// the same directory in the slot (SPEC §6.3, §6.7). A native job runs in
+// the slot's path, not the origin's, and the origin keeps a job whose cd
+// goes into another worktree of its repository only to have it run there
+// (cli.cdWorktree): without this the cd would fail, or find another
+// checkout at the origin's path on a target of the same layout. Only the
+// leading cd, exactly as workspace.LeadingCd reads it, changes; a
+// container needs nothing, as it mounts the slot at the origin's path.
+func leadingCdToSlot(argv []string, shell, originRoot, slotRoot string) []string {
+	if shell == "" || len(argv) != 3 || argv[2] != shell || originRoot == "" || slotRoot == "" {
+		return argv
+	}
+	dir, start, end, ok := workspace.LeadingCd(shell)
+	if !ok || !filepath.IsAbs(dir) {
+		return argv
+	}
+	rel, err := filepath.Rel(filepath.Clean(originRoot), filepath.Clean(dir))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return argv
+	}
+	to := filepath.Join(slotRoot, rel)
+	if !plainPath.MatchString(to) {
+		return argv // a path the shell would split or expand: as before
+	}
+	out := append([]string(nil), argv...)
+	out[2] = shell[:start] + to + shell[end:]
+	return out
+}
+
+var plainPath = regexp.MustCompile(`^[A-Za-z0-9/._+@:,=-]+$`)
 
 var shellNames = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "fish": true, "ksh": true}
 

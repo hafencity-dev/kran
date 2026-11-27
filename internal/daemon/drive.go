@@ -702,6 +702,22 @@ func (d *Daemon) localEnvelope(e *jobEntry, p scheduler.Placement) *proto.LocalE
 	e.mu.Unlock()
 	avail := d.deps.Prober.Sample().MemAvailable
 	env.MemMax = proto.MemCap(base, avail, explicit)
+	if p.UnderReserve {
+		// A small origin-only job under the owner's reserve (SPEC §6.3):
+		// kran.slice keeps the whole reserve, so the job runs beside it,
+		// capped at what keeps the machine above half the reserve now (the
+		// line its admission held) and at proto.SmallHereCap, never below
+		// what it was admitted with. It went past the line the others
+		// keep, so it is the first the kernel ends when memory runs out.
+		env.UnderReserve = true
+		env.Borrower, env.LendsMem, env.Kept = true, false, false
+		c := max(base, min(proto.SmallHereCap, avail-d.reserve().Mem/2))
+		if explicit {
+			c = min(c, env.MemMax)
+		}
+		env.MemMax = c
+		return env
+	}
 	if s := d.deps.Slice; s != nil && s.Available() {
 		env.Slice = s.Name()
 		s.Refresh()

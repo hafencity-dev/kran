@@ -807,6 +807,24 @@ Eligibility filters, each failing filter gives a reason string:
   would fail with "No such file". Programs after a build step in the same
   command line (`make tool && bin/tool docs check`) are not checked, since the
   command builds them where it runs.
+  A command whose *leading* `cd` names a plain absolute path (unquoted,
+  unexpanded, followed by the end, `&&`, `;` or a newline) inside another
+  worktree of the same repository (the same repo ID, §6.7, and one git
+  common dir: a linked worktree, never a second clone) works in that
+  worktree, so that worktree is the job's workspace (root, rel, branch,
+  `.kran.toml`, toolchains, the pinned Go version): it is synced and placed
+  like any workspace job. The container runtime mounts the slot at the
+  worktree's own path, so it finds the `cd` target as written; the native
+  runtime rewrites exactly that leading path into the origin's workspace
+  to the same directory in its slot (a second clone is left out because on
+  a target of the same layout its path would be that target's own
+  checkout). The case: a lokalaise agent whose shell sits in the main
+  clone (`~/Development/Git/lokalaise`) runs `cd
+  <worktrees>/lokalaise/<name>/product/backend && go test ./internal/<pkg>/`;
+  read as a cd out of the clone, such a job was kept on gx10 (seen
+  2026-11-27: one waited there while devmac had 14 CPUs and 20 GiB free). A relative `cd`, a target outside any worktree,
+  in another repository, or a `cd` after another command still keeps the
+  job here. The origin's own run starts where the caller is, as before.
 * disk floor ok on target; and for a runtime with a disk of its own (a
   Mac's Linux VM, read inside it: `df` of `/kran/slots` in the helper
   container, `inside.disk_free`/`disk_total`, at most every 30 s) that
@@ -814,6 +832,39 @@ Eligibility filters, each failing filter gives a reason string:
   by the node's own admission (`disk_floor`), while the host's other
   runtimes may (2026-11-26: a job on macbook-temp ended "no space left on
   device" with its VM's 160-GiB disk full and 450 GiB free on the Mac).
+
+Small origin-only jobs under the reserve: a job that may run only on its
+origin (`--local`, or origin-only by the reasons above) and asks for at
+most 2 GiB and 2 CPUs (`proto.SmallHereMem`, `proto.SmallHereCPUs`) may
+start under the origin's owner reserve: on the reserve's CPUs (the CPUs
+are the whole machine's, the load beside kran's jobs not counted, kran's
+own bookings still bounded by the overcommit) and, where its memory does
+not fit beside the reserve, on half the memory reserve, as long as the
+host keeps at least half the reserve available after it and after what
+placed jobs have not used yet (its ledger gets half the reserve back
+too). Only a `kran run` that says it runs such a job in a scope of its
+own (`Requirements.under_reserve_ok`) gets it; an older one's job waits
+as before. A job that fits but for room held for another job, and a
+short job the short-job rule places, are judged as before. The reserve is headroom for the
+people and agents working on the machine, and such a job is exactly what
+the agent that sent it would otherwise run in its own shell, without kran
+and without any reserve: kept waiting, the reserve only adds waiting.
+Seen 2026-11-27: small `--local` jobs (0.6 and 0.8 GiB) waited on gx10 for
+good with 27 to 31 GiB available under its 40 GiB reserve; a lokalaise
+agent's `kran run --local -- go test ./internal/<pkg>/` is the case.
+The status line says so (`here (--local); runs here under the reserve:
+small --local job (leaves 30.4 GiB available, above half the 40.0 GiB
+reserve)`; `(on the reserve's CPUs)` where only its CPUs needed it). A
+job on half the memory reserve runs in a scope of its own beside
+kran.slice (whose limit keeps the whole reserve for every other kran job,
+§6.8), capped at the available memory less half the reserve at its start
+and at `proto.SmallHereCap` (4 GiB, so that a few such jobs that outgrow
+their estimates cannot take the other half together), never below its
+ask (an explicit `--mem` cap below that stays), and first in the kernel's
+kill order, as a job on lent memory: it is the one that went past the
+line the others keep. A job that may
+leave is never placed under the reserve, and the squeeze and the eviction
+rules are unchanged.
 
 Admission (resources): `need = estimate(cpu, mem)` (§6.6). A runtime admits
 when `need.mem <= free_mem` and `need.cpu <= free_cpu × 1.25` where
@@ -2494,6 +2545,11 @@ cache, as an older target does.
     scopes under the same slice. A learned estimate places and books such a
     job (§6.3), and a command whose needs grew since (a long check run that runs
     more tests than last time) must not be killed for it;
+  * a small origin-only job started on half the owner's memory reserve
+    (§6.3) runs in a scope of its own beside kran.slice, whose limit keeps
+    the whole reserve, first in the kill order, capped at the available
+    memory less half the reserve at its start and at `proto.SmallHereCap`,
+    never below its ask (an explicit `--mem` cap below that stays);
   * without `--mem`, a job nothing above bounds keeps the node's **default
     cap** from its estimate: twice the estimate, at least 8 GiB, at most free
     memory at start. That is every container job (on macOS its Docker VM
@@ -3027,7 +3083,9 @@ held room to jobs outside the class while no job of the class needs it
 ### 6.13 Room a machine keeps free (`kran reserve`)
 
 `accept.reserve_cpus` and `accept.reserve_mem` are a machine's own
-headroom: no kran job is ever placed into it (§6.3). They are the
+headroom: no kran job is ever placed into it (§6.3), except a small job
+that may run only on its origin, which may start on the origin under up
+to half of it (§6.3, "Small origin-only jobs under the reserve"). They are the
 default; `kran reserve <machine> --cpus N --mem SIZE`, typed on any
 machine linked with it, sets the machine's reserve for every machine
 (either flag alone changes only that part), and `kran reserve <machine>

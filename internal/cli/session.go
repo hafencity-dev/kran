@@ -313,7 +313,10 @@ func defaultEnvelope() *proto.LocalEnvelope {
 func (r *runner) localJob(env *proto.LocalEnvelope) localJob {
 	j := localJob{JobID: r.jobID, Node: r.localNode, Argv: r.spec.Argv, Dir: r.spec.Cwd, Env: withEnvSet(r.env, r.envSet), Envelope: env,
 		Stdio: r.stdio, ScopeProbe: r.probe, AskedMem: r.spec.Req.Mem, Interactive: r.stdio.In != nil && isTerminal(r.stdio.In)}
-	if r.spec.Req.Mem <= 0 {
+	switch {
+	case env != nil && env.UnderReserve:
+		j.CapNote = "a small job started under this machine's reserve: what kept it above half its reserve at the start; give it more with --mem, or wait for room"
+	case r.spec.Req.Mem <= 0:
 		j.CapNote = "this node's default for a job without --mem: twice its estimate, at least 8 GiB, as no kran.slice bounds it; give it more with --mem"
 	}
 	if r.tee != nil {

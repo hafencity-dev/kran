@@ -56,6 +56,14 @@ type cand struct {
 	// of, which the node lends to it until a job of the class needs it
 	// (SPEC §6.12, holdloan.go).
 	loan bool
+	// underReserve: a small origin-only job that fits only with the
+	// origin's reserve CPUs, or half its memory reserve, given back
+	// (underreserve.go).
+	underReserve bool
+	// underReserveMem: it needs the reserve's memory, not only its CPUs:
+	// it runs under a cap of its own outside kran.slice (Placement.
+	// UnderReserve).
+	underReserveMem bool
 }
 
 func (c *cand) total() float64 { return c.run + c.overhead }
@@ -300,13 +308,24 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 			}
 		}
 	}
+	if !c.fitsNoHold && !c.oversize && smallHere(j, v, c.ak) && !(isShort(j.est) && v.fitsShort(rt, c.needCPU, c.needMem, c.ak, false)) {
+		// What the caller would otherwise run in its own shell may start
+		// under the origin's reserve (underreserve.go). A job that fits but
+		// for room held for another is mayPass's to decide, as ever, and
+		// a short job the short-job rule places (tryPlace) is its own.
+		if f, fnh, mem := v.fitUnderReserve(rt, c.needCPU, c.needMem, c.ak); fnh {
+			c.fits, c.fitsNoHold, c.underReserve, c.underReserveMem = f, fnh, true, mem
+		}
+	}
 	if !v.self {
 		if free, capacity := v.slotsFree(j.repo, rt); free <= 0 {
 			// No free workspace slot: not a candidate until one frees.
 			c.fits, c.fitsNoHold, c.noSlot = false, false, noSlotReason(v.name, capacity)
 		}
 	}
-	if c.fits || c.fitsNoHold {
+	if (c.fits || c.fitsNoHold) && !c.underReserveMem {
+		// A job under the reserve starts with a cap of its own (the
+		// daemon's local envelope): the floor is not its bound.
 		if why := v.capFloorShort(rt, j.est, j.req, c.mem); why != "" {
 			c.fits, c.fitsNoHold, c.capRoom = false, false, why
 		}
@@ -758,6 +777,9 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 	if fallback {
 		reason = fmt.Sprintf("here: fallback after %s failed to start it (%s)", joinList(failed), j.excluded[failed[0]].msg)
 	}
+	if c.underReserve && !fallback {
+		reason += "; " + c.v.underReserveNote(j, c.needMem, c.underReserveMem)
+	}
 	pl := Placement{
 		JobID:    j.id,
 		Node:     c.v.name,
@@ -770,6 +792,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		LendsMem: lendsMem(c.v.e.st, j.req.Firm, c.holdClass, c.noMemLend),
 	}
 	pl.Kept = keptOn(c.v.e.st, j.req.Firm, c.holdClass) && !pl.Borrows
+	pl.UnderReserve = c.underReserveMem
 	if c.loan {
 		// On the held room until a job of the class needs it: first in
 		// the kill order, like a job on lent memory (SPEC §6.12).

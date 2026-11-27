@@ -48,8 +48,11 @@ type SpecInput struct {
 	PID    int
 	Config *config.Config
 	// Detect / project config are indirections so tests do not need git.
-	Detect  func(ctx context.Context, cwd string) (proto.Workspace, error)
-	Project func(root string) (*workspace.ProjectConfig, error)
+	Detect func(ctx context.Context, cwd string) (proto.Workspace, error)
+	// CommonDir is the git common dir of a directory's worktree ("" = not
+	// git); nil uses workspace.CommonDir.
+	CommonDir func(ctx context.Context, dir string) string
+	Project   func(root string) (*workspace.ProjectConfig, error)
 	// GoVersion reports the local Go toolchain for dir ("1.26.2"); nil
 	// uses `go env GOVERSION`.
 	GoVersion func(ctx context.Context, dir string, env []string) string
@@ -99,6 +102,18 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	ws, wsErr := detect(ctx, in.Cwd)
 	if wsErr != nil {
 		ws = proto.Workspace{Root: in.Cwd, Name: filepath.Base(in.Cwd)}
+	}
+	// The directory the command works in: where its leading cd goes
+	// when that is another worktree of the same repository.
+	runDir := in.Cwd
+	if wsErr == nil {
+		commonDir := in.CommonDir
+		if commonDir == nil {
+			commonDir = workspace.CommonDir
+		}
+		if t, dir, ok := cdWorktree(ctx, spec, in.Cwd, ws, detect, commonDir); ok {
+			ws, runDir = t, dir
+		}
 	}
 	spec.Workspace = ws
 
@@ -223,7 +238,7 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	if f.Node != "" {
 		req.Node = f.Node
 	}
-	req.Toolchains = workspace.ToolchainsAt(ws.Root, spec.Cwd)
+	req.Toolchains = workspace.ToolchainsAt(ws.Root, runDir)
 	if isGoCommand(spec.Argv, spec.Shell) {
 		// Pin the exact toolchain this machine uses (go.mod only names a
 		// minimum), so a remote run compiles with the identical Go.
@@ -231,13 +246,16 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 		if gv == nil {
 			gv = localGoVersion
 		}
-		if v := gv(ctx, in.Cwd, in.Env); v != "" {
+		if v := gv(ctx, runDir, in.Env); v != "" {
 			if req.Toolchains == nil {
 				req.Toolchains = map[string]string{}
 			}
 			req.Toolchains["go"] = v
 		}
 	}
+	// This kran run runs a job placed under its machine's reserve in a
+	// scope of its own (SPEC §6.3).
+	req.UnderReserveOK = true
 	req.NoDocker = f.NoDocker || pc.Docker != nil && !*pc.Docker
 	if reason := originOnlyReason(spec, ws, wsErr, in.Home); reason != "" && !req.OriginOnly {
 		req.OriginOnly, req.OriginOnlyReason = true, reason
@@ -382,6 +400,63 @@ func globMatch(pattern, s string) bool {
 		pi++
 	}
 	return pi == len(p)
+}
+
+// cdWorktree is the workspace a command works in when its leading cd goes
+// into another worktree of the same repository (SPEC §6.3): an agent of
+// the lokalaise repository whose shell sits in the main clone
+// (~/Development/Git/lokalaise) and runs `cd <worktrees>/lokalaise/<name>/
+// product/backend && go test ./internal/x/` works in that worktree,
+// not in the clone. That worktree is then the job's workspace (root, rel,
+// branch): it is synced and runs elsewhere like any workspace job, where
+// before the cd out of the clone kept it on the origin. The same
+// repository is the same repo ID (root commit and origin URL, SPEC §6.7)
+// and one git common dir: a linked worktree of the clone the caller is
+// in, never a second clone (on a target of the same layout a cd into
+// that clone's path would find the target's own stale checkout). Only an
+// absolute target, written plainly at the very start of the command,
+// counts: a container mounts the slot at the worktree's own path, so the
+// cd as written finds it there, and a native target rewrites exactly that
+// leading path to its slot (execenv.leadingCdToSlot); a relative one is
+// relative to a directory the slot does not have. Anything else (no
+// leading cd, a target in the workspace already, outside any worktree,
+// another repository, a quoted path) leaves the workspace as detected,
+// and unsyncedProgram judges the cd.
+func cdWorktree(ctx context.Context, spec proto.JobSpec, cwd string, ws proto.Workspace,
+	detect func(context.Context, string) (proto.Workspace, error), commonDir func(context.Context, string) string) (proto.Workspace, string, bool) {
+	if !ws.Git || ws.RepoID == "" || spec.Shell == "" {
+		return ws, "", false
+	}
+	dir, _, _, ok := workspace.LeadingCd(spec.Shell)
+	if !ok || !filepath.IsAbs(dir) {
+		return ws, "", false
+	}
+	dir = filepath.Clean(dir)
+	if within(ws.Root, dir) {
+		return ws, "", false
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return ws, "", false
+	}
+	t, err := detect(ctx, dir)
+	if err != nil || !t.Git || t.RepoID != ws.RepoID || filepath.Clean(t.Root) == filepath.Clean(ws.Root) {
+		return ws, "", false
+	}
+	// The path as written must lie in the worktree as git reports it
+	// (symlinks resolved): that is the path the slot is mounted at.
+	if !within(t.Root, dir) {
+		return ws, "", false
+	}
+	if c := commonDir(ctx, dir); c == "" || c != commonDir(ctx, cwd) {
+		return ws, "", false
+	}
+	return t, dir, true
+}
+
+// within reports whether path is root or below it.
+func within(root, path string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // originOnlyReason reports why a job cannot leave the origin ("" = it can).

@@ -231,3 +231,24 @@ func gitWithin(ctx context.Context, limit time.Duration, dir string, args ...str
 	}
 	return out, nil
 }
+
+// CommonDir is the git common directory of the worktree dir lies in, with
+// symlinks resolved ("" outside git): every linked worktree of one
+// repository shares it, a second clone does not.
+func CommonDir(ctx context.Context, dir string) string {
+	out, err := git(ctx, dir, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return ""
+	}
+	c := strings.TrimSpace(string(out))
+	if c == "" {
+		return ""
+	}
+	if !filepath.IsAbs(c) {
+		c = filepath.Join(dir, c)
+	}
+	if real, err := filepath.EvalSymlinks(c); err == nil {
+		c = real
+	}
+	return filepath.Clean(c)
+}

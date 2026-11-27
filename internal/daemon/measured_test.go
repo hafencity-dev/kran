@@ -69,3 +69,40 @@ func TestMeasuredBookingFromTheConfigFile(t *testing.T) {
 		}
 	}
 }
+
+// A small origin-only job placed under the reserve (SPEC §6.3) runs beside
+// kran.slice, first in the kill order, capped at what keeps the machine
+// above half its reserve at its start and at proto.SmallHereCap, never
+// below its ask; a --mem below that still caps it.
+func TestUnderTheReserveCapKeepsHalfTheReserve(t *testing.T) {
+	c := newCluster(t, "a")
+	a := c.nodes["a"]
+	d := a.start()
+	a.prober.mu.Lock()
+	a.prober.m.MemAvailable = 31 << 30
+	a.prober.mu.Unlock()
+	half := d.reserve().Mem / 2
+	e := &jobEntry{d: d, id: "j"}
+	pl := scheduler.Placement{JobID: "j", Node: "a", Local: true, Alloc: proto.Resources{CPUs: 1, Mem: 600 << 20}, UnderReserve: true}
+	env := d.localEnvelope(e, pl)
+	if !env.UnderReserve || env.Slice != "" || !env.Borrower || env.LendsMem || env.Kept || env.MemMax != proto.SmallHereCap {
+		t.Fatalf("envelope %+v; want beside the slice, first in the kill order, capped at %d", env, proto.SmallHereCap)
+	}
+	a.prober.mu.Lock()
+	a.prober.m.MemAvailable = half + 3<<30
+	a.prober.mu.Unlock()
+	if env := d.localEnvelope(e, pl); env.MemMax != 3<<30 {
+		t.Fatalf("cap %d, want the 3 GiB above half the reserve", env.MemMax)
+	}
+	e.job.Spec.Req = proto.Requirements{Mem: 1 << 30}
+	if env := d.localEnvelope(e, pl); env.MemMax != 2<<30 {
+		t.Fatalf("--mem 1G: cap %d, want its 2 GiB", env.MemMax)
+	}
+	a.prober.mu.Lock()
+	a.prober.m.MemAvailable = half // gone since its admission
+	a.prober.mu.Unlock()
+	e.job.Spec.Req = proto.Requirements{}
+	if env := d.localEnvelope(e, pl); env.MemMax != 600<<20 {
+		t.Fatalf("cap %d, want its ask", env.MemMax)
+	}
+}

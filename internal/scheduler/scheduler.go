@@ -101,6 +101,12 @@ type Placement struct {
 	// of, lent to it until a job of the class needs it (SPEC §6.12). It is
 	// first in the kill order too (Borrows).
 	HoldLoan bool
+	// UnderReserve: a small origin-only job started under the origin's
+	// owner memory reserve (SPEC §6.3): it runs with a cap of its own
+	// (proto.SmallHereCap, at most what keeps the host above half the
+	// reserve) outside kran.slice, whose limit keeps the whole reserve for
+	// every other job, first in the kill order.
+	UnderReserve bool
 	// Booked is what the job is booked at now (SPEC §6.3): its Alloc, less
 	// what it lends. Set in Snapshot only.
 	Booked proto.Resources

@@ -161,3 +161,31 @@ func TestLookPath(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// A small job under the machine's reserve (SPEC §6.3) runs in a scope of
+// its own beside kran.slice, whose limit keeps the whole reserve, under
+// the cap its envelope names.
+func TestLocalScopeUnderTheReserveIsBesideTheSlice(t *testing.T) {
+	bin := t.TempDir()
+	fake := filepath.Join(bin, "systemd-run")
+	os.WriteFile(fake, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+filepath.Join(bin, "args")+"\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	p, lerr := startLocal(localJob{JobID: "t5", Argv: []string{"true"}, Dir: t.TempDir(), Env: os.Environ(),
+		Envelope:   &proto.LocalEnvelope{MemMax: 4096, UnderReserve: true},
+		ScopeProbe: func(int64) bool { return true }, Stdio: localStdio{Out: tmpFile(t, "o"), Err: tmpFile(t, "e")}})
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	if ex := <-p.Done(); ex.Code != 0 {
+		t.Fatalf("%+v", ex)
+	}
+	b, _ := os.ReadFile(filepath.Join(bin, "args"))
+	if strings.Contains(string(b), "--slice") {
+		t.Errorf("under the reserve, in a slice: %q", b)
+	}
+	for _, want := range []string{"--scope", "--unit=kran-local-t5", "MemoryMax=4096", "MemorySwapMax=0"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("missing %s in %q", want, b)
+		}
+	}
+}

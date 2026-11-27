@@ -188,7 +188,13 @@ func startLocal(j localJob) (*localProc, *localError) {
 			// loaded (failed, Result=oom-kill) until wait has read why.
 			// The command line as given: no "$VAR" expansion by systemd-run.
 			pre := append([]string{"systemd-run", "--user", "--scope", "--quiet"}, sysd.NoExpand()...)
-			pre = append(pre, "--slice="+slice, "--unit=kran-local-"+id)
+			if j.Envelope.UnderReserve {
+				// Beside kran.slice, under its own cap (SPEC §6.3): the
+				// slice's limit keeps the whole reserve.
+				pre = append(pre, "--unit=kran-local-"+id)
+			} else {
+				pre = append(pre, "--slice="+slice, "--unit=kran-local-"+id)
+			}
 			if j.Envelope.MemMax > 0 {
 				// No swap beyond the cap: a job over it is killed and told
 				// so (SPEC §6.8, as on remote targets), instead of swapping

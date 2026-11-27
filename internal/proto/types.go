@@ -747,7 +747,30 @@ type Requirements struct {
 	// for a class to a job of that class. At MaxHoldEvictions the job is
 	// never placed in held room again.
 	HoldEvicted int `json:"hold_evicted,omitempty"`
+	// UnderReserveOK: the kran run that sent the job runs one placed under
+	// its machine's reserve in a scope of its own (LocalEnvelope.
+	// UnderReserve, SPEC §6.3). An older kran run does not say so, and its
+	// job is never placed there: it would run inside kran.slice, whose
+	// limit keeps the whole reserve.
+	UnderReserveOK bool `json:"under_reserve_ok,omitempty"`
 }
+
+// A small job that may run only on its origin (--local, or origin-only)
+// may start there under the owner's reserve (SPEC §6.3, "Small
+// origin-only jobs under the reserve"): what the agent that sent it would
+// otherwise run in its own shell. These are its bounds.
+const (
+	// SmallHereMem is the most memory such a job may ask for: a go test
+	// of one package, a vitest of one file.
+	SmallHereMem int64 = 2 << 30
+	// SmallHereCPUs is the most CPUs it may ask for.
+	SmallHereCPUs = 2.0
+	// SmallHereCap is the most memory its own cap gives it, at most the
+	// available memory less half the reserve at its start: twice the
+	// largest ask, so that a few such jobs that outgrow their estimate
+	// cannot take the reserve's other half together.
+	SmallHereCap = 2 * SmallHereMem
+)
 
 // Restartable reports whether kran may end the job and start it again
 // (its caller allows it, and it forwards no input a restart could not

@@ -136,6 +136,11 @@ type LocalEnvelope struct {
 	// NodeLendsMem: this machine lends memory: a job that neither borrows
 	// nor lends ranks above a lender in the kill order.
 	NodeLendsMem bool `json:"node_lends_mem,omitempty"`
+	// UnderReserve: a small origin-only job started under the owner's
+	// reserve (SPEC §6.3). It runs in a scope of its own outside Slice,
+	// whose limit keeps the whole reserve for every other kran job, capped
+	// at MemMax: what keeps the machine above half its reserve.
+	UnderReserve bool `json:"under_reserve,omitempty"`
 }
 
 type Started struct {

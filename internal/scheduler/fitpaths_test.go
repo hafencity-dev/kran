@@ -245,7 +245,7 @@ type fitPath struct {
 	callers []string
 	setup   func(t *testing.T, sc fitScenario) *fitEnv
 	probe   func(e *fitEnv, sc fitScenario) bool
-	na      map[string]string // dimension → why it does not apply
+	na      map[string]string // dimension, or "dimension: scenario", → why it does not apply
 }
 
 func peerEnv(t *testing.T, sc fitScenario) *fitEnv { return fitSetup(t, sc, false, false, false) }
@@ -310,6 +310,22 @@ var fitPaths = []fitPath{
 		}, na: map[string]string{"slots": "a short job stays on the origin, whose workspace is the caller's own",
 			"hold":      "a loan of held room is for other machines' jobs; a short job stays on the origin as its own (the hold rows are held by the other paths and hold_test.go)",
 			"firm-cpus": "a short job needs only memory on the origin: its CPUs may be overcommitted"}},
+	{name: "a small origin-only job under the origin's reserve", callers: []string{"fitUnderReserve"}, setup: selfEnv,
+		// The path itself, judged for b on the machine it runs on; whether
+		// a job is small and origin-only (smallHere) and the reserve line
+		// are held by underreserve_test.go.
+		probe: func(e *fitEnv, sc fitScenario) bool {
+			e.s.mu.Lock()
+			defer e.s.mu.Unlock()
+			_, c := e.cand(sc)
+			fits, _, _ := c.v.fitUnderReserve(c.rt, c.needCPU, c.needMem, c.ak)
+			return fits
+		}, na: map[string]string{"reserve": "it gives a small origin-only job half the memory reserve on purpose (TestUnderTheReserveEdges holds the line)",
+			"slots": "the job runs in the caller's own workspace on its origin",
+			"hold: the held CPUs count exactly by asks": "the held CPUs still count exactly; the job gets the reserve's CPUs beside them, " +
+				"the CPUs the caller's own shell would have (the other hold rows hold that the held room stays held)",
+			"hold: a job that may be started again borrows the held room while the class is away": "a loan of held room is for other machines' jobs " +
+				"(candidate's loan path); this path is the origin's own job beside the held room"}},
 	{name: "relieving a busy origin", callers: []string{"relieveOrigin"}, setup: peerEnv,
 		// Among the candidates that fit (relieveOrigin's fits), the one
 		// that keeps a share spare. The share is 0 here so that the probe
@@ -352,7 +368,11 @@ func TestFitPathsTable(t *testing.T) {
 	for _, p := range fitPaths {
 		for _, sc := range fitScenarios {
 			t.Run(p.name+"/"+sc.dim+": "+sc.name, func(t *testing.T) {
-				if why, ok := p.na[sc.dim]; ok {
+				why, ok := p.na[sc.dim]
+				if !ok {
+					why, ok = p.na[sc.dim+": "+sc.name]
+				}
+				if ok {
 					t.Skip("does not apply: " + why)
 				}
 				e := p.setup(t, sc)
