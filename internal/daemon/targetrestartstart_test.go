@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,14 +46,29 @@ func TestTargetRestartBeforeTheJobRunsNeverLooksLikeSuccess(t *testing.T) {
 				ctx, cancel := testContext(60 * time.Second)
 				defer cancel()
 				var once sync.Once
+				restarted := make(chan struct{})
+				var fired atomic.Bool
 				restart := func() {
 					once.Do(func() {
+						fired.Store(true)
 						go func() {
+							defer close(restarted)
 							// The old daemon's handler is held in the gate: let it
 							// go once the stop has begun, as a real one returns
 							// when its connection drops.
 							time.AfterFunc(300*time.Millisecond, open)
 							b.stop()
+							if stage == "starting" {
+								// A real daemon's in-flight job.start ends
+								// with its process: the supervisor it spawned
+								// is there for the next daemon's restore, or
+								// none is. In one test process the old
+								// handler runs on, so wait for its Start to
+								// return before the next daemon restores.
+								waitFor(t, 5*time.Second, "the old daemon's job.start returned", func() bool {
+									return b.exec.startsInFlight.Load() == 0
+								})
+							}
 							b.start()
 						}()
 					})
@@ -81,6 +97,15 @@ func TestTargetRestartBeforeTheJobRunsNeverLooksLikeSuccess(t *testing.T) {
 						}
 						return nil
 					}})
+				if fired.Load() {
+					// The restart belongs to this test: wait for it, also
+					// where the job was done before it (a fallback here).
+					select {
+					case <-restarted:
+					case <-time.After(30 * time.Second):
+						t.Fatal("the restart of b did not end")
+					}
+				}
 				got := describe(res, err)
 				n := runs(t, marker)
 				switch {

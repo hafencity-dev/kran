@@ -518,6 +518,8 @@ type fakeExec struct {
 	putBlobErr   error         // PutBlob fails with it (disk full)
 	commitHold   time.Duration // a stalled Commit ignores its context this long (the host path commitLocal does)
 	startGate    chan struct{} // Start blocks until closed (nil = no wait); starting counts entries
+	// startsInFlight: Start calls that have not returned yet.
+	startsInFlight atomic.Int64
 	// endBeforeStart: Start succeeds but the job ends with this exit
 	// without running the command (setup failed, command not found …).
 	endBeforeStart *proto.Exit
@@ -715,6 +717,8 @@ func (x *fakeExec) ReleaseSlot(slot proto.SlotRef) {
 }
 
 func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv.Process, error) {
+	x.startsInFlight.Add(1)
+	defer x.startsInFlight.Add(-1)
 	x.mu.Lock()
 	x.starting++
 	x.startMemAvail = req.MemAvailable
