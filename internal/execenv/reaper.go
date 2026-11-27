@@ -41,6 +41,7 @@ func (m *manager) Reap(ctx context.Context) error {
 	if err := m.reapJobDirs(); err != nil {
 		errs = append(errs, err)
 	}
+	m.boundJobSpool()
 	m.trimBlobs()
 	if !m.trashSwept.Load() && m.sweepTrash(ctx) {
 		m.trashSwept.Store(true) // once per daemon start: before any slot is removed again
@@ -255,15 +256,22 @@ func (m *manager) reapJobDirs() error {
 	return errors.Join(errs...)
 }
 
+// defaultBlobCap is the blob cap of a node that sets none: 20 GiB or a
+// tenth of the state disk; on a host of a VM (macOS), where the VM's disk
+// file shares the volume, 8 GiB at most (runtime.blob_cap overrides).
 func (m *manager) blobCap() int64 {
 	if m.opts.BlobCap > 0 {
 		return m.opts.BlobCap
 	}
+	limit := 20 * gib
+	if m.vmLayout() {
+		limit = VMBlobCap
+	}
 	_, total, err := diskSpace(m.l.state)
 	if err != nil || total == 0 {
-		return 20 * gib
+		return limit
 	}
-	return min(20*gib, total/10)
+	return min(limit, total/10)
 }
 
 func (m *manager) trimBlobs() {

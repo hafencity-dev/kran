@@ -162,30 +162,50 @@ func (b *blobStore) trim(limit int64) (int, error) {
 	if t := b.total.Load(); t >= 0 && t <= limit {
 		return 0, nil
 	}
+	n, _, err := b.trimTo(limit, false, time.Time{})
+	return n, err
+}
+
+// trimTo is trim without the early exit on the approximate total; it
+// returns the blobs and bytes removed. dry removes nothing and counts what
+// trim would remove. Blobs used after keepAfter stay (a sync may commit
+// them soon); the zero time keeps none.
+func (b *blobStore) trimTo(limit int64, dry bool, keepAfter time.Time) (int, int64, error) {
+	if limit <= 0 {
+		return 0, 0, nil
+	}
 	b.trimMu.Lock()
 	defer b.trimMu.Unlock()
 	blobs, total := b.list()
-	b.total.Store(total)
+	if !dry {
+		b.total.Store(total)
+	}
 	if total <= limit {
-		return 0, nil
+		return 0, 0, nil
 	}
 	sort.Slice(blobs, func(i, j int) bool { return blobs[i].mtime.Before(blobs[j].mtime) })
 	target := limit / 10 * 9
 	n := 0
+	var freed int64
 	var errs []error
 	for _, bl := range blobs {
-		if total <= target {
+		if total <= target || (!keepAfter.IsZero() && bl.mtime.After(keepAfter)) {
 			break
 		}
-		if err := os.Remove(bl.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
-			continue
+		if !dry {
+			if err := os.Remove(bl.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+				continue
+			}
 		}
 		total -= bl.size
+		freed += bl.size
 		n++
 	}
-	b.total.Store(total)
-	return n, errors.Join(errs...)
+	if !dry {
+		b.total.Store(total)
+	}
+	return n, freed, errors.Join(errs...)
 }
 
 func short(h string) string {

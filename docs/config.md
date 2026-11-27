@@ -40,11 +40,16 @@ rerun_evicted = false         # true, with a repository's opt-in in its .kran.to
 listen = "127.0.0.1:7270"     # "" disables; "tailscale" binds the tailscale address
 [runtime.native]
 enabled = "auto"              # auto | true | false: "false" runs other machines' jobs here only in the Linux container, never with your own toolchains, keyring and volume (your own jobs are not affected; kran doctor advises it on a Mac whose volume ignores case)
+[runtime]
+job_spool_budget = ""         # "" = 5GiB: finished jobs' dirs beyond it lose their output spool, then the dir, oldest first ("0" = no bound)
+blob_cap = ""                 # "" = 20GiB (8GiB on a Mac), at most a tenth of the disk
 [runtime.container]
 enabled = "auto"              # auto | true | false
 fresh_home_for = []           # e.g. ["class=ci"]: these jobs get an empty home of their own (below)
 fsync = "on"                  # "off": container jobs' fsync on their own files returns 0 and is not done (below)
 ```
+
+`[runtime] job_spool_budget` and `blob_cap` bound what kran keeps of other machines' jobs on this disk. Finished jobs keep their dir for 7 days, and within that the dirs of finished jobs may hold `job_spool_budget` (default 5 GiB per machine): above it the output spool of the oldest finished jobs is removed first (their spec and status stay, so `kran jobs` still lists them; their output reads empty), then whole dirs, oldest first. A running job, or one that ended less than an hour ago, is never touched. `blob_cap` caps the cache of synced files (least recently used go first): by default 20 GiB or a tenth of the disk, and 8 GiB at most on a Mac, where the Linux VM's disk file shares the volume. `kran trim [--node N] [--dry-run]` runs the same pass right now, together with the machine's idle workspaces, here or on a linked machine; it asks that machine over the link and follows `pause_from`. An older kran refuses both keys: write them after the upgrade.
 
 `slots_per_repo` is how many workspace copies (slots) of one repository the machine keeps for jobs of other machines, and so how many such jobs run there at once. The default follows the machine: one per two CPUs, at least 4. Beyond 4, a new slot is made only while the disk keeps `disk_reserve` free after it; slots beyond 4 that nobody used for a day are deleted. A machine whose slots of a repository are all in use is not chosen for another job of it: the job waits elsewhere or in the queue and says so. The disk bound counts a slot as large as the repository's files; what setup installs (`node_modules`, `.venv`) and build caches kept in a slot come on top, so on a machine with little room beside its reserve set `slots_per_repo` lower (about 4 + room / the size of one warm slot). An older kran refuses the key: write it after the upgrade.
 

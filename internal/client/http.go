@@ -266,6 +266,15 @@ func (c *httpClient) SetReserve(ctx context.Context, node string, r proto.Reserv
 	return res, err
 }
 
+// Trim runs the trim pass of the named machine ("": this one) now (not
+// part of the Client interface; an older daemon answers 404).
+func (c *httpClient) Trim(ctx context.Context, node string, req proto.TrimRequest) (proto.TrimResult, error) {
+	var res proto.TrimResult
+	req.Node = node
+	err := c.do(ctx, http.MethodPost, "/api/v1/trim", req, &res)
+	return res, err
+}
+
 // DaemonInfo says which process serves the API (not part of the Client
 // interface; reach it with a type assertion).
 func (c *httpClient) DaemonInfo(ctx context.Context) (proto.DaemonInfo, error) {

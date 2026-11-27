@@ -38,11 +38,14 @@ kran jobs [--why]                       # history; --why shows where each job ra
 kran logs [-f] [job]   kran cancel <job>
 kran drain laptop / kran resume laptop  # pause / resume a machine, from any linked machine
 kran reserve laptop --cpus 4 --mem 12G  # keep that much free on it for its owner (--clear: back to its config)
+kran trim [--node N] [--dry-run]        # free kran's own idle workspaces, old job output and surplus blobs now
 kran upgrade                            # update kran here and on every linked machine
 kran doctor [--fix]                     # find and repair what is wrong
 ```
 
 `kran drain <machine>` (or `kran pause`) pauses the machine it names for every machine: it finishes its running jobs and takes no new ones until `kran resume <machine>`, typed on any linked machine, or the Drain/Resume button in `kran top` and the dashboard. The pause survives restarts; `kran status` shows who paused it and when. If the machine cannot be asked (offline, or an older kran there), the command pauses it from this machine only, says so and exits 1. `--here` does that on purpose: only this machine stops sending it jobs. A machine that should join paused (a laptop that is not always free) sets `accept.start_drained = true`; a machine others depend on can name who may pause it with `accept.pause_from = ["desktop"]`. What a link allows, and nothing more: a linked machine may run jobs on this one (within its `[accept]` settings), read its state and that of the machines it links, and pause or resume it, and, one hop further, pause or resume a machine it links (the request goes through it and is recorded as `a through c`). No shell, no files, nothing further than one hop.
+
+`kran trim` runs a machine's trim pass now (this one, or a linked one with `--node`; `--dry-run` only says what would go). It removes kran's own state and nothing else: idle workspaces, the output of finished jobs while they hold more than `runtime.job_spool_budget` (default 5 GiB, oldest first; a running job never), and blobs over `runtime.blob_cap` (default 20 GiB, 8 GiB on a Mac). The reaper keeps the same bounds on its own; never a volume, an image or a container.
 
 `kran reserve <machine> --cpus N --mem SIZE` sets the room a machine keeps free from kran's jobs (say, while someone works on the laptop), from any linked machine, until `kran reserve <machine> --clear`; it survives restarts, never stops a running job (only new jobs meet it), follows the same `accept.pause_from` rule as a drain, and shows in `kran status`, `kran top` and the dashboard, where it can be changed beside the Drain button.
 

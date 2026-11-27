@@ -213,6 +213,9 @@ rerun_evicted = false         # outer bound: with the repository's opt-in (.kran
 listen = "127.0.0.1:7270"     # set "" to disable; "tailscale" binds tailscale IP
 [runtime.native]
 enabled = "auto"              # "false": other machines' jobs never run natively here (only in its Linux container); this machine's own jobs are not affected; the node shows it unavailable to them ("native runs are off on <it>") and refuses a native admission
+[runtime]
+job_spool_budget = ""         # bytes the dirs of finished jobs may hold (output spools go first, then whole dirs, oldest first; never a running job); "" = 5GiB, "0" = no bound (§6.2)
+blob_cap = ""                 # blob cache cap; "" = 20GiB (8GiB on a Mac, whose VM disk shares the volume), at most 1/10 of the disk (§6.2)
 [runtime.container]
 enabled = "auto"              # auto = when docker reachable and needed
 cache_budget = ""             # container jobs' shared caches; "" = min(20GiB, 1/4 of the Docker disk)
@@ -742,6 +745,25 @@ another directory and goes only with `--print-spec`.
   removed and freed, or until when the passes are off. A sync's diff marks
   the blobs its plan relies on as used, so this trim never deletes one
   between the diff and its commit.
+* Job spool bound and trim by hand: the 7-day retention bounds the time job
+  dirs stay, not the bytes (one output spool has been 5.6 GB; a Mac held 19
+  GB of them). The reaper therefore also keeps the dirs of finished jobs
+  within `runtime.job_spool_budget` (default 5 GiB per node, `"0"` = no
+  bound), at most every 5 minutes: over it, the output spool `out` of the
+  oldest finished jobs goes first (spec and status stay, so the job is still
+  listed; its output reads empty), and only when that is not enough whole
+  dirs, oldest first. A job that runs, has no status, has a live supervisor
+  or ended less than an hour ago is never touched. Blobs are capped by
+  `runtime.blob_cap`, by default 20 GiB or a tenth of the disk, and 8 GiB at
+  most on a host of a VM (macOS). `kran trim [--node N] [--dry-run]` runs
+  the pass now, on this machine or, over the link (`node.trim`, who may:
+  `accept.pause_from`, as a drain), on a linked one: idle workspaces (none in
+  use, none used in the last 30 minutes, at most 64 per location), the job
+  spool down to its budget, blobs down to 90% of their cap. It reports what
+  went and the bytes freed (`proto.TrimResult`); a dry run counts and
+  removes nothing (workspaces are counted, not sized). It never removes a
+  volume, an image or a container. A peer older than this answers that it
+  does not know the request.
 * Cache trim (container runtime): the volumes `kran-cache` and
   `kran-tools` only grow as jobs use them, so once an hour (when no
   container job of the node runs or starts) the reaper runs `kran internal
@@ -3318,6 +3340,7 @@ kran ui [--print-url]      open the web dashboard
 kran jobs [--json] [-a] [--why]   recent jobs (--why: the scheduler's reason); a job that has not ended is always listed, whatever the limit, and the limit cuts only the finished history (`GET /api/v1/jobs` the same; the filters owner, node, state still apply); kran logs <id> [-f]; kran cancel <id>
 kran drain [--here] <node> / kran resume [--here] <node>   pause / resume a machine for every linked machine (§6.9)
 kran reserve <node> --cpus N --mem SIZE | --clear   room a machine keeps free from kran's jobs (§6.13)
+kran trim [--node N] [--dry-run]   run the trim pass now: idle workspaces, finished jobs' output over the spool budget, blobs over their cap (§6.2)
 kran doctor [--fix] [node]
 kran agents install|uninstall|status
 kran service install|uninstall|start|stop|restart|status

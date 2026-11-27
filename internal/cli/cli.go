@@ -178,6 +178,7 @@ machines has room, and never makes a job worse than running it locally.
 		a.drainCommand("drain"),
 		a.drainCommand("resume"),
 		a.reserveCommand(),
+		a.trimCommand(),
 		a.upgradeCommand(),
 		a.setupCommand(),
 		a.doctorCommand(),

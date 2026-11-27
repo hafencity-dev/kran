@@ -68,6 +68,12 @@ const (
 	// may is accept.pause_from, as for a drain. An older peer answers code
 	// bad_request (unknown method).
 	PeerNodeReserve = "node.reserve"
+	// PeerNodeTrim asks the peer to run its own trim pass now (body
+	// TrimRequest; it answers a TrimResult): its idle workspaces, finished
+	// job spool over its budget and blobs over their cap, never a volume
+	// or an image (SPEC §6.2). Who may is accept.pause_from, as for a
+	// drain. An older peer answers code bad_request (unknown method).
+	PeerNodeTrim    = "node.trim"
 	PeerMeshReserve = "mesh.reserve"
 	// the peer's current time (body {"time"}), to measure the
 	// clock offset over the live session.

@@ -28,6 +28,9 @@ type NodeConfig struct {
 	// not run natively here (this machine's own do).
 	NativeOff   bool
 	CacheBudget int64 // runtime.container.cache_budget in bytes (0 = automatic)
+	// JobSpoolBudget: runtime.job_spool_budget in bytes (0 = the default,
+	// below zero = no bound); BlobCap: runtime.blob_cap (0 = the default).
+	JobSpoolBudget, BlobCap int64
 	// FreshHomeFor: runtime.container.fresh_home_for (SPEC §6.8).
 	FreshHomeFor []string
 	// FsyncOff: runtime.container.fsync = "off" (SPEC §6.8).
@@ -171,6 +174,14 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 	}
 	if b := c.Runtime.Container.CacheBudget; b != "" {
 		nc.CacheBudget, _ = config.ParseSize(b)
+	}
+	if b := c.Runtime.JobSpoolBudget; b != "" {
+		if nc.JobSpoolBudget, _ = config.ParseSize(b); nc.JobSpoolBudget == 0 {
+			nc.JobSpoolBudget = -1
+		}
+	}
+	if b := c.Runtime.BlobCap; b != "" {
+		nc.BlobCap, _ = config.ParseSize(b)
 	}
 	if b := c.Accept.DiskReserve; b != "" {
 		nc.DiskReserve, _ = config.ParseSize(b)
