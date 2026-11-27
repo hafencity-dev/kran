@@ -3,11 +3,14 @@ package daemon
 import (
 	"context"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hafencity-dev/kran/internal/client"
+	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/transport"
 )
 
@@ -286,4 +289,65 @@ func TestRestartedPeerReplacesItsHalfOpenSession(t *testing.T) {
 		out := a.daemon().peers.get("b").outbound()
 		return out != nil && out != transport.Session(old)
 	})
+}
+
+// The job stream may be silent for ~30 s (Wi-Fi over Tailscale) before the
+// link counts as dead, and that stays under the session's own limit.
+func TestLinkSilenceLimitToleratesAWiFiGap(t *testing.T) {
+	d := DefaultTiming()
+	if d.StreamSilence < 30*time.Second || d.StreamSilence >= transport.DefaultKeepalive.DeadAfter {
+		t.Fatalf("StreamSilence %s: want at least 30 s and under the session's %s", d.StreamSilence, transport.DefaultKeepalive.DeadAfter)
+	}
+	if d.Heartbeat*5 > d.StreamSilence || transport.DefaultKeepalive.Interval > 10*time.Second {
+		t.Fatalf("heartbeats too rare to keep a NAT mapping alive: %s / %s", d.Heartbeat, transport.DefaultKeepalive.Interval)
+	}
+}
+
+// A link that drops and heals mid-job loses neither output nor the verdict,
+// the caller reads one "link to b dropped for N s, reattached" notice (info,
+// never a warning), and the node's drop count shows in its link state.
+func TestLinkDropReattachesWithOneNoticeAndNoLoss(t *testing.T) {
+	c, a, _ := twoNodes(t)
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	script, want := counterScript(60, "0.05")
+	ctx, cancel := testContext(30 * time.Second)
+	defer cancel()
+	var once sync.Once
+	res, err := runCLI(ctx, a.sock(), shSpec(ws, script), cliOpts{
+		hook: func(rs client.RunSession, ft proto.FrameType, p []byte, r *cliResult) error {
+			if ft == proto.FrameStdout && reachedLine(r, p, "3") {
+				once.Do(func() {
+					c.net.SetDown("a", true)
+					time.AfterFunc(900*time.Millisecond, func() { c.net.SetDown("a", false) })
+				})
+			}
+			return nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.out() != want || res.exit == nil || res.exit.Code != 0 {
+		t.Fatalf("out %q exit %+v", res.out(), res.exit)
+	}
+	var lines []proto.Notice
+	for _, n := range res.notices {
+		if strings.Contains(n.Message, "link to b dropped for") {
+			lines = append(lines, n)
+		}
+		if strings.Contains(n.Message, "lost connection") {
+			t.Fatalf("the old error line is back: %+v", n)
+		}
+	}
+	if len(lines) != 1 || lines[0].Kind != "info" || !strings.HasSuffix(lines[0].Message, " s, reattached") {
+		t.Fatalf("notices %+v: want one info line", res.notices)
+	}
+	if got := a.daemon().peers.get("b").nodeState().Link.DropsToday; got < 1 {
+		t.Fatalf("DropsToday %d, want at least 1", got)
+	}
+}
+
+func TestLinkDropLineWording(t *testing.T) {
+	if got := linkDropLine("pc", 18400*time.Millisecond); got != "link to pc dropped for 18 s, reattached" {
+		t.Fatal(got)
+	}
 }

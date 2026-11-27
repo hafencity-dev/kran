@@ -40,10 +40,20 @@ func (d Dirs) peerSocket() string { return filepath.Join(d.Runtime, "kran-peer.s
 func (d Dirs) tokenFile() string  { return filepath.Join(d.State, "ui.token") }
 func (d Dirs) spoolDir() string   { return filepath.Join(d.State, "spool") }
 
+// LinkSilenceLimit is how long a job stream may stay silent before the
+// session is dropped as half-open. Both sides send a heartbeat every 2 s,
+// so the limit only fires when the link itself is gone. It tolerates a
+// ~30 s Wi-Fi gap (a node on Wi-Fi over Tailscale dropped its session four
+// times a day at the earlier 10 s) and stays under the 45 s the session's own
+// keepalive (transport.DefaultKeepalive) allows. The heartbeats, one every
+// Heartbeat per job stream and a ping every 5 s per session, keep NAT and
+// Tailscale mappings from idling out.
+const LinkSilenceLimit = 40 * time.Second
+
 // Timing holds every interval the daemon uses; tests shrink them.
 type Timing struct {
 	Heartbeat        time.Duration // origin↔target and daemon→CLI heartbeats (2 s)
-	StreamSilence    time.Duration // a job stream silent this long is dead (10 s)
+	StreamSilence    time.Duration // a job stream silent this long is dead (LinkSilenceLimit, 40 s)
 	LeaseTTL         time.Duration // target lease (execenv.LeaseTTL)
 	LeaseGrace       time.Duration // extra time before giving up a reattach (5 s)
 	HandoverTTL      time.Duration // lease of a job whose daemon stopped on purpose (execenv.HandoverTTL, 10 min)
@@ -78,7 +88,7 @@ type Timing struct {
 func DefaultTiming() Timing {
 	return Timing{
 		Heartbeat:        2 * time.Second,
-		StreamSilence:    10 * time.Second,
+		StreamSilence:    LinkSilenceLimit,
 		LeaseTTL:         execenv.LeaseTTL,
 		LeaseGrace:       5 * time.Second,
 		HandoverTTL:      execenv.HandoverTTL,

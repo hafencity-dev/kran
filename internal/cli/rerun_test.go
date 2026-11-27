@@ -258,3 +258,24 @@ func TestStatusShowsMachineOOMEndsAndCountedContainers(t *testing.T) {
 		t.Fatalf("json %s", b)
 	}
 }
+
+// kran status shows how often the link to a machine dropped today, so a
+// flaky link is visible; a calm link and this machine say nothing.
+func TestStatusCountsLinkDropsPerMachine(t *testing.T) {
+	st := &proto.State{Self: "here", Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "here"}, Self: true, Status: proto.NodeOnline},
+		{Info: proto.NodeInfo{Name: "pc"}, Status: proto.NodeOnline, Link: proto.LinkInfo{Connected: true, DropsToday: 4}},
+		{Info: proto.NodeInfo{Name: "mac"}, Status: proto.NodeOnline, Link: proto.LinkInfo{Connected: true}},
+	}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, time.Now())
+	got := out.String()
+	if strings.Count(got, "link dropped") != 1 || !strings.Contains(got, "link dropped 4 times today") {
+		t.Fatalf("status:\n%s", got)
+	}
+	b, _ := json.Marshal(st.Nodes[1].Link)
+	if !strings.Contains(string(b), `"drops_today":4`) {
+		t.Fatalf("json %s", b)
+	}
+}

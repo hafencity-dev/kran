@@ -35,6 +35,7 @@ type peerManager struct {
 }
 
 type peer struct {
+	drops  evictCount // lost outbound sessions today (LinkInfo.DropsToday)
 	m      *peerManager
 	cfg    PeerConfig
 	ctx    context.Context
@@ -711,6 +712,7 @@ func (p *peer) connectLoop() {
 		if p.ctx.Err() != nil {
 			return
 		}
+		p.drops.record(d.now())
 		d.notable("warn", p.cfg.Name, "", "%s: %s", p.cfg.Name, reason)
 		p.push(true)
 		if d.now().Sub(connected) < 30*time.Second {
@@ -887,7 +889,7 @@ func (p *peer) nodeState() proto.NodeState {
 			ns.Guests = append(ns.Guests, g)
 		}
 	}
-	ns.Link = proto.LinkInfo{Direction: p.cfg.Direction, BandwidthBps: p.bandwidth, Connected: s != nil}
+	ns.Link = proto.LinkInfo{Direction: p.cfg.Direction, BandwidthBps: p.bandwidth, Connected: s != nil, DropsToday: p.drops.today(d.now())}
 	if s != nil && p.clock.rtt > 0 {
 		ns.Link.ClockOffsetMillis = float64(p.clock.offset.Microseconds()) / 1000
 		ns.Link.ClockRTTMillis = float64(p.clock.rtt.Microseconds()) / 1000

@@ -742,6 +742,10 @@ type LinkInfo struct {
 	// at most ClockRTTMillis/2. ClockRTTMillis is 0 when not measured.
 	ClockOffsetMillis float64 `json:"clock_offset_ms,omitempty"`
 	ClockRTTMillis    float64 `json:"clock_rtt_ms,omitempty"`
+	// DropsToday is how many times this node's session to that node was lost
+	// since the local midnight (counted by this daemon, from its start): a
+	// flaky link shows here, jobs reattach after each drop.
+	DropsToday int `json:"drops_today,omitempty"`
 }
 
 // ---------------------------------------------------------------------------

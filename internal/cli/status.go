@@ -108,6 +108,10 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 				// command's need, not kran's doing (SPEC §6.8).
 				detail += fmt.Sprintf(" · %d %s their own memory cap today", n.OwnCapToday, plural(n.OwnCapToday, "job hit", "jobs hit"))
 			}
+			if !n.Self && n.Link.DropsToday > 0 {
+				// A flaky link: its jobs reattach, but callers see it.
+				detail += fmt.Sprintf(" · link dropped %d %s today", n.Link.DropsToday, plural(n.Link.DropsToday, "time", "times"))
+			}
 			if w := othersWords(n); w != "" {
 				detail += " · " + w
 			}

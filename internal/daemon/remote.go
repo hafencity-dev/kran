@@ -349,6 +349,7 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 	e.mu.Unlock()
 	lastContact := d.now()
 	settles := 0
+	var droppedAt time.Time // when the job stream was lost, until it is attached again
 	for {
 		if pc == nil {
 			var err error
@@ -405,6 +406,10 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 				return nil
 			}
 			e.update(func(j *proto.Job) { j.Reason = j.PlaceReason }) // reconnected
+			if !droppedAt.IsZero() {
+				e.notice("info", linkDropLine(node, d.now().Sub(droppedAt)))
+				droppedAt = time.Time{}
+			}
 		}
 		res := d.pumpJob(ctx, e, node, pc, &lastContact)
 		pc.Close()
@@ -464,9 +469,18 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 		default:
 			d.logf("job %s: lost the stream to %s: %v; reattaching", e.id, node, res.err)
 			e.update(func(j *proto.Job) { j.Reason = "lost connection to " + node + "; reconnecting" })
-			e.notice("warn", fmt.Sprintf("lost connection to %s; reconnecting", node))
+			// One line, once the job is attached again (below): a drop
+			// that heals is not an error.
+			if droppedAt.IsZero() {
+				droppedAt = d.now()
+			}
 		}
 	}
+}
+
+// linkDropLine is what the caller reads after a link drop that healed.
+func linkDropLine(node string, gap time.Duration) string {
+	return fmt.Sprintf("link to %s dropped for %d s, reattached", node, int(gap.Round(time.Second)/time.Second))
 }
 
 // syncAttempts bounds the scans of one sync when files change while they
