@@ -102,7 +102,7 @@ targets linux/darwin × arm64/amd64.
   memorystatus ≥ 90), or the link is slow (20 × RTT), up to 2 minutes. A
   keepalive tick that comes late because this process was not scheduled
   counts as one interval at most. Job-level timers stay shorter on
-  purpose: heartbeats 2 s < stream silence 10 s < lease 120 s (+ kill and
+  purpose: heartbeats 2 s < stream silence 40 s < lease 120 s (+ kill and
   reattach grace) > link tolerance; a stalled link costs a running job its lease, but not
   the link itself nor sync and setup in flight (each prestart RPC is
   bounded by its own 2 min timeout). `KRAN_KEEPALIVE=<interval>,<dead

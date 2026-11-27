@@ -338,6 +338,9 @@ func TestLinkDropReattachesWithOneNoticeAndNoLoss(t *testing.T) {
 			t.Fatalf("the old error line is back: %+v", n)
 		}
 	}
+	if len(lines) == 1 && strings.Contains(lines[0].Message, "dropped for 0 s") {
+		t.Fatalf("the gap must count from the last contact: %q", lines[0].Message)
+	}
 	if len(lines) != 1 || lines[0].Kind != "info" || !strings.HasSuffix(lines[0].Message, " s, reattached") {
 		t.Fatalf("notices %+v: want one info line", res.notices)
 	}

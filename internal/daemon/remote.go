@@ -471,8 +471,10 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 			e.update(func(j *proto.Job) { j.Reason = "lost connection to " + node + "; reconnecting" })
 			// One line, once the job is attached again (below): a drop
 			// that heals is not an error.
+			// The gap counts from the last sign of life, not from the moment
+			// the silence limit noticed it.
 			if droppedAt.IsZero() {
-				droppedAt = d.now()
+				droppedAt = lastContact // the reader has ended: no race
 			}
 		}
 	}
