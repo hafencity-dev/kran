@@ -27,12 +27,14 @@ import (
 const othersInspectEvery = 30 * time.Second
 
 type otherCtr struct {
-	name      string
+	name      string // as the last stats read named it
 	createdBy string // its kran.created_by label: the job that created it through kran's proxy
 	kran      bool   // carries kran.ns: one of kran's own
 	started   string // State.StartedAt
 	limit     int64  // HostConfig.Memory; 0: none
 	peak      int64  // the most read since it started
+	used      int64  // what the last stats read showed
+	statLimit int64  // the limit the last stats read showed (0: none)
 	inspected time.Time
 	seen      time.Time
 }
@@ -64,14 +66,7 @@ func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []
 		_ = err
 		got = parseOthersInspect(string(out))
 	}
-	var active map[string]bool
-	if f := d.p.opts.ActiveJobs; f != nil {
-		ids := f()
-		active = make(map[string]bool, len(ids))
-		for _, id := range ids {
-			active[id] = true
-		}
-	}
+	active := d.activeJobs()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.othersBooked, d.othersUsed, d.othersList = sumOthers(d.others, got, stats, now, active)
@@ -79,11 +74,8 @@ func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []
 }
 
 // sumOthers folds one stats read (and what inspect said, by ID) into the
-// known containers, forgets those no longer listed, and returns Σ min(peak,
-// limit) and Σ use now of the containers that are not kran's. A container
-// whose creator is among the active jobs keeps its peak but is not counted:
-// it is in its creator's reading and booked with it (SPEC §6.3), and from
-// the creator's end on it counts at its peak again.
+// known containers, forgets those no longer listed, and returns what
+// countOthers counts of them.
 func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats []dockerStat, now time.Time, active map[string]bool) (booked, used int64, list []proto.OtherContainer) {
 	for id, c := range inspected {
 		o := known[id]
@@ -100,6 +92,29 @@ func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats 
 		}
 		o.seen = now
 		o.peak = max(o.peak, s.mem)
+		o.name, o.used, o.statLimit = s.name, s.mem, s.limit
+	}
+	booked, used, list = countOthers(known, now, active)
+	for id, o := range known {
+		if !o.seen.Equal(now) && now.Sub(o.seen) > othersInspectEvery {
+			delete(known, id)
+		}
+	}
+	return booked, used, list
+}
+
+// countOthers returns Σ min(peak, limit) and Σ use of the known containers
+// the stats read at at showed that are not kran's. A container whose
+// creator is among the active jobs keeps its peak but is not counted: it is
+// in its creator's reading and booked with it (SPEC §6.3), and from the
+// creator's end on it counts at its peak again. The probe counts again
+// between stats reads (recountOthers), so a creator's end is seen within a
+// probe tick, also while a stressed machine reads stats only every 30 s.
+func countOthers(known map[string]*otherCtr, at time.Time, active map[string]bool) (booked, used int64, list []proto.OtherContainer) {
+	for _, o := range known {
+		if !o.seen.Equal(at) {
+			continue
+		}
 		if o.kran || o.createdBy == "" {
 			// kran's own, or one no kran job created (the machine's own
 			// services): its use is in the runtime's live reading, as it
@@ -114,12 +129,12 @@ func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats 
 		b := o.peak
 		if lim := o.limit; lim > 0 && b > lim {
 			b = lim
-		} else if lim <= 0 && s.limit > 0 && b > s.limit {
-			b = s.limit
+		} else if lim <= 0 && o.statLimit > 0 && b > o.statLimit {
+			b = o.statLimit
 		}
 		booked += b
-		used += s.mem
-		list = append(list, proto.OtherContainer{Name: s.name, Counted: b, Used: s.mem, CreatedBy: o.createdBy})
+		used += o.used
+		list = append(list, proto.OtherContainer{Name: o.name, Counted: b, Used: o.used, CreatedBy: o.createdBy})
 	}
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].Counted != list[j].Counted {
@@ -127,12 +142,33 @@ func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats 
 		}
 		return list[i].Name < list[j].Name
 	})
-	for id, o := range known {
-		if !o.seen.Equal(now) && now.Sub(o.seen) > othersInspectEvery {
-			delete(known, id)
-		}
-	}
 	return booked, used, list
+}
+
+// recountOthers counts the containers of the last stats read again with
+// the jobs active now (countOthers), between stats reads.
+func (d *dockerProbe) recountOthers() {
+	active := d.activeJobs()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.othersAt.IsZero() {
+		return
+	}
+	d.othersBooked, d.othersUsed, d.othersList = countOthers(d.others, d.othersAt, active)
+}
+
+// activeJobs is the set Options.ActiveJobs lists (nil: none).
+func (d *dockerProbe) activeJobs() map[string]bool {
+	f := d.p.opts.ActiveJobs
+	if f == nil {
+		return nil
+	}
+	ids := f()
+	active := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		active[id] = true
+	}
+	return active
 }
 
 // parseOthersInspect parses docker inspect lines

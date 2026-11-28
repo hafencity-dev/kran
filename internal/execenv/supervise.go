@@ -837,6 +837,7 @@ func (s *supervisor) sample() {
 		// the books, not in its peak, need or memory by age (created.go).
 		var createdMem int64
 		var createdCPUs float64
+		var ownAt time.Time
 		switch {
 		case container != "":
 			s.readContainerEvents(container)
@@ -846,7 +847,10 @@ func (s *supervisor) sample() {
 			}
 			mem, cpu, cache = st.mem, st.cpu, st.mem-st.need
 			split = st.split
-			createdMem, createdCPUs = s.createdUse(time.Now())
+			// The job's own rate is timed by its own read, not after the
+			// reads of its containers.
+			ownAt = time.Now()
+			createdMem, createdCPUs = s.createdUse(ownAt)
 		case s.cg != nil:
 			u := s.cg.usage()
 			mem, cpu, cache = u.mem, u.cpu, min(u.file, u.mem)
@@ -863,6 +867,9 @@ func (s *supervisor) sample() {
 			}
 		}
 		now := time.Now()
+		if !ownAt.IsZero() {
+			now = ownAt
+		}
 		s.statMu.Lock()
 		s.peakMem = max(s.peakMem, mem)
 		s.needPeak = max(s.needPeak, mem-cache)

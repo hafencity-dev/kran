@@ -233,6 +233,7 @@ func (d *dockerProbe) refresh(ctx context.Context) {
 		return
 	}
 	d.readVMDisk(info, now)
+	counted := false
 	if d.statsGate.allow(now, stressed) {
 		stats, err := d.stats(ctx, info.Binary, info.Host)
 		if ctx.Err() != nil {
@@ -244,7 +245,13 @@ func (d *dockerProbe) refresh(ctx context.Context) {
 		} else {
 			d.store(stats, now)
 			d.trackOthers(ctx, info, stats, now)
+			counted = true
 		}
+	}
+	if !counted {
+		// Between stats reads a creator that ended gives its containers
+		// back to the others' count within this tick (SPEC §6.3).
+		d.recountOthers()
 	}
 	d.readInside(ctx, info, now)
 }

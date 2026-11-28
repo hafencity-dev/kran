@@ -138,6 +138,7 @@ func TestCreatedReaderOverTheDockerAPI(t *testing.T) {
 		json.NewEncoder(w).Encode([]containerSummary{
 			{ID: "run1", State: "running", Labels: map[string]string{createdByLabel: "0hjob"}},
 			{ID: "done1", State: "exited", Labels: map[string]string{createdByLabel: "0hjob"}},
+			{ID: "paused1", State: "paused", Labels: map[string]string{createdByLabel: "0hjob"}},
 			{ID: "other", State: "running", Labels: map[string]string{createdByLabel: "0hjobother"}},
 		})
 	})
@@ -147,7 +148,7 @@ func TestCreatedReaderOverTheDockerAPI(t *testing.T) {
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/"), "/stats")
-		if id != "run1" {
+		if id != "run1" && id != "paused1" {
 			t.Errorf("stats of %s", id)
 		}
 		w.Write([]byte(`{"memory_stats":{"usage":3221225472,"stats":{"active_file":536870912,"inactive_file":536870912}},"cpu_stats":{"cpu_usage":{"total_usage":7000000000}}}`))
@@ -158,12 +159,103 @@ func TestCreatedReaderOverTheDockerAPI(t *testing.T) {
 
 	r := newCreatedReader(newDockerAPI(sock), "0hjob")
 	mem, _ := r.use(time.Now())
-	if mem != 2<<30 {
-		t.Fatalf("mem %d MiB, want 2048 (3 GiB less 1 GiB of page cache)", mem>>20)
+	if mem != 4<<30 {
+		t.Fatalf("mem %d MiB, want 4096 (the running and the paused one, each 3 GiB less 1 GiB of page cache)", mem>>20)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(filters) != 1 || filters[0] != createdByLabel+"=0hjob" {
 		t.Fatalf("filters %q", filters)
+	}
+}
+
+// A round cut short by a slow engine goes on where it stopped: every
+// container is read in turn, and until each listed one has a reading of
+// its own the reader does not say it measures them (the node keeps
+// counting them at their peaks). A reading older than createdStale ends it
+// too.
+func TestCreatedReaderReadsEveryContainerInTurn(t *testing.T) {
+	t0 := time.Now()
+	var mu sync.Mutex
+	read := map[string]int{}
+	r := &createdReader{
+		budget: 110 * time.Millisecond, readMax: 50 * time.Millisecond,
+		list: func(context.Context) ([]string, error) { return []string{"a", "b", "c", "d"}, nil },
+		read: func(ctx context.Context, id string) (statsSample, error) {
+			mu.Lock()
+			read[id]++
+			mu.Unlock()
+			if id != "d" {
+				<-ctx.Done() // hangs until its own bound or the round's
+				return statsSample{}, ctx.Err()
+			}
+			return statsSample{need: 1 << 30}, nil
+		},
+	}
+	r.use(t0)
+	mu.Lock()
+	first := read["d"]
+	mu.Unlock()
+	if first != 0 {
+		t.Fatalf("d read in the first round, which a, b and c should have used up: reads %v", read)
+	}
+	if r.measures(t0) {
+		t.Fatal("measures with containers never read")
+	}
+	for i := 1; i <= 8; i++ {
+		if _, ok := r.last["d"]; ok {
+			break
+		}
+		r.use(t0.Add(time.Duration(i) * createdReadEvery))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if _, ok := r.last["d"]; !ok || read["d"] == 0 {
+		t.Fatalf("d never read: reads %v", read)
+	}
+	if r.measures(t0.Add(8 * createdReadEvery)) {
+		t.Fatal("measures while a, b and c were never read")
+	}
+	// All read, then nothing new for longer than createdStale.
+	r2 := &createdReader{
+		list: func(context.Context) ([]string, error) { return []string{"x"}, nil },
+		read: func(context.Context, string) (statsSample, error) { return statsSample{need: 1}, nil },
+	}
+	r2.use(t0)
+	if !r2.measures(t0) {
+		t.Fatal("does not measure after every container was read")
+	}
+	if r2.measures(t0.Add(createdStale + time.Second)) {
+		t.Fatal("measures with a reading older than createdStale")
+	}
+}
+
+// MeasuringCreated names the active jobs whose fresh live reading includes
+// their containers: not one whose reading says nothing of them (an older
+// supervisor), not one whose reading stopped, not one that ended.
+func TestMeasuringCreatedNeedsAFreshReadingThatSaysSo(t *testing.T) {
+	m := &manager{jobs: map[string]*jobState{}}
+	now := time.Now()
+	for id, ls := range map[string]*liveSample{
+		"0hwith":  {Time: now, Created: true},
+		"0hold":   {Time: now},
+		"0hstale": {Time: now.Add(-time.Minute), Created: true},
+		"0hnone":  nil,
+		"0hended": {Time: now, Created: true},
+	} {
+		dir := t.TempDir()
+		js := &jobState{id: id, dir: dir, done: make(chan struct{})}
+		if id == "0hended" {
+			close(js.done)
+		}
+		if ls != nil {
+			if err := writeJSONAtomic(filepath.Join(dir, fileLive), ls); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m.jobs[id] = js
+	}
+	if got := m.MeasuringCreated(); len(got) != 1 || got[0] != "0hwith" {
+		t.Fatalf("got %v, want [0hwith]", got)
 	}
 }

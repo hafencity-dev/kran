@@ -850,10 +850,13 @@ func (m *manager) MeasuringCreated() []string {
 		}
 	}
 	m.jobsMu.Unlock()
+	now := time.Now()
 	var out []string
 	for i, id := range ids {
 		var s liveSample
-		if readJSON(filepath.Join(dirs[i], fileLive), &s) == nil && s.Created {
+		// A reading that stopped (the supervisor's own stats read fails)
+		// no longer stands for the containers.
+		if readJSON(filepath.Join(dirs[i], fileLive), &s) == nil && s.Created && now.Sub(s.Time) <= 3*createdListEvery {
 			out = append(out, id)
 		}
 	}

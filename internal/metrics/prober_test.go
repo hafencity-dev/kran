@@ -453,3 +453,22 @@ func TestTrackOthersAsksWhichJobsRun(t *testing.T) {
 		t.Fatalf("creator ended: booked %d GiB, want its 3 GiB peak", d.othersBooked>>30)
 	}
 }
+
+// Between stats reads the probe counts the last read's containers again
+// with the jobs that run now: a creator's end gives its containers back to
+// the others' count within a probe tick, without a new docker stats.
+func TestRecountOthersSeesACreatorEndBetweenStatsReads(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	running := []string{"0hjobrun"}
+	d := &dockerProbe{p: &prober{opts: Options{ActiveJobs: func() []string { return running }}, now: func() time.Time { return now }},
+		others: map[string]*otherCtr{"db": {createdBy: "0hjobrun", inspected: now, started: "x"}}}
+	d.trackOthers(context.Background(), DockerInfo{}, []dockerStat{{id: "db", name: "db", mem: 3 << 30}}, now)
+	if d.othersBooked != 0 {
+		t.Fatalf("creator running: booked %d GiB", d.othersBooked>>30)
+	}
+	running = nil
+	d.recountOthers()
+	if d.othersBooked != 3<<30 || d.othersUsed != 3<<30 || len(d.othersList) != 1 || d.othersList[0].Name != "db" {
+		t.Fatalf("after the creator ended: booked %d GiB, used %d GiB, list %+v; want db at 3 GiB", d.othersBooked>>30, d.othersUsed>>30, d.othersList)
+	}
+}

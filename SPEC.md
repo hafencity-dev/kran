@@ -1213,24 +1213,29 @@ never has a booking lent, by any scheduler.
 * *A container job's reading includes the containers it created.* What
   a container job uses, for its booking, is its own container's reading
   plus that of every running container it created through kran's Docker
-  proxy (labelled `kran.created_by=<job>`): memory as the job's own
-  (without page cache the kernel can take back), CPUs as their rates. The
-  job's supervisor lists them by that label at most every 10 s and reads
-  each at most every 5 s (one-shot stats over the Docker API it already
-  reads its own container with); a container that cannot be read counts
-  what it showed last until the next list drops it. So an orchestrator
+  proxy (labelled `kran.created_by=<job>`; running, paused or
+  restarting): memory as the job's own (without page cache the kernel can
+  take back), CPUs as their rates. The job's supervisor lists them by that
+  label at most every 10 s and reads them at most every 5 s (one-shot
+  stats over the Docker API it already reads its own container with, at
+  most 2 s each and 5 s a round, each round starting where the last one
+  stopped); a container that cannot be read counts what it showed last
+  until the next list drops it. So an orchestrator
   whose work runs in what it starts (an e2e stack brought up with
   compose, a test runner in a container, a BuildKit builder) is measured
   by that work and booked by it like every job (`top + rise` above, at
   most its ask unless it uses more), not at its whole ask for its whole
   run. While that job runs on the node and its supervisor knows its
-  containers (its live reading says so, `created`: a list of them
-  succeeded within the last 30 s), the node does not also count those
+  containers (its live reading, at most 30 s old, says so, `created`: a
+  list of them succeeded within the last 30 s and each listed one was read
+  within the last minute), the node does not also count those
   containers at their peaks (*the containers kran jobs left running*,
   below): they are its creator's, booked by their use and rise like its
   own memory, and from the creator's end on (or once its supervisor no
   longer knows them) they are counted at their peak since they started,
-  as before. A supervisor of an older kran, still running a job started
+  as before, from the node's next probe tick (5 s; between `docker stats`
+  reads it counts the last read's containers again with the jobs that run
+  now). A supervisor of an older kran, still running a job started
   before an upgrade, does not say `created`, so its job's containers stay
   counted at their peaks. What stays the job's own: its peak,
   its learned need, its memory by age (`Usage.peak_mem`, `mem_by_age`)

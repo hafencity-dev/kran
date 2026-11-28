@@ -23,6 +23,12 @@ const (
 	// createdBudget bounds one list or read of them all, so a slow engine
 	// delays the job's own sample by at most this much.
 	createdBudget = 5 * time.Second
+	// createdReadMax bounds the read of one container, so one that hangs
+	// (stuck in its removal) leaves time for the others.
+	createdReadMax = 2 * time.Second
+	// createdStale: a container whose last reading is older is no longer
+	// known well enough to leave its peak uncounted (measures).
+	createdStale = time.Minute
 )
 
 // createdCtr is the last reading of one container the job created.
@@ -40,10 +46,13 @@ type createdReader struct {
 	// one stats sample of one of them.
 	list func(ctx context.Context) ([]string, error)
 	read func(ctx context.Context, id string) (statsSample, error)
+	// budget and readMax: createdBudget and createdReadMax (tests: less).
+	budget, readMax time.Duration
 
 	listedAt, readAt time.Time
 	listedOK         time.Time // the last list that succeeded
 	ids              []string
+	next             int // where the next read round starts in ids
 	last             map[string]createdCtr
 }
 
@@ -57,15 +66,18 @@ func newCreatedReader(api *dockerAPI, job string) *createdReader {
 			}
 			var ids []string
 			for _, c := range cs {
-				// Only a running container uses memory and CPUs; one that
-				// ended (a compose run's finished step) is no reading.
-				if c.State == "running" && c.Labels[createdByLabel] == job {
+				// A container that ended (a compose run's finished step) or
+				// was never started uses nothing.
+				// A paused one keeps its memory; a restarting one is
+				// about to use it again.
+				if createdLive(c.State) && c.Labels[createdByLabel] == job {
 					ids = append(ids, c.ID)
 				}
 			}
 			return ids, nil
 		},
-		read: api.stats,
+		read:   api.stats,
+		budget: createdBudget, readMax: createdReadMax,
 	}
 }
 
@@ -79,7 +91,7 @@ func (r *createdReader) use(now time.Time) (mem int64, cpus float64) {
 		r.last = map[string]createdCtr{}
 	}
 	if r.listedAt.IsZero() || now.Sub(r.listedAt) >= createdListEvery {
-		ctx, cancel := context.WithTimeout(context.Background(), createdBudget)
+		ctx, cancel := context.WithTimeout(context.Background(), r.budgetOr())
 		ids, err := r.list(ctx)
 		cancel()
 		r.listedAt = now
@@ -100,12 +112,20 @@ func (r *createdReader) use(now time.Time) (mem int64, cpus float64) {
 	}
 	if len(r.ids) > 0 && (r.readAt.IsZero() || now.Sub(r.readAt) >= createdReadEvery) {
 		r.readAt = now
-		ctx, cancel := context.WithTimeout(context.Background(), createdBudget)
-		for _, id := range r.ids {
+		ctx, cancel := context.WithTimeout(context.Background(), r.budgetOr())
+		// Each round starts where the last one stopped, so a slow engine
+		// that cuts a round short still reads every container in turn.
+		n := len(r.ids)
+		start := r.next % n
+		for k := 0; k < n; k++ {
 			if ctx.Err() != nil {
 				break
 			}
-			st, err := r.read(ctx, id)
+			id := r.ids[(start+k)%n]
+			r.next = (start + k + 1) % n
+			rctx, rcancel := context.WithTimeout(ctx, r.readMaxOr())
+			st, err := r.read(rctx, id)
+			rcancel()
 			if err != nil {
 				continue
 			}
@@ -131,6 +151,42 @@ func (r *createdReader) use(now time.Time) (mem int64, cpus float64) {
 // leave those containers out of the runtime's other containers
 // (liveSample.Created): a reader that cannot list them would leave them
 // counted nowhere but in the live memory.
+//
+// And every container listed has been read within createdStale: one that
+// never was, or not lately, is not in the job's reading as it is now, so
+// the node keeps counting the job's containers at their peaks.
 func (r *createdReader) measures(now time.Time) bool {
-	return !r.listedOK.IsZero() && now.Sub(r.listedOK) <= 3*createdListEvery
+	if r.listedOK.IsZero() || now.Sub(r.listedOK) > 3*createdListEvery {
+		return false
+	}
+	for _, id := range r.ids {
+		if c, ok := r.last[id]; !ok || now.Sub(c.at) > createdStale {
+			return false
+		}
+	}
+	return true
+}
+
+// createdLive reports a container state that holds memory: running, paused
+// or restarting (not created, exited, dead or being removed).
+func createdLive(state string) bool {
+	switch state {
+	case "running", "paused", "restarting":
+		return true
+	}
+	return false
+}
+
+func (r *createdReader) budgetOr() time.Duration {
+	if r.budget > 0 {
+		return r.budget
+	}
+	return createdBudget
+}
+
+func (r *createdReader) readMaxOr() time.Duration {
+	if r.readMax > 0 {
+		return r.readMax
+	}
+	return createdReadMax
 }
