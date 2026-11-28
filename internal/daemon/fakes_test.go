@@ -858,6 +858,8 @@ func (x *fakeExec) Attach(ctx context.Context, id string) (execenv.Process, erro
 	return p, nil
 }
 
+func (x *fakeExec) MeasuringCreated() []string { return nil }
+
 func (x *fakeExec) Active() []string {
 	x.mu.Lock()
 	defer x.mu.Unlock()

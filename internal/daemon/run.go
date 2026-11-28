@@ -122,7 +122,17 @@ func run(ctx context.Context, opts Options) error {
 	ns, slice := namespace(logf)
 	// The prober reads a runtime with memory of its own from inside the
 	// sync helper the executor keeps there (SPEC §6.2).
-	prober := metrics.New(metrics.Options{StateDir: dirs.State, Logf: logf, RuntimeHelper: execenv.SyncHelperName(ns)})
+	// The jobs that run here, for the prober: a container a running job
+	// created through kran's proxy is that job's reading, not one of the
+	// runtime's other containers (SPEC §6.3). The executor is made below.
+	var exActive atomic.Pointer[execenv.Manager]
+	prober := metrics.New(metrics.Options{StateDir: dirs.State, Logf: logf, RuntimeHelper: execenv.SyncHelperName(ns),
+		ActiveJobs: func() []string {
+			if m := exActive.Load(); m != nil {
+				return (*m).MeasuringCreated()
+			}
+			return nil
+		}})
 	self, err := selfexe.Path()
 	if err != nil {
 		logf("execenv: %v", err)
@@ -143,6 +153,7 @@ func run(ctx context.Context, opts Options) error {
 		logf("execenv: %v; this node will not run jobs for other nodes", err)
 	} else {
 		ex = m
+		exActive.Store(&m)
 	}
 	var scanner workspace.Scanner
 	if s, err := workspace.NewScanner(filepath.Join(dirs.State, "cache")); err != nil {

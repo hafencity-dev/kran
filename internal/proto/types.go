@@ -277,7 +277,9 @@ type RuntimeMetrics struct {
 	// counts the first as booked in the runtime and the rest of it, beyond
 	// what they use now, as memory they may still take (SPEC §6.3).
 	// Containers no kran job created are not in it: their use is in the
-	// runtime's live reading. 0: none, or not read.
+	// runtime's live reading. Nor is one whose creator still runs on the
+	// node: it is in that job's own reading and booked with it. 0: none,
+	// or not read.
 	OthersBooked int64 `json:"others_booked,omitempty"`
 	OthersUsed   int64 `json:"others_used,omitempty"`
 	// Others are those containers one by one, the largest count first:

@@ -41,6 +41,9 @@ type Manager interface {
 	Attach(ctx context.Context, jobID string) (Process, error)
 	// Active lists job IDs with live supervisors.
 	Active() []string
+	// MeasuringCreated lists the active jobs whose live readings include
+	// the containers they created through kran's proxy (SPEC §6.3).
+	MeasuringCreated() []string
 	// HandOver marks the listed active jobs handed over (their supervisors
 	// wait HandoverTTL for the next heartbeat) and returns how many it
 	// marked; HandOverAll marks every active job and, as the daemon stops,

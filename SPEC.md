@@ -1210,14 +1210,59 @@ never has a booking lent, by any scheduler.
   may be started again; an older origin sends nothing, so its jobs are
   never borrowers on a node of this version, which refuses such a
   placement as `busy`.
-* *An idle reading is no measurement.* A job whose readings, after its
-  warm-up, show less than 0.25 CPUs at their most over the last 5 minutes keeps its
-  memory ask (its CPUs are lent as before, at least one CPU over what it
-  shows): such a reading does not tell what the job uses. On 2026-11-26 a
-  job on mariuspc read about 0.004 CPUs (peaks 0.09) and 40 MiB for 30 minutes while a container
-  it had started through the Docker socket did its work; a node whose CPU
-  reader fails reads the same. A job that idles for real keeps room that
-  sits unused anyway.
+* *A container job's reading includes the containers it created.* What
+  a container job uses, for its booking, is its own container's reading
+  plus that of every running container it created through kran's Docker
+  proxy (labelled `kran.created_by=<job>`): memory as the job's own
+  (without page cache the kernel can take back), CPUs as their rates. The
+  job's supervisor lists them by that label at most every 10 s and reads
+  each at most every 5 s (one-shot stats over the Docker API it already
+  reads its own container with); a container that cannot be read counts
+  what it showed last until the next list drops it. So an orchestrator
+  whose work runs in what it starts (an e2e stack brought up with
+  compose, a test runner in a container, a BuildKit builder) is measured
+  by that work and booked by it like every job (`top + rise` above, at
+  most its ask unless it uses more), not at its whole ask for its whole
+  run. While that job runs on the node and its supervisor knows its
+  containers (its live reading says so, `created`: a list of them
+  succeeded within the last 30 s), the node does not also count those
+  containers at their peaks (*the containers kran jobs left running*,
+  below): they are its creator's, booked by their use and rise like its
+  own memory, and from the creator's end on (or once its supervisor no
+  longer knows them) they are counted at their peak since they started,
+  as before. A supervisor of an older kran, still running a job started
+  before an upgrade, does not say `created`, so its job's containers stay
+  counted at their peaks. What stays the job's own: its peak,
+  its learned need, its memory by age (`Usage.peak_mem`, `mem_by_age`)
+  and the judgement of its own cap read only its own container, so caps
+  and estimates do not change with this (a run whose reading is above its
+  curve is booked by its own recent use, *by age* above). A native job, a
+  container a job started through a raw Docker socket and a server
+  another job created are not in its reading.
+  Why (2026-11-28, 13:13 to 23:26 UTC, the 401 remote jobs of 3 minutes
+  or more on the five machines that lend memory): 133 of them used less
+  than 0.25 CPUs on average and peaked below 0.5 GiB in their own
+  container (e2e and gate jobs that ran everything through the Docker
+  socket, `docker build`), asked 6 GiB at the median and up to 16, and
+  held 133 GiB·h of ask beyond their own peak, about 13 GiB booked
+  beyond their own use at any moment of those ten hours (mariuspc 5.2
+  GiB, lk-land-01 and macbook-temp 3.0 each), less what their containers
+  used, which no reading showed; at 23:25 UTC mariuspc held 22.0 of its 24.1 GiB
+  booked at asks so, 14 GiB of it one e2e job that read 0 CPUs and
+  0.06 GiB for an hour, while jobs waited for memory. In a runtime with
+  memory of its own the same containers were counted twice: at their
+  peaks for the node and inside the creator's ask for the job.
+* *An idle reading is no measurement.* A job whose readings (with the
+  containers it created, above), after its warm-up, show less than 0.25
+  CPUs at their most over the last 5 minutes keeps its memory ask (its
+  CPUs are lent as before, at least one CPU over what it shows): such a
+  reading does not tell what the job uses. On 2026-11-26 a job on
+  mariuspc read about 0.004 CPUs (peaks 0.09) and 40 MiB for 30 minutes
+  while a container it had started through the Docker socket did its
+  work; a node whose CPU reader fails reads the same. Since its created
+  containers are in its reading, what is left idle is a job that waits
+  for real or whose work runs out of view (above: a raw socket, a server
+  another job created), and that keeps its ask.
 * *No exception for firm jobs or the hold class* (the owner's decision of
   2026-11-26: "the land gate's walls and every other job are booked the
   same way"). A `--firm` job and a job of the node's `[accept.hold]`
@@ -1407,7 +1452,12 @@ applies to it. A runtime with memory of its own has a pool of its own:
   memory nobody books, and a DB test drives such a server's memory up
   from another container than its own. The node counts each at the most
   it used since it started, at most its memory limit (the runtime's memory
-  without one). Containers no kran job created (the machine's own
+  without one), except while the job that created it runs on the node
+  and reads it (`created`, above): then it is in that job's reading and
+  booked with it (*a container job's reading includes the containers it
+  created*, above), and counting its peak too would book it twice. Its
+  peak is kept meanwhile, so once its creator has ended it counts at the
+  most it used since it started. Containers no kran job created (the machine's own
   services, which may be many and large) are not counted so: their use is
   in the runtime's live reading, as it always was; their kept peaks, which
   only rise until they restart, would take room from every job there,

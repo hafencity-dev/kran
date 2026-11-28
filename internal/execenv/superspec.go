@@ -108,6 +108,10 @@ type liveSample struct {
 	Time time.Time `json:"t"`
 	CPUs float64   `json:"cpus"`
 	Mem  int64     `json:"mem"`
+	// Created: CPUs and Mem include the running containers the job created
+	// through kran's Docker proxy (created.go); false from a supervisor
+	// that does not read them (an older one, a native job).
+	Created bool `json:"created,omitempty"`
 }
 
 func (s *superSpec) marshal() ([]byte, error) { return json.MarshalIndent(s, "", "  ") }

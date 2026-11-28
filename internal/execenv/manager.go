@@ -835,6 +835,32 @@ func (m *manager) Attach(ctx context.Context, jobID string) (Process, error) {
 	return &process{js: m.track(jobID, dir, spec, nil, nil)}, nil
 }
 
+// MeasuringCreated lists the active jobs whose supervisors read the
+// containers they created into their live readings (liveSample.Created,
+// created.go): a supervisor of an older kran, still running a job started
+// before an upgrade, does not, and its job's containers stay counted among
+// the runtime's other containers.
+func (m *manager) MeasuringCreated() []string {
+	m.jobsMu.Lock()
+	var dirs []string
+	var ids []string
+	for id, js := range m.jobs {
+		if !js.isDone() {
+			ids, dirs = append(ids, id), append(dirs, js.dir)
+		}
+	}
+	m.jobsMu.Unlock()
+	var out []string
+	for i, id := range ids {
+		var s liveSample
+		if readJSON(filepath.Join(dirs[i], fileLive), &s) == nil && s.Created {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (m *manager) Active() []string {
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()

@@ -64,16 +64,27 @@ func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []
 		_ = err
 		got = parseOthersInspect(string(out))
 	}
+	var active map[string]bool
+	if f := d.p.opts.ActiveJobs; f != nil {
+		ids := f()
+		active = make(map[string]bool, len(ids))
+		for _, id := range ids {
+			active[id] = true
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.othersBooked, d.othersUsed, d.othersList = sumOthers(d.others, got, stats, now)
+	d.othersBooked, d.othersUsed, d.othersList = sumOthers(d.others, got, stats, now, active)
 	d.othersAt = now
 }
 
 // sumOthers folds one stats read (and what inspect said, by ID) into the
 // known containers, forgets those no longer listed, and returns Σ min(peak,
-// limit) and Σ use now of the containers that are not kran's.
-func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats []dockerStat, now time.Time) (booked, used int64, list []proto.OtherContainer) {
+// limit) and Σ use now of the containers that are not kran's. A container
+// whose creator is among the active jobs keeps its peak but is not counted:
+// it is in its creator's reading and booked with it (SPEC §6.3), and from
+// the creator's end on it counts at its peak again.
+func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats []dockerStat, now time.Time, active map[string]bool) (booked, used int64, list []proto.OtherContainer) {
 	for id, c := range inspected {
 		o := known[id]
 		if o == nil || o.started != c.started {
@@ -96,6 +107,9 @@ func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats 
 			// restarts, would take room from every job there, the held
 			// class's too (review, OOM round 2).
 			continue
+		}
+		if active[o.createdBy] {
+			continue // its creator's reading, booked with it
 		}
 		b := o.peak
 		if lim := o.limit; lim > 0 && b > lim {

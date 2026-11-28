@@ -37,6 +37,12 @@ type Options struct {
 	// memory of its own, the prober reads its kernel's /proc/meminfo in
 	// there (SPEC §6.2); "" or not running: no reading from inside.
 	RuntimeHelper string
+	// ActiveJobs lists the jobs that run on this node now and whose live
+	// readings include the containers they created through kran's proxy
+	// (SPEC §6.3): such a container is not counted among the runtime's
+	// other containers until its creator has ended or no longer reads it.
+	// nil: none.
+	ActiveJobs func() []string
 }
 
 func New(opts Options) Prober { return newProber(opts) }

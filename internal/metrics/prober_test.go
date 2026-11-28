@@ -345,7 +345,7 @@ func TestDockerVMOtherContainers(t *testing.T) {
 	// A container without a limit is bounded by the runtime's memory; a
 	// limit bounds the peak.
 	if b, _, _ := sumOthers(map[string]*otherCtr{}, map[string]otherCtr{"x": {limit: 1 << 30, createdBy: "j1"}, "y": {createdBy: "j2"}},
-		[]dockerStat{{id: "x", mem: 3 << 30, limit: 1 << 30}, {id: "y", mem: 9 << 30, limit: 8 << 30}}, now); b != 9<<30 {
+		[]dockerStat{{id: "x", mem: 3 << 30, limit: 1 << 30}, {id: "y", mem: 9 << 30, limit: 8 << 30}}, now, nil); b != 9<<30 {
 		t.Fatalf("limits: booked %d GiB, want 1 + 8", b>>30)
 	}
 	// Stale: the peaks stay, what they use now does not (review O1).
@@ -405,8 +405,51 @@ func TestOnlyContainersJobsCreatedAreCountedAtTheirPeak(t *testing.T) {
 	stats := []dockerStat{{id: "svc1", name: "svc1", mem: 20 << 30}, {id: "svc2", name: "svc2", mem: 9 << 30, limit: 54 << 30},
 		{id: "db", name: "db", mem: 2 << 30}}
 	known := map[string]*otherCtr{}
-	booked, used, list := sumOthers(known, inspected, stats, now)
+	booked, used, list := sumOthers(known, inspected, stats, now, nil)
 	if booked != 2<<30 || used != 2<<30 || len(list) != 1 || list[0].Name != "db" || list[0].CreatedBy != "0hqjob9" {
 		t.Fatalf("booked %d GiB, used %d GiB, list %+v: want only the job's db at 2 GiB", booked>>30, used>>30, list)
+	}
+}
+
+// While the job that created a container runs on the node, the container is
+// in that job's reading (SPEC §6.3) and not counted among the others; its
+// peak is kept meanwhile, so once the creator has ended it counts at the most
+// it used since it started, also a peak it reached while it was its
+// creator's.
+func TestContainersOfARunningJobAreItsOwnUntilItEnds(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	inspected := map[string]otherCtr{
+		"db":  {started: "2026-11-29T09:00:00Z", limit: 8 << 30, createdBy: "0hjobrun"},
+		"old": {started: "2026-11-29T08:00:00Z", createdBy: "0hjobgone"},
+	}
+	known := map[string]*otherCtr{}
+	running := map[string]bool{"0hjobrun": true}
+	booked, used, list := sumOthers(known, inspected, []dockerStat{{id: "db", name: "db", mem: 5 << 30}, {id: "old", name: "old", mem: 1 << 30}}, now, running)
+	if booked != 1<<30 || used != 1<<30 || len(list) != 1 || list[0].Name != "old" {
+		t.Fatalf("creator running: booked %d GiB, used %d GiB, list %+v: want only the ended job's container at 1 GiB", booked>>30, used>>30, list)
+	}
+	// It peaked at 5 GiB under its running creator and uses 2 now; the
+	// creator ends: it counts at 5 again.
+	now = now.Add(5 * time.Second)
+	booked, used, list = sumOthers(known, nil, []dockerStat{{id: "db", name: "db", mem: 2 << 30}, {id: "old", name: "old", mem: 1 << 30}}, now, nil)
+	if booked != 6<<30 || used != 3<<30 || len(list) != 2 || list[0].Name != "db" || list[0].Counted != 5<<30 {
+		t.Fatalf("creator ended: booked %d GiB, used %d GiB, list %+v: want db at its 5 GiB peak beside old", booked>>30, used>>30, list)
+	}
+}
+
+// The prober asks ActiveJobs at every count of the others.
+func TestTrackOthersAsksWhichJobsRun(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	running := []string{"0hjobrun"}
+	d := &dockerProbe{p: &prober{opts: Options{ActiveJobs: func() []string { return running }}, now: func() time.Time { return now }},
+		others: map[string]*otherCtr{"db": {createdBy: "0hjobrun", inspected: now, started: "x"}}}
+	d.trackOthers(context.Background(), DockerInfo{}, []dockerStat{{id: "db", name: "db", mem: 3 << 30}}, now)
+	if d.othersBooked != 0 || len(d.othersList) != 0 {
+		t.Fatalf("creator running: booked %d GiB, list %+v, want nothing", d.othersBooked>>30, d.othersList)
+	}
+	running = nil
+	d.trackOthers(context.Background(), DockerInfo{}, []dockerStat{{id: "db", name: "db", mem: 1 << 30}}, now.Add(time.Second))
+	if d.othersBooked != 3<<30 {
+		t.Fatalf("creator ended: booked %d GiB, want its 3 GiB peak", d.othersBooked>>30)
 	}
 }

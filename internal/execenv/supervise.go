@@ -116,6 +116,9 @@ type supervisor struct {
 	lastCPU  float64
 	lastTime time.Time
 	api      *dockerAPI // container jobs: stats probe
+	// created reads the containers a container job created through kran's
+	// proxy (created.go); the sampling goroutine's alone, nil until used.
+	created *createdReader
 
 	sampleStop chan struct{} // nil until the sampler runs
 	sampleDone chan struct{}
@@ -830,6 +833,10 @@ func (s *supervisor) sample() {
 		var cpu float64
 		cache := int64(0) // page cache in mem: peak, not live use
 		split := false    // this sample told page cache apart
+		// What the containers the job created use: in its live reading for
+		// the books, not in its peak, need or memory by age (created.go).
+		var createdMem int64
+		var createdCPUs float64
 		switch {
 		case container != "":
 			s.readContainerEvents(container)
@@ -839,6 +846,7 @@ func (s *supervisor) sample() {
 			}
 			mem, cpu, cache = st.mem, st.cpu, st.mem-st.need
 			split = st.split
+			createdMem, createdCPUs = s.createdUse(time.Now())
 		case s.cg != nil:
 			u := s.cg.usage()
 			mem, cpu, cache = u.mem, u.cpu, min(u.file, u.mem)
@@ -869,7 +877,7 @@ func (s *supervisor) sample() {
 		// Live use for the books (SPEC §6.3) leaves out page cache the
 		// kernel can give back; the peak above keeps it, as memory.peak does.
 		s.recordAge(now, mem-cache)
-		writeJSONAtomic(filepath.Join(s.dir, fileLive), liveSample{Time: now.UTC(), CPUs: rate, Mem: mem - cache})
+		writeJSONAtomic(filepath.Join(s.dir, fileLive), liveSample{Time: now.UTC(), CPUs: rate + createdCPUs, Mem: mem - cache + createdMem, Created: s.created != nil && s.created.measures(now)})
 	}
 }
 

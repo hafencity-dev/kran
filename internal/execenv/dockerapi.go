@@ -192,6 +192,26 @@ func apiVersionAtLeast(v string, major, minor int) bool {
 	return a > major || a == major && b >= minor
 }
 
+// createdUse is what the running containers the job created through
+// kran's Docker proxy use now (createdReader); nothing without the Docker
+// API. Called by the sampling goroutine only.
+func (s *supervisor) createdUse(now time.Time) (int64, float64) {
+	if s.created == nil {
+		d := s.spec.Docker
+		if d == nil || d.API == "" || s.spec.JobID == "" {
+			return 0, 0
+		}
+		s.statMu.Lock()
+		if s.api == nil {
+			s.api = newDockerAPI(d.API)
+		}
+		api := s.api
+		s.statMu.Unlock()
+		s.created = newCreatedReader(api, s.spec.JobID)
+	}
+	return s.created.use(now)
+}
+
 // dockerStats is the supervisor's usage probe for container jobs.
 func (s *supervisor) dockerStats(name string) (statsSample, bool) {
 	d := s.spec.Docker
