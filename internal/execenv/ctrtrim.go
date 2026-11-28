@@ -97,6 +97,11 @@ func (m *manager) holdCaches(ctx context.Context) (release func()) {
 // containerJobsActive reports container jobs this manager supervises.
 func (m *manager) containerJobsActive() bool { return m.containerJobs() > 0 }
 
+// cacheClockMargin is subtracted from the cutoff as well: on a Mac the
+// cutoff is read on the macOS clock and the file times come from the
+// Docker VM's, which can run behind; the margin keeps that from weakening it.
+const cacheClockMargin = 5 * time.Minute
+
 // liveCutoff is the time before which a file must have been last used for
 // a live pass to delete it, besides being older than liveRecent: the start
 // of the oldest running container job less an hour (zero: no job runs). A
@@ -123,7 +128,7 @@ func (m *manager) liveCutoff() time.Time {
 	if oldest.IsZero() {
 		return time.Time{}
 	}
-	return oldest.Add(-time.Hour)
+	return oldest.Add(-time.Hour - cacheClockMargin)
 }
 
 // containerJobs counts the container jobs this manager supervises.

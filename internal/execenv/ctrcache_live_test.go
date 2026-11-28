@@ -274,8 +274,8 @@ func TestLiveCutoffIsTheOldestJobStartLessAnHour(t *testing.T) {
 	m.jobs["native"] = &jobState{id: "native", done: make(chan struct{}), started: now.Add(-9 * time.Hour)}
 	m.jobs["ended"] = &jobState{id: "ended", spec: superSpec{Docker: &dockerStep{}}, done: func() chan struct{} { c := make(chan struct{}); close(c); return c }(), started: now.Add(-9 * time.Hour)}
 	m.jobsMu.Unlock()
-	if got, want := m.liveCutoff(), now.Add(-6*time.Hour); !got.Equal(want) {
-		t.Errorf("cutoff %v, want %v", got, want)
+	if got, want := m.liveCutoff(), now.Add(-6*time.Hour-cacheClockMargin); !got.Equal(want) {
+		t.Errorf("cutoff %v, want %v (oldest start less an hour and the clock margin)", got, want)
 	}
 	m.jobsMu.Lock()
 	for id := range m.jobs {
