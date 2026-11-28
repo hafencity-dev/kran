@@ -42,9 +42,17 @@ const (
 	// is younger than cachePlanMaxAge, deletes on from there without
 	// scanning the cache volume again (a scan of a large one was most of
 	// a pass, and a job that started during it cost the whole of it).
-	cachePlanFile     = ".kran-trim-plan.json"
-	cacheProgressFile = ".kran-trim-progress.json"
-	cachePlanMaxAge   = 6 * time.Hour
+	// A live pass keeps its own plan and progress (cacheLivePlanFile,
+	// cacheLiveProgressFile): a full pass's plan deletes more than may go
+	// while jobs run, and a live one must not overwrite it.
+	cachePlanFile         = ".kran-trim-plan.json"
+	cacheProgressFile     = ".kran-trim-progress.json"
+	cacheLivePlanFile     = ".kran-live-trim-plan.json"
+	cacheLiveProgressFile = ".kran-live-trim-progress.json"
+	cachePlanMaxAge       = 6 * time.Hour
+	// A kill between writing a plan file and renaming it leaves
+	// <file>.tmp-<8 hex>; a pass removes those older than cacheTmpMaxAge.
+	cacheTmpMaxAge = time.Hour
 	// cacheProgressEvery: progress is saved after this many entries (the
 	// trim is killed, not asked, when a job starts: at most these are
 	// looked at again, and found gone).
@@ -237,8 +245,14 @@ func cacheUnitDepth(tools bool, parts []string) int {
 	}
 	switch parts[0] {
 	case "go-build": // GOCACHE: single files, as Go's own trim deletes them
+		if at(1, "fuzz") {
+			return 0 // the fuzz corpus is not a cache Go trims, nor ours
+		}
 		if n == 3 {
 			return 3
+		}
+		if n > 3 && strings.HasSuffix(parts[2], "-d") {
+			return 3 // a cached executable: its directory and all in it, one unit
 		}
 	case "gomod": // GOMODCACHE
 		if at(1, "cache") {
@@ -368,8 +382,17 @@ func cacheScan(root string, tools bool, seen map[[2]uint64]bool) (int64, map[str
 		}
 		u.size += size
 		if d.IsDir() {
-			// A directory's times say nothing about use: listing it (this
-			// walk included) updates its atime.
+			if len(parts) == depth && isGoExecDir(p) {
+				// A cached executable (Go 1.24+: <hash>-d): Go marks the
+				// directory itself used, by its mtime (never its atime:
+				// listing updates that).
+				if mt := time.Unix(st.Mtim.Unix()); mt.After(u.last) {
+					u.last = mt
+				}
+				return nil
+			}
+			// Another directory's times say nothing about use: listing it
+			// (this walk included) updates its atime.
 			return nil
 		}
 		t := time.Unix(st.Atim.Unix())
@@ -399,15 +422,39 @@ type cacheTrimOpts struct {
 	// never anything else, and never runs the tools' own pruning (SPEC
 	// §6.2, "while jobs run").
 	Live bool
+	// Cutoff (live passes): a file may go only if it was last used before
+	// it, besides being older than Recent: the oldest running container
+	// job's start less an hour, since a go command keeps the paths of its
+	// hits for its whole run and the newest time a file shows can be about
+	// an hour older than the hit (zero: no running job).
+	Cutoff time.Time
+}
+
+// heldBack: a file last used at last stays, because it was used too
+// recently (Recent) or after the cutoff of the running jobs.
+func (o cacheTrimOpts) heldBack(last time.Time) bool {
+	if o.Now().Sub(last) < o.Recent {
+		return true
+	}
+	return !o.Cutoff.IsZero() && !last.Before(o.Cutoff)
+}
+
+// isGoExecDir: p is a cached executable of Go's build cache,
+// go-build/<xx>/<hash>-d (a directory since Go 1.24).
+func isGoExecDir(p string) bool {
+	return strings.HasSuffix(filepath.Base(p), "-d") && filepath.Base(filepath.Dir(filepath.Dir(p))) == "go-build"
 }
 
 // liveRecent is how long a GOCACHE file must be unused before a live pass
-// deletes it. Go marks an entry it uses by moving its mtime forward when
-// that is older than an hour (cmd/go/internal/cache: mtimeInterval), so a
-// file older than two hours has not been used by any Go command for an
-// hour at least, whatever the volume's atime option; and a Go command
-// takes an entry that vanished for a cache miss and builds again (Go's
-// own trim deletes these files while other Go commands run).
+// deletes it, and at the least: a go command keeps the paths of its hits
+// for its whole run (a later compile or link step opens them), so the
+// daemon also passes a Cutoff, the oldest running job's start less an
+// hour. Go marks an entry it uses by moving its mtime forward when that
+// is older than an hour (cmd/go/internal/cache: mtimeInterval), so a file
+// older than two hours has not been used by any Go command for an hour at
+// least, whatever the volume's atime option; and a Go command takes an
+// entry that vanished for a cache miss and builds again (Go's own trim
+// deletes these files while other Go commands run).
 const liveRecent = 2 * time.Hour
 
 // liveKind: u is a GOCACHE file, the one kind a live pass deletes.
@@ -448,12 +495,15 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 		rep.Reserve = diskReserve(total)
 	}
 	rep.Reserve = max(rep.Reserve, rep.Floor)
-	if p, pr, ok := loadTrimPlan(o); ok {
-		return resumeTrim(ctx, o, rep, p, pr, free)
-	}
 	if o.Live {
+		// Before the plan is looked at: a resumed pass judges by the same
+		// two hours.
 		o.Recent = max(o.Recent, liveRecent)
 		o.Prune = nil // the tools' own pruning is not safe while they run
+	}
+	removeStaleTrimTmp(o)
+	if p, pr, ok := loadTrimPlan(o); ok {
+		return resumeTrim(ctx, o, rep, p, pr, free)
 	}
 	used, units, err := scanCaches(o)
 	if err != nil {
@@ -520,6 +570,8 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 	})
 	p := newTrimPlan(o, used, target, short, list)
 	saveTrimPlan(o, p)
+	// A live pass looks at each file again just before it goes (recheck):
+	// Go may have used it since the scan.
 	cur, complete := runTrimPlan(ctx, o, p, 0, used, units, false, &rep)
 	if complete {
 		dropTrimPlan(o)
@@ -543,7 +595,7 @@ func newTrimPlan(o cacheTrimOpts, used, target int64, short bool, list []*cacheU
 		if sum >= need {
 			break
 		}
-		if !short && o.Now().Sub(u.last) < o.Recent {
+		if !short && o.heldBack(u.last) {
 			break
 		}
 		p.Entries = append(p.Entries, planEntry{Path: u.path, Root: u.root, Size: u.size, Last: u.last, Mise: u.mise, Members: u.members})
@@ -556,7 +608,9 @@ func newTrimPlan(o cacheTrimOpts, used, target int64, short bool, list []*cacheU
 // use no more than its target, and reports whether the plan is done (not
 // stopped by ctx). recheck: the plan is from an earlier pass, so an entry
 // is looked at again first: one that is gone counts as deleted, one a job
-// used since stays (unless the disk is short).
+// used since stays (unless the disk is short). A live pass always looks
+// again, also at its own fresh scan: a running go build may have used the
+// entry since.
 func runTrimPlan(ctx context.Context, o cacheTrimOpts, p *trimPlan, next int, cur int64, units map[string]*cacheUnit, recheck bool, rep *cacheReport) (int64, bool) {
 	short := (p.Short || rep.Free < rep.Floor) && !o.Live
 	save := func(i int) {
@@ -576,19 +630,19 @@ func runTrimPlan(ctx context.Context, o cacheTrimOpts, p *trimPlan, next int, cu
 		if u == nil {
 			u = &cacheUnit{path: e.Path, root: e.Root, size: e.Size, last: e.Last, mise: e.Mise, members: e.Members}
 		}
-		if !short && o.Now().Sub(e.Last) < o.Recent {
+		if !short && o.heldBack(e.Last) {
 			break // everything from here on was used just now
 		}
-		if u.gone || (o.Live && !liveKind(o, u)) {
+		if u.gone || !validPlanEntry(o, e) || (o.Live && !liveKind(o, u)) {
 			continue
 		}
-		if recheck {
+		if recheck || o.Live {
 			if !unitExists(u) {
 				cur -= u.size // deleted by the pass that stopped, or by its tool
 				continue
 			}
-			if last := unitLast(u); !short && o.Now().Sub(last) < o.Recent {
-				continue // a job used it since the plan was made
+			if last := unitLast(u); !short && o.heldBack(last) {
+				continue // a job used it since the plan was made (or scanned)
 			}
 		}
 		// A cut mise install goes before the marker that tells mise so.
@@ -646,7 +700,7 @@ func resumeTrim(ctx context.Context, o cacheTrimOpts, rep cacheReport, p *trimPl
 func loadTrimPlan(o cacheTrimOpts) (*trimPlan, trimProgress, bool) {
 	var p trimPlan
 	var pr trimProgress
-	b, err := os.ReadFile(filepath.Join(o.Cache, cachePlanFile))
+	b, err := os.ReadFile(planPath(o))
 	if err != nil || json.Unmarshal(b, &p) != nil {
 		return nil, pr, false
 	}
@@ -654,17 +708,12 @@ func loadTrimPlan(o cacheTrimOpts) (*trimPlan, trimProgress, bool) {
 		dropTrimPlan(o)
 		return nil, pr, false
 	}
-	switch {
-	case o.Live && !p.Live:
-		// A full pass's plan deletes more than may go while jobs run: it
-		// stays for the next full pass; this one scans.
-		return nil, pr, false
-	case !o.Live && p.Live:
-		dropTrimPlan(o) // a full pass may delete more: it scans
+	if p.Live != o.Live {
+		dropTrimPlan(o) // not this kind's plan (the two have files of their own)
 		return nil, pr, false
 	}
 	pr = trimProgress{Made: p.Made, Cur: p.Used}
-	if b, err := os.ReadFile(filepath.Join(o.Cache, cacheProgressFile)); err == nil {
+	if b, err := os.ReadFile(progressPath(o)); err == nil {
 		var got trimProgress
 		if json.Unmarshal(b, &got) == nil && got.Made.Equal(p.Made) && got.Next >= 0 && got.Next <= len(p.Entries) {
 			pr = got
@@ -680,20 +729,115 @@ func saveTrimPlan(o cacheTrimOpts, p *trimPlan) {
 		return
 	}
 	if b, err := json.Marshal(p); err == nil {
-		writeFileAtomic(filepath.Join(o.Cache, cachePlanFile), b, 0o644)
-		os.Remove(filepath.Join(o.Cache, cacheProgressFile))
+		writeFileAtomic(planPath(o), b, 0o644)
+		os.Remove(progressPath(o))
 	}
 }
 
 func saveTrimProgress(o cacheTrimOpts, pr trimProgress) {
 	if b, err := json.Marshal(pr); err == nil {
-		writeFileAtomic(filepath.Join(o.Cache, cacheProgressFile), b, 0o644)
+		writeFileAtomic(progressPath(o), b, 0o644)
 	}
 }
 
 func dropTrimPlan(o cacheTrimOpts) {
-	os.Remove(filepath.Join(o.Cache, cachePlanFile))
-	os.Remove(filepath.Join(o.Cache, cacheProgressFile))
+	os.Remove(planPath(o))
+	os.Remove(progressPath(o))
+}
+
+// planPath and progressPath: the files of o's kind of pass (a full pass
+// and a live pass keep a plan each).
+func planPath(o cacheTrimOpts) string {
+	if o.Live {
+		return filepath.Join(o.Cache, cacheLivePlanFile)
+	}
+	return filepath.Join(o.Cache, cachePlanFile)
+}
+
+func progressPath(o cacheTrimOpts) string {
+	if o.Live {
+		return filepath.Join(o.Cache, cacheLiveProgressFile)
+	}
+	return filepath.Join(o.Cache, cacheProgressFile)
+}
+
+// removeStaleTrimTmp removes the temporary files a kill between writing a
+// plan or progress file and renaming it left in the cache root: only by
+// their exact name (<file>.tmp-<8 hex>, writeFileAtomic's), regular
+// files, older than cacheTmpMaxAge.
+func removeStaleTrimTmp(o cacheTrimOpts) {
+	ents, err := os.ReadDir(o.Cache)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		name := e.Name()
+		ok := false
+		for _, base := range []string{cachePlanFile, cacheProgressFile, cacheLivePlanFile, cacheLiveProgressFile} {
+			if rest, found := strings.CutPrefix(name, base+".tmp-"); found && len(rest) == 8 && isLowerHex(rest) {
+				ok = true
+			}
+		}
+		if !ok {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && o.Now().Sub(fi.ModTime()) > cacheTmpMaxAge {
+			os.Remove(filepath.Join(o.Cache, name))
+		}
+	}
+}
+
+func isLowerHex(s string) bool {
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// validPlanEntry: a plan is read from the volume a job can write, so each
+// entry is held to what a scan would have made of it: inside its root, a
+// unit cacheUnitDepth names as a whole (a Go module version: the key of
+// goModVersionKey, its members inside gomod), and of the kind it says.
+func validPlanEntry(o cacheTrimOpts, e planEntry) bool {
+	var root string
+	switch {
+	case e.Root != "" && e.Root == o.Cache:
+		root = o.Cache
+	case e.Root != "" && o.Tools != "" && e.Root == o.Tools:
+		root = o.Tools
+	default:
+		return false
+	}
+	if e.Mise != (root == o.Tools) || filepath.Clean(e.Path) != e.Path {
+		return false
+	}
+	rel, err := filepath.Rel(root, e.Path)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(e.Members) > 0 {
+		key, _, ok := goModVersionKey(parts)
+		if !ok || root != o.Cache || filepath.Join(root, filepath.FromSlash(key)) != e.Path {
+			return false
+		}
+		for _, m := range e.Members {
+			mr, err := filepath.Rel(root, m)
+			if err != nil || filepath.Clean(m) != m || strings.HasPrefix(mr, "..") {
+				return false
+			}
+			if mk, _, ok := goModVersionKey(strings.Split(filepath.ToSlash(mr), "/")); !ok || mk != key {
+				return false
+			}
+		}
+		return true
+	}
+	return cacheUnitDepth(root == o.Tools, parts) == len(parts)
 }
 
 // unitExists: some part of u is still there.
@@ -715,11 +859,21 @@ func unitLast(u *cacheUnit) time.Time {
 	}
 	for _, root := range paths {
 		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil {
+				return nil
+			}
+			execDir := d.IsDir() && p == root && isGoExecDir(p) // its own mtime, as cacheScan reads it
+			if d.IsDir() && !execDir {
 				return nil
 			}
 			var st unix.Stat_t
 			if unix.Lstat(p, &st) != nil {
+				return nil
+			}
+			if execDir {
+				if mt := time.Unix(st.Mtim.Unix()); mt.After(last) {
+					last = mt
+				}
 				return nil
 			}
 			t := time.Unix(st.Atim.Unix())
@@ -910,6 +1064,7 @@ func cacheTrimCLI(args []string, stdout, stderr io.Writer) int {
 	floor := fs.Int64("floor", 0, "free bytes below which to trim harder (0: automatic)")
 	recent := fs.Duration("recent", time.Hour, "keep entries used this recently")
 	live := fs.Bool("live", false, "while jobs hold the caches, delete what may go while they run (Go's build cache) instead of skipping")
+	cutoff := fs.Int64("cutoff", 0, "with --live: unix seconds; only files last used before it may go (the oldest running job's start less an hour)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -922,17 +1077,25 @@ func cacheTrimCLI(args []string, stdout, stderr io.Writer) int {
 	defer lock.Close()
 	o := cacheTrimOpts{Cache: *cache, Tools: *tools, Budget: *budget, Reserve: *reserve, Floor: *floor, Recent: *recent, Prune: pruneWithTools}
 	switch {
+	case *live:
+		// Only ever the shared lock, as the jobs take it, and always a live
+		// pass: with the lock free (a job that was tracked but whose
+		// kran-init has not reached its flock yet), an exclusive lock and a
+		// full pass would be a full trim beside a starting job. A full trim
+		// (another daemon's) holds it exclusively: this one stays out.
+		if unix.Flock(int(lock.Fd()), unix.LOCK_SH|unix.LOCK_NB) != nil {
+			rep.Skipped = "another trim is running"
+			break
+		}
+		o.Live = true
+		if *cutoff > 0 {
+			o.Cutoff = time.Unix(*cutoff, 0)
+		}
+		rep, err = trimCaches(context.Background(), o)
 	case unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil:
 		rep, err = trimCaches(context.Background(), o)
-	case !*live:
-		rep.Skipped = "a job is using the caches"
-	case unix.Flock(int(lock.Fd()), unix.LOCK_SH|unix.LOCK_NB) == nil:
-		// Jobs hold it shared; a full trim (another daemon's) would hold
-		// it exclusively, and then this one stays out.
-		o.Live = true
-		rep, err = trimCaches(context.Background(), o)
 	default:
-		rep.Skipped = "another trim is running"
+		rep.Skipped = "a job is using the caches"
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "kran: cache trim: %v\n", err)

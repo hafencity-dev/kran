@@ -792,7 +792,8 @@ func TestLiveTrimDeletesOnlyColdBuildCache(t *testing.T) {
 	}
 
 	// A full pass's plan is never resumed by a live pass (it would delete
-	// more than may go beside jobs); a live plan is dropped by a full pass.
+	// more than may go beside jobs), and a live pass never overwrites it:
+	// the two keep plan files of their own.
 	full := o
 	full.Live, full.DiskSpace = false, func(string) (int64, int64, error) { return 50 * gib, 100 * gib, nil }
 	saveTrimPlan(full, &trimPlan{Made: now, Cache: cache, Tools: tools, Used: 1 << 30, Target: 0,
@@ -800,13 +801,13 @@ func TestLiveTrimDeletesOnlyColdBuildCache(t *testing.T) {
 	if _, _, ok := loadTrimPlan(o); ok {
 		t.Error("a live pass took a full pass's plan")
 	}
-	if _, _, ok := loadTrimPlan(full); !ok {
-		t.Error("a full pass's plan was lost to a live pass")
-	}
 	saveTrimPlan(o, &trimPlan{Made: now, Cache: cache, Tools: tools, Live: true, Used: 1 << 30,
 		Entries: []planEntry{{Path: filepath.Join(cache, "go-build/bb/warm-d"), Root: cache, Size: 4 << 20, Last: now.Add(-3 * time.Hour)}}})
-	if _, _, ok := loadTrimPlan(full); ok || exists(filepath.Join(cache, cachePlanFile)) {
-		t.Error("a full pass resumed, or kept, a live pass's plan")
+	if p, _, ok := loadTrimPlan(full); !ok || p.Live || len(p.Entries) != 1 || p.Entries[0].Path != filepath.Join(cache, "npm/_cacache") {
+		t.Error("a live pass's plan overwrote or hid the full pass's plan")
+	}
+	if p, _, ok := loadTrimPlan(o); !ok || !p.Live {
+		t.Error("a live pass lost its own plan")
 	}
 }
 

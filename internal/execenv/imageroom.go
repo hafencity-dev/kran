@@ -187,7 +187,7 @@ func (m *manager) trimBeforeBuild(ctx context.Context, dk *dockerEnv) {
 	}
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	rep, err := m.runCacheTrimIn(tctx, dk, prev, false)
+	rep, err := m.runCacheTrimIn(tctx, dk, prev, false, time.Time{})
 	if err != nil {
 		skip("the older kran in " + prev + " could not run it: " + err.Error())
 		return

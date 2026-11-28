@@ -854,10 +854,17 @@ another directory and goes only with `--print-spec`.
   disk until the node was degraded below its disk floor. A pass still
   starts only while no job holds the lock.
   While container jobs run, the reaper runs a *live pass* instead, once an
-  hour (`cache-trim --live`): it takes the lock shared, as the jobs do
-  (another daemon's full trim, holding it exclusively, keeps it out), and
-  deletes only GOCACHE files (`go-build/xx/<file>`) whose newest
-  atime/mtime is more than two hours old, least recently used first,
+  hour (`cache-trim --live`): it takes only the lock shared, as the jobs do,
+  and is always a live pass, also when nobody holds the lock (a job
+  tracked but not yet at its `flock`; another daemon's full trim, holding
+  it exclusively, keeps it out), and
+  deletes only GOCACHE files (`go-build/xx/<file>`, and a cached
+  executable `go-build/xx/<hash>-d` as one unit by its directory's mtime;
+  never `go-build/fuzz`) whose newest
+  atime/mtime is more than two hours old, and older than the oldest
+  running container job's start less an hour (the daemon passes it as
+  `--cutoff`: a go command keeps the paths of its hits for its whole run),
+  least recently used first, each looked at again just before it goes,
   towards the same target, also when the rest of the caches alone is over
   it, and never what a job used within those two hours, however short the
   disk. Go marks an entry it uses by moving its mtime forward when that is
@@ -869,9 +876,13 @@ another directory and goes only with `--print-spec`.
   install or a package store may be needed later by a running job that
   cannot fetch it, so those wait for a full pass. A live pass runs no
   tool's own pruning, is never stopped by a starting job, ends no pause
-  (a pause waits for a full pass), keeps its own plan (a full pass's plan
-  is never resumed by a live pass; a live plan is dropped by a full one)
-  and is never futile. Why (2026-11-27, mariuspc): 50 of its 67 GB of
+  (a pause waits for a full pass), keeps its own plan and progress files
+  (`.kran-live-trim-plan.json`, `.kran-live-trim-progress.json`; the
+  two kinds never read or overwrite each other's), resumes with the same
+  two hours and cutoff, and is never futile. A resumed plan's entries are
+  checked against what a scan would make of them (inside their root, a
+  unit as a whole), and `.tmp-` files a kill left between writing and
+  renaming a plan are removed by their exact name once an hour old. Why (2026-11-27, mariuspc): 50 of its 67 GB of
   caches were Go's build cache, and its container jobs never all ended. The
   daemon logs what it reclaimed; `kran doctor` shows the caches' size,
   budget, the Docker disk and the last reclaim (`proto.Runtime.caches`).

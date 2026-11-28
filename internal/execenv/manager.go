@@ -273,7 +273,10 @@ func (m *manager) reindex() {
 // The slot is set before the watcher starts: a job that ends at once must
 // still find it to free it.
 func (m *manager) track(id, dir string, spec superSpec, onPhase func(proto.Phase), sl *slot) *jobState {
-	js := &jobState{m: m, id: id, dir: dir, spec: spec, done: make(chan struct{}), onPhase: onPhase, slot: sl}
+	js := &jobState{m: m, id: id, dir: dir, spec: spec, done: make(chan struct{}), onPhase: onPhase, slot: sl, started: m.now()}
+	if fi, err := os.Stat(filepath.Join(dir, fileSpec)); err == nil && fi.ModTime().Before(js.started) {
+		js.started = fi.ModTime()
+	}
 	m.jobsMu.Lock()
 	m.jobs[id] = js
 	m.jobsMu.Unlock()

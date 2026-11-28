@@ -48,6 +48,10 @@ type jobState struct {
 	slot      *slot
 	finishing bool
 	endedAt   time.Time
+	// started: when the job's spec was written, before its container
+	// started (a re-attached job keeps its original time); the live cache
+	// trim keeps what a go command of the job may have used (liveCutoff).
+	started time.Time
 }
 
 func (js *jobState) statusPath() string { return filepath.Join(js.dir, fileStatus) }

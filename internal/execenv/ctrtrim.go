@@ -97,6 +97,35 @@ func (m *manager) holdCaches(ctx context.Context) (release func()) {
 // containerJobsActive reports container jobs this manager supervises.
 func (m *manager) containerJobsActive() bool { return m.containerJobs() > 0 }
 
+// liveCutoff is the time before which a file must have been last used for
+// a live pass to delete it, besides being older than liveRecent: the start
+// of the oldest running container job less an hour (zero: no job runs). A
+// go command keeps the paths of its hits for its whole run, and the newest
+// time a file shows (Go moves a mtime forward only when it is an hour old)
+// can be about an hour older than the hit; a job that starts later starts
+// after the pass's own two hours.
+func (m *manager) liveCutoff() time.Time {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	var oldest time.Time
+	for _, js := range m.jobs {
+		if js.spec.Docker == nil || js.isDone() {
+			continue
+		}
+		st := js.started
+		if st.IsZero() {
+			st = m.now()
+		}
+		if oldest.IsZero() || st.Before(oldest) {
+			oldest = st
+		}
+	}
+	if oldest.IsZero() {
+		return time.Time{}
+	}
+	return oldest.Add(-time.Hour)
+}
+
 // containerJobs counts the container jobs this manager supervises.
 func (m *manager) containerJobs() int {
 	m.jobsMu.Lock()
@@ -199,6 +228,7 @@ func (m *manager) maybeTrimCaches(ctx context.Context) {
 	now := m.now()
 	active := m.containerJobsActive()
 	live := false
+	var cutoff time.Time
 	if !m.pauseStepLocked(now, active) {
 		// Container jobs run: a live pass deletes what may go beside them
 		// (Go's build cache, SPEC §6.2), once per period; the full pass
@@ -207,6 +237,7 @@ func (m *manager) maybeTrimCaches(ctx context.Context) {
 			return // the next pass tries again
 		}
 		live = true
+		cutoff = m.liveCutoff()
 	}
 	// Checked at most once per period: most nodes never run a container
 	// job, and these ask Docker.
@@ -227,7 +258,7 @@ func (m *manager) maybeTrimCaches(ctx context.Context) {
 	go func() {
 		defer close(done)
 		defer cancel()
-		rep, err := m.runCacheTrimIn(tctx, dk, m.imageTag(), live)
+		rep, err := m.runCacheTrimIn(tctx, dk, m.imageTag(), live, cutoff)
 		m.ct.mu.Lock()
 		m.trimEndedLocked(rep, err)
 		m.ct.mu.Unlock()
@@ -281,12 +312,13 @@ func (m *manager) volumeExists(ctx context.Context, dk *dockerEnv, name string) 
 // runCacheTrim runs `kran internal cache-trim` in the runner image with
 // both cache volumes, as the node's user, without network.
 func (m *manager) runCacheTrim(ctx context.Context, dk *dockerEnv) (cacheReport, error) {
-	return m.runCacheTrimIn(ctx, dk, m.imageTag(), false)
+	return m.runCacheTrimIn(ctx, dk, m.imageTag(), false, time.Time{})
 }
 
 // runCacheTrimIn runs the trim in the runner image image (the build guard
 // uses the image of an earlier version while this version's is not built).
-func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image string, live bool) (cacheReport, error) {
+// A live pass gets a cutoff (liveCutoff; zero: none).
+func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image string, live bool, cutoff time.Time) (cacheReport, error) {
 	name := m.trimName()
 	dk.run(ctx, nil, "rm", "--force", name)
 	args := []string{"run", "--rm", "--pull=never", "--name", name, "--label", "kran.ns=" + m.ns, "--label", "kran.role=trim",
@@ -301,6 +333,9 @@ func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image strin
 		"--reserve", strconv.FormatInt(m.opts.DiskReserve, 10)}
 	if live {
 		args = append(args, "--live")
+		if !cutoff.IsZero() {
+			args = append(args, "--cutoff", strconv.FormatInt(cutoff.Unix(), 10))
+		}
 	}
 	out, err := dk.run(ctx, nil, args...)
 	if err != nil {
