@@ -852,8 +852,27 @@ another directory and goes only with `--print-spec`.
   by a job start began again with a scan of the whole cache volume, the
   longest part of it, and the caches grew from 20 to 60 GB of a 150 GB
   disk until the node was degraded below its disk floor. A pass still
-  starts only while no job holds the lock; a node whose container jobs
-  never all end does not trim at all (the pause above is its bound). The
+  starts only while no job holds the lock.
+  While container jobs run, the reaper runs a *live pass* instead, once an
+  hour (`cache-trim --live`): it takes the lock shared, as the jobs do
+  (another daemon's full trim, holding it exclusively, keeps it out), and
+  deletes only GOCACHE files (`go-build/xx/<file>`) whose newest
+  atime/mtime is more than two hours old, least recently used first,
+  towards the same target, also when the rest of the caches alone is over
+  it, and never what a job used within those two hours, however short the
+  disk. Go marks an entry it uses by moving its mtime forward when that is
+  older than an hour (cmd/go's cache, `mtimeInterval`), so such a file has
+  not been used by any Go command for an hour whatever the volume's atime
+  option, and a Go command takes an entry that vanished for a miss and
+  builds again (Go's own trim deletes these files while other Go commands
+  run). Nothing else goes while jobs run: a module version, a mise
+  install or a package store may be needed later by a running job that
+  cannot fetch it, so those wait for a full pass. A live pass runs no
+  tool's own pruning, is never stopped by a starting job, ends no pause
+  (a pause waits for a full pass), keeps its own plan (a full pass's plan
+  is never resumed by a live pass; a live plan is dropped by a full one)
+  and is never futile. Why (2026-11-27, mariuspc): 50 of its 67 GB of
+  caches were Go's build cache, and its container jobs never all ended. The
   daemon logs what it reclaimed; `kran doctor` shows the caches' size,
   budget, the Docker disk and the last reclaim (`proto.Runtime.caches`).
   Native jobs use the node user's own caches, which kran never trims.

@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"bytes"
+	"encoding/json"
 	"github.com/hafencity-dev/kran/internal/proto"
+	"golang.org/x/sys/unix"
 )
 
 func TestCacheUnitDepth(t *testing.T) {
@@ -732,5 +735,155 @@ func TestTrimResumesWhereAStartingJobStoppedIt(t *testing.T) {
 	scans = 0
 	if _, err := trimCaches(context.Background(), o); err != nil || scans == 0 {
 		t.Errorf("an old plan was resumed (scans %d, %v)", scans, err)
+	}
+}
+
+// A live pass (jobs hold the caches shared) deletes only GOCACHE files no
+// Go command used for liveRecent, nothing else, also when the rest alone
+// is over the target and when the disk is below its floor (SPEC §6.2;
+// 2026-11-27 mariuspc: 50 of 67 GB of its caches were Go's build cache,
+// and its container jobs never all ended).
+func TestLiveTrimDeletesOnlyColdBuildCache(t *testing.T) {
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	base := t.TempDir()
+	cache, tools := filepath.Join(base, "cache"), filepath.Join(base, "tools")
+	t.Cleanup(func() { removeAllForce(base) })
+	cacheFixture(t, cache, cacheLockFile, 0, now)
+	cacheFixture(t, cache, "go-build/aa/cold-a", 4<<20, now.Add(-3*time.Hour))
+	cacheFixture(t, cache, "go-build/ab/cold-d", 4<<20, now.Add(-2*day))
+	cacheFixture(t, cache, "go-build/bb/warm-d", 4<<20, now.Add(-90*time.Minute)) // used within liveRecent
+	cacheFixture(t, cache, "gomod/example.com/m@v1.0.0/go.mod", 4<<20, now.Add(-9*day))
+	cacheFixture(t, cache, "npm/_cacache/index", 4<<20, now.Add(-9*day))
+	cacheFixture(t, cache, "home/.cache/pw/chrome", 4<<20, now.Add(-9*day))
+	cacheFixture(t, tools, "mise/installs/node/20.1.0/bin/node", 4<<20, now.Add(-9*day))
+	o := cacheTrimOpts{Cache: cache, Tools: tools, Budget: 4 << 20, Floor: 1 << 20, Reserve: 1 << 20, Recent: time.Hour, Live: true,
+		Now: func() time.Time { return now }, DiskSpace: func(string) (int64, int64, error) { return 50 * gib, 100 * gib, nil }}
+	pruned := false
+	o.Prune = func(context.Context, string, string) { pruned = true }
+	rep, err := trimCaches(context.Background(), o)
+	if err != nil || rep.Skipped != "" || rep.Removed != 2 || rep.Futile {
+		t.Fatalf("live pass: %+v %v", rep, err)
+	}
+	if pruned {
+		t.Error("a live pass ran the tools' own pruning")
+	}
+	for _, gone := range []string{"go-build/aa/cold-a", "go-build/ab/cold-d"} {
+		if exists(filepath.Join(cache, gone)) {
+			t.Errorf("%s kept", gone)
+		}
+	}
+	for _, kept := range []string{"go-build/bb/warm-d", "gomod/example.com/m@v1.0.0/go.mod", "npm/_cacache/index", "home/.cache/pw/chrome"} {
+		if !exists(filepath.Join(cache, kept)) {
+			t.Errorf("a live pass removed %s", kept)
+		}
+	}
+	if !exists(filepath.Join(tools, "mise/installs/node/20.1.0")) {
+		t.Error("a live pass removed a mise install")
+	}
+	// Below the floor a full pass takes recent entries too; a live one never.
+	cacheFixture(t, cache, "go-build/cc/warm2-d", 4<<20, now.Add(-30*time.Minute))
+	o.DiskSpace = func(string) (int64, int64, error) { return 512 << 20, 100 * gib, nil }
+	if _, err := trimCaches(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(cache, "go-build/cc/warm2-d")) || !exists(filepath.Join(cache, "go-build/bb/warm-d")) {
+		t.Error("a live pass below the floor removed build cache used within liveRecent")
+	}
+
+	// A full pass's plan is never resumed by a live pass (it would delete
+	// more than may go beside jobs); a live plan is dropped by a full pass.
+	full := o
+	full.Live, full.DiskSpace = false, func(string) (int64, int64, error) { return 50 * gib, 100 * gib, nil }
+	saveTrimPlan(full, &trimPlan{Made: now, Cache: cache, Tools: tools, Used: 1 << 30, Target: 0,
+		Entries: []planEntry{{Path: filepath.Join(cache, "npm/_cacache"), Root: cache, Size: 4 << 20, Last: now.Add(-9 * day)}}})
+	if _, _, ok := loadTrimPlan(o); ok {
+		t.Error("a live pass took a full pass's plan")
+	}
+	if _, _, ok := loadTrimPlan(full); !ok {
+		t.Error("a full pass's plan was lost to a live pass")
+	}
+	saveTrimPlan(o, &trimPlan{Made: now, Cache: cache, Tools: tools, Live: true, Used: 1 << 30,
+		Entries: []planEntry{{Path: filepath.Join(cache, "go-build/bb/warm-d"), Root: cache, Size: 4 << 20, Last: now.Add(-3 * time.Hour)}}})
+	if _, _, ok := loadTrimPlan(full); ok || exists(filepath.Join(cache, cachePlanFile)) {
+		t.Error("a full pass resumed, or kept, a live pass's plan")
+	}
+}
+
+// `kran internal cache-trim`: while a job holds the cache lock (shared),
+// a plain trim skips and a --live one runs its live pass; while another
+// trim holds it exclusively, a --live one stays out.
+func TestCacheTrimLiveBesideAJob(t *testing.T) {
+	base := t.TempDir()
+	cache, tools := filepath.Join(base, "cache"), filepath.Join(base, "tools")
+	t.Cleanup(func() { removeAllForce(base) })
+	old := time.Now().Add(-3 * time.Hour)
+	cacheFixture(t, cache, cacheLockFile, 0, time.Now())
+	for i := 0; i < 8; i++ {
+		cacheFixture(t, cache, fmt.Sprintf("go-build/%02x/e-d", i), 1<<20, old)
+	}
+	cacheFixture(t, cache, "npm/_cacache/index", 1<<20, old.Add(-48*time.Hour))
+	hold := func(how int) func() {
+		f, err := os.Open(filepath.Join(cache, cacheLockFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Flock(int(f.Fd()), how|unix.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		return func() { f.Close() }
+	}
+	run := func(args ...string) cacheReport {
+		var out, errb bytes.Buffer
+		if code := cacheTrimCLI(append([]string{"--cache", cache, "--tools", tools, "--budget", "1", "--reserve", "1", "--floor", "1"}, args...), &out, &errb); code != 0 {
+			t.Fatalf("exit %d: %s", code, errb.String())
+		}
+		var rep cacheReport
+		if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+			t.Fatalf("%v: %q", err, out.String())
+		}
+		return rep
+	}
+	job := hold(unix.LOCK_SH)
+	if rep := run(); rep.Skipped != "a job is using the caches" || rep.Removed != 0 {
+		t.Fatalf("plain trim beside a job: %+v", rep)
+	}
+	if rep := run("--live"); rep.Skipped != "" || rep.Removed != 8 {
+		t.Fatalf("live trim beside a job: %+v", rep)
+	}
+	if !exists(filepath.Join(cache, "npm/_cacache/index")) {
+		t.Error("a live trim removed npm's cache beside a job")
+	}
+	job()
+	other := hold(unix.LOCK_EX) // another daemon's full trim
+	defer other()
+	if rep := run("--live"); rep.Skipped != "another trim is running" {
+		t.Fatalf("live trim beside a full trim: %+v", rep)
+	}
+}
+
+// A container job that starts stops a full trim, never a live one.
+func TestHoldCachesLeavesALiveTrim(t *testing.T) {
+	te := newTestEnv(t)
+	m := te.m
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.ct.mu.Lock()
+	m.ct.running, m.ct.done, m.ct.live = cancel, make(chan struct{}), true
+	m.ct.mu.Unlock()
+	release := m.holdCaches(context.Background())
+	release()
+	if ctx.Err() != nil {
+		t.Fatal("a starting job stopped a live trim")
+	}
+	// A live pass's end leaves a starved-trim pause alone: it waits for a full pass.
+	m.ct.mu.Lock()
+	m.ct.pause = m.now()
+	m.ct.running, m.ct.done, m.ct.live = func() {}, make(chan struct{}), true
+	m.trimEndedLocked(cacheReport{}, nil)
+	stillPaused := !m.ct.pause.IsZero()
+	m.ct.mu.Unlock()
+	if !stillPaused {
+		t.Error("a live pass ended a pause that waits for a full pass")
 	}
 }

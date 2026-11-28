@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Go's build cache is trimmed while container jobs run (SPEC §6.2)
+- On 2026-11-27 50 of mariuspc's 67 GB of container caches were Go's build cache, and its container jobs never all ended, so the full trim (which needs the caches to itself) never ran. While container jobs run, the reaper now runs a live pass once an hour: under the shared lock it deletes only GOCACHE files unused for two hours (Go refreshes the mtime of an entry it uses at least hourly, and takes a vanished entry for a miss), least recently used first, towards the budget; module versions, mise installs, package stores and the rest wait for a full pass. A starting job never stops a live pass.
+
 ### A cache trim that a starting job stops resumes where it stopped (SPEC §6.2)
 - On 2026-11-27 mariuspc's container caches grew from 20 to 60 GB of its 150 GB disk and the node went below its 10 GiB disk floor: its trim passes were stopped by starting jobs, and each new pass began again with a scan of the whole cache volume. A pass now writes its least-recently-used plan once and its progress every 16 entries into the cache volume; the next pass (plan younger than 6 hours) deletes on from there without a new scan of the cache volume, skipping entries that are gone or that a job used since. A pass still needs the caches to itself (the shared job lock): a node whose container jobs never all end still does not trim.
 

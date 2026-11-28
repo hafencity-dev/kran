@@ -40,6 +40,8 @@ type cacheTrim struct {
 	mu       sync.Mutex
 	holds    int                // container jobs being started
 	running  context.CancelFunc // non-nil while a trim runs
+	live     bool               // the running trim is a live pass (jobs may run beside it)
+	lastLive time.Time          // when the last live pass started
 	trimAt   time.Time          // when the running trim started
 	pause    time.Time          // new container jobs wait for a starved trim since then (zero: none)
 	done     chan struct{}
@@ -65,6 +67,11 @@ func (m *manager) holdCaches(ctx context.Context) (release func()) {
 	m.ct.mu.Lock()
 	m.ct.holds++
 	cancel, done := m.ct.running, m.ct.done
+	if m.ct.live {
+		// A live pass deletes only what may go while jobs run: the job
+		// starts beside it (SPEC §6.2).
+		cancel = nil
+	}
 	m.ct.mu.Unlock()
 	if cancel != nil {
 		m.logf("stopping the cache trim: a container job starts")
@@ -139,8 +146,11 @@ func (m *manager) pauseStepLocked(now time.Time, active bool) bool {
 // the pause (a trim that failed or timed out would otherwise keep it and
 // start again at once), and a measured report is kept.
 func (m *manager) trimEndedLocked(rep cacheReport, err error) {
-	m.ct.running, m.ct.done, m.ct.trimAt = nil, nil, time.Time{}
-	m.ct.pause = time.Time{}
+	live := m.ct.live
+	m.ct.running, m.ct.done, m.ct.trimAt, m.ct.live = nil, nil, time.Time{}, false
+	if !live {
+		m.ct.pause = time.Time{} // a pause waits for a full pass, never a live one
+	}
 	if err == nil && rep.Total > 0 { // measured (a trim skipped for a running job was not)
 		m.ct.report, m.ct.reportAt = &rep, m.now()
 		m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = rep.Free, rep.Total, m.now()
@@ -187,39 +197,57 @@ func (m *manager) maybeTrimCaches(ctx context.Context) {
 	m.ct.mu.Lock()
 	defer m.ct.mu.Unlock()
 	now := m.now()
-	if !m.pauseStepLocked(now, m.containerJobsActive()) {
-		return // the next pass tries again
+	active := m.containerJobsActive()
+	live := false
+	if !m.pauseStepLocked(now, active) {
+		// Container jobs run: a live pass deletes what may go beside them
+		// (Go's build cache, SPEC §6.2), once per period; the full pass
+		// waits for its chance as before.
+		if !active || m.ct.running != nil || now.Sub(m.ct.lastLive) < m.tun.cacheTrimEvery {
+			return // the next pass tries again
+		}
+		live = true
 	}
 	// Checked at most once per period: most nodes never run a container
 	// job, and these ask Docker.
-	m.ct.last = m.now()
+	if live {
+		m.ct.lastLive = now
+	} else {
+		m.ct.last = now
+	}
 	if !m.imageBuilt(ctx, dk) || !m.volumeExists(ctx, dk, m.volume("cache")) {
-		m.ct.pause = time.Time{} // nothing to trim: never hold jobs back for it
-		return                   // no container job ran here yet
+		if !live {
+			m.ct.pause = time.Time{} // nothing to trim: never hold jobs back for it
+		}
+		return // no container job ran here yet
 	}
 	tctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	done := make(chan struct{})
-	m.ct.running, m.ct.done, m.ct.trimAt = cancel, done, now
+	m.ct.running, m.ct.done, m.ct.trimAt, m.ct.live = cancel, done, now, live
 	go func() {
 		defer close(done)
 		defer cancel()
-		rep, err := m.runCacheTrim(tctx, dk)
+		rep, err := m.runCacheTrimIn(tctx, dk, m.imageTag(), live)
 		m.ct.mu.Lock()
 		m.trimEndedLocked(rep, err)
 		m.ct.mu.Unlock()
-		if err == nil && rep.Total > 0 && rep.Free < rep.Reserve {
+		if err == nil && !live && rep.Total > 0 && rep.Free < rep.Reserve {
 			// The caches alone did not free enough: idle slots next.
 			m.reclaimVolumeSlots(tctx, true)
 		}
+		what := "container caches"
+		if live {
+			what = "container caches (while jobs run, Go's build cache only)"
+		}
 		switch {
 		case err != nil && tctx.Err() == nil:
-			m.logf("container caches: trim failed: %v", err)
+			m.logf("%s: trim failed: %v", what, err)
 		case err != nil:
 		case rep.Skipped != "":
-			m.logf("container caches: trim skipped: %s", rep.Skipped)
+			m.logf("%s: trim skipped: %s", what, rep.Skipped)
 		case rep.Removed > 0:
-			m.logf("container caches: removed %d least recently used entries, reclaimed %s (%s → %s, budget %s; Docker disk %s free)",
-				rep.Removed, fmtGiB(rep.Reclaimed), fmtGiB(rep.Used), fmtGiB(rep.After), fmtGiB(rep.Budget), fmtGiB(rep.Free))
+			m.logf("%s: removed %d least recently used entries, reclaimed %s (%s → %s, budget %s; Docker disk %s free)",
+				what, rep.Removed, fmtGiB(rep.Reclaimed), fmtGiB(rep.Used), fmtGiB(rep.After), fmtGiB(rep.Budget), fmtGiB(rep.Free))
 		}
 	}()
 }
@@ -253,12 +281,12 @@ func (m *manager) volumeExists(ctx context.Context, dk *dockerEnv, name string) 
 // runCacheTrim runs `kran internal cache-trim` in the runner image with
 // both cache volumes, as the node's user, without network.
 func (m *manager) runCacheTrim(ctx context.Context, dk *dockerEnv) (cacheReport, error) {
-	return m.runCacheTrimIn(ctx, dk, m.imageTag())
+	return m.runCacheTrimIn(ctx, dk, m.imageTag(), false)
 }
 
 // runCacheTrimIn runs the trim in the runner image image (the build guard
 // uses the image of an earlier version while this version's is not built).
-func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image string) (cacheReport, error) {
+func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image string, live bool) (cacheReport, error) {
 	name := m.trimName()
 	dk.run(ctx, nil, "rm", "--force", name)
 	args := []string{"run", "--rm", "--pull=never", "--name", name, "--label", "kran.ns=" + m.ns, "--label", "kran.role=trim",
@@ -271,6 +299,9 @@ func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image strin
 		"--cache", ctrCache, "--tools", ctrTools,
 		"--budget", strconv.FormatInt(m.opts.CacheBudget, 10), "--floor", strconv.FormatInt(m.opts.DiskFloor, 10),
 		"--reserve", strconv.FormatInt(m.opts.DiskReserve, 10)}
+	if live {
+		args = append(args, "--live")
+	}
 	out, err := dk.run(ctx, nil, args...)
 	if err != nil {
 		return cacheReport{}, err
