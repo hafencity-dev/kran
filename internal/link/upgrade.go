@@ -146,21 +146,31 @@ func Upgrade(ctx context.Context, name string, o Options) (*UpgradeResult, error
 		// What the link recorded stays; the forced command fills in what it
 		// did not record (a peer entry keeps only the config dir).
 		pub, _ := config.PublicKey()
-		var added []string
-		merged := make(map[string]string, len(o.RemoteEnv))
-		for k, v := range o.RemoteEnv {
-			merged[k] = v
-		}
-		for k, v := range c.readInstallEnv(ctx, peer.KranPath, pub) {
-			if _, ok := merged[k]; !ok {
+		forced, own := c.readInstallEnv(ctx, peer.KranPath, pub)
+		if rec, ok := o.RemoteEnv["KRAN_CONFIG_DIR"]; own && ok && forced["KRAN_CONFIG_DIR"] != "" && forced["KRAN_CONFIG_DIR"] != rec {
+			// This machine's own entry names another install than the
+			// link recorded (linked again from that side): the entry is
+			// what the link uses now, so it is the whole set, not mixed
+			// with the record key by key.
+			o.RemoteEnv = forced
+			o.progress("env", fmt.Sprintf("%s's forced command for this machine names another install than the link recorded; the upgrade uses the forced command's", name))
+		} else {
+			var added []string
+			merged := make(map[string]string, len(o.RemoteEnv))
+			for k, v := range o.RemoteEnv {
 				merged[k] = v
-				added = append(added, k)
 			}
-		}
-		if len(added) > 0 {
-			o.RemoteEnv = merged // c reads o: the commands below run with them
-			sort.Strings(added)
-			o.progress("env", fmt.Sprintf("%s runs kran with its own install dirs; the upgrade uses them too (%s, from its forced command)", name, strings.Join(added, ", ")))
+			for k, v := range forced {
+				if _, ok := merged[k]; !ok {
+					merged[k] = v
+					added = append(added, k)
+				}
+			}
+			if len(added) > 0 {
+				o.RemoteEnv = merged // c reads o: the commands below run with them
+				sort.Strings(added)
+				o.progress("env", fmt.Sprintf("%s runs kran with its own install dirs; the upgrade uses them too (%s, from its forced command)", name, strings.Join(added, ", ")))
+			}
 		}
 	}
 	out, err := c.run(ctx, `uname -sm; printf '%s\n' "$HOME"`, nil)

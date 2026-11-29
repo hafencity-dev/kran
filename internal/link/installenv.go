@@ -20,40 +20,49 @@ import (
 // keeps for this machine's key and runs every kran command with them.
 
 // installEnvFromKeys returns the install variables of the forced command in
-// keys (an authorized_keys file) that runs kranPath `serve --stdio`: the
-// entry of pubKey (this machine's kran key) when there is one, else the only
-// such entry; nil when there is none, when entries disagree, or when the
-// command carries no install variables.
-func installEnvFromKeys(keys, kranPath, pubKey string) map[string]string {
+// keys (an authorized_keys file) that runs kranPath `serve --stdio`, and
+// whether they are those of pubKey's entry (this machine's kran key). When
+// a line carries this machine's key, only that entry speaks: a stale or
+// unreadable one says nothing rather than letting another origin's entry
+// pick the install. Without it, the only such entry speaks; entries that
+// disagree, or a command without install variables, say nothing (nil).
+func installEnvFromKeys(keys, kranPath, pubKey string) (env map[string]string, own bool) {
 	blob := ""
 	if f := strings.Fields(pubKey); len(f) >= 2 {
 		blob = f[1]
 	}
 	var mine, any map[string]string
+	ours := false
 	n := 0
 	for _, line := range strings.Split(keys, "\n") {
 		al, ok := parseAuthLine(line)
-		if !ok || !al.isKran() {
+		if !ok {
 			continue
 		}
-		env, exe, ok := forcedInstall(al.opts)
+		if blob != "" && al.blob == blob {
+			ours = true
+		}
+		if !al.isKran() {
+			continue
+		}
+		e, exe, ok := forcedInstall(al.opts)
 		if !ok || exe != kranPath {
 			continue
 		}
 		if blob != "" && al.blob == blob {
-			mine = env
+			mine = e
 		}
-		if n == 0 || sameEnv(any, env) {
-			any = env
+		if n == 0 || sameEnv(any, e) {
+			any = e
 		} else {
 			any = nil // two entries for this binary that disagree: say nothing
 		}
 		n++
 	}
-	if mine != nil {
-		return nonEmpty(mine)
+	if ours {
+		return nonEmpty(mine), mine != nil
 	}
-	return nonEmpty(any)
+	return nonEmpty(any), false
 }
 
 // forcedInstall reads the command="…" option of an authorized_keys entry:
@@ -190,13 +199,12 @@ func nonEmpty(m map[string]string) map[string]string {
 	return m
 }
 
-// readInstallEnv asks the node for its authorized_keys and returns the
-// install variables of the forced command that runs kranPath there (nil:
-// none, or the file cannot be read).
-func (c *sshClient) readInstallEnv(ctx context.Context, kranPath, pubKey string) map[string]string {
+// readInstallEnv asks the node for its authorized_keys and returns what
+// installEnvFromKeys reads there (nil: none, or the file cannot be read).
+func (c *sshClient) readInstallEnv(ctx context.Context, kranPath, pubKey string) (map[string]string, bool) {
 	out, err := c.run(ctx, `cat "$HOME/.ssh/authorized_keys" 2>/dev/null; exit 0`, nil)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	return installEnvFromKeys(string(out), kranPath, pubKey)
 }
