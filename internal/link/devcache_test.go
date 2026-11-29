@@ -367,3 +367,68 @@ func TestExactUpgradeOfAMacNeedsItsLinuxRuntime(t *testing.T) {
 		t.Fatal("the Mac's linux runtime is not the version asked for")
 	}
 }
+
+// TestExactUpgradeOfAnUnmanagedDaemon: where kran's service is not installed
+// (a Mac whose kran its own LaunchAgent runs), `kran service restart` asks
+// the daemon to stop and then finds no service; the launcher starts the new
+// binary a moment later. The upgrade waits for it, restarts nothing twice,
+// and succeeds; a daemon that does not come back is named as such
+// (2026-11-29, macbook-main and macbook-temp: "its daemon runs nothing (not
+// running) and restarting it failed", both on the new version seconds
+// later).
+func TestExactUpgradeOfAnUnmanagedDaemon(t *testing.T) {
+	fakeClockReset()
+	w := newWorld(t)
+	w.start(true)
+	ctx := context.Background()
+	if _, err := Link(ctx, w.opts); err != nil {
+		t.Fatal(err)
+	}
+	const target = "1.2.4-1-gabc1234"
+	sd := w.remoteEnv["KRAN_STATE_DIR"]
+	newBin := filepath.Join(t.TempDir(), "kran")
+	copyFile(t, w.self, newBin)
+	f, _ := os.OpenFile(newBin, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("\nbuild " + target)
+	f.Close()
+	oldSum, _ := fileSHA256(w.self)
+	newSum, _ := fileSHA256(newBin)
+	os.MkdirAll(sd, 0o700)
+	os.WriteFile(filepath.Join(sd, "fake-versions"), []byte(oldSum+" 1.2.3\n"+newSum+" "+target+"\n"), 0o600)
+	os.WriteFile(filepath.Join(sd, "daemon-version"), []byte("1.2.3\n"), 0o600)
+	goos, goarch := runtime.GOOS, runtime.GOARCH
+	bin := paths.BinaryCache(target, goos, goarch)
+	os.MkdirAll(filepath.Dir(bin), 0o755)
+	copyFile(t, newBin, bin)
+	os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(bin)), SumsFile), []byte(newSum+"  "+goos+"-"+goarch+"/kran\n"), 0o644)
+	o := Options{Version: target, SelfPath: w.self, SelfVersion: "1.2.3", Runner: w.runner, CacheOnly: true, Exact: true}
+
+	// The launcher brings it back after two reads that say "not running".
+	os.WriteFile(filepath.Join(sd, "fake-unmanaged"), []byte("2"), 0o600)
+	res, err := Upgrade(ctx, "devbox", o)
+	if err != nil || res.Daemon != target || !res.Restarted {
+		t.Fatalf("unmanaged daemon that comes back: %+v %v", res, err)
+	}
+	ev, _ := os.ReadFile(filepath.Join(sd, "events.log"))
+	if n := strings.Count(string(ev), "service restart (unmanaged)"); n != 1 {
+		t.Fatalf("%d restarts of an unmanaged daemon, want 1: %s", n, ev)
+	}
+
+	// One that does not come back: the bound, then the error says why.
+	os.WriteFile(filepath.Join(sd, "daemon-version"), []byte("1.2.3\n"), 0o600)
+	os.WriteFile(filepath.Join(sd, "fake-unmanaged"), []byte("100000"), 0o600)
+	o.Version = "1.2.3"
+	bin = paths.BinaryCache("1.2.3", goos, goarch)
+	os.MkdirAll(filepath.Dir(bin), 0o755)
+	copyFile(t, w.self, bin)
+	os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(bin)), SumsFile), []byte(oldSum+"  "+goos+"-"+goarch+"/kran\n"), 0o644)
+	os.WriteFile(filepath.Join(sd, "daemon-version"), []byte(target+"\n"), 0o600)
+	t0 := daemonClock()
+	_, err = Upgrade(ctx, "devbox", o)
+	if err == nil || !strings.Contains(err.Error(), "kran's service is not installed there") {
+		t.Fatalf("unmanaged daemon that stays away: %v", err)
+	}
+	if waited := daemonClock().Sub(t0); waited < daemonWait {
+		t.Fatalf("waited %s, want the bound %s", waited, daemonWait)
+	}
+}

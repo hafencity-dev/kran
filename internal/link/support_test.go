@@ -151,6 +151,19 @@ func fakeKran(args []string) int {
 			os.Stderr.WriteString("kran: the service is not installed\n")
 			return 1
 		}
+		if b, err := os.ReadFile(filepath.Join(sd, "fake-unmanaged")); err == nil && len(args) > 1 && args[1] == "restart" {
+			// A daemon the machine's own launcher runs: the restart asks it
+			// to stop (it is gone for a moment) and then finds no kran
+			// service; the launcher starts this binary after that many
+			// version reads.
+			fakeEvent(sd, "service restart (unmanaged)")
+			if _, err := os.Stat(filepath.Join(sd, "daemon-version")); err == nil {
+				os.Remove(filepath.Join(sd, "daemon-version"))
+				os.WriteFile(filepath.Join(sd, "fake-daemon-pending"), []byte(strings.TrimSpace(string(b))+" "+version.Version+"\n"), 0o600)
+			}
+			os.Stderr.WriteString("kran: the kran service is not installed; run `kran service install`\n")
+			return 1
+		}
 		os.MkdirAll(sd, 0o700)
 		f, _ := os.OpenFile(filepath.Join(sd, "service.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		f.WriteString(strings.Join(args[1:], " ") + "\n")

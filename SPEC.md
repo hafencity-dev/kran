@@ -2468,7 +2468,15 @@ cache, as an older target does.
   one) is otherwise read as the default install: on 2026-11-29 an upgrade
   of such a Mac said "its daemon runs nothing (not running) and
   restarting it failed" while its own daemon ran the new version with its
-  jobs. Both binaries a Mac
+  jobs. Where kran's service is not installed there (the machine's own
+  launcher runs its daemon, or it was started on demand), `kran service
+  restart` asks the serving daemon to stop and then reports the service
+  missing: the upgrade then waits up to the same 90 s for that daemon to
+  come back on `<v>`, started by what runs it, and does not restart it a
+  second time; it fails only when it does not come back, saying that the
+  service is not installed there (on 2026-11-29 two Macs' own LaunchAgents
+  started the new version within a second, after the upgrade's read had
+  said "not running" and its second restart had failed). Both binaries a Mac
   gets (its own and the linux runtime for its container jobs) come from
   this machine's verified cache, never from the Mac's own cache, and each
   is checked on the Mac before it replaces anything. The linux runtime

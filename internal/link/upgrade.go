@@ -265,6 +265,10 @@ func pathDir(p string) string {
 }
 
 func (res *UpgradeResult) finish(ctx context.Context, c *sshClient, o *Options, kranPath string, info *Info) (*UpgradeResult, error) {
+	// unmanaged: kran's service is not installed there; its daemon is
+	// restarted by what runs it, so the upgrade waits for it instead of
+	// restarting it again (SPEC §6.8).
+	unmanaged := false
 	if res.Installed {
 		if err := res.prepareFirst(kranPath, info); err != nil {
 			return res, err
@@ -277,6 +281,11 @@ func (res *UpgradeResult) finish(ctx context.Context, c *sshClient, o *Options, 
 		if _, err := c.kran(ctx, kranPath, nil, args...); err != nil {
 			msg := err.Error()
 			if strings.Contains(msg, "not installed") {
+				// No kran service there: `kran service restart` has asked the
+				// daemon that serves (one the machine's own launcher runs,
+				// or one started on demand) to stop before it found that
+				// out, and whatever runs it starts it again (unmanaged).
+				unmanaged = true
 				res.Notes = append(res.Notes, fmt.Sprintf("the kran service is not installed on %s; run `kran setup` there", res.Name))
 			} else {
 				return res, fmt.Errorf("installed kran %s on %s but restarting its service failed: %w (run `kran service restart` there)", o.Version, res.Name, err)
@@ -294,8 +303,18 @@ func (res *UpgradeResult) finish(ctx context.Context, c *sshClient, o *Options, 
 		// --version: done only when the daemon there runs exactly it.
 		want := strings.TrimPrefix(o.Version, "v")
 		dv := c.daemonVersion(ctx, kranPath)
-		if dv != want && res.Restarted {
-			dv = c.awaitDaemon(ctx, kranPath, want) // a slow machine is still starting it
+		if dv != want && (res.Restarted || unmanaged) {
+			// A slow machine is still starting it, or the launcher that
+			// runs an unmanaged daemon has not started it again yet (on
+			// 2026-11-29 a Mac's own LaunchAgent did within a second, and
+			// the read before it said "not running").
+			dv = c.awaitDaemon(ctx, kranPath, want)
+			if dv == want && unmanaged {
+				res.Restarted = true // handed over and started again by what runs it
+			}
+		}
+		if dv != want && unmanaged {
+			return res, fmt.Errorf("the binary on %s is kran %s, but its daemon reports %s %s after it was asked to stop, not %s: kran's service is not installed there, so whatever runs its daemon there must start it again (or run `kran setup` there)", res.Name, now.Version, orNone(dv), daemonWait, want)
 		}
 		if dv != want && !res.Restarted {
 			// The binary is right but the daemon still runs another one.
@@ -307,7 +326,14 @@ func (res *UpgradeResult) finish(ctx context.Context, c *sshClient, o *Options, 
 				args = append(args, "--force")
 			}
 			if _, err := c.kran(ctx, kranPath, nil, args...); err != nil {
-				return res, fmt.Errorf("the binary on %s is kran %s, but its daemon runs %s and restarting it failed: %w (run `kran service restart` there)", res.Name, now.Version, orNone(dv), err)
+				if !strings.Contains(err.Error(), "not installed") {
+					return res, fmt.Errorf("the binary on %s is kran %s, but its daemon runs %s and restarting it failed: %w (run `kran service restart` there)", res.Name, now.Version, orNone(dv), err)
+				}
+				// Unmanaged (above): the daemon was asked to stop; wait for
+				// what runs it to start the binary that is in place.
+				if dv = c.awaitDaemon(ctx, kranPath, want); dv != want {
+					return res, fmt.Errorf("the binary on %s is kran %s, but its daemon reports %s %s after it was asked to stop, not %s: kran's service is not installed there, so whatever runs its daemon there must start it again (or run `kran setup` there)", res.Name, now.Version, orNone(dv), daemonWait, want)
+				}
 			}
 			res.Restarted = true
 			dv = c.awaitDaemon(ctx, kranPath, want)

@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### An upgrade waits for a daemon the machine's own launcher runs (SPEC §6.8)
+- `kran upgrade --version <v> -n <machine>` of a Mac whose kran its own LaunchAgent runs (no kran service installed) still said "the binary on <mac> is kran <v>, but its daemon runs nothing (not running) and restarting it failed" on 2026-11-29, though the daemon came up on `<v>` a second later: `kran service restart` there asks the serving daemon to stop and then reports the service missing, the upgrade read the daemon at once, found nothing, and restarted it a second time, which fails the same way. It now waits up to 90 s for that daemon to come back on `<v>` and restarts nothing twice; a daemon that does not come back is reported as such. Test: `TestExactUpgradeOfAnUnmanagedDaemon`.
+
 ### `kran status` shows what a job is booked at now; an upgrade reads an install placed by env (SPEC §6.3, §6.8)
 - `kran status` showed each running job's admission as "booked" (its ask for a job that lends most of it): the state view it reads left out the live booking the jobs list carries. On 2026-11-29 an e2e job on mariuspc read "booked 6 cpus, 14.0 GiB" while it was booked at 5.3 GiB. The state view now carries it (`TestJobsShowTheirBookingNow` checks both).
 - `kran upgrade -n <machine>` ran its kran commands there without the install's own variables when the link had not recorded them, so on a Mac whose kran runs with its own config, state, socket and cache dirs it read the default install's daemon ("its daemon runs nothing (not running) and restarting it failed") while that install's daemon ran the new version. The upgrade now fills in the install variables from the forced command the machine keeps for this machine's kran key (`TestInstallEnvFromKeys`, `TestUpgradeUsesTheInstallEnvOfTheForcedCommand`).
