@@ -1397,7 +1397,9 @@ warm-up without a learned need, without a fresh reading, using its whole
 ask, or while the node is short (and a firm or hold-class job's CPUs); reported by the node itself, which
 knows every job on it), and per
 running job what it asked for, is booked at now and uses (§6.6;
-`Job.booked`). While jobs wait for memory, `kran status` says how much
+`Job.booked`, in `kran status` as in the jobs list; on 2026-11-29 `kran
+status` showed a job's admission there, "booked 6 cpus, 14.0 GiB" for an
+e2e job booked at 5.3 GiB, because its state view left `booked` out). While jobs wait for memory, `kran status` says how much
 the running jobs booked and do not use, the machines with the most
 first: `3 jobs wait for memory while 41.2 GiB are booked and not used
 (mac 18.0 GiB, box 12.0 GiB)`. In `kran status --json` every job says
@@ -2453,7 +2455,20 @@ cache, as an older target does.
   (its daemon is restarted if it still runs another version); a failed fetch, verification, copy or
   restart, or another version reported, exits 1 saying what is installed
   and running there now and what was not done. "Already runs `<v>`" is
-  said only when its daemon reports exactly `<v>`. Both binaries a Mac
+  said only when its daemon reports exactly `<v>`. Every kran command the
+  upgrade runs on that machine (the version and daemon reads, the prepare
+  step, `kran service restart`) runs in the environment of the install it
+  links to: what the link recorded (`kran link --remote-env`), filled in
+  from the forced command that machine keeps for this machine's kran key
+  (the install variables `KRAN_CONFIG_DIR`, `KRAN_STATE_DIR`,
+  `KRAN_RUNTIME_DIR`, `KRAN_CACHE_DIR`, `KRAN_NAMESPACE` of its `env K='v'
+  … <kran> serve --stdio`, read from its `~/.ssh/authorized_keys`; the
+  entry of this machine's key, else the only entry that runs the linked
+  binary). An install placed so (a development install beside a real
+  one) is otherwise read as the default install: on 2026-11-29 an upgrade
+  of such a Mac said "its daemon runs nothing (not running) and
+  restarting it failed" while its own daemon ran the new version with its
+  jobs. Both binaries a Mac
   gets (its own and the linux runtime for its container jobs) come from
   this machine's verified cache, never from the Mac's own cache, and each
   is checked on the Mac before it replaces anything. The linux runtime

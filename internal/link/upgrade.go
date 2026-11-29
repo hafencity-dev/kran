@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/hafencity-dev/kran/internal/config"
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
@@ -136,6 +138,30 @@ func Upgrade(ctx context.Context, name string, o Options) (*UpgradeResult, error
 	o.progress("connect", "Connecting to "+name)
 	if err := c.connect(ctx); err != nil {
 		return nil, err
+	}
+	if peer.KranPath != "" {
+		// An install placed by env there (its own config, state, socket and
+		// cache dirs): every kran command of the upgrade runs in it, as its
+		// forced command for this machine runs `kran serve` (installenv.go).
+		// What the link recorded stays; the forced command fills in what it
+		// did not record (a peer entry keeps only the config dir).
+		pub, _ := config.PublicKey()
+		var added []string
+		merged := make(map[string]string, len(o.RemoteEnv))
+		for k, v := range o.RemoteEnv {
+			merged[k] = v
+		}
+		for k, v := range c.readInstallEnv(ctx, peer.KranPath, pub) {
+			if _, ok := merged[k]; !ok {
+				merged[k] = v
+				added = append(added, k)
+			}
+		}
+		if len(added) > 0 {
+			o.RemoteEnv = merged // c reads o: the commands below run with them
+			sort.Strings(added)
+			o.progress("env", fmt.Sprintf("%s runs kran with its own install dirs; the upgrade uses them too (%s, from its forced command)", name, strings.Join(added, ", ")))
+		}
 	}
 	out, err := c.run(ctx, `uname -sm; printf '%s\n' "$HOME"`, nil)
 	if err != nil {

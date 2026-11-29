@@ -90,6 +90,13 @@ func viewJob(j proto.Job, snap scheduler.Snapshot, pos map[string]int, now time.
 		j.WaitFor = snap.WaitFor[j.Spec.ID]
 	}
 	j.WaitedSeconds = waitedSeconds(j, now)
+	// What a placed job is booked at now (SPEC §6.3), as the jobs list
+	// says it: without it `kran status` shows its admission (Alloc) as
+	// "booked", the ask of a job that lends most of it.
+	if pl, ok := snap.Placements[j.Spec.ID]; ok && !j.State.Terminal() {
+		b := pl.Booked
+		j.Booked = &b
+	}
 	return j
 }
 

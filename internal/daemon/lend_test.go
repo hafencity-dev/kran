@@ -271,6 +271,18 @@ func TestJobsShowTheirBookingNow(t *testing.T) {
 						why = ""
 					}
 				}
+				// kran status reads State(): the same booking, not the
+				// admission (2026-11-29: an e2e job's line said "booked 6
+				// cpus, 14.0 GiB", its ask, while it was booked at 5.3 GiB).
+				inState := false
+				for _, j := range a.daemon().State().Jobs {
+					if !j.State.Terminal() && j.Booked != nil && j.Alloc.Mem > 0 && j.Booked.Mem == j.Alloc.Mem/2 {
+						inState = true
+					}
+				}
+				if why == "" && !inState {
+					why = fmt.Sprintf("State() (kran status) does not carry the booking: %+v", a.daemon().State().Jobs)
+				}
 				seen <- why
 			})
 			return nil
