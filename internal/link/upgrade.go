@@ -278,6 +278,11 @@ func (res *UpgradeResult) finish(ctx context.Context, c *sshClient, o *Options, 
 		if o.Force {
 			args = append(args, "--force")
 		}
+		// Whether a daemon serves there before the restart: only then can
+		// a restart without a kran service have asked one to stop that
+		// what runs it brings back (below); with none serving, nothing
+		// comes back and there is nothing to wait for.
+		served := o.Exact && c.daemonVersion(ctx, kranPath) != ""
 		if _, err := c.kran(ctx, kranPath, nil, args...); err != nil {
 			msg := err.Error()
 			if strings.Contains(msg, "not installed") {
@@ -285,7 +290,7 @@ func (res *UpgradeResult) finish(ctx context.Context, c *sshClient, o *Options, 
 				// daemon that serves (one the machine's own launcher runs,
 				// or one started on demand) to stop before it found that
 				// out, and whatever runs it starts it again (unmanaged).
-				unmanaged = true
+				unmanaged = served
 				res.Notes = append(res.Notes, fmt.Sprintf("the kran service is not installed on %s; run `kran setup` there", res.Name))
 			} else {
 				return res, fmt.Errorf("installed kran %s on %s but restarting its service failed: %w (run `kran service restart` there)", o.Version, res.Name, err)
@@ -326,7 +331,9 @@ func (res *UpgradeResult) finish(ctx context.Context, c *sshClient, o *Options, 
 				args = append(args, "--force")
 			}
 			if _, err := c.kran(ctx, kranPath, nil, args...); err != nil {
-				if !strings.Contains(err.Error(), "not installed") {
+				// dv == "": no daemon served, so none was asked to stop and
+				// none comes back: fail at once, as before.
+				if !strings.Contains(err.Error(), "not installed") || dv == "" {
 					return res, fmt.Errorf("the binary on %s is kran %s, but its daemon runs %s and restarting it failed: %w (run `kran service restart` there)", res.Name, now.Version, orNone(dv), err)
 				}
 				// Unmanaged (above): the daemon was asked to stop; wait for

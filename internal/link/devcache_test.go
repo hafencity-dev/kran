@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hafencity-dev/kran/internal/paths"
 )
@@ -402,6 +403,10 @@ func TestExactUpgradeOfAnUnmanagedDaemon(t *testing.T) {
 	copyFile(t, newBin, bin)
 	os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(bin)), SumsFile), []byte(newSum+"  "+goos+"-"+goarch+"/kran\n"), 0o644)
 	o := Options{Version: target, SelfPath: w.self, SelfVersion: "1.2.3", Runner: w.runner, CacheOnly: true, Exact: true}
+	// Fewer reads for the same 90 s bound (the clock is the test's).
+	oldEvery := daemonEvery
+	daemonEvery = 30 * time.Second
+	defer func() { daemonEvery = oldEvery }()
 
 	// The launcher brings it back after two reads that say "not running".
 	os.WriteFile(filepath.Join(sd, "fake-unmanaged"), []byte("2"), 0o600)
@@ -414,6 +419,29 @@ func TestExactUpgradeOfAnUnmanagedDaemon(t *testing.T) {
 		t.Fatalf("%d restarts of an unmanaged daemon, want 1: %s", n, ev)
 	}
 
+	// The binary is already the version, its daemon is not (the restart-
+	// only path): one restart, then the wait, and success.
+	os.WriteFile(filepath.Join(sd, "daemon-version"), []byte("1.2.3\n"), 0o600)
+	os.WriteFile(filepath.Join(sd, "fake-unmanaged"), []byte("1"), 0o600)
+	res, err = Upgrade(ctx, "devbox", o)
+	if err != nil || res.Daemon != target || res.Installed {
+		t.Fatalf("restart only, unmanaged: %+v %v", res, err)
+	}
+	ev, _ = os.ReadFile(filepath.Join(sd, "events.log"))
+	if n := strings.Count(string(ev), "service restart (unmanaged)"); n != 2 {
+		t.Fatalf("%d restarts after the restart-only upgrade, want 2 in all: %s", n, ev)
+	}
+
+	// No daemon serves and none comes back: no wait, it fails as before.
+	os.Remove(filepath.Join(sd, "daemon-version"))
+	t0 := daemonClock()
+	if _, err := Upgrade(ctx, "devbox", o); err == nil || !strings.Contains(err.Error(), "restarting it failed") {
+		t.Fatalf("no daemon at all: %v", err)
+	}
+	if waited := daemonClock().Sub(t0); waited >= daemonWait {
+		t.Fatalf("waited %s with no daemon to come back", waited)
+	}
+
 	// One that does not come back: the bound, then the error says why.
 	os.WriteFile(filepath.Join(sd, "daemon-version"), []byte("1.2.3\n"), 0o600)
 	os.WriteFile(filepath.Join(sd, "fake-unmanaged"), []byte("100000"), 0o600)
@@ -423,7 +451,7 @@ func TestExactUpgradeOfAnUnmanagedDaemon(t *testing.T) {
 	copyFile(t, w.self, bin)
 	os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(bin)), SumsFile), []byte(oldSum+"  "+goos+"-"+goarch+"/kran\n"), 0o644)
 	os.WriteFile(filepath.Join(sd, "daemon-version"), []byte(target+"\n"), 0o600)
-	t0 := daemonClock()
+	t0 = daemonClock()
 	_, err = Upgrade(ctx, "devbox", o)
 	if err == nil || !strings.Contains(err.Error(), "kran's service is not installed there") {
 		t.Fatalf("unmanaged daemon that stays away: %v", err)

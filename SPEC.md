@@ -2473,7 +2473,9 @@ cache, as an older target does.
   restart` asks the serving daemon to stop and then reports the service
   missing: the upgrade then waits up to the same 90 s for that daemon to
   come back on `<v>`, started by what runs it, and does not restart it a
-  second time; it fails only when it does not come back, saying that the
+  second time (only when a daemon served there before the restart: with
+  none serving, none was asked to stop and it fails at once, as before);
+  it fails only when it does not come back, saying that the
   service is not installed there (on 2026-11-29 two Macs' own LaunchAgents
   started the new version within a second, after the upgrade's read had
   said "not running" and its second restart had failed). Both binaries a Mac
