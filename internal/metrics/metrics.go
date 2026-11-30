@@ -43,6 +43,10 @@ type Options struct {
 	// other containers until its creator has ended or no longer reads it.
 	// nil: none.
 	ActiveJobs func() []string
+	// RunningJobs lists every job that runs on this node now, whatever its
+	// readings say: a container whose creator runs is never at rest (SPEC
+	// §6.3, "a container at rest is booked by its use"). nil: none.
+	RunningJobs func() []string
 }
 
 func New(opts Options) Prober { return newProber(opts) }

@@ -345,7 +345,7 @@ func TestDockerVMOtherContainers(t *testing.T) {
 	// A container without a limit is bounded by the runtime's memory; a
 	// limit bounds the peak.
 	if b, _, _ := sumOthers(map[string]*otherCtr{}, map[string]otherCtr{"x": {limit: 1 << 30, createdBy: "j1"}, "y": {createdBy: "j2"}},
-		[]dockerStat{{id: "x", mem: 3 << 30, limit: 1 << 30}, {id: "y", mem: 9 << 30, limit: 8 << 30}}, now, nil); b != 9<<30 {
+		[]dockerStat{{id: "x", mem: 3 << 30, limit: 1 << 30}, {id: "y", mem: 9 << 30, limit: 8 << 30}}, now, nil, nil); b != 9<<30 {
 		t.Fatalf("limits: booked %d GiB, want 1 + 8", b>>30)
 	}
 	// Stale: the peaks stay, what they use now does not (review O1).
@@ -405,7 +405,7 @@ func TestOnlyContainersJobsCreatedAreCountedAtTheirPeak(t *testing.T) {
 	stats := []dockerStat{{id: "svc1", name: "svc1", mem: 20 << 30}, {id: "svc2", name: "svc2", mem: 9 << 30, limit: 54 << 30},
 		{id: "db", name: "db", mem: 2 << 30}}
 	known := map[string]*otherCtr{}
-	booked, used, list := sumOthers(known, inspected, stats, now, nil)
+	booked, used, list := sumOthers(known, inspected, stats, now, nil, nil)
 	if booked != 2<<30 || used != 2<<30 || len(list) != 1 || list[0].Name != "db" || list[0].CreatedBy != "0hqjob9" {
 		t.Fatalf("booked %d GiB, used %d GiB, list %+v: want only the job's db at 2 GiB", booked>>30, used>>30, list)
 	}
@@ -424,14 +424,14 @@ func TestContainersOfARunningJobAreItsOwnUntilItEnds(t *testing.T) {
 	}
 	known := map[string]*otherCtr{}
 	running := map[string]bool{"0hjobrun": true}
-	booked, used, list := sumOthers(known, inspected, []dockerStat{{id: "db", name: "db", mem: 5 << 30}, {id: "old", name: "old", mem: 1 << 30}}, now, running)
+	booked, used, list := sumOthers(known, inspected, []dockerStat{{id: "db", name: "db", mem: 5 << 30}, {id: "old", name: "old", mem: 1 << 30}}, now, running, nil)
 	if booked != 1<<30 || used != 1<<30 || len(list) != 1 || list[0].Name != "old" {
 		t.Fatalf("creator running: booked %d GiB, used %d GiB, list %+v: want only the ended job's container at 1 GiB", booked>>30, used>>30, list)
 	}
 	// It peaked at 5 GiB under its running creator and uses 2 now; the
 	// creator ends: it counts at 5 again.
 	now = now.Add(5 * time.Second)
-	booked, used, list = sumOthers(known, nil, []dockerStat{{id: "db", name: "db", mem: 2 << 30}, {id: "old", name: "old", mem: 1 << 30}}, now, nil)
+	booked, used, list = sumOthers(known, nil, []dockerStat{{id: "db", name: "db", mem: 2 << 30}, {id: "old", name: "old", mem: 1 << 30}}, now, nil, nil)
 	if booked != 6<<30 || used != 3<<30 || len(list) != 2 || list[0].Name != "db" || list[0].Counted != 5<<30 {
 		t.Fatalf("creator ended: booked %d GiB, used %d GiB, list %+v: want db at its 5 GiB peak beside old", booked>>30, used>>30, list)
 	}

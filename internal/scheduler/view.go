@@ -61,6 +61,11 @@ type pool struct {
 	// reason names them rather than calling it placed jobs' room.
 	othersBooked, othersPending int64
 	othersNames                 []string
+	othersRest                  bool // some of them rest, booked by their use: the reason says so
+	// othersGiven is what those at rest give back (OthersLent, as counted):
+	// capMem includes it, the held room (§6.12) never rests on it, and the
+	// ask bound counts it as their asks (SPEC §6.3).
+	othersGiven int64
 }
 
 const unlimited = math.MaxInt64 / 4
@@ -140,7 +145,7 @@ func (p *pool) asksFit(ak ask, backCPU float64, backMem int64) bool {
 	}
 	// The held room by asks, exact: the overcommit applies to the asks
 	// beside it, never to the held CPUs (SPEC §6.12; review round 2 L2b).
-	if ak.held != (proto.Resources{}) && (mem+ak.mem+ak.held.Mem > p.capMem || !cpuFits(cpu+ak.cpu+ak.held.CPUs, ak.held.CPUs, p.capCPU)) {
+	if ak.held != (proto.Resources{}) && (mem+ak.mem+ak.held.Mem > p.capMem-p.othersGiven || !cpuFits(cpu+ak.cpu+ak.held.CPUs, ak.held.CPUs, p.capCPU)) {
 		return false
 	}
 	return true
@@ -598,7 +603,7 @@ func boundNote(p *pool, ledger, live int64, ignoreHolds bool) string {
 	if ledger <= live || p.liveMem >= unlimited {
 		note := fmt.Sprintf(" of what kran may book there (%s, %s of it booked", fmtBytes(p.capMem), fmtBytes(p.capMem-ledger))
 		if p.othersBooked > 0 {
-			note += fmt.Sprintf("; %s more are %s", fmtBytes(p.othersBooked), othersWords(p.othersNames))
+			note += fmt.Sprintf("; %s more are %s", fmtBytes(p.othersBooked), othersWords(p.othersNames, p.othersRest))
 		}
 		return note + ")"
 	}
@@ -617,7 +622,7 @@ func boundNote(p *pool, ledger, live int64, ignoreHolds bool) string {
 			less = append(less, fmtBytes(jobs)+" placed jobs have not used yet")
 		}
 		if others > 0 {
-			less = append(less, fmtBytes(others)+" that "+othersWords(p.othersNames)+", may take again")
+			less = append(less, fmtBytes(others)+" that "+othersWords(p.othersNames, p.othersRest)+", may take again")
 		}
 	}
 	if held > 0 {
@@ -856,6 +861,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	v.vmGuard = guardUnmeasured
 	var othersVM int64 // what the VM's other containers may still take (othersOf)
 	var othersVMNames []string
+	othersVMRest := false
 	for _, rt := range info.Runtimes {
 		rv := rtView{rt: rt, vm: rt.OwnMemory(info)}
 		if !rv.vm || !rv.rt.Available || v.vm != nil {
@@ -867,17 +873,30 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		// job left running, the owner's own) at the most each used since it
 		// started: booked by nobody, so kran's ledger there is that much
 		// smaller, and what they do not use now they may take again (SPEC
-		// §6.3). othersVM keeps it for the host's live figure below.
-		others, othersPending, othersNames := othersOf(m, rt.Kind)
-		othersVM, othersVMNames = othersPending, othersNames
+		// §6.3). Those at rest are booked by their use, less what the node
+		// keeps for one of them waking, where the node books by use and the
+		// VM is not short. othersVM keeps it for the host's live figure
+		// below.
+		rest := lendsMemory(st) && !lendStop(st, rt.Kind, true)
+		others, othersPending, rested, othersNames := othersOf(m, rt.Kind, rest)
+		given := int64(0)
+		if rested {
+			given = m.Runtimes[rt.Kind].OthersBooked - others
+		}
+		othersVM, othersVMNames, othersVMRest = othersPending, othersNames, rested
 		vp := &pool{capCPU: float64(rv.rt.CPUs), capMem: max(0, rv.rt.Mem-overhead-others), liveMem: unlimited, liveAsk: unlimited,
 			allocCPU: vmCPU, allocMem: vmMem, askCPU: vmAskCPU, askMem: vmAskMem,
 			askCapCPU: unboundedAsks, askCapMem: unlimited, press: vmPressure(v.host.press, 0),
-			othersBooked: others, othersPending: othersPending, othersNames: othersNames}
+			othersBooked: others, othersPending: othersPending, othersNames: othersNames, othersRest: rested, othersGiven: given}
 		if l := st.AskLimit; l != nil && v.host.capCPU > 0 && v.host.capMem > 0 {
 			// The node's ask bounds, as the same multiples of the VM's room.
 			vp.askCapCPU = vp.capCPU * l.CPUs / v.host.capCPU
 			vp.askCapMem = int64(float64(vp.capMem) * float64(l.Mem) / float64(v.host.capMem))
+			// What the containers at rest give back counts as their asks
+			// (their peaks), as a lender's ask counts beside its booking: a
+			// wave of jobs growing into their asks while the servers wake
+			// loses the same share as for lent job room (SPEC §6.3).
+			vp.askCapMem -= given
 		}
 		if rm, ok := m.Runtimes[rt.Kind]; ok && !m.Time.IsZero() {
 			pending, pendingAsk := othersPending, othersPending
@@ -978,6 +997,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		} else if othersVM > 0 {
 			v.host.othersPending, v.host.othersNames = othersVM, othersVMNames
 		}
+		v.host.othersRest = othersVMRest
 		busy := m.CPUBusy * float64(info.CPUs)
 		nonKran := math.Max(0, busy-visibleCPU)
 		v.host.cpuPenalty = math.Max(0, nonKran-st.Reserve.CPUs)
@@ -992,24 +1012,35 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 
 // othersOf is what the runtime's other containers (not kran's) count in a
 // runtime with memory of its own (proto.RuntimeMetrics.OthersBooked, SPEC
-// §6.3): booked, the most each used since it started; pending, the part of
-// that they do not use now.
-func othersOf(m proto.NodeMetrics, kind proto.RuntimeKind) (booked, pending int64, names []string) {
+// §6.3): booked, the most each used since it started, or, with rest, less
+// what the node says those at rest give back (OthersLent; rested: some
+// did); pending, the part of that they do not use now. A container at rest
+// is never counted below its use.
+func othersOf(m proto.NodeMetrics, kind proto.RuntimeKind, rest bool) (booked, pending int64, rested bool, names []string) {
 	rm, ok := m.Runtimes[kind]
 	if !ok || m.Time.IsZero() || rm.OthersBooked <= 0 {
-		return 0, 0, nil
+		return 0, 0, false, nil
 	}
 	for _, o := range rm.Others {
 		names = append(names, o.Name)
 	}
-	return rm.OthersBooked, max(0, rm.OthersBooked-max(0, rm.OthersUsed)), names
+	used := min(max(0, rm.OthersUsed), rm.OthersBooked)
+	booked = rm.OthersBooked
+	if lent := min(max(0, rm.OthersLent), booked-used); rest && lent > 0 {
+		booked, rested = booked-lent, true
+	}
+	return booked, booked - used, rested, names
 }
 
 // othersWords names the containers kran jobs created and left running, for
 // a wait reason: "containers jobs created, counted at their peak (a, b, c
-// and 2 more)".
-func othersWords(names []string) string {
+// and 2 more)"; with rest where some of them rest, booked by their use
+// (SPEC §6.3).
+func othersWords(names []string, rest bool) string {
 	s := "containers jobs created, counted at their peak"
+	if rest {
+		s += " or, at rest, their use"
+	}
 	if len(names) == 0 {
 		return s
 	}

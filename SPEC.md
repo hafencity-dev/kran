@@ -1464,7 +1464,7 @@ applies to it. A runtime with memory of its own has a pool of its own:
   booked with it (*a container job's reading includes the containers it
   created*, above), and counting its peak too would book it twice. Its
   peak is kept meanwhile, so once its creator has ended it counts at the
-  most it used since it started. Containers no kran job created (the machine's own
+  most it used since it started (until it rests, below). Containers no kran job created (the machine's own
   services, which may be many and large) are not counted so: their use is
   in the runtime's live reading, as it always was; their kept peaks, which
   only rise until they restart, would take room from every job there,
@@ -1490,6 +1490,72 @@ applies to it. A runtime with memory of its own has a pool of its own:
   2026-11-20 five test database servers on a 7.7 GiB VM, peaking at
   about 2.4 GiB together, sat outside every booking while lending handed
   out the jobs' unused caps, and the VM ran out at least nine times.
+* *A container at rest is booked by its use.* A container counted at its
+  peak (above) is *at rest* once, for 10 minutes, the job that created it
+  has not run on the node (whether or not its reading included it), its
+  readings came at most a minute apart in one life (a restart begins a new
+  one), and the most it used over those 10 minutes (its *level*) plus a
+  margin (a quarter of the level, at least 256 MiB) stays under its peak.
+  While it rests it is booked like any job, by its use: at its level plus
+  the margin. The level only falls while it rests (to the most of the
+  last 10 minutes), so the booking never creeps up and never lies below
+  what it used in the last 10 minutes. The first reading above its
+  booking ends the rest at that read: from it on it counts at its peak
+  again, and its 10 minutes start again. Together the containers at rest
+  give back what lies between each one's booking and its peak, less the
+  two largest such parts: those stay counted, the rise that may come
+  before the next reading shows it (a server's wake is a step, which no
+  learned rise of its own foretells, and wakes come together: the jobs
+  placed on that room are the ones whose tests wake the servers, and a
+  gate starts its lanes at once). Two or fewer at rest give nothing back.
+  What is given back counts for every job, a firm one and one of a held
+  class too, as booking by use does (*no exception for firm jobs or the
+  hold class*, above): the VM's ledger and its live memory, and so the
+  host's live figure through the VM's growth, count those containers at
+  their peaks less it. Two checks by asks still count their peaks: the
+  room a node holds for a class (§6.12) never rests on it (a job outside
+  the class needs its ask and the held room beside the asks within the
+  ledger less what is given back), and the ask bound (`mem_asks`) counts
+  it as their asks, as a lender's ask counts beside its booking, so a
+  wave of jobs growing into their asks while the servers wake loses the
+  same share as for lent job room. Nothing is given back where the node
+  books by asks (it lends no memory), while the VM or its host is short
+  (*never lent*, above), and without a fresh `docker stats` read (the
+  node reports none then; on a stressed machine, which reads every 30 s,
+  the figure is there for the 15 s after each read and gone for the next
+  15, which only ever counts more). The node reports it as
+  `runtime.others_lent`, and each container's part in `runtime.others`
+  (`lends`); `others_booked` stays the peaks, so an older origin counts
+  them at their peaks as before, and an older node reports nothing given
+  back. `kran status` shows a resting container's booking beside its peak
+  (the two kept for a wake: `at rest, kept at its peak for a wake`), and a
+  wait reason names them as `containers jobs created, counted at their
+  peak or, at rest, their use`. What this leaves open: more than two
+  servers waking within one reading, or a third waking while two are back
+  at their peaks before jobs ending give their room back, takes room jobs
+  were booked on, as a job growing back into what it lent does. It is
+  answered the same way: its peak counts at that read, admission stops
+  while the VM is short, then the squeeze, and last the kernel's kill
+  order, in which a server that outlives its job stands at 0 with the
+  owner's processes (§6.8) and so goes after kran's jobs, firm and class
+  jobs (kept, 50) among them; the peak rule alone had ruled that out.
+  Why 10 minutes: twice the 5 minutes of readings by which a job's booking
+  (`top`) and an idle reading are judged; a server used again within 10
+  minutes never rests below that use, and one its tool stops only after
+  hours idle is booked by its use for nearly all of them. Too short costs
+  more wakes into handed-out room, too long only room held for a while.
+  Why the margin: an idle database server drifts by tens of MiB
+  (autovacuum, checkpoints) without waking; a quarter, at least 256 MiB,
+  holds that drift without ending the rest each time, and more than that
+  is growth. Why by readings and not by a label: a label a tool sets on
+  its servers (say `kran.long-lived`) would not make a wake smaller or
+  later, so it would change nothing here, and no tool needs to set one.
+  On 2026-11-30 a Mac's VM counted 10.7 GiB of seven test database
+  servers at their peaks while they used 4.0 GiB; their creators had ended
+  long before, their tool stops them only after 3 hours idle, and jobs of
+  6 CPUs and 10 GiB (of the class that node holds room for, so none of
+  them could borrow) waited beside 10.5 free CPUs for the room they "may
+  take again".
 * *CPU on the host*: the runtime's CPUs are host threads, set aside for
   nobody, so the job's CPUs count in the host pool too, as before.
 * *The host's ledger* (`capacity_mem - Σ allocated_mem`): the job's

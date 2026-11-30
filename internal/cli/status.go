@@ -696,13 +696,28 @@ func memoryWaitLine(st proto.State) string {
 // owner sees why the machine lends less. "" when it counts none.
 func othersWords(n proto.NodeState) string {
 	var all []proto.OtherContainer
-	var sum int64
+	var sum, lent int64
 	for _, rm := range n.Metrics.Runtimes {
 		all = append(all, rm.Others...)
 		sum += rm.OthersBooked
+		lent += rm.OthersLent
 	}
 	if len(all) == 0 {
 		return ""
+	}
+	// The two that give back the most stay counted at their peaks for
+	// servers waking before a reading shows it (SPEC §6.3).
+	kept := map[int]bool{}
+	for range 2 {
+		best := -1
+		for i, o := range all {
+			if o.Lends > 0 && !kept[i] && (best < 0 || o.Lends > all[best].Lends) {
+				best = i
+			}
+		}
+		if best >= 0 {
+			kept[best] = true
+		}
 	}
 	var parts []string
 	for i, o := range all {
@@ -711,12 +726,27 @@ func othersWords(n proto.NodeState) string {
 			break
 		}
 		p := o.Name + " " + humanBytes(o.Counted)
+		var about []string
+		switch {
+		case kept[i]:
+			about = append(about, "at rest, kept at its peak for a wake")
+		case o.Lends > 0:
+			about = append(about, "at rest, booked at "+humanBytes(o.Counted-o.Lends))
+		}
 		if o.CreatedBy != "" {
-			p += " (made by job " + o.CreatedBy + ")"
+			about = append(about, "made by job "+o.CreatedBy)
+		}
+		if len(about) > 0 {
+			p += " (" + strings.Join(about, ", ") + ")"
 		}
 		parts = append(parts, p)
 	}
-	return fmt.Sprintf("counts %s jobs created at their peak, %s: %s", plural(len(all), "1 container", fmt.Sprintf("%d containers", len(all))), humanBytes(sum), strings.Join(parts, ", "))
+	rest := ""
+	if lent > 0 {
+		// SPEC §6.3: those at rest are booked by their use, less two wakes.
+		rest = fmt.Sprintf(" (%s of it given back at rest)", humanBytes(lent))
+	}
+	return fmt.Sprintf("counts %s jobs created at their peak, %s%s: %s", plural(len(all), "1 container", fmt.Sprintf("%d containers", len(all))), humanBytes(sum), rest, strings.Join(parts, ", "))
 }
 
 // vmDiskWords says when the host under a Mac's VM disk bounds the disk free

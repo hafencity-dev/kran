@@ -922,6 +922,110 @@ func TestVMOthersAreBooked(t *testing.T) {
 	}
 }
 
+// SPEC §6.3, "a container at rest is booked by its use": test database
+// servers in a 40 GiB VM (38 after its overhead) peaked at 20 GiB together
+// and use 2 GiB now. At rest the node says they give back 14 GiB (each
+// booked at its use and margin, the two largest wakes kept). With 26 GiB
+// available in the VM a job of 16 GiB fits: ledger 38 - 6 = 32, live 26 -
+// 2 - 4 = 20, where at their peaks the live memory leaves 6. That holds
+// for every job, a firm one and one of the class a node holds room for
+// too, as the owner decided for booking by use. Where the node reports
+// nothing given back (an older node, a stale read), books by asks (lends
+// no memory) or its VM is short, the peaks count and the job waits.
+func TestVMOthersAtRestAreBookedByUse(t *testing.T) {
+	noSock := withReq(func(r *proto.Requirements) { r.NoDocker = true })
+	node := func(lends []string, vmAvail, lent int64, hold bool) func(time.Time) proto.NodeState {
+		return func(now time.Time) proto.NodeState {
+			n := macVM(lends, vmAvail)(now)
+			if hold {
+				n.AcceptRule = &proto.AcceptRule{Hold: &proto.AcceptHold{CPUs: 4, Mem: 4 * gib, For: []string{"class=ci"}}}
+			}
+			rm := n.Metrics.Runtimes[proto.RuntimeContainer]
+			rm.OthersBooked, rm.OthersUsed, rm.OthersLent = 20*gib, 2*gib, lent
+			rm.Others = []proto.OtherContainer{{Name: "db-dev", Counted: 12 * gib, Used: gib, CreatedBy: "0hgone", Lends: 10 * gib},
+				{Name: "db-gate1", Counted: 8 * gib, Used: gib, CreatedBy: "0hgone", Lends: lent}}
+			n.Metrics.Runtimes[proto.RuntimeContainer] = rm
+			return n
+		}
+	}
+	mem := []string{proto.LendCPUs, proto.LendMem}
+	for _, tc := range []struct {
+		name string
+		node func(time.Time) proto.NodeState
+		opts []jobOpt
+		fits bool
+	}{
+		{"at rest", node(mem, 26*gib, 14*gib, false), nil, true},
+		{"at rest, a firm job", node(mem, 26*gib, 14*gib, false), []jobOpt{firmJob()}, true},
+		{"at rest, a job of the held class", node(mem, 26*gib, 14*gib, true), []jobOpt{classJob()}, true},
+		{"nothing given back (older node, stale read)", node(mem, 26*gib, 0, false), nil, false},
+		{"the node books by asks", node([]string{proto.LendCPUs}, 26*gib, 14*gib, false), nil, false},
+		{"the VM is short", node(mem, 3*gib, 14*gib, false), nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &fakeClock{t0}
+			s := schedAt(t, clk, "here", smallOrigin(t0), tc.node(t0))
+			tk := s.Submit(newJob("b", "x", 4, 16*gib, 600, append([]jobOpt{onNode("there"), noSock}, tc.opts...)...))
+			if !tc.fits {
+				pending(t, tk)
+				if r := reason(s, "b"); !strings.Contains(r, "there's Linux VM") || strings.Contains(r, "at rest") {
+					t.Fatalf("reason %q", r)
+				}
+				return
+			}
+			if pl := placed(t, tk); pl.Runtime != proto.RuntimeContainer {
+				t.Fatalf("b: %+v", pl)
+			}
+			// A second one does not fit: with the containers at rest booked
+			// at 6 GiB the live memory leaves 20 - 16 = 4 GiB, and the reason
+			// says how they are counted.
+			pending(t, s.Submit(newJob("c", "y", 4, 8*gib, 600, append([]jobOpt{onNode("there"), noSock}, tc.opts...)...)))
+			if r := reason(s, "c"); !strings.Contains(r, "containers jobs created, counted at their peak or, at rest, their use (db-dev, db-gate1)") {
+				t.Fatalf("reason %q", r)
+			}
+		})
+	}
+	// The room a node holds for a class never rests on what they give
+	// back: with 34 GiB available (live 28) a job outside the class needs
+	// its ask and the held 8 GiB beside the asks within 32 - 14 = 18 GiB,
+	// as at their peaks, and waits; the class's own job fits.
+	held := func(now time.Time) proto.NodeState {
+		n := node(mem, 34*gib, 14*gib, false)(now)
+		n.AcceptRule = &proto.AcceptRule{Hold: &proto.AcceptHold{CPUs: 4, Mem: 8 * gib, For: []string{"class=ci"}}}
+		return n
+	}
+	s := schedAt(t, &fakeClock{t0}, "here", smallOrigin(t0), held(t0))
+	pending(t, s.Submit(newJob("out", "x", 4, 16*gib, 600, onNode("there"), noSock)))
+	placed(t, s.Submit(newJob("in", "y", 4, 16*gib, 600, onNode("there"), noSock, classJob())))
+	// The ask bound counts what they give back as their asks: with
+	// mem_asks at 1.0 of the room, asks may reach 32 - 14 = 18 GiB, so a
+	// job of 20 waits though bookings and live memory leave room for it.
+	bound := func(now time.Time) proto.NodeState {
+		n := node(mem, 26*gib, 14*gib, false)(now)
+		n.AskLimit = &proto.Resources{CPUs: 1000, Mem: n.Info.MemTotal - n.Reserve.Mem}
+		return n
+	}
+	s = schedAt(t, &fakeClock{t0}, "here", smallOrigin(t0), bound(t0))
+	pending(t, s.Submit(newJob("big", "x", 4, 20*gib, 600, onNode("there"), noSock)))
+	if r := reason(s, "big"); !strings.Contains(r, "they may ask for together") {
+		t.Fatalf("reason %q", r)
+	}
+	placed(t, s.Submit(newJob("small", "y", 4, 16*gib, 600, onNode("there"), noSock)))
+	// The node's own admission judges the same way.
+	for _, lent := range []int64{14 * gib, 0} {
+		me := func(now time.Time) proto.NodeState {
+			n := node(mem, 26*gib, lent, false)(now)
+			n.Self, n.Link = true, proto.LinkInfo{}
+			return n
+		}
+		s := schedAt(t, &fakeClock{t0}, "there", me(t0))
+		_, err := s.Admit(newJob("f", "x", 4, 16*gib, 600, noSock, firmJob()), proto.RuntimeContainer)
+		if (err == nil) != (lent > 0) {
+			t.Fatalf("admission with %d GiB given back: %v", lent>>30, err)
+		}
+	}
+}
+
 // The reviewer's probe (OOM round 2): a 40 GiB VM that holds 24 GiB for a
 // class, a 7 GiB job of the class pinned there. The machine's own services
 // are not counted at their kept peaks (no kran job created them: the node

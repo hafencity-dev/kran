@@ -142,6 +142,7 @@ type dockerProbe struct {
 	others                   map[string]*otherCtr
 	othersAt                 time.Time // the last stats read the sums below come from
 	othersBooked, othersUsed int64
+	othersLent               int64 // what of othersBooked the containers at rest give back (lentOf)
 	othersList               []proto.OtherContainer
 
 	// The reading taken inside the runtime (inside.go).
@@ -404,11 +405,13 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 		fresh := host.Time.Sub(d.othersAt) <= dockerStatsFresh
 		rm.OthersBooked = d.othersBooked
 		if fresh {
-			rm.OthersUsed = d.othersUsed
+			// A rest is judged by readings: without a fresh one nothing is
+			// given back (SPEC §6.3, "a container at rest is booked by its use").
+			rm.OthersUsed, rm.OthersLent = d.othersUsed, d.othersLent
 		}
 		for _, o := range d.othersList {
 			if !fresh {
-				o.Used = 0
+				o.Used, o.Lends = 0, 0
 			}
 			rm.Others = append(rm.Others, o)
 		}

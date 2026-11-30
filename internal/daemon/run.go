@@ -132,6 +132,12 @@ func run(ctx context.Context, opts Options) error {
 				return (*m).MeasuringCreated()
 			}
 			return nil
+		},
+		RunningJobs: func() []string {
+			if m := exActive.Load(); m != nil {
+				return (*m).Active()
+			}
+			return nil
 		}})
 	self, err := selfexe.Path()
 	if err != nil {

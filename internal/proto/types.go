@@ -282,6 +282,13 @@ type RuntimeMetrics struct {
 	// or not read.
 	OthersBooked int64 `json:"others_booked,omitempty"`
 	OthersUsed   int64 `json:"others_used,omitempty"`
+	// OthersLent is the part of OthersBooked the containers at rest give
+	// back (SPEC §6.3, "a container at rest is booked by its use"): Σ
+	// OtherContainer.Lends less the two largest, which stay counted for
+	// servers waking before a reading shows it. The scheduler books them at
+	// OthersBooked - OthersLent where the node books by use and its runtime
+	// is not short. 0 without a fresh stats read, and from an older node.
+	OthersLent int64 `json:"others_lent,omitempty"`
 	// Others are those containers one by one, the largest count first:
 	// what kran status shows, so a machine's owner sees why it lends less.
 	Others []OtherContainer `json:"others,omitempty"`
@@ -297,6 +304,11 @@ type OtherContainer struct {
 	// its memory limit.
 	Counted int64 `json:"counted"`
 	Used    int64 `json:"used,omitempty"` // now; 0 without a fresh read
+	// Lends is, for a container at rest (its creator gone and its use
+	// settled below its peak for 10 minutes, SPEC §6.3), what of Counted
+	// lies above its booking by use, Counted - Lends. 0: counted at its
+	// peak.
+	Lends int64 `json:"lends,omitempty"`
 	// CreatedBy is the kran job that created it through kran's Docker proxy
 	// (its kran.created_by label); "" for one created otherwise.
 	CreatedBy string `json:"created_by,omitempty"`

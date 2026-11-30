@@ -253,6 +253,15 @@ func TestStatusShowsMachineOOMEndsAndCountedContainers(t *testing.T) {
 			t.Fatalf("status lacks %q:\n%s", want, got)
 		}
 	}
+	// A container at rest (SPEC §6.3) shows its booking beside its peak.
+	rm := st.Nodes[1].Metrics.Runtimes[proto.RuntimeContainer]
+	rm.OthersLent, rm.Others[0].Lends, rm.Others[1].Lends, rm.Others[2].Lends = 64<<20, 1280<<20, 256<<20, 64<<20
+	st.Nodes[1].Metrics.Runtimes[proto.RuntimeContainer] = rm
+	out.Reset()
+	a.printStatus(st, time.Now())
+	if want := "counts 4 containers jobs created at their peak, 2.5 GiB (64.0 MiB of it given back at rest): db-dev-twin 1.8 GiB (at rest, kept at its peak for a wake, made by job 0hpzz1), db-dev 512.0 MiB (at rest, kept at its peak for a wake, made by job 0hpzz1), db-gate1 128.0 MiB (at rest, booked at 64.0 MiB)"; !strings.Contains(out.String(), want) {
+		t.Fatalf("status lacks %q:\n%s", want, out.String())
+	}
 	b, _ := json.Marshal(st.Nodes[1])
 	if !strings.Contains(string(b), `"runtime_oom_today":3`) || !strings.Contains(string(b), `"own_cap_today":2`) || !strings.Contains(string(b), `"created_by":"0hpzz1"`) {
 		t.Fatalf("json %s", b)
