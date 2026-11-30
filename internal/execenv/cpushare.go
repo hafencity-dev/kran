@@ -106,6 +106,7 @@ type cpuShare struct {
 	loggedAt   time.Time
 	loggedJobs string
 	loggedFail bool
+	unlogged   bool // a change was held back since the last line
 	// retriedAt: when updates that had failed were last sent again (the
 	// lending tick does not resend them more often than shareEvery).
 	retriedAt time.Time
@@ -172,6 +173,7 @@ func (m *manager) shareJoin(id string, ask, pool float64) float64 {
 	m.shareInitLocked()
 	m.share.pool = pool
 	m.share.starting[id] = ask
+	delete(m.share.setupGone, id)
 	asks := map[string]float64{}
 	for mid, mm := range m.shareMembersLocked() {
 		asks[mid] = mm.ask
@@ -198,6 +200,7 @@ func (m *manager) shareLeave(id string) {
 	_, a := m.share.applied[id]
 	delete(m.share.starting, id)
 	delete(m.share.applied, id)
+	delete(m.share.setupGone, id) // the same id may start here again, with a setup of its own
 	m.share.mu.Unlock()
 	if s || a {
 		m.shareKick()
@@ -408,12 +411,18 @@ func (m *manager) shareRebalanceFrom(ctx context.Context, tick bool) {
 	if changed && lendNow && len(failed) == 0 && !m.share.loggedFail && jobs == m.share.loggedJobs &&
 		!m.share.loggedAt.IsZero() && m.now().Sub(m.share.loggedAt) < time.Minute {
 		changed = false
+		m.share.unlogged = true
+	}
+	if note == "" && m.share.unlogged && m.now().Sub(m.share.loggedAt) >= time.Minute {
+		// A quiet pass after a held-back line: the ceilings in force now.
+		note, changed = m.share.note+" (held back, in force since)", true
 	}
 	if note != "" {
 		m.share.note = note
 	}
 	if changed {
 		m.share.loggedAt, m.share.loggedJobs, m.share.loggedFail = m.now(), jobs, len(failed) > 0
+		m.share.unlogged = false
 	}
 	m.share.mu.Unlock()
 	if changed && m.logf != nil {

@@ -358,3 +358,27 @@ func TestShareFailedUpdateIsSentAgain(t *testing.T) {
 		t.Fatalf("%v: a must be set to 12 once its container exists", got)
 	}
 }
+
+// A job's "setup has ended" mark goes with the job: the same id started
+// here again has a setup container of its own that must follow its ceiling.
+func TestShareSetupMarkGoesWithTheJob(t *testing.T) {
+	r := newShareRig("share")
+	r.m.shareJoin("a", 4, 18)
+	r.m.share.mu.Lock()
+	r.m.share.setupGone = map[string]bool{"a": true} // its own container took a ceiling
+	r.m.share.mu.Unlock()
+	r.m.shareLeave("a")
+	r.m.share.mu.Lock()
+	gone := r.m.share.setupGone["a"]
+	r.m.share.setupGone["a"] = true
+	r.m.share.mu.Unlock()
+	if gone {
+		t.Fatal("the mark outlived the job")
+	}
+	r.m.shareJoin("a", 4, 18) // started here again
+	r.m.share.mu.Lock()
+	defer r.m.share.mu.Unlock()
+	if r.m.share.setupGone["a"] {
+		t.Fatal("a new start of the same id kept the old mark")
+	}
+}
