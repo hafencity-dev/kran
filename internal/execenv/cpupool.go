@@ -10,7 +10,8 @@ import (
 
 // A job's CPUs (SPEC §6.8, accept.cpu_cap). An ask is an estimate that
 // places a job and weighs it against other jobs, never a cap: with "pool"
-// (the default) a container job may use every CPU kran may use on the
+// (switched on per machine; "ask" is this version's default) a container
+// job may use every CPU kran may use on the
 // machine, the machine's CPUs less its reserve, and under contention the
 // kernel divides them by weights in proportion to the jobs' asks. The
 // machine's own room is kept by one cpuset that every job container shares
@@ -221,7 +222,8 @@ type cpuPlan struct {
 	Niced    bool
 }
 
-// planCPUs sets a container job's CPU fields. "ask" caps it at its ask.
+// planCPUs sets a container job's CPU fields. "ask" (or "", this
+// version's default) caps it at its ask.
 // Otherwise it is weighted by its ask and bounded by the pool: the shared
 // cpuset where Docker can set one, and always a quota of the pool's size
 // (which a cpuset of that size never reaches: no throttling); without a
@@ -229,7 +231,7 @@ type cpuPlan struct {
 // together. CPUs not known: "ask" (why says so).
 func planCPUs(spec *superSpec, p cpuPlan) (why string) {
 	spec.CPUAskCap, spec.CPUSet, spec.CPUPoolMax, spec.CPUShares = false, "", 0, 0
-	if p.CapMode == "ask" {
+	if p.CapMode != "pool" { // "ask", and "" (this version's default)
 		spec.CPUAskCap = true
 		return ""
 	}

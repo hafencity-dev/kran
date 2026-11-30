@@ -34,8 +34,13 @@ echo "ca=$ca"`
 
 // accessKeyFor names what the check's verdict depends on.
 func (m *manager) accessKeyFor(dk *dockerEnv) string {
+	// The CPUs a container may run on and the conversion of its shares
+	// (cpupool.go) are read with the verdict: a resized VM (NCPU) or a new
+	// engine (its runc) reads them again, or a stale CPU list would give
+	// every job a cpuset or quota Docker refuses.
 	return strings.Join([]string{m.imageTag(), dk.host, dk.hostSocket(), strconv.FormatBool(m.useVolume()),
-		strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid()), strconv.Itoa(dk.sockGID)}, "|")
+		strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid()), strconv.Itoa(dk.sockGID),
+		strconv.Itoa(dk.info.NCPU), dk.info.ServerVersion}, "|")
 }
 
 // checkAccessLocked tells whether a container job here can write its
@@ -63,6 +68,7 @@ func (m *manager) checkAccessLocked(ctx context.Context, dk *dockerEnv) string {
 	was := dk.accessKey == key && dk.accessWhy != ""
 	dk.accessKey, dk.accessWhy, dk.accessAt = key, why, m.now()
 	dk.cpuIDs, dk.cpuConv = cpu.ids, cpu.conv
+	m.logCPUReading(cpu)
 	switch {
 	case why != "":
 		m.logf("container runtime: %s", why)
@@ -92,10 +98,34 @@ func (m *manager) refreshAccess(ctx context.Context, dk *dockerEnv) string {
 	return m.checkAccessLocked(ctx, dk)
 }
 
-// cpuReading is what the access check read of the CPUs.
+// cpuReading is what the access check read of the CPUs; cw and ca are
+// its raw answers.
 type cpuReading struct {
-	ids  []int
-	conv cpuConv
+	ids    []int
+	conv   cpuConv
+	cw, ca string
+}
+
+// logCPUReading says what the access check read of the CPUs, once per
+// change (also where jobs are capped at their ask: what a switch to the
+// pool would use is in the log before it is used).
+func (m *manager) logCPUReading(cpu cpuReading) {
+	var line string
+	switch {
+	case len(cpu.ids) == 0:
+		line = fmt.Sprintf("the CPUs a container may run on are not known (the check read %q); a pool job is capped at its ask", cpu.ca)
+	case cpu.conv == cpuConvUnknown:
+		line = fmt.Sprintf("containers may run on CPUs %s; the runtime's conversion of --cpu-shares to weights was not read (the check read %q), the newer one is assumed", cpuList(cpu.ids), cpu.cw)
+	default:
+		line = fmt.Sprintf("containers may run on CPUs %s; --cpu-shares 256 became weight %s", cpuList(cpu.ids), cpu.cw)
+	}
+	m.cpuNoteMu.Lock()
+	changed := line != m.cpuRead
+	m.cpuRead = line
+	m.cpuNoteMu.Unlock()
+	if changed && m.logf != nil {
+		m.logf("container runtime: %s", line)
+	}
 }
 
 // runAccessCheck runs the check's container. why is the verdict ("" =
@@ -131,9 +161,11 @@ func (m *manager) runAccessCheck(ctx context.Context, dk *dockerEnv) (why string
 	ws, so := "", ""
 	for _, l := range strings.Split(string(out), "\n") {
 		if v, ok := strings.CutPrefix(l, "cw="); ok {
+			cpu.cw = strings.TrimSpace(v)
 			cpu.conv = cpuConvOf(v)
 		}
 		if v, ok := strings.CutPrefix(l, "ca="); ok {
+			cpu.ca = strings.TrimSpace(v)
 			cpu.ids = parseCPUList(v)
 		}
 		if v, ok := strings.CutPrefix(l, "ws="); ok {

@@ -64,11 +64,12 @@ type AcceptConfig struct {
 	MeasuredBooking *bool `toml:"measured_booking"`
 	Nice            int   `toml:"nice"`
 	// CPUCap is what bounds a container job's CPUs here (SPEC §6.8):
-	// "pool" (the default, also "") lets every job use every CPU kran may
-	// use on this machine (its CPUs less the reserve, one cpuset for all
-	// job containers) and divides them under contention by weights in
-	// proportion to the jobs' asks; "ask" caps each job at its ask
-	// (`docker run --cpus`), as kran did before.
+	// "pool" lets every job use every CPU kran may use on this machine
+	// (its CPUs less the reserve, one cpuset for all job containers) and
+	// divides them under contention by weights in proportion to the jobs'
+	// asks; "ask" (the default in this version, also "") caps each job at
+	// its ask (`docker run --cpus`), as kran did before. A later version
+	// makes "pool" the default once every machine runs it.
 	CPUCap string `toml:"cpu_cap"`
 	// StartDrained: a machine whose pause state was never set (by
 	// `kran drain` or `kran resume`, from anywhere) starts drained, so it

@@ -196,7 +196,7 @@ io_pressure_max = 50          # no new job while I/O pressure (PSI some avg10, %
 io_pressure_window = "60s"    # how long it must stay above
 measured_booking = true       # false: book a job's --cpus/--mem flag here, not its measured need (§6.6)
 nice = 10                     # remote jobs run niced
-cpu_cap = "pool"              # "pool": a container job may use every CPU kran may use here (CPUs less the reserve), weighted by its ask; "ask": capped at its ask (§6.8); read at daemon start, unknown to older kran
+cpu_cap = "ask"               # "ask" (this version's default): capped at its ask; "pool": a container job may use every CPU kran may use here (CPUs less the reserve), weighted by its ask (§6.8); read at daemon start, unknown to older kran
 start_drained = false         # true: join drained until `kran resume` (§6.9)
 pause_from = []               # who may drain, resume or set the reserve of this machine; [] = every linked machine (§6.9, §6.13)
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>) (§6.11)
@@ -2924,8 +2924,11 @@ cache, as an older target does.
   (and kran.slice's) business, and kran says when it struck:
 * CPUs (`accept.cpu_cap`; `ctrCPUArgs`, `cpupool.go`). An ask (`--cpus`,
   a rule's `cpus`, the estimate) places a job and weighs it against other
-  jobs; it is never a cap. With `"pool"` (the default) a container job is
-  not capped at its ask:
+  jobs; it is never a cap. With `"pool"` a container job is not capped at
+  its ask. In this version `"pool"` is switched on per machine (`cpu_cap =
+  "pool"`, then a daemon restart) and `"ask"` is the default, so the
+  version installs as a plain upgrade; a later version makes `"pool"` the
+  default once every machine runs it:
   * **Weight in proportion to the ask.** Its cgroup `cpu.weight` is 100
     per CPU of its limit (`Requirements.LimitsFor`: booking or flag,
     whichever is more; at least one CPU), 25 per CPU when niced
@@ -2950,7 +2953,9 @@ cache, as an older target does.
     reserve keeps the lowest-numbered ones (CPU 0 takes most interrupts).
     Where containers may use no more than that anyway (a Mac's Docker VM
     of 11 CPUs on a host of 12 with a reserve of 1) no cpuset is needed:
-    the VM's fixed size is the bound. Beside it always `--cpus <the pool's
+    the VM's fixed size is the bound. The CPU list and the conversion are
+    read again when Docker's CPU count or version changes (a resized VM,
+    a new engine). Beside it always `--cpus <the pool's
     size>`: a quota as large as the cpuset never throttles, and `cpu.max`
     keeps saying what the job may use, so tools that size by the quota
     (Go ≥ 1.25, a script reading `cpu.max`) size to the pool. Where Docker
@@ -2960,7 +2965,11 @@ cache, as an older target does.
     against several together; the daemon logs it once.
   * **Fail closed.** When the CPUs a container may run on are not known
     (the access check has not run or could not read them), a job gets the
-    `"ask"` arguments, never none.
+    `"ask"` arguments, never none. The daemon logs the reading once per
+    change, also on a machine in `"ask"` mode, so it can be read before
+    the switch: `container runtime: containers may run on CPUs 0-23;
+    --cpu-shares 256 became weight 35`, or that the CPUs are not known or
+    the conversion was not read.
 
   Nothing here needs root: Docker applies the arguments to the container it
   creates. A reserve changed while jobs run reaches new jobs only (§6.13).
@@ -2978,7 +2987,8 @@ cache, as an older target does.
   service restart`, and running jobs keep the arguments they started with.
   A daemon older than the key refuses a `config.toml` that names it
   (unknown keys are errors): write it only on a machine that already runs
-  this version, and remove it before going back to an older one.
+  this version, and remove it before going back to an older one. The way
+  back from `"pool"` is deleting the key and restarting.
 * Kill order (container jobs): when a Linux VM (a Mac's Docker VM) or a
   Linux host runs out of memory as a whole, its kernel ends the process
   with the highest badness: resident memory plus `oom_score_adj`

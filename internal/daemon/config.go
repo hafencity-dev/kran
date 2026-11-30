@@ -49,7 +49,7 @@ type AcceptConfig struct {
 	ReserveMem  int64
 	MaxJobs     int
 	Nice        int
-	// CPUCap is accept.cpu_cap ("" = "pool"; SPEC §6.8).
+	// CPUCap is accept.cpu_cap ("" = "ask" in this version; SPEC §6.8).
 	CPUCap string
 	// IOPressureMax and IOPressureWindow: accept.io_pressure_max (percent,
 	// 0 = off) and io_pressure_window (0 = 60 s); SPEC §6.3.

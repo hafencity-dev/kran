@@ -190,7 +190,8 @@ func TestCtrCPUArgs(t *testing.T) {
 	}
 }
 
-// planCPUs: "ask" caps at the ask; the pool gives a weight by the ask, the
+// planCPUs: "ask", and no cap mode (this version's default), cap at the
+// ask; the pool gives a weight by the ask, the
 // cpuset where Docker can set one and needs one, and always a quota of the
 // pool's size; CPUs not known fall back to "ask" (never unbounded over the
 // reserve) and say why.
@@ -204,12 +205,13 @@ func TestPlanCPUs(t *testing.T) {
 		why  string
 	}{
 		{"ask", cpuPlan{CapMode: "ask", Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2}, superSpec{CPUAskCap: true}, ""},
-		{"pool, cpuset", cpuPlan{Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUSet: "6-23", CPUPoolMax: 18}, ""},
-		{"pool named", cpuPlan{CapMode: "pool", Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUSet: "6-23", CPUPoolMax: 18}, ""},
-		{"pool, no cpuset support", cpuPlan{Reserve: 6, IDs: ids, HostCPUs: 24, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUPoolMax: 18}, "cannot pin"},
-		{"pool, VM within the host less its reserve", cpuPlan{Reserve: 4, IDs: ids, HostCPUs: 28, CPUSet: true, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUPoolMax: 24}, ""},
-		{"pool, conversion not read", cpuPlan{IDs: ids, HostCPUs: 24, CPUSet: true, Niced: true}, superSpec{CPUShares: sh, CPUPoolMax: 24}, "newer one (1024 → 100) is assumed"},
-		{"CPUs not known", cpuPlan{Reserve: 6, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2}, superSpec{CPUAskCap: true}, "not known"},
+		{"pool, cpuset", cpuPlan{CapMode: "pool", Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUSet: "6-23", CPUPoolMax: 18}, ""},
+		{"no cap mode: this version's default is ask", cpuPlan{Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2, Niced: true}, superSpec{CPUAskCap: true}, ""},
+		{"an unknown cap mode is ask", cpuPlan{CapMode: "burst", Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2}, superSpec{CPUAskCap: true}, ""},
+		{"pool, no cpuset support", cpuPlan{CapMode: "pool", Reserve: 6, IDs: ids, HostCPUs: 24, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUPoolMax: 18}, "cannot pin"},
+		{"pool, VM within the host less its reserve", cpuPlan{CapMode: "pool", Reserve: 4, IDs: ids, HostCPUs: 28, CPUSet: true, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUPoolMax: 24}, ""},
+		{"pool, conversion not read", cpuPlan{CapMode: "pool", IDs: ids, HostCPUs: 24, CPUSet: true, Niced: true}, superSpec{CPUShares: sh, CPUPoolMax: 24}, "newer one (1024 → 100) is assumed"},
+		{"CPUs not known", cpuPlan{CapMode: "pool", Reserve: 6, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2}, superSpec{CPUAskCap: true}, "not known"},
 	} {
 		spec := superSpec{CPUs: 4, CPUSet: "stale", CPUPoolMax: 3, CPUShares: 7}
 		why := planCPUs(&spec, c.plan)
@@ -252,7 +254,7 @@ func TestAccessCheckReadsTheCPUs(t *testing.T) {
 	// No cpuset support here: the per-job quota, and one log line for two jobs.
 	for i := 0; i < 2; i++ {
 		spec := superSpec{CPUs: 4}
-		m.containerCPUs(&spec, &StartRequest{ReserveCPUs: 2, Nice: 10}, dk)
+		m.containerCPUs(&spec, &StartRequest{CPUCap: "pool", ReserveCPUs: 2, Nice: 10}, dk)
 		if spec.CPUAskCap || spec.CPUSet != "" || spec.CPUPoolMax <= 0 || spec.CPUShares != cpuShares(4, true, cpuConvV2) {
 			t.Fatalf("job %d: %+v", i, spec)
 		}
@@ -260,6 +262,9 @@ func TestAccessCheckReadsTheCPUs(t *testing.T) {
 	te.log.mu.Lock()
 	logged := te.log.buf.String()
 	te.log.mu.Unlock()
+	if !strings.Contains(logged, "containers may run on CPUs 0-23; --cpu-shares 256 became weight 35") {
+		t.Errorf("the reading is not in the log:\n%s", logged)
+	}
 	if n := strings.Count(logged, "cannot pin a container"); n > 1 {
 		t.Errorf("the note was logged %d times:\n%s", n, logged)
 	}
@@ -270,5 +275,58 @@ func TestCPUsAskEnv(t *testing.T) {
 		if got := cpusAskEnv(ask); got != want {
 			t.Errorf("%v: %q, want %q", ask, got, want)
 		}
+	}
+}
+
+// The CPU reading is cached with the access check's verdict, which a
+// passing check keeps: a changed CPU count (a resized VM) or Docker
+// version (its runc) runs the check again, or a stale CPU list would give
+// every job a cpuset or quota Docker refuses; the same Docker does not.
+func TestAccessCheckRunsAgainWhenTheCPUsChange(t *testing.T) {
+	te := newTestEnv(t)
+	m := te.m
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "docker")
+	answer := filepath.Join(dir, "ca")
+	os.WriteFile(answer, []byte("0-11"), 0o644)
+	script := "#!/bin/sh\necho x >> " + filepath.Join(dir, "calls") + "\nprintf 'ws=ok\\nso=ok\\ncw=35\\nca=%s\\n' \"$(cat " + answer + ")\"\n"
+	if err := os.WriteFile(cli, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	read := func(dk *dockerEnv) []int {
+		dk.mu.Lock()
+		defer dk.mu.Unlock()
+		if why := m.checkAccessLocked(context.Background(), dk); why != "" {
+			t.Fatalf("verdict %q", why)
+		}
+		return dk.cpuIDs
+	}
+	newDK := func(ncpu int, ver string, old *dockerEnv) *dockerEnv {
+		dk := &dockerEnv{cli: cli, cliEnv: []string{"PATH=/usr/bin:/bin"}, info: dockerInfo{ID: "d", NCPU: ncpu, ServerVersion: ver}}
+		if old != nil {
+			dk.inherit(old)
+		}
+		return dk
+	}
+	dk := newDK(12, "29.2.1", nil)
+	if ids := read(dk); !reflect.DeepEqual(ids, seqCPUs(12)) || callCount(dir) != 1 {
+		t.Fatalf("first: %v, %d checks", ids, callCount(dir))
+	}
+	// A refresh of the same Docker keeps the reading, with no new check.
+	dk = newDK(12, "29.2.1", dk)
+	if ids := read(dk); !reflect.DeepEqual(ids, seqCPUs(12)) || callCount(dir) != 1 {
+		t.Fatalf("same Docker: %v, %d checks", ids, callCount(dir))
+	}
+	// The VM shrank to 8 CPUs.
+	os.WriteFile(answer, []byte("0-7"), 0o644)
+	dk = newDK(8, "29.2.1", dk)
+	if ids := read(dk); !reflect.DeepEqual(ids, seqCPUs(8)) || callCount(dir) != 2 {
+		t.Fatalf("resized: %v, %d checks", ids, callCount(dir))
+	}
+	// A new engine: read again.
+	dk = newDK(8, "29.3.0", dk)
+	read(dk)
+	if callCount(dir) != 3 {
+		t.Fatalf("new engine: %d checks", callCount(dir))
 	}
 }

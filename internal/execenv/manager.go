@@ -104,6 +104,7 @@ type manager struct {
 	// once per change.
 	cpuNoteMu sync.Mutex
 	cpuNote   string
+	cpuRead   string // the last CPU reading logged (access.go)
 	now       func() time.Time
 	blobs     *blobStore
 	pool      *slotPool

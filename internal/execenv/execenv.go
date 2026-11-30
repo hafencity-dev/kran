@@ -68,8 +68,9 @@ type StartRequest struct {
 	// cap. 0: the host's available memory applies (measured at start).
 	MemAvailable int64
 	Nice         int
-	// CPUCap is the machine's accept.cpu_cap ("ask": a container job is
-	// capped at its ask; else it may use every CPU kran may use here) and
+	// CPUCap is the machine's accept.cpu_cap ("pool": a container job may
+	// use every CPU kran may use here; else, "ask" or "", it is capped at
+	// its ask) and
 	// ReserveCPUs the machine's CPU reserve in force (SPEC §6.8, §6.13).
 	CPUCap      string
 	ReserveCPUs float64
