@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -15,8 +16,8 @@ import (
 // Only a Mac's VM with the cgroupfs driver on cgroup v2 has a pool parent,
 // and its name carries the daemon's namespace.
 func TestPoolParentWhere(t *testing.T) {
-	m := &manager{ns: "kran", tun: tunables{forceVolume: true}}
-	vm := &dockerEnv{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "2"}}
+	m := &manager{ns: "kran", tun: tunables{forceVolume: true}, logf: func(string, ...any) {}}
+	vm := &dockerEnv{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "2", CPUSet: true}}
 	if got := m.poolParent(vm); got != "/kran-pool" {
 		t.Fatalf("parent %q, want /kran-pool", got)
 	}
@@ -25,8 +26,9 @@ func TestPoolParentWhere(t *testing.T) {
 		t.Fatalf("a scratch daemon's parent %q", got)
 	}
 	for _, dk := range []*dockerEnv{nil,
-		{info: dockerInfo{CgroupDriver: "systemd", CgroupVersion: "2"}},
-		{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "1"}}} {
+		{info: dockerInfo{CgroupDriver: "systemd", CgroupVersion: "2", CPUSet: true}},
+		{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "1", CPUSet: true}},
+		{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "2"}}} {
 		if got := m.poolParent(dk); got != "" {
 			t.Fatalf("%+v: parent %q, want none", dk, got)
 		}
@@ -90,7 +92,7 @@ func TestEnsurePoolParent(t *testing.T) {
 		}
 		return "ok " + cpus, nil
 	}
-	dk := &dockerEnv{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "2"}}
+	dk := &dockerEnv{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "2", CPUSet: true}}
 	if !m.ensurePoolParent(context.Background(), dk, "/kran-pool", "8-23") || !m.ensurePoolParent(context.Background(), dk, "/kran-pool", "8-23") {
 		t.Fatal("ensure failed")
 	}
@@ -109,10 +111,18 @@ func TestEnsurePoolParent(t *testing.T) {
 		t.Fatal("a failed write reported success: the job would sit under a parent without the pool's CPUs")
 	}
 	fail = false
+	n := len(writes)
+	if m.ensurePoolParent(context.Background(), dk, "/kran-pool", "12-23") || len(writes) != n {
+		t.Fatal("tried again at once after a failed write")
+	}
+	clock = clock.Add(poolParentEvery)
+	if !m.ensurePoolParent(context.Background(), dk, "/kran-pool", "12-23") {
+		t.Fatal("not tried again after the back-off")
+	}
 	m.tun.forceVolume = true
 	m.widenPoolParent(context.Background(), dk)
 	m.widenPoolParent(context.Background(), dk)
-	if writes[len(writes)-1] != "/kran-pool all widen" || len(writes) != 4 {
+	if writes[len(writes)-1] != "/kran-pool all widen" || len(writes) != 5 {
 		t.Fatalf("writes %v: ask mode widens once", writes)
 	}
 }
@@ -152,5 +162,46 @@ func TestPoolParentScriptGuards(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(root, "kran-pool", "cpuset.cpus")); strings.TrimSpace(string(b)) != "0-23" {
 		t.Fatalf("all wrote %q, want the root's 0-23", b)
+	}
+}
+
+// Concurrent job starts never run two helpers at once (they share one
+// container name): one write, every caller under the parent.
+func TestEnsurePoolParentOneWriteAtATime(t *testing.T) {
+	var mu sync.Mutex
+	busy, overlap, writes := false, false, 0
+	m := &manager{ns: "kran", logf: func(string, ...any) {}, now: time.Now}
+	m.tun.poolParentWrite = func(context.Context, string, string, string) (string, error) {
+		mu.Lock()
+		if busy {
+			overlap = true
+		}
+		busy = true
+		writes++
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		busy = false
+		mu.Unlock()
+		return "ok 8-23", nil
+	}
+	dk := &dockerEnv{}
+	var wg sync.WaitGroup
+	ok := make([]bool, 8)
+	for i := range ok {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ok[i] = m.ensurePoolParent(context.Background(), dk, "/kran-pool", "8-23")
+		}(i)
+	}
+	wg.Wait()
+	for i, o := range ok {
+		if !o {
+			t.Fatalf("start %d fell back to Docker's parent", i)
+		}
+	}
+	if overlap || writes != 1 {
+		t.Fatalf("overlap %v, writes %d: want one write, never two at once", overlap, writes)
 	}
 }

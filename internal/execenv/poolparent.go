@@ -30,10 +30,17 @@ const poolParentEvery = 10 * time.Minute
 
 // poolParentState is what was last written.
 type poolParentState struct {
-	mu   sync.Mutex
-	key  string // parent and CPUs last written
-	at   time.Time
-	cpus string // the pool's CPUs last written ("" before any)
+	// wmu: one write at a time (the helpers share one container name),
+	// held across the check, the write and the record.
+	wmu sync.Mutex
+	mu  sync.Mutex
+	// failedAt: the last failed write; no new try within poolParentEvery.
+	failedAt time.Time
+	// noted: the driver note was logged (poolParent).
+	noted bool
+	key   string // parent and CPUs last written
+	at    time.Time
+	cpus  string // the pool's CPUs last written ("" before any)
 }
 
 var poolParentNameRe = regexp.MustCompile(`^/[a-z0-9][a-z0-9_.-]*$`)
@@ -43,7 +50,18 @@ var poolParentNameRe = regexp.MustCompile(`^/[a-z0-9][a-z0-9_.-]*$`)
 // cgroupfs driver on cgroup v2 (a Mac). Linux hosts keep Docker's own
 // parent in this version (systemd's slices need properties over D-Bus).
 func (m *manager) poolParent(dk *dockerEnv) string {
-	if dk == nil || !m.vmLayout() || dk.info.CgroupDriver != "cgroupfs" || dk.info.CgroupVersion != "2" {
+	if dk == nil || !m.vmLayout() {
+		return ""
+	}
+	if dk.info.CgroupDriver != "cgroupfs" || dk.info.CgroupVersion != "2" || !dk.info.CPUSet || dk.info.rootless() {
+		m.pp.mu.Lock()
+		note := !m.pp.noted
+		m.pp.noted = true
+		m.pp.mu.Unlock()
+		if note && m.logf != nil {
+			m.logf("pool parent: none here (Docker's cgroup driver %q, cgroup v%s, cpuset %v); kran's containers stay at Docker's own parent",
+				dk.info.CgroupDriver, dk.info.CgroupVersion, dk.info.CPUSet)
+		}
 		return ""
 	}
 	p := "/" + strings.ReplaceAll(m.ns, "/", "-") + "-pool"
@@ -108,21 +126,36 @@ func (m *manager) writePoolParent(ctx context.Context, dk *dockerEnv, parent, cp
 // parent; Refresh writes it again at that interval too). A write that fails
 // leaves the job at Docker's own parent (it reports false).
 func (m *manager) ensurePoolParent(ctx context.Context, dk *dockerEnv, parent, cpus string) bool {
+	return m.ensurePoolParentAt(ctx, dk, parent, cpus, false)
+}
+
+// ensurePoolParentAt is ensurePoolParent; force writes whatever the last
+// write's age (Refresh).
+func (m *manager) ensurePoolParentAt(ctx context.Context, dk *dockerEnv, parent, cpus string, force bool) bool {
 	key := parent + "|" + cpus
+	m.pp.wmu.Lock()
+	defer m.pp.wmu.Unlock()
 	m.pp.mu.Lock()
-	fresh := m.pp.key == key && m.now().Sub(m.pp.at) < poolParentEvery
+	fresh := !force && m.pp.key == key && m.now().Sub(m.pp.at) < poolParentEvery
+	backoff := !m.pp.failedAt.IsZero() && m.now().Sub(m.pp.failedAt) < poolParentEvery
 	m.pp.mu.Unlock()
 	if fresh {
 		return true
 	}
+	if backoff {
+		return false // a write failed lately: jobs stay at Docker's own parent until the next try
+	}
 	out, err := m.writePoolParent(ctx, dk, parent, cpus, "")
 	if err != nil {
-		m.logf("pool parent %s: could not set its CPUs to %s (%v); this job stays at Docker's own parent", parent, cpus, err)
+		m.pp.mu.Lock()
+		m.pp.failedAt, m.pp.key = m.now(), ""
+		m.pp.mu.Unlock()
+		m.logf("pool parent %s: could not set its CPUs to %s (%v); jobs stay at Docker's own parent; tried again in %v", parent, cpus, err, poolParentEvery)
 		return false
 	}
 	m.pp.mu.Lock()
 	changed := m.pp.cpus != cpus
-	m.pp.key, m.pp.at, m.pp.cpus = key, m.now(), cpus
+	m.pp.key, m.pp.at, m.pp.cpus, m.pp.failedAt = key, m.now(), cpus, time.Time{}
 	m.pp.mu.Unlock()
 	if changed {
 		m.logf("pool parent %s: containers of kran's jobs and what they create run on CPUs %s (%s)", parent, cpus, out)
@@ -130,10 +163,11 @@ func (m *manager) ensurePoolParent(ctx context.Context, dk *dockerEnv, parent, c
 	return true
 }
 
-// refreshPoolParent writes the last pool's CPUs again (Refresh: after a
-// Docker or VM restart, which removes the parent, kept containers that
-// Docker started again sit in a new parent without the pool's CPUs until a
-// write). Nothing before the first job start of this daemon.
+// refreshPoolParent writes the last pool's CPUs again at every Refresh (its
+// ten-minute tick): after a Docker or VM restart, which removes the parent,
+// kept containers that Docker started again sit in a new parent without the
+// pool's CPUs until a write. Nothing before the first job start of this
+// daemon.
 func (m *manager) refreshPoolParent(ctx context.Context, dk *dockerEnv) {
 	parent := m.poolParent(dk)
 	m.pp.mu.Lock()
@@ -142,7 +176,7 @@ func (m *manager) refreshPoolParent(ctx context.Context, dk *dockerEnv) {
 	if parent == "" || cpus == "" {
 		return
 	}
-	m.ensurePoolParent(ctx, dk, parent, cpus)
+	m.ensurePoolParentAt(ctx, dk, parent, cpus, true)
 }
 
 // widenPoolParent gives the parent every CPU again (cpu_cap "ask": no
@@ -153,6 +187,8 @@ func (m *manager) widenPoolParent(ctx context.Context, dk *dockerEnv) {
 		return
 	}
 	key := parent + "|all"
+	m.pp.wmu.Lock()
+	defer m.pp.wmu.Unlock()
 	m.pp.mu.Lock()
 	done := m.pp.key == key
 	m.pp.mu.Unlock()
