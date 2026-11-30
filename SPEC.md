@@ -3040,6 +3040,30 @@ cache, as an older target does.
     this version keep their CPUs until they are created again; without a
     cpuset (a Mac VM no larger than the pool, rootless Docker without the
     controller) nothing changes.
+  * **On a Mac, one parent cgroup for all of it (`/<ns>-pool`).** Where
+    Docker runs in a VM of its own with the cgroupfs driver on cgroup v2,
+    under `"pool"` or `"share"` every job container and setup container kran
+    starts, and every container a job creates through the socket (kept ones
+    too: the gate's test databases run with `--restart unless-stopped`), is
+    created with `--cgroup-parent /<ns>-pool` (`<ns>` the daemon's namespace,
+    so a scratch daemon never shares it); the proxy overwrites any parent a
+    create names and refuses other spellings of `CgroupParent`. A one-shot
+    helper, as for returning the VM's memory (no capabilities, no network, a
+    read-only root, the VM's cgroup root bind-mounted, itself at Docker's own
+    parent), writes only that parent's `cpuset.cpus` = the pool's CPUs: before
+    a job's container goes under it when the pool changed or ten minutes have
+    passed, and at each refresh (so within ten minutes of a Docker or VM
+    restart, which removes the parent). A write that fails keeps the job at
+    Docker's own parent. Nothing else is set on the parent: no `cpu.max`, no
+    quota, no memory limit; a container under it is never throttled by it.
+    Under `"ask"` the parent gets every CPU again (where it exists), once per
+    daemon start. Way back by hand, from the host with kran's Docker:
+    `docker run --rm --pull=never --network none --user 0:0 --cap-drop ALL
+    --read-only --mount type=bind,src=/sys/fs/cgroup,dst=/h --entrypoint
+    /bin/sh <runner image> -c 'cat /h/cpuset.cpus.effective >
+    /h/<ns>-pool/cpuset.cpus'`. Containers created before keep their parent
+    until they are created again. Linux hosts keep Docker's own parent in
+    this version.
   * **`accept.cpu_pool`: how many CPUs that is.** By default the pool is
     the machine's CPUs less its reserve. `cpu_pool = N` keeps kran within
     N CPUs: the reserve in force is at least the machine's CPUs less N, so

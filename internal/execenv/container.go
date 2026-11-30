@@ -740,6 +740,15 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	dk, _ := m.docker()
 	spec.RuntimeMem = dk.info.MemTotal
 	m.containerCPUs(spec, req, dk)
+	// On a Mac: the job's containers, and what they create, under the
+	// pool's parent, whose CPUs are the pool's (poolparent.go).
+	if parent := m.poolParent(dk); parent != "" {
+		if spec.CPUAskCap {
+			m.widenPoolParent(ctx, dk)
+		} else if cpus := poolCPUsOf(spec, dk); cpus != "" && m.ensurePoolParent(ctx, dk, parent, cpus) {
+			spec.CgroupParent = parent
+		}
+	}
 	root := path.Clean(req.Spec.Workspace.Root)
 	if reservedMount(root) {
 		return fmt.Errorf("%w: workspace %s cannot be mounted at the same path in a container", ErrRuntimeUnavailable, root)
@@ -810,9 +819,13 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		if score, ok := ctrOOMScore(spec, dk.info.rootless()); ok {
 			fixed["KRAN_INIT_OOM_SCORE"] = strconv.Itoa(score)
 		}
-		// ... and the job's CPU pool, where it has a cpuset (SPEC §6.8).
+		// ... and the job's CPU pool, where it has a cpuset (SPEC §6.8),
+		// and the pool's parent cgroup (poolparent.go).
 		if spec.CPUSet != "" {
 			fixed["KRAN_INIT_CPUSET"] = spec.CPUSet
+		}
+		if spec.CgroupParent != "" {
+			fixed["KRAN_INIT_CGROUP_PARENT"] = spec.CgroupParent
 		}
 	}
 	if m.opts.FsyncOff {
@@ -915,6 +928,9 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 			a = append(a, "-v", dk.hostSocket()+":"+ctrDockerHost)
 		}
 		a = append(a, ctrLimitArgs(spec, dk.info.rootless())...)
+		if spec.CgroupParent != "" {
+			a = append(a, "--cgroup-parent", spec.CgroupParent)
+		}
 		return append(a, envArgs...)
 	}
 	name := m.ns + "-job-" + req.Spec.ID

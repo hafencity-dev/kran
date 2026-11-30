@@ -1,0 +1,156 @@
+package execenv
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Only a Mac's VM with the cgroupfs driver on cgroup v2 has a pool parent,
+// and its name carries the daemon's namespace.
+func TestPoolParentWhere(t *testing.T) {
+	m := &manager{ns: "kran", tun: tunables{forceVolume: true}}
+	vm := &dockerEnv{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "2"}}
+	if got := m.poolParent(vm); got != "/kran-pool" {
+		t.Fatalf("parent %q, want /kran-pool", got)
+	}
+	m.ns = "kran-scratch"
+	if got := m.poolParent(vm); got != "/kran-scratch-pool" {
+		t.Fatalf("a scratch daemon's parent %q", got)
+	}
+	for _, dk := range []*dockerEnv{nil,
+		{info: dockerInfo{CgroupDriver: "systemd", CgroupVersion: "2"}},
+		{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "1"}}} {
+		if got := m.poolParent(dk); got != "" {
+			t.Fatalf("%+v: parent %q, want none", dk, got)
+		}
+	}
+}
+
+// Every container a job creates goes under the parent, kept ones too,
+// whatever the create asks; other spellings are refused; nothing else in
+// HostConfig changes because of it.
+func TestProxyPutsCreatesUnderThePoolParent(t *testing.T) {
+	parentOf := func(out []byte) string {
+		var top map[string]json.RawMessage
+		json.Unmarshal(out, &top)
+		var hc map[string]json.RawMessage
+		json.Unmarshal(top["HostConfig"], &hc)
+		var p string
+		json.Unmarshal(hc["CgroupParent"], &p)
+		return p
+	}
+	for _, body := range []string{
+		`{"Image":"x"}`,
+		`{"Image":"x","HostConfig":{"CgroupParent":"/elsewhere"}}`,
+		`{"Image":"postgres","HostConfig":{"RestartPolicy":{"Name":"unless-stopped"},"Memory":1073741824}}`,
+	} {
+		out, _, err := rewriteCreateSet(nil, 0, "0hqjob1", "", "/kran-pool", []byte(body))
+		if err != nil || parentOf(out) != "/kran-pool" {
+			t.Fatalf("%s: %s %v", body, out, err)
+		}
+		if strings.Contains(body, "Memory") && !strings.Contains(string(out), `"Memory":1073741824`) {
+			t.Fatalf("the create's own memory cap was changed: %s", out)
+		}
+	}
+	for _, body := range []string{
+		`{"Image":"x","HostConfig":{"cgroupparent":"/escape"}}`,
+		`{"Image":"x","HostConfig":{"CgroupParent":"/a","CgroupParent":"/b"}}`,
+	} {
+		if _, _, err := rewriteCreateSet(nil, 0, "0hqjob1", "", "/kran-pool", []byte(body)); err == nil {
+			t.Fatalf("%s passed", body)
+		}
+	}
+	if proxyParent("/kran-pool") != "/kran-pool" || proxyParent("/a/b") != "" || proxyParent("/") != "" || proxyParent("") != "" || proxyParent("/../x") != "" {
+		t.Fatal("KRAN_INIT_CGROUP_PARENT is not read as one level below the root")
+	}
+}
+
+// The parent's CPUs are written before a job's container goes under it:
+// once, again when the pool changes or after poolParentEvery; a write that
+// fails keeps the job at Docker's own parent; "ask" widens once.
+func TestEnsurePoolParent(t *testing.T) {
+	var writes []string
+	fail := false
+	clock := time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC)
+	m := &manager{ns: "kran", logf: func(string, ...any) {}, now: func() time.Time { return clock }}
+	m.tun.poolParentWrite = func(_ context.Context, parent, cpus, mode string) (string, error) {
+		if fail {
+			return "", errors.New("helper failed")
+		}
+		writes = append(writes, parent+" "+cpus+" "+mode)
+		if mode == "widen" {
+			return "ok 0-23", nil
+		}
+		return "ok " + cpus, nil
+	}
+	dk := &dockerEnv{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "2"}}
+	if !m.ensurePoolParent(context.Background(), dk, "/kran-pool", "8-23") || !m.ensurePoolParent(context.Background(), dk, "/kran-pool", "8-23") {
+		t.Fatal("ensure failed")
+	}
+	if len(writes) != 1 {
+		t.Fatalf("writes %v: one write for the same pool", writes)
+	}
+	m.ensurePoolParent(context.Background(), dk, "/kran-pool", "12-23")
+	clock = clock.Add(poolParentEvery)
+	m.ensurePoolParent(context.Background(), dk, "/kran-pool", "12-23")
+	if len(writes) != 3 {
+		t.Fatalf("writes %v: again on a pool change and after %v", writes, poolParentEvery)
+	}
+	fail = true
+	clock = clock.Add(poolParentEvery)
+	if m.ensurePoolParent(context.Background(), dk, "/kran-pool", "12-23") {
+		t.Fatal("a failed write reported success: the job would sit under a parent without the pool's CPUs")
+	}
+	fail = false
+	m.tun.forceVolume = true
+	m.widenPoolParent(context.Background(), dk)
+	m.widenPoolParent(context.Background(), dk)
+	if writes[len(writes)-1] != "/kran-pool all widen" || len(writes) != 4 {
+		t.Fatalf("writes %v: ask mode widens once", writes)
+	}
+}
+
+// The helper's script refuses anything but one level below the cgroup root
+// and a CPU list, creates the parent, writes cpuset.cpus, and in "widen"
+// mode leaves an absent parent absent. Run here against a plain directory
+// standing in for the VM's cgroup root.
+func TestPoolParentScriptGuards(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "cpuset.cpus.effective"), []byte("0-23\n"), 0o644)
+	script := strings.ReplaceAll(poolParentScript, "/kran/host/cgroup", root)
+	run := func(args ...string) (string, error) {
+		out, err := exec.Command("/bin/sh", append([]string{"-c", script, "sh"}, args...)...).CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	for _, bad := range [][]string{{"/a/b", "1"}, {"/..", "1"}, {"/", "1"}, {"", "1"}, {"/p", "1;rm"}, {"/p", ""}} {
+		if out, err := run(bad...); err == nil {
+			t.Fatalf("%v passed: %s", bad, out)
+		}
+	}
+	if out, err := run("/kran-pool", "all", "widen"); err != nil || out != "absent" {
+		t.Fatalf("widen of an absent parent: %q %v", out, err)
+	}
+	// A real cgroupfs fills cpuset.cpus.effective; a plain directory does
+	// not, so the script's last read is stubbed by writing it first.
+	os.MkdirAll(filepath.Join(root, "kran-pool"), 0o755)
+	os.WriteFile(filepath.Join(root, "kran-pool", "cpuset.cpus.effective"), []byte("8-23\n"), 0o644)
+	if out, err := run("/kran-pool", "8-23"); err != nil || out != "ok 8-23" {
+		t.Fatalf("write: %q %v", out, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "kran-pool", "cpuset.cpus")); strings.TrimSpace(string(b)) != "8-23" {
+		t.Fatalf("cpuset.cpus = %q", b)
+	}
+	if out, err := run("/kran-pool", "all"); err != nil || !strings.HasPrefix(out, "ok") {
+		t.Fatalf("all: %q %v", out, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "kran-pool", "cpuset.cpus")); strings.TrimSpace(string(b)) != "0-23" {
+		t.Fatalf("all wrote %q, want the root's 0-23", b)
+	}
+}

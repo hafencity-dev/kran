@@ -91,6 +91,10 @@ type dockerInfo struct {
 	CPUSet bool `json:"CPUSet"`
 	// SecurityOptions lists e.g. "name=rootless" for a rootless daemon.
 	SecurityOptions []string `json:"SecurityOptions"`
+	// CgroupDriver ("cgroupfs", "systemd") and CgroupVersion ("1", "2"):
+	// where a container's cgroup goes (poolparent.go).
+	CgroupDriver  string `json:"CgroupDriver"`
+	CgroupVersion string `json:"CgroupVersion"`
 }
 
 // rootless reports a rootless Docker daemon: it cannot raise limits above

@@ -69,6 +69,9 @@ type tunables struct {
 	// hostFree replaces the statfs of the host volume under the VM's disk
 	// in the trim for it (tests).
 	hostFree func(file string) (int64, error)
+	// poolParentWrite replaces the helper that writes the pool parent's
+	// CPUs (tests; poolparent.go).
+	poolParentWrite func(ctx context.Context, parent, cpus, mode string) (string, error)
 	// cpuUpdate replaces `docker update --cpus` of a job's container (tests).
 	cpuUpdate func(ctx context.Context, jobID string, cpus float64) error
 	// shareEvery: how often failed CPU-share updates are tried again;
@@ -113,8 +116,9 @@ type manager struct {
 	// once per change.
 	cpuNoteMu sync.Mutex
 	cpuNote   string
-	cpuRead   string   // the last CPU reading logged (access.go)
-	share     cpuShare // the CPU share's ceilings (cpushare.go)
+	cpuRead   string          // the last CPU reading logged (access.go)
+	share     cpuShare        // the CPU share's ceilings (cpushare.go)
+	pp        poolParentState // the pool's parent cgroup (poolparent.go)
 	now       func() time.Time
 	blobs     *blobStore
 	pool      *slotPool
@@ -373,6 +377,9 @@ func (m *manager) Refresh(ctx context.Context) error {
 			if why := m.refreshAccess(ctx, dk); why != "" {
 				crt.Available, crt.Reason = false, why
 			}
+		}
+		if crt.Available && !crt.FirstUse {
+			m.refreshPoolParent(ctx, dk) // after a Docker or VM restart too
 		}
 		rts = append(rts, crt)
 	}

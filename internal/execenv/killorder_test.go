@@ -215,7 +215,7 @@ func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 		filepath.Join("internal", "execenv", "dockerproxy.go") + ":DockerProxy"}; !reflect.DeepEqual(envAt, want) {
 		t.Errorf("KRAN_INIT_OOM_SCORE is used at %q, want %q", envAt, want)
 	}
-	for _, v := range []string{"KRAN_INIT_OOM_SCORE", "KRAN_INIT_CPUSET"} {
+	for _, v := range []string{"KRAN_INIT_OOM_SCORE", "KRAN_INIT_CPUSET", "KRAN_INIT_CGROUP_PARENT"} {
 		if b, err := os.ReadFile("runner-init.sh"); err != nil || !regexp.MustCompile(`(?m)^unset .*\b`+v+`\b`).Match(b) {
 			t.Errorf("runner-init.sh does not unset %s before the job starts (%v)", v, err)
 		}

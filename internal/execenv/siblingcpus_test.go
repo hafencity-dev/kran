@@ -37,7 +37,7 @@ func TestSiblingGetsThePoolsCPUs(t *testing.T) {
 		{"a list kran will not expand: the pool", `{"Image":"x","HostConfig":{"CpusetCpus":"0-2147483647"}}`, "8-23"},
 		{"a list repeating its ranges: the pool", `{"Image":"x","HostConfig":{"CpusetCpus":"` + strings.Repeat("0-4095,", 1000) + `0"}}`, "8-23"},
 	} {
-		out, _, err := rewriteCreateSet(nil, 1000, "0hqjob1", "8-23", []byte(c.body))
+		out, _, err := rewriteCreateSet(nil, 1000, "0hqjob1", "8-23", "", []byte(c.body))
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -53,14 +53,14 @@ func TestSiblingGetsThePoolsCPUs(t *testing.T) {
 	}
 	// A spelling Docker would read as CpusetCpus but kran would not is
 	// refused, as for the score's keys.
-	if _, _, err := rewriteCreateSet(nil, 0, "0hqjob1", "8-23", []byte(`{"Image":"x","HostConfig":{"cpusetCpus":"0-23"}}`)); err == nil {
+	if _, _, err := rewriteCreateSet(nil, 0, "0hqjob1", "8-23", "", []byte(`{"Image":"x","HostConfig":{"cpusetCpus":"0-23"}}`)); err == nil {
 		t.Fatal("a folded spelling of CpusetCpus passed")
 	}
-	if _, _, err := rewriteCreateSet(nil, 0, "0hqjob1", "8-23", []byte(`{"Image":"x","HostConfig":{"CpusetCpus":"0-1","CpusetCpus":"0-23"}}`)); err == nil {
+	if _, _, err := rewriteCreateSet(nil, 0, "0hqjob1", "8-23", "", []byte(`{"Image":"x","HostConfig":{"CpusetCpus":"0-1","CpusetCpus":"0-23"}}`)); err == nil {
 		t.Fatal("CpusetCpus given twice passed")
 	}
 	// Without a pool nothing about CPUs changes.
-	out, _, err := rewriteCreateSet(nil, 1000, "0hqjob1", "", []byte(`{"Image":"x","HostConfig":{"CpusetCpus":"0-3"}}`))
+	out, _, err := rewriteCreateSet(nil, 1000, "0hqjob1", "", "", []byte(`{"Image":"x","HostConfig":{"CpusetCpus":"0-3"}}`))
 	if err != nil || cpus(hcOf(t, out)) != "0-3" {
 		t.Fatalf("no pool: %s %v", out, err)
 	}

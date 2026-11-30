@@ -58,6 +58,9 @@ type superSpec struct {
 	// pool's size it was planned with.
 	CPUShare     bool    `json:"cpu_share,omitempty"`
 	CPUSharePool float64 `json:"cpu_share_pool,omitempty"`
+	// CgroupParent: the pool's parent cgroup the job's containers (and what
+	// they create) are started under ("" = Docker's own; poolparent.go).
+	CgroupParent string `json:"cgroup_parent,omitempty"`
 
 	LeaseTTL  time.Duration `json:"lease_ttl"`
 	KillGrace time.Duration `json:"kill_grace"`
