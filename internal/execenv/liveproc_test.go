@@ -163,25 +163,35 @@ func topOf(rows ...[3]string) containerTop {
 
 func topPath(id string) string { return "/containers/" + id + "/top?ps_args=-eo+pid%2Cetimes%2Ccomm" }
 
+// sysNow is the Docker host's clock in the fakes below.
+var sysNow = time.Date(2026, 11, 30, 12, 5, 0, 0, time.UTC)
+
+// ctr is a container in /containers/json, created ago seconds before sysNow.
+func ctr(id, name string, ago int64, mounts ...map[string]string) map[string]any {
+	return map[string]any{"Id": id, "Names": []string{"/" + name}, "Created": sysNow.Unix() - ago, "Mounts": mounts}
+}
+
 // The age read: the oldest process that may hold a cache path, over the
-// containers that mount the cache volume or a directory in it; shells,
-// make and kran's own helpers do not count, a container without the
-// cache (a database a job started days ago) does not count, nor the trim.
+// containers that mount the cache volume or a directory in it; shells and
+// kran's own helpers do not count, make and xargs do, a container without
+// the cache (a database a job started days ago) does not count, nor the
+// trim.
 func TestCacheReaderAgeReadsTheContainersThatMountTheCache(t *testing.T) {
 	mp := "/var/lib/docker/volumes/kran-cache/_data"
 	list := []map[string]any{
-		{"Id": "job", "Names": []string{"/kran-job-1"}, "Mounts": []map[string]string{{"Type": "volume", "Name": "kran-cache", "Source": mp}}},
-		{"Id": "sib", "Names": []string{"/sib"}, "Mounts": []map[string]string{{"Type": "bind", "Source": mp + "/home/.cache/go-build"}}},
-		{"Id": "db", "Names": []string{"/pg"}, "Mounts": []map[string]string{{"Type": "volume", "Name": "pgdata", "Source": "/var/lib/docker/volumes/pgdata/_data"}}},
-		{"Id": "trim", "Names": []string{"/kran-cache-trim"}, "Mounts": []map[string]string{{"Type": "volume", "Name": "kran-cache", "Source": mp}}},
-		{"Id": "near", "Names": []string{"/near"}, "Mounts": []map[string]string{{"Type": "bind", "Source": mp + "-other/x"}}},
+		ctr("job", "kran-job-1", 10800, map[string]string{"Type": "volume", "Name": "kran-cache", "Source": mp}),
+		ctr("sib", "sib", 2400, map[string]string{"Type": "bind", "Source": mp + "/home/.cache/go-build"}),
+		ctr("db", "pg", 400000, map[string]string{"Type": "volume", "Name": "pgdata", "Source": "/var/lib/docker/volumes/pgdata/_data"}),
+		ctr("trim", "kran-cache-trim", 30, map[string]string{"Type": "volume", "Name": "kran-cache", "Source": mp}),
+		ctr("near", "near", 5, map[string]string{"Type": "bind", "Source": mp + "-other/x"}),
 	}
 	f := readerDocker{
 		"/volumes/kran-cache": map[string]string{"Mountpoint": mp},
+		"/info":               map[string]any{"SystemTime": sysNow},
 		"/containers/json":    list,
-		topPath("job"): topOf([3]string{"1", "10800", "docker-init"}, [3]string{"2", "10800", "bash"}, [3]string{"3", "10800", "make"},
+		topPath("job"): topOf([3]string{"1", "10800", "docker-init"}, [3]string{"2", "10800", "bash"},
 			[3]string{"4", "10790", "kran"}, [3]string{"5", "10790", "sleep"}, [3]string{"6", "1800", "go"}, [3]string{"7", "60", "compile"}),
-		topPath("sib"): topOf([3]string{"9", "2400", "golangci-lint"}),
+		topPath("sib"): topOf([3]string{"1", "2400", "docker-init"}, [3]string{"9", "2400", "golangci-lint"}),
 		topPath("db"):  topOf([3]string{"8", "400000", "postgres"}),
 	}
 	age, ok := cacheReaderAge(context.Background(), f.get, "kran-cache", "kran-cache-trim")
@@ -189,14 +199,49 @@ func TestCacheReaderAgeReadsTheContainersThatMountTheCache(t *testing.T) {
 		t.Errorf("age %d ok %t: want 2400 (the sibling's lint run; the job's go command is 1800, its shells do not count)", age, ok)
 	}
 	// Only shells and helpers: no reader at all.
-	f[topPath("sib")] = topOf([3]string{"9", "99999", "sh"})
+	f[topPath("sib")] = topOf([3]string{"1", "2400", "docker-init"}, [3]string{"9", "2400", "sh"})
 	if age, ok = cacheReaderAge(context.Background(), f.get, "kran-cache", "kran-cache-trim"); !ok || age != 1800 {
 		t.Errorf("age %d ok %t: want 1800", age, ok)
 	}
-	// An unknown program counts, however long it runs.
-	f[topPath("sib")] = topOf([3]string{"9", "99999", "node"})
-	if age, _ = cacheReaderAge(context.Background(), f.get, "kran-cache", "kran-cache-trim"); age != 99999 {
-		t.Errorf("age %d: an unknown program must count", age)
+	// An unknown program counts, however long it runs; so do make and
+	// xargs, which carry paths to later commands.
+	for _, prog := range []string{"node", "make", "xargs"} {
+		f[topPath("sib")] = topOf([3]string{"1", "2400", "docker-init"}, [3]string{"9", "2399", prog})
+		if age, _ = cacheReaderAge(context.Background(), f.get, "kran-cache", "kran-cache-trim"); age != 2399 {
+			t.Errorf("%s: age %d, it must count", prog, age)
+		}
+	}
+}
+
+// B1 (review 2026-11-30): ps ages run on the monotonic clock, which stops
+// while a Mac sleeps under its Docker VM, so after a sleep the processes
+// look younger than they are. A container whose oldest process is younger
+// than the container by more than the clock margin fails the read (the
+// cutoff by the oldest job's start applies): a go test that started at
+// 10:00, slept 10:02-12:02 and is read at 12:05 shows 5 minutes in a
+// container created 2 h 5 min before. Within the margin it reads.
+func TestCacheReaderAgeFailsAfterTheVMClockSlipped(t *testing.T) {
+	mp := "/v/kran-cache/_data"
+	read := func(created, initAge, goAge int64) (int64, bool) {
+		f := readerDocker{
+			"/volumes/kran-cache": map[string]string{"Mountpoint": mp},
+			"/info":               map[string]any{"SystemTime": sysNow},
+			"/containers/json":    []map[string]any{ctr("job", "kran-job-1", created, map[string]string{"Type": "volume", "Name": "kran-cache"})},
+			topPath("job"):        topOf([3]string{"1", fmt.Sprint(initAge), "docker-init"}, [3]string{"6", fmt.Sprint(goAge), "go"}),
+		}
+		return cacheReaderAge(context.Background(), f.get, "kran-cache", "t")
+	}
+	if _, ok := read(125*60, 5*60, 5*60); ok {
+		t.Error("a container created 2 h 5 min ago whose processes are 5 minutes old (a Mac that slept 2 h) was read")
+	}
+	if _, ok := read(86400, 60, 60); ok {
+		t.Error("a container restarted a day after its creation was read")
+	}
+	if age, ok := read(3600+299, 3600, 1800); !ok || age != 1800 {
+		t.Errorf("within the margin: age %d ok %t, want 1800", age, ok)
+	}
+	if _, ok := read(3600+301, 3600, 1800); ok {
+		t.Error("just beyond the margin was read")
 	}
 }
 
@@ -208,7 +253,8 @@ func TestCacheReaderAgeFailsClosed(t *testing.T) {
 	base := func() readerDocker {
 		return readerDocker{
 			"/volumes/kran-cache": map[string]string{"Mountpoint": mp},
-			"/containers/json":    []map[string]any{{"Id": "job", "Names": []string{"/j"}, "Mounts": []map[string]string{{"Type": "volume", "Name": "kran-cache"}}}},
+			"/info":               map[string]any{"SystemTime": sysNow},
+			"/containers/json":    []map[string]any{ctr("job", "j", 5, map[string]string{"Type": "volume", "Name": "kran-cache"})},
 			topPath("job"):        topOf([3]string{"1", "5", "go"}),
 		}
 	}
@@ -219,6 +265,7 @@ func TestCacheReaderAgeFailsClosed(t *testing.T) {
 		"top fails":  func(f readerDocker) { f[topPath("job")] = errors.New("ps: unknown option etimes") },
 		"list fails": func(f readerDocker) { f["/containers/json"] = errors.New("api down") },
 		"no volume":  func(f readerDocker) { delete(f, "/volumes/kran-cache") },
+		"no clock":   func(f readerDocker) { delete(f, "/info") },
 		"other titles": func(f readerDocker) {
 			f[topPath("job")] = containerTop{Titles: []string{"UID", "PID", "CMD"}, Processes: [][]string{{"0", "1", "go"}}}
 		},
@@ -306,5 +353,75 @@ func TestSlotAimOnTheDockerDisk(t *testing.T) {
 	}
 	if got := m.slotAim(locVolume, total, 60*gib); got != 60*gib {
 		t.Errorf("urgent want: aim %s, want the want", fmtGiB(got))
+	}
+}
+
+// The step that hands the read to the trim (review 2026-11-30, mutations
+// M3 and M4): a reader of 3 hours reaches the trim as --reader-age of at
+// least 10800 and no --cutoff; a failed read leaves the job-start cutoff
+// (--cutoff) and no --reader-age; the wall-clock time since the read (a
+// Mac asleep in between) is added to the age, never taken from it.
+func TestLiveArgsHandTheReadAgeToTheTrim(t *testing.T) {
+	mp := "/v/kran-cache/_data"
+	good := readerDocker{
+		"/volumes/kran-cache": map[string]string{"Mountpoint": mp},
+		"/info":               map[string]any{"SystemTime": sysNow},
+		"/containers/json":    []map[string]any{ctr("job", "kran-job-1", 10800, map[string]string{"Type": "volume", "Name": "kran-cache"})},
+		topPath("job"):        topOf([3]string{"1", "10800", "docker-init"}, [3]string{"6", "10800", "go"}),
+	}
+	clock := time.Date(2026, 11, 30, 12, 5, 0, 0, time.UTC)
+	m := &manager{ns: "kran", now: func() time.Time { return clock }}
+	cutoff := clock.Add(-4 * time.Hour)
+	flag := func(args []string, name string) (int64, bool) {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == name {
+				var v int64
+				fmt.Sscan(args[i+1], &v)
+				return v, true
+			}
+		}
+		return 0, false
+	}
+	live := &liveArgs{cutoff: cutoff, readerAge: -1}
+	m.readLiveArgs(context.Background(), good.get, live)
+	args := liveCLIArgs(live, clock)
+	if age, has := flag(args, "--reader-age"); !has || age < 10800 {
+		t.Errorf("a 3 h reader: %v, want --reader-age >= 10800", args)
+	}
+	if _, has := flag(args, "--cutoff"); has {
+		t.Errorf("a read age and a cutoff both: %v", args)
+	}
+	// Two hours on the wall clock between the read and the trim's start.
+	if age, _ := flag(liveCLIArgs(live, clock.Add(2*time.Hour)), "--reader-age"); age < 10800+7200 {
+		t.Errorf("after 2 h asleep: --reader-age %d, want >= %d", age, 10800+7200)
+	}
+	failed := readerDocker{}
+	for k, v := range good {
+		failed[k] = v
+	}
+	failed[topPath("job")] = errors.New("ps: unknown option etimes")
+	live = &liveArgs{cutoff: cutoff, readerAge: -1}
+	m.readLiveArgs(context.Background(), failed.get, live)
+	args = liveCLIArgs(live, clock)
+	if _, has := flag(args, "--reader-age"); has {
+		t.Errorf("a failed read reached the trim: %v", args)
+	}
+	if c, has := flag(args, "--cutoff"); !has || c != cutoff.Unix() {
+		t.Errorf("a failed read: %v, want --cutoff %d", args, cutoff.Unix())
+	}
+}
+
+// until is a promise: past it the runtime is no longer held, though the
+// reaper ends the pause only at its next tick.
+func TestTheHoldEndsAtItsUntil(t *testing.T) {
+	clock := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	m := &manager{now: func() time.Time { return clock }}
+	m.ct.pause = clock
+	if _, h := m.cachePause(); h == nil || !h.Until.Equal(clock.Add(cachePauseMax)) {
+		t.Fatalf("hold %+v", h)
+	}
+	clock = clock.Add(cachePauseMax + time.Second)
+	if r, h := m.cachePause(); h != nil || r != "" {
+		t.Errorf("past until: %q %+v", r, h)
 	}
 }

@@ -817,8 +817,14 @@ another directory and goes only with `--print-spec`.
   last measured, 0 unknown>, "reserve": <bytes kran keeps there, 0
   unknown>, "trimming": <the trim runs>, "waiting": <running container
   jobs it waits for>}` (`proto.RuntimeHold`); no `hold` when it does not
-  pause. A caller (the land gate) waits for such a runtime until `until`
-  instead of taking it for gone.
+  pause. `until` is kept: past it the runtime reports no hold and admits
+  container jobs again, though the reaper clears the pause only at its
+  next tick. A caller (the land gate) waits for such a runtime until
+  `until` instead of taking it for gone. A pause that a live pass ends
+  leaves the full trim overdue, so while the Docker disk keeps falling
+  under the reserve a new pause can come about every 10 minutes: each is
+  a new hold with its own `since` and `until` (at most 15 minutes after
+  its `since`); a hold's `until` never moves.
   The trim runs in a container of the runner image with both volumes, as the
   node user, without network. It measures them (hard links once) and the
   Docker disk; under the budget (`runtime.container.cache_budget`, default
@@ -897,21 +903,33 @@ another directory and goes only with `--print-spec`.
   container that mounts the cache volume or a directory in it (a sibling
   with a bind into a job's home), through Docker's process list (`ps -eo
   pid,etimes,comm`), except programs that never read a cache entry by a
-  path an earlier command handed them (shells, make, init, sleep, kran's
-  own helpers, timeout, env, nice, setsid, flock, xargs, nohup, stdbuf,
-  tee; an unknown program counts). It passes the oldest one's age
+  path an earlier command handed them (shells, init, sleep, kran's own
+  helpers, timeout, env, nice, setsid, flock, nohup, stdbuf, tee; an
+  unknown program counts, and so do make and xargs, which carry paths in
+  variables or from stdin to later commands). It passes the oldest one's age
   (`--reader-age`, judged on the trim container's clock); then a file
   goes when it is older than that process's start less an hour and the
   5-minute clock margin, with no two-hour floor: an entry a Go command
   used at t shows a mtime of t less an hour at the oldest, so such a file
   was not used since any process now running started, and a process that
-  starts later looks entries up afresh (a vanished one is a miss). A go
+  starts later looks entries up afresh (a vanished one is a miss). The
+  ages come from the VM's monotonic clock and the file times from its
+  wall clock; under a Mac the monotonic clock stops while the Mac sleeps
+  and the wall clock jumps on wake, so every age would read too young by
+  the sleep. So each counted container's oldest process (its init, which
+  starts with it) is held against the container's `Created`, both on the
+  Docker host's clock (`/info` SystemTime): a container older than its
+  oldest process by more than the 5-minute margin (a sleep, or a
+  restarted container) fails the read. The daemon stamps the read before
+  it starts and adds the wall-clock time since (never the monotonic one,
+  which also stops on a sleeping Mac) to the age it passes. A go
   command's compile and link children end with it, a go/packages tool
   (golangci-lint, staticcheck) is a process of its own and counts. The
-  one assumption: a shell script that kept a GOCACHE path from `go list
-  -export` and reads it itself much later is not seen. When any part of
+  assumptions: a shell script that kept a GOCACHE path from `go list
+  -export` and reads it itself much later, and a path kept in a file and
+  read later by a new process, are not seen. When any part of
   the read fails (the API, a container's list, an unexpected shape, a ps
-  without `etimes`), the pass keeps the cutoff by the oldest job's start
+  without `etimes`, a slipped clock as above), the pass keeps the cutoff by the oldest job's start
   and the two hours. Go marks an entry it uses by moving its mtime forward when that is
   older than an hour (cmd/go's cache, `mtimeInterval`), so such a file has
   not been used by any Go command for an hour whatever the volume's atime

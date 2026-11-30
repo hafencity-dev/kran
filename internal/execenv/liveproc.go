@@ -23,29 +23,32 @@ import (
 // (a deleted one is a cache miss: Go builds it again).
 //
 // Not counted: the programs below, which never read a cache entry by a
-// path an earlier command handed them (shells and make run commands and
-// wait; init, sleep and kran's own helpers hold no cache path). This is
-// the rule's one assumption: a shell script that stored a GOCACHE path
-// from `go list -export` and reads it itself much later is not seen. Every
-// other program counts, whatever it is (an unknown one keeps the cutoff
-// where it started, as before).
+// path an earlier command handed them (shells run commands and wait;
+// init, sleep and kran's own helpers hold no cache path). make and xargs
+// count: make keeps `$(shell go list -export …)` output in variables and
+// xargs hands paths it read to later children. The rule's assumptions: a
+// shell script that stored a GOCACHE path from `go list -export` and
+// reads it itself much later, and a path kept in a file and read later by
+// a new process, are not seen. Every other program counts, whatever it is
+// (an unknown one keeps the cutoff where it started, as before).
 //
 // When any part of the read fails (the API, a container's process list,
-// an unexpected shape), the pass falls back to the cutoff by the oldest
-// running job's start (liveCutoff).
+// an unexpected shape, a container whose processes are younger than the
+// container by more than the clock margin), the pass falls back to the
+// cutoff by the oldest running job's start (liveCutoff).
 var cacheNonReaders = map[string]bool{
 	"docker-init": true, "tini": true, "init": true, "kran": true, "sleep": true,
 	"bash": true, "sh": true, "dash": true, "ash": true, "zsh": true, "ksh": true, "mksh": true,
-	"make": true, "gmake": true,
 	"timeout": true, "env": true, "nice": true, "ionice": true, "setsid": true, "flock": true,
-	"xargs": true, "nohup": true, "stdbuf": true, "tee": true,
+	"nohup": true, "stdbuf": true, "tee": true,
 }
 
 // cacheContainer is what the list of running containers says of one.
 type cacheContainer struct {
-	ID     string   `json:"Id"`
-	Names  []string `json:"Names"`
-	Mounts []struct {
+	ID      string   `json:"Id"`
+	Names   []string `json:"Names"`
+	Created int64    `json:"Created"` // unix seconds on the Docker host's clock
+	Mounts  []struct {
 		Type   string `json:"Type"`
 		Name   string `json:"Name"`
 		Source string `json:"Source"`
@@ -76,26 +79,43 @@ type containerTop struct {
 const topPSArgs = "-eo pid,etimes,comm"
 
 // oldestReader is the age (seconds) of the oldest process in t that may
-// hold a cache path (0: none); an error when t is not the shape asked for.
-func oldestReader(t containerTop) (int64, error) {
+// hold a cache path (0: none), and of the oldest process at all (the
+// container's init); an error when t is not the shape asked for.
+func oldestReader(t containerTop) (reader, oldest int64, err error) {
 	if len(t.Titles) != 3 || !strings.EqualFold(t.Titles[0], "PID") {
-		return 0, fmt.Errorf("unexpected process list titles %q", t.Titles)
+		return 0, 0, fmt.Errorf("unexpected process list titles %q", t.Titles)
 	}
-	var oldest int64
 	for _, p := range t.Processes {
 		if len(p) != 3 {
-			return 0, fmt.Errorf("unexpected process line %q", p)
+			return 0, 0, fmt.Errorf("unexpected process line %q", p)
 		}
 		age, err := strconv.ParseInt(strings.TrimSpace(p[1]), 10, 64)
 		if err != nil || age < 0 {
-			return 0, fmt.Errorf("unexpected process age %q", p[1])
+			return 0, 0, fmt.Errorf("unexpected process age %q", p[1])
 		}
+		oldest = max(oldest, age)
 		if cacheNonReaders[strings.TrimSpace(p[2])] {
 			continue
 		}
-		oldest = max(oldest, age)
+		reader = max(reader, age)
 	}
-	return oldest, nil
+	return reader, oldest, nil
+}
+
+// A process's age (ps etimes) runs on the kernel's monotonic clock, the
+// file times on the wall clock. In a Mac's Docker VM the monotonic clock
+// stops while the Mac sleeps and the wall clock jumps forward on wake, so
+// after a sleep every age reads too young by the sleep: a go command that
+// looked an entry up before the sleep would look as if it started after
+// it, and the entry could go. So each counted container's oldest process
+// (its init, which starts with it) is held against the container's
+// creation on the Docker host's wall clock: when the container is older by
+// more than the clock margin (a sleep, or a container that was restarted),
+// the read fails and the cutoff by the oldest job's start applies. Both
+// times come from the Docker host (its /info SystemTime and the
+// container's Created), so no other machine's clock enters it.
+func clockSlipped(now, created, oldestAny int64) bool {
+	return now-created-oldestAny > int64(cacheClockMargin/time.Second)
 }
 
 // apiGetter is dockerAPI.get (a test gives a fake).
@@ -109,6 +129,11 @@ func cacheReaderAge(ctx context.Context, get apiGetter, volume, skip string) (ag
 	if err := get(ctx, "/volumes/"+url.PathEscape(volume), &vol); err != nil {
 		return 0, false
 	}
+	var info struct{ SystemTime time.Time }
+	if err := get(ctx, "/info", &info); err != nil || info.SystemTime.IsZero() {
+		return 0, false
+	}
+	now := info.SystemTime.Unix()
 	var list []cacheContainer
 	if err := get(ctx, "/containers/json", &list); err != nil {
 		return 0, false
@@ -121,8 +146,8 @@ func cacheReaderAge(ctx context.Context, get apiGetter, volume, skip string) (ag
 		if err := get(ctx, "/containers/"+url.PathEscape(c.ID)+"/top?ps_args="+url.QueryEscape(topPSArgs), &t); err != nil {
 			return 0, false
 		}
-		a, err := oldestReader(t)
-		if err != nil {
+		a, first, err := oldestReader(t)
+		if err != nil || c.Created <= 0 || clockSlipped(now, c.Created, first) {
 			return 0, false
 		}
 		age = max(age, a)
@@ -137,14 +162,4 @@ func (c cacheContainer) named(name string) bool {
 		}
 	}
 	return false
-}
-
-// liveReaderAge is cacheReaderAge on this node's Docker, bounded in time.
-func (m *manager) liveReaderAge(ctx context.Context, dk *dockerEnv) (int64, bool) {
-	if dk == nil || dk.api == nil {
-		return 0, false
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	return cacheReaderAge(ctx, dk.api.get, m.volume("cache"), m.trimName())
 }

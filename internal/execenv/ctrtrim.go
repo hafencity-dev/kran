@@ -216,7 +216,9 @@ func (m *manager) cachePauseReason() string {
 func (m *manager) cachePause() (string, *proto.RuntimeHold) {
 	m.ct.mu.Lock()
 	defer m.ct.mu.Unlock()
-	if m.ct.pause.IsZero() {
+	if m.ct.pause.IsZero() || m.now().After(m.ct.pause.Add(cachePauseMax)) {
+		// Past its bound it holds nothing back any more, though the
+		// reaper ends it only at its next tick: until is a promise.
 		return "", nil
 	}
 	clock := func(t time.Time) string { return t.Local().Format("15:04") }
@@ -293,13 +295,10 @@ func (m *manager) maybeTrimCaches(ctx context.Context) {
 	go func() {
 		defer close(done)
 		defer cancel()
-		if live != nil {
+		if live != nil && dk.api != nil {
 			// The processes that may hold a cache path, read just before
 			// the pass (liveproc.go); their age as of the pass's start.
-			if age, ok := m.liveReaderAge(tctx, dk); ok {
-				live.readerAge = age
-				live.readAt = m.now()
-			}
+			m.readLiveArgs(tctx, dk.api.get, live)
 		}
 		rep, err := m.runCacheTrimIn(tctx, dk, m.imageTag(), live)
 		m.ct.mu.Lock()
@@ -373,6 +372,38 @@ type liveArgs struct {
 	aim       int64
 }
 
+// readLiveArgs reads the age of the oldest process that may hold a cache
+// path into live (unchanged when the read fails: the cutoff by the oldest
+// job's start applies). The age counts from before the read: a Mac that
+// sleeps during it adds the sleep to the age (liveCLIArgs), never the
+// other way.
+func (m *manager) readLiveArgs(ctx context.Context, get apiGetter, live *liveArgs) {
+	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	at := m.now()
+	if age, ok := cacheReaderAge(rctx, get, m.volume("cache"), m.trimName()); ok {
+		live.readerAge, live.readAt = age, at
+	}
+}
+
+// liveCLIArgs are the trim's flags for a live pass at now: the reader age
+// as of now (on the wall clock: Round(0) drops the monotonic reading, which
+// on a Mac stops while it sleeps), else the job-start cutoff; and the aim.
+func liveCLIArgs(live *liveArgs, now time.Time) []string {
+	args := []string{"--live"}
+	if live.readerAge >= 0 {
+		elapsed := max(0, now.Round(0).Sub(live.readAt.Round(0)))
+		age := live.readerAge + int64(elapsed/time.Second) + 1
+		args = append(args, "--reader-age", strconv.FormatInt(age, 10))
+	} else if !live.cutoff.IsZero() {
+		args = append(args, "--cutoff", strconv.FormatInt(live.cutoff.Unix(), 10))
+	}
+	if live.aim > 0 {
+		args = append(args, "--aim", strconv.FormatInt(live.aim, 10))
+	}
+	return args
+}
+
 // liveTightEvery spaces live passes while the Docker disk keeps less free
 // than the reserve plus the margin (liveTightLocked), unless the last one
 // deleted nothing.
@@ -416,17 +447,8 @@ func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image strin
 		"--budget", strconv.FormatInt(m.opts.CacheBudget, 10), "--floor", strconv.FormatInt(m.opts.DiskFloor, 10),
 		"--reserve", strconv.FormatInt(m.opts.DiskReserve, 10)}
 	if live != nil {
-		args = append(args, "--live")
-		if live.readerAge >= 0 {
-			// The age as of now: the container judges it on its own clock.
-			age := live.readerAge + int64(max(0, m.now().Sub(live.readAt))/time.Second) + 1
-			args = append(args, "--reader-age", strconv.FormatInt(age, 10))
-		} else if !live.cutoff.IsZero() {
-			args = append(args, "--cutoff", strconv.FormatInt(live.cutoff.Unix(), 10))
-		}
-		if live.aim > 0 {
-			args = append(args, "--aim", strconv.FormatInt(live.aim, 10))
-		}
+		// The age as of now: the container judges it on its own clock.
+		args = append(args, liveCLIArgs(live, m.now())...)
 	}
 	out, err := dk.run(ctx, nil, args...)
 	if err != nil {
