@@ -144,6 +144,15 @@ type dockerProbe struct {
 	othersBooked, othersUsed int64
 	othersLent               int64 // what of othersBooked the containers at rest give back (lentOf)
 	othersList               []proto.OtherContainer
+	// What a restart keeps of them (persist.go): read from the state file
+	// at the first stats read, until each entry is used or found gone.
+	restoreDone bool
+	restored    map[string]savedCtr
+	// The last write: its bytes, what its count depends on, and when.
+	saveMu   sync.Mutex
+	saved    []byte
+	savedKey string
+	savedAt  time.Time
 
 	// The reading taken inside the runtime (inside.go).
 	insideGate *probeGate

@@ -1478,9 +1478,19 @@ applies to it. A runtime with memory of its own has a pool of its own:
   up to 2 minutes after a failed read): a peak does not get old; what they
   use now does, and without a fresh read it is not reported, so all of
   their peaks count as memory they may take (the peak is what the node
-  read in its `docker stats` since the container started or since the
-  daemon started, whichever is later: Docker reports no peak on cgroup
-  v2; a restart, a new `StartedAt`, begins a new life). The runtime's
+  read in its `docker stats` since the container started: Docker reports
+  no peak on cgroup v2; a restart of the container, a new `StartedAt`,
+  begins a new life). A restart of the daemon (an upgrade) keeps them: the
+  peak and the rest (its level and the readings of its last 10 minutes)
+  of each such container are saved in the daemon's state directory
+  (`others-peaks.json`, written atomically when a peak, a rest or a level
+  (or its quiet stretch) changes and otherwise once a minute, at most 256 containers, the largest
+  peaks) and read at start, so a container is not counted at its use until
+  it peaks again. An entry serves only the container it was written for
+  (same ID, `StartedAt` and creator); the others, and those the first
+  `docker stats` read does not list, are dropped. A gap of over a minute
+  between readings, a daemon down that long, ends a rest as any gap does
+  but keeps the peak. A file that cannot be read is ignored and logged. The runtime's
   room is that much smaller (its ledger: the runtime's memory less the
   headroom less the others' peaks), and what they do not use now, their
   peaks less their use, comes off its live memory and the host's like

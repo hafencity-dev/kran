@@ -1,0 +1,232 @@
+package metrics
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+// What survives a daemon restart (SPEC §6.3): the peak and the rest of
+// each container a kran job created. Docker reports no peak of its own, so
+// without this a restart (an upgrade) would count every such container at
+// its use until it peaked again, and a node could be booked over.
+//
+// The state is a small file in the daemon's state directory, written
+// atomically when what a container counts at changes (its peak, its rest,
+// its level) and otherwise at most once a minute (its readings of the last
+// 10 minutes), for the containers the last stats read showed, at most
+// othersStateCap of them (the largest peaks). It is read once at start. An
+// entry is used only for the container it was written for: the same ID and
+// the same StartedAt and creator; any other is dropped, and so is one whose
+// container the first stats read does not list. A file that cannot be read
+// or parsed is ignored (and logged); the containers then count from their
+// use, as before.
+const (
+	othersStateFile  = "others-peaks.json"
+	othersStateCap   = 256
+	othersStateEvery = time.Minute
+)
+
+type savedCtr struct {
+	Started   string      `json:"started"`
+	CreatedBy string      `json:"created_by"`
+	Peak      int64       `json:"peak"`
+	Quiet     time.Time   `json:"quiet"`
+	Last      time.Time   `json:"last"`
+	Spans     []savedSpan `json:"spans,omitempty"`
+	Rests     bool        `json:"rests,omitempty"`
+	Level     int64       `json:"level,omitempty"`
+}
+
+type savedSpan struct {
+	At time.Time `json:"at"`
+	Hi int64     `json:"hi"`
+}
+
+type savedState struct {
+	Version    int                 `json:"version"`
+	Containers map[string]savedCtr `json:"containers"`
+}
+
+func (d *dockerProbe) statePath() string {
+	if d.p.opts.StateDir == "" {
+		return ""
+	}
+	return filepath.Join(d.p.opts.StateDir, othersStateFile)
+}
+
+// loadOthers reads the file once, at the first stats read.
+func (d *dockerProbe) loadOthers() {
+	if d.restoreDone {
+		return
+	}
+	d.restoreDone = true
+	path := d.statePath()
+	if path == "" {
+		return
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			d.p.logf("metrics: ignoring %s: %v", path, err)
+		}
+		return
+	}
+	var st savedState
+	if err := json.Unmarshal(b, &st); err != nil || st.Version != 1 {
+		if err == nil {
+			err = os.ErrInvalid
+		}
+		d.p.logf("metrics: ignoring %s: unreadable (%v)", path, err)
+		return
+	}
+	d.restored = st.Containers
+	d.saved = b
+}
+
+// adoptRestored gives the containers inspect just named, which the probe
+// does not know yet, what the file kept of them. Called with d.mu held.
+func (d *dockerProbe) adoptRestored(got map[string]otherCtr) {
+	for id, c := range got {
+		if d.others[id] != nil {
+			continue
+		}
+		s, ok := d.restored[id]
+		if !ok || c.kran || c.createdBy == "" || s.Started != c.started || s.CreatedBy != c.createdBy || s.Peak <= 0 {
+			continue
+		}
+		o := &otherCtr{started: c.started, createdBy: c.createdBy, peak: s.Peak, quiet: s.Quiet, last: s.Last, rests: s.Rests, level: s.Level}
+		for _, sp := range s.Spans {
+			o.spans = append(o.spans, restSpan{at: sp.At, hi: sp.Hi})
+		}
+		if s.Rests && s.Level <= 0 {
+			o.unrest()
+		}
+		d.others[id] = o
+	}
+}
+
+// settleRestored drops the restored entries that are used up or gone: the
+// container is known now, or the stats read does not list it. One listed
+// but not inspected (a failed read) waits for the next read. d.mu held.
+func (d *dockerProbe) settleRestored(stats []dockerStat) {
+	if len(d.restored) == 0 {
+		return
+	}
+	listed := make(map[string]bool, len(stats))
+	for _, s := range stats {
+		listed[s.id] = true
+	}
+	for id := range d.restored {
+		if d.others[id] != nil || !listed[id] {
+			delete(d.restored, id)
+		}
+	}
+}
+
+// snapshotOthers is the state to write now: the known containers kran's
+// jobs created, and the restored ones still waiting for an inspect. d.mu
+// held.
+func (d *dockerProbe) snapshotOthers() savedState {
+	st := savedState{Version: 1, Containers: map[string]savedCtr{}}
+	for id, s := range d.restored {
+		st.Containers[id] = s
+	}
+	for id, o := range d.others {
+		if o.kran || o.createdBy == "" || o.peak <= 0 || o.started == "" {
+			continue
+		}
+		s := savedCtr{Started: o.started, CreatedBy: o.createdBy, Peak: o.peak, Quiet: o.quiet, Last: o.last, Rests: o.rests, Level: o.level}
+		for _, sp := range o.spans {
+			s.Spans = append(s.Spans, savedSpan{At: sp.at, Hi: sp.hi})
+		}
+		st.Containers[id] = s
+	}
+	if len(st.Containers) > othersStateCap {
+		ids := make([]string, 0, len(st.Containers))
+		for id := range st.Containers {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool {
+			a, b := st.Containers[ids[i]], st.Containers[ids[j]]
+			if a.Peak != b.Peak {
+				return a.Peak > b.Peak
+			}
+			return ids[i] < ids[j]
+		})
+		for _, id := range ids[othersStateCap:] {
+			delete(st.Containers, id)
+		}
+	}
+	return st
+}
+
+// stateKey is what the count depends on: the peak, the rest, the start of
+// the quiet stretch and the most of each bucket of it; only a repeated
+// reading below its bucket's most, and the last reading's time, are left
+// out, so a restart never finds less than the daemon knew (review).
+func stateKey(st savedState) string {
+	ids := make([]string, 0, len(st.Containers))
+	for id := range st.Containers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var b []byte
+	for _, id := range ids {
+		c := st.Containers[id]
+		k, _ := json.Marshal([]any{id, c.Started, c.Peak, c.Rests, c.Level, c.Quiet, c.Spans})
+		b = append(b, k...)
+	}
+	return string(b)
+}
+
+// saveOthers writes st when what it counts at changed, else once a minute.
+// No lock is held: it is file I/O.
+func (d *dockerProbe) saveOthers(st savedState, now time.Time) {
+	path := d.statePath()
+	if path == "" {
+		return
+	}
+	d.saveMu.Lock()
+	defer d.saveMu.Unlock()
+	key := stateKey(st)
+	if key == d.savedKey && now.Sub(d.savedAt) < othersStateEvery {
+		return
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	if string(b) == string(d.saved) {
+		return
+	}
+	if err := writeFileAtomic(path, b); err != nil {
+		d.p.logOnce("others-state", "metrics: cannot save %s: %v", path, err)
+		return
+	}
+	d.saved, d.savedKey, d.savedAt = b, key, now
+}
+
+func writeFileAtomic(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
+}

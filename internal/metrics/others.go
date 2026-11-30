@@ -18,12 +18,13 @@ import (
 // that admission and lending see it. Containers no kran job created (the
 // machine's own services) are not counted so: their use is in the
 // runtime's live reading, as before. The peak is what kran read (every
-// docker stats, dockerStatsEvery) since the container started or since this
-// daemon started, whichever is later: Docker reports no peak of its own on
+// docker stats, dockerStatsEvery) since the container started, kept across
+// a daemon restart (persist.go): Docker reports no peak of its own on
 // cgroup v2.
 
 // othersInspectEvery is how often the start time of a known container is
-// read again (a restart begins a new life: its peak starts again).
+// read again (a restart of the container begins a new life: its peak
+// starts again; a restart of the daemon does not, persist.go).
 const othersInspectEvery = 30 * time.Second
 
 // A container at rest is booked by its use (SPEC §6.3): its creator has
@@ -145,6 +146,7 @@ func (o *otherCtr) observe(mem int64, now time.Time, creatorRuns bool) {
 // read and sums them (othersBooked, othersUsed).
 func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []dockerStat, now time.Time) {
 	d.mu.Lock()
+	d.loadOthers()
 	var ask []string
 	for _, s := range stats {
 		if s.id == "" {
@@ -170,10 +172,14 @@ func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []
 	}
 	active, running := d.activeJobs(), d.runningJobs()
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.adoptRestored(got)
 	d.othersBooked, d.othersUsed, d.othersList = sumOthers(d.others, got, stats, now, active, running)
 	d.othersLent = lentOf(d.othersList)
 	d.othersAt = now
+	d.settleRestored(stats)
+	st := d.snapshotOthers()
+	d.mu.Unlock()
+	d.saveOthers(st, now)
 }
 
 // lentOf is what the containers at rest of a count give back together
