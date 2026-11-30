@@ -178,6 +178,11 @@ type RuntimeConfig struct {
 	// machine, e.g. "5GiB" (output spools go first, then whole dirs, oldest
 	// first; running jobs never); "" = 5 GiB, "0" = no bound.
 	JobSpoolBudget string `toml:"job_spool_budget"`
+	// OriginSpoolBudget bounds the bytes that the output spools of jobs
+	// this machine submitted and that are final hold here, e.g. "10GiB"
+	// (oldest first; never one younger than a day); "" = 10 GiB, "0" = no
+	// bound (the 7-day age still applies).
+	OriginSpoolBudget string `toml:"origin_spool_budget"`
 	// BlobCap bounds the blob cache of synced files, e.g. "8GiB"; "" = 20
 	// GiB (8 GiB on a Mac, whose Linux VM's disk shares the volume), at
 	// most a tenth of the disk.
@@ -426,6 +431,11 @@ func (c *Config) Validate() error {
 	if b := c.Accept.DiskReserve; b != "" {
 		if _, err := ParseSize(b); err != nil {
 			errs = append(errs, fmt.Errorf("accept.disk_reserve: %w", err))
+		}
+	}
+	if b := c.Runtime.OriginSpoolBudget; b != "" {
+		if _, err := ParseSize(b); err != nil {
+			errs = append(errs, fmt.Errorf("runtime.origin_spool_budget: %w", err))
 		}
 	}
 	if b := c.Runtime.JobSpoolBudget; b != "" {

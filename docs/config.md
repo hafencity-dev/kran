@@ -47,6 +47,7 @@ enabled = "auto"              # auto | true | false: "false" runs other machines
 [runtime]
 job_spool_budget = ""         # "" = 5GiB: finished jobs' dirs beyond it lose their output spool, then the dir, oldest first ("0" = no bound)
 blob_cap = ""                 # "" = 20GiB (8GiB on a Mac), at most a tenth of the disk
+origin_spool_budget = ""      # "" = 10GiB: the output kept of final jobs submitted here, oldest first beyond it; never a job's younger than a day ("0" = no bound)
 [runtime.container]
 enabled = "auto"              # auto | true | false
 fresh_home_for = []           # e.g. ["class=ci"]: these jobs get an empty home of their own (below)

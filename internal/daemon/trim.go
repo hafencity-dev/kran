@@ -11,6 +11,7 @@ import (
 	"github.com/hafencity-dev/kran/internal/execenv"
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/transport"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 // Trimming a machine by hand (`kran trim`, SPEC §6.2): the machine runs its
@@ -25,11 +26,20 @@ const trimAskTimeout = 15 * time.Minute
 
 // trimSelf runs the pass on this machine.
 func (d *Daemon) trimSelf(ctx context.Context, req proto.TrimRequest) (proto.TrimResult, error) {
-	t, ok := d.deps.Exec.(execenv.Trimmer)
-	if !ok || t == nil {
-		return proto.TrimResult{}, &drainError{http.StatusConflict, d.self + " runs no jobs for other machines, so it keeps no workspaces, job spool or blobs to trim", ""}
+	res := proto.TrimResult{Node: d.self, DryRun: req.DryRun}
+	if t, ok := d.deps.Exec.(execenv.Trimmer); ok && t != nil {
+		res = t.Trim(ctx, req.DryRun)
 	}
-	return t.Trim(ctx, req.DryRun), nil
+	// What this machine keeps as an origin: the output of the jobs it
+	// submitted, and the hash cache of the trees it synced (SPEC §6.2).
+	o := d.trimOriginSpools(ctx, req.DryRun)
+	res.OriginSpools, res.OriginSpoolsFreed, res.OriginSpoolBudget = o.Removed, o.Freed, o.Budget
+	res.OriginSpoolBefore, res.OriginSpoolAfter, res.OriginSpoolYoung = o.Before, o.After, o.YoungOver
+	if p, ok := d.deps.Scanner.(workspace.CachePruner); ok && p != nil {
+		c := p.PruneCache(d.now(), workspace.HashCacheMaxAge, req.DryRun)
+		res.HashCacheFiles, res.HashCacheFreed = c.Files, c.Bytes
+	}
+	return res, nil
 }
 
 // trim runs the pass on the named machine ("" or this one: here).

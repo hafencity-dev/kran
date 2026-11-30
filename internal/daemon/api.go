@@ -431,6 +431,11 @@ func (d *Daemon) handleLog(w http.ResponseWriter, r *http.Request) {
 	} else {
 		path := filepath.Join(d.deps.Dirs.spoolDir(), id)
 		if _, err := os.Stat(path); err != nil {
+			if at, ok := spoolGone(d.deps.Dirs.spoolDir(), id); ok {
+				writeAPIError(w, http.StatusNotFound, "the output of job "+id+" was removed by the origin's spool budget on "+at.Local().Format("2006-01-02 15:04"),
+					"the output of final jobs is kept for at least a day, beyond it within runtime.origin_spool_budget (default 10GiB); the job's record stays in kran jobs")
+				return
+			}
 			writeAPIError(w, http.StatusNotFound, "the output of job "+id+" is no longer kept", "output is kept for 7 days")
 			return
 		}

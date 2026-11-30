@@ -520,3 +520,44 @@ func TestDoctorNamesAShortSyncHelperBinary(t *testing.T) {
 		t.Fatalf("no helper: %+v", r)
 	}
 }
+
+// kran doctor warns when the output kept of the jobs submitted here is
+// over runtime.origin_spool_budget, and says why: the daemon's hourly trim,
+// or a last day that alone exceeds it (SPEC §6.2).
+func TestDoctorWarnsOverTheOriginSpoolBudget(t *testing.T) {
+	now := time.Now()
+	for _, c := range []struct {
+		name     string
+		old, day int64
+		level    Level
+		want     string
+	}{
+		{"within", 1000, 1000, OK, "of job output kept here"},
+		{"old part over", 5000, 1000, Warn, "the daemon trims it every hour"},
+		{"the last day alone", 0, 5000, Warn, "the last day alone holds"},
+	} {
+		dir := t.TempDir()
+		write := func(id string, size int64, at time.Time) {
+			p := filepath.Join(dir, id)
+			os.WriteFile(p, make([]byte, size), 0o600)
+			os.Chtimes(p, at, at)
+		}
+		write("old", c.old, now.Add(-72*time.Hour))
+		write("day", c.day, now.Add(-time.Hour))
+		write("x.gone", 99999, now.Add(-time.Hour)) // a tombstone does not count
+		o := baseOpts(t)
+		o.Now = func() time.Time { return now }
+		o.SpoolDir = dir
+		o.Config = func() (*config.Config, error) {
+			cfg := config.Defaults()
+			cfg.Runtime.OriginSpoolBudget = "4000"
+			return &cfg, nil
+		}
+		ch := &checker{o: o}
+		ch.checkOriginSpool()
+		r := find(ch.results, "origin.spool")
+		if r == nil || r.Level != c.level || !strings.Contains(r.Detail, c.want) {
+			t.Errorf("%s: %+v", c.name, r)
+		}
+	}
+}

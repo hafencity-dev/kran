@@ -4,6 +4,12 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### The origin keeps its job output within a budget and prunes its sync hash cache (SPEC §6.2)
+- On 2026-11-30 gx10, the origin of nearly every job, kept 30 GiB of job output in `~/.local/state/kran/spool` and 11 GiB of hash cache, growing about 1 GiB an hour; `kran trim` found nothing, because its budget covers only the dirs of jobs other machines ran here. 22 GiB of the spool were 33 jobs that streamed artifacts through stdout.
+- `runtime.origin_spool_budget` (default 10 GiB, "0" = no bound): every hour, and with `kran trim`, the output of final jobs goes beyond it, oldest first; never a job that is not final, never one younger than a day, so `kran logs` of the last day always works. The job's record stays; `kran logs` of a removed one says "the output of job <id> was removed by the origin's spool budget on <date>". `kran doctor` warns when the budget is exceeded and says why.
+- Hash cache files unused for 7 days go; never one a sync is reading or writing. A missing file costs that tree one full rehash.
+- `kran trim` names "origin spools" and "hash cache files"; `--dry-run` counts what would go.
+
 ### `accept.hold.prefer_elsewhere`: while the class runs, other jobs go elsewhere (SPEC §6.12)
 - With `prefer_elsewhere = true` under `[accept.hold]` (default off), a machine on which a job of its hold class is booked is the last choice for jobs outside the class: they go to another machine where they fit now, and still to this one when they fit nowhere else. It is a preference, never a refusal; the class's jobs and every job while the class is away are placed as before. On 2026-11-30 other sessions' container jobs beside the land gate's walls job on devmac filled its Docker disk.
 

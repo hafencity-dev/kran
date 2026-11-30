@@ -34,6 +34,19 @@ type TrimResult struct {
 	// SpoolBefore and SpoolAfter: the bytes of finished job dirs.
 	SpoolBefore int64 `json:"spool_before,omitempty"`
 	SpoolAfter  int64 `json:"spool_after,omitempty"`
+	// OriginSpools: final jobs this machine submitted lost their output
+	// spool to runtime.origin_spool_budget (their record stays), oldest
+	// first; OriginSpoolBefore/After the bytes of final jobs' spools,
+	// OriginSpoolYoung what of it is from the last day and stays over the
+	// budget (SPEC §6.2).
+	OriginSpools      int   `json:"origin_spools,omitempty"`
+	OriginSpoolsFreed int64 `json:"origin_spools_freed,omitempty"`
+	OriginSpoolBudget int64 `json:"origin_spool_budget,omitempty"` // bytes; below zero: no bound
+	OriginSpoolBefore int64 `json:"origin_spool_before,omitempty"`
+	OriginSpoolAfter  int64 `json:"origin_spool_after,omitempty"`
+	OriginSpoolYoung  int64 `json:"origin_spool_young,omitempty"`
+	HashCacheFiles    int   `json:"hash_cache_files,omitempty"`
+	HashCacheFreed    int64 `json:"hash_cache_freed,omitempty"`
 	// Notes: what could not be done and why (a runtime that is not up).
 	Notes []string `json:"notes,omitempty"`
 }
@@ -41,5 +54,5 @@ type TrimResult struct {
 // Freed is the bytes the pass freed (a dry run: the bytes it would free,
 // workspaces not counted).
 func (r TrimResult) Freed() int64 {
-	return r.SlotsFreed + r.JobOutsFreed + r.JobDirsFreed + r.BlobsFreed
+	return r.SlotsFreed + r.JobOutsFreed + r.JobDirsFreed + r.BlobsFreed + r.OriginSpoolsFreed + r.HashCacheFreed
 }

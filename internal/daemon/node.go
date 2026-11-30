@@ -162,6 +162,9 @@ type Deps struct {
 
 // Daemon is one node's daemon.
 type Daemon struct {
+	// originOver: the origin's final spools stay over their budget by the
+	// last day's (logged once per stretch, janitorOrigin).
+	originOver atomic.Bool
 	// strayAsks counts reattach requests that were unreadable or for a job
 	// this daemon does not hold (restored jobs' wait-end log).
 	strayAsks atomic.Int64
@@ -673,5 +676,29 @@ func (d *Daemon) janitor() {
 			continue
 		}
 		os.Remove(filepath.Join(dir, e.Name()))
+	}
+	d.janitorOrigin()
+}
+
+// janitorOrigin keeps the origin's spools within their budget and prunes
+// the sync hash cache (SPEC §6.2), and says so in the log.
+func (d *Daemon) janitorOrigin() {
+	ctx, cancel := context.WithTimeout(d.lifetime(), 5*time.Minute)
+	defer cancel()
+	r := d.trimOriginSpools(ctx, false)
+	if r.Removed > 0 {
+		d.logf("origin spools: removed the output of %d final jobs, oldest first (%s), to keep them within runtime.origin_spool_budget %s (%s → %s)",
+			r.Removed, humanBytes(r.Freed), humanBytes(r.Budget), humanBytes(r.Before), humanBytes(r.After))
+	}
+	over := r.YoungOver > 0
+	if over && !d.originOver.Load() {
+		d.logf("origin spools: %s of final jobs' output, over runtime.origin_spool_budget %s: %s of it is from the last day, which stays (kran logs of the last day)",
+			humanBytes(r.After), humanBytes(r.Budget), humanBytes(r.YoungOver))
+	}
+	d.originOver.Store(over)
+	if p, ok := d.deps.Scanner.(workspace.CachePruner); ok && p != nil {
+		if c := p.PruneCache(d.now(), workspace.HashCacheMaxAge, false); c.Files > 0 {
+			d.logf("hash cache: removed %d files unused for 7 days (%s); their trees hash in full at their next sync", c.Files, humanBytes(c.Bytes))
+		}
 	}
 }

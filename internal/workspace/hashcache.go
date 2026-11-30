@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // The hash cache is one compact binary file per workspace root, replaced
@@ -45,7 +46,8 @@ func cacheFile(dir, root string) string {
 // loadCache returns the cached entries for root; a missing or corrupt file
 // yields an empty cache (it is only an optimization).
 func loadCache(dir, root string) map[string]cacheEntry {
-	b, err := os.ReadFile(cacheFile(dir, root))
+	file := cacheFile(dir, root)
+	b, err := os.ReadFile(file)
 	if err != nil {
 		return map[string]cacheEntry{}
 	}
@@ -53,6 +55,7 @@ func loadCache(dir, root string) map[string]cacheEntry {
 	if err != nil {
 		return map[string]cacheEntry{}
 	}
+	markCacheUsed(file, time.Now())
 	return m
 }
 

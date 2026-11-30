@@ -219,6 +219,7 @@ listen = "127.0.0.1:7270"     # set "" to disable; "tailscale" binds tailscale I
 enabled = "auto"              # "false": other machines' jobs never run natively here (only in its Linux container); this machine's own jobs are not affected; the node shows it unavailable to them ("native runs are off on <it>") and refuses a native admission
 [runtime]
 job_spool_budget = ""         # bytes the dirs of finished jobs may hold (output spools go first, then whole dirs, oldest first; never a running job); "" = 5GiB, "0" = no bound (§6.2)
+origin_spool_budget = ""      # bytes the output of final jobs submitted here may hold (oldest first; never a job not final, never one younger than a day); "" = 10GiB, "0" = no bound (the 7 days stay) (§6.2)
 blob_cap = ""                 # blob cache cap; "" = 20GiB (8GiB on a Mac, whose VM disk shares the volume), at most 1/10 of the disk (§6.2)
 [runtime.container]
 enabled = "auto"              # auto = when docker reachable and needed
@@ -790,6 +791,31 @@ another directory and goes only with `--print-spec`.
   removes nothing (workspaces are counted, not sized). It never removes a
   volume, an image or a container. A peer older than this answers that it
   does not know the request.
+* The origin's own keep (SPEC §6.2): `spool/<job id>` is the full record
+  of a job this machine submitted, wherever it ran, which `kran logs` and
+  a reattaching CLI read; `job_spool_budget` above bounds only the dirs of
+  jobs other machines ran here. Until now only the 7 days bounded the
+  spool, and jobs that stream artifacts through their output (a 5.7 GB
+  image build, `docker save` at 1.9 GB) made it 30 GiB on gx10
+  (2026-11-30). So the daemon keeps the spools of final jobs within
+  `runtime.origin_spool_budget` (default 10 GiB, `"0"` = no bound), every
+  hour with its janitor and by `kran trim`: over it, the oldest by their
+  job's end go first, never one of a job that is not final or that the
+  daemon still holds, never one younger than a day by its file or by its
+  job's end (so `kran logs` of the last day always works: a last day that
+  alone exceeds the budget keeps it over, and the log says so once, `kran
+  doctor` warns and says why). The job's row stays (a rerun needs only
+  that); `<id>.gone` records when, and `kran logs` then says "the output
+  of job <id> was removed by the origin's spool budget on <date>". The
+  7 days stay the upper age, for the tombstones too. The sync hash cache
+  (`cache/hashcache/`, one file per synced tree, never pruned before: 3,235
+  files and 10.9 GiB on gx10) loses files unused for 7 days: a load moves
+  a file's mtime forward when it is a day old, a changed scan rewrites it,
+  and a file a scan has registered (from before its load to after its
+  save, under the lock the prune deletes under) is never removed; a missing
+  file costs that tree one full rehash. `kran trim` names both ("N origin
+  spools", "N hash cache files") and a dry run counts what the pass would
+  remove.
 * Cache trim (container runtime): the volumes `kran-cache` and
   `kran-tools` only grow as jobs use them, so once an hour (when no
   container job of the node runs or starts) the reaper runs `kran internal

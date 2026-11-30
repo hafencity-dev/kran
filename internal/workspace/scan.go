@@ -30,6 +30,12 @@ type scanner struct {
 
 	mu    sync.Mutex
 	blobs map[string]map[string]blobRef // root → hash → file
+
+	// inUse counts the scans of each hash cache file now running (from
+	// before its load to after its save, cachePrune.go): a prune never
+	// deletes one of those. Under cacheMu, as the prune's check-and-delete.
+	cacheMu sync.Mutex
+	inUse   map[string]int
 }
 
 type blobRef struct {
@@ -45,7 +51,7 @@ func newScanner(cacheDir string) (Scanner, error) {
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, fmt.Errorf("hash cache dir %s: %w", cacheDir, err)
 	}
-	return &scanner{cacheDir: cacheDir, now: time.Now, blobs: map[string]map[string]blobRef{}}, nil
+	return &scanner{cacheDir: cacheDir, now: time.Now, blobs: map[string]map[string]blobRef{}, inUse: map[string]int{}}, nil
 }
 
 func (s *scanner) Close() error { return nil }
@@ -62,6 +68,7 @@ func (s *scanner) Scan(ctx context.Context, ws proto.Workspace, include, exclude
 		return nil, fmt.Errorf("scan: workspace root %q is not absolute", root)
 	}
 	start := s.now()
+	defer s.useCache(cacheFile(s.cacheDir, root))()
 	excl := NewMatcher(exclude)
 	keep := func(rel string) bool { return !HardExcluded(rel, false) && !excl.Match(rel, false) }
 

@@ -33,6 +33,9 @@ type NodeConfig struct {
 	// JobSpoolBudget: runtime.job_spool_budget in bytes (0 = the default,
 	// below zero = no bound); BlobCap: runtime.blob_cap (0 = the default).
 	JobSpoolBudget, BlobCap int64
+	// OriginSpoolBudget: runtime.origin_spool_budget in bytes (0 = the
+	// default, below zero = no bound).
+	OriginSpoolBudget int64
 	// FreshHomeFor: runtime.container.fresh_home_for (SPEC §6.8).
 	FreshHomeFor []string
 	// FsyncOff: runtime.container.fsync = "off" (SPEC §6.8).
@@ -192,6 +195,11 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 	}
 	if b := c.Runtime.Container.CacheTrimMargin; b != "" {
 		nc.CacheTrimMargin, _ = config.ParseSize(b)
+	}
+	if b := c.Runtime.OriginSpoolBudget; b != "" {
+		if nc.OriginSpoolBudget, _ = config.ParseSize(b); nc.OriginSpoolBudget == 0 {
+			nc.OriginSpoolBudget = -1
+		}
 	}
 	if b := c.Runtime.JobSpoolBudget; b != "" {
 		if nc.JobSpoolBudget, _ = config.ParseSize(b); nc.JobSpoolBudget == 0 {
