@@ -95,14 +95,18 @@ func defaultTunables() tunables {
 }
 
 type manager struct {
-	opts  Options
-	tun   tunables
-	l     layout
-	ns    string
-	logf  func(string, ...any)
-	now   func() time.Time
-	blobs *blobStore
-	pool  *slotPool
+	opts Options
+	tun  tunables
+	l    layout
+	ns   string
+	logf func(string, ...any)
+	// cpuNote: the last note on container jobs' CPUs (cpupool.go), logged
+	// once per change.
+	cpuNoteMu sync.Mutex
+	cpuNote   string
+	now       func() time.Time
+	blobs     *blobStore
+	pool      *slotPool
 	// stuck: slots whose deletion failed, skipped by the reclaim until
 	// their back-off ends (slotreclaim.go).
 	stuckMu sync.Mutex

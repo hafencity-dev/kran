@@ -196,7 +196,7 @@ io_pressure_max = 50          # no new job while I/O pressure (PSI some avg10, %
 io_pressure_window = "60s"    # how long it must stay above
 measured_booking = true       # false: book a job's --cpus/--mem flag here, not its measured need (§6.6)
 nice = 10                     # remote jobs run niced
-cpu_cap = "pool"              # "pool": a container job may use every CPU kran may use here (CPUs less the reserve), weighted by its ask; "ask": capped at its ask (§6.8)
+cpu_cap = "pool"              # "pool": a container job may use every CPU kran may use here (CPUs less the reserve), weighted by its ask; "ask": capped at its ask (§6.8); read at daemon start, unknown to older kran
 start_drained = false         # true: join drained until `kran resume` (§6.9)
 pause_from = []               # who may drain, resume or set the reserve of this machine; [] = every linked machine (§6.9, §6.13)
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>) (§6.11)
@@ -2924,34 +2924,61 @@ cache, as an older target does.
   (and kran.slice's) business, and kran says when it struck:
 * CPUs (`accept.cpu_cap`; `ctrCPUArgs`, `cpupool.go`). An ask (`--cpus`,
   a rule's `cpus`, the estimate) places a job and weighs it against other
-  jobs; it is never a cap. With `"pool"` (the default) a container job has
-  no CPU limit of its own: `--cpu-shares` = 1024 × its CPUs (its limit,
-  `Requirements.LimitsFor`: booking or flag, whichever is more; at least
-  one CPU's worth; a quarter of that when niced, `accept.nice`), so under
-  contention the kernel divides the CPUs by ask: a job asked for 16 beside
-  one asked for 4 gets four fifths of the pool, whatever the other could
-  use alone. What all of kran's job containers may use together is
-  physical, not booked: one cpuset they share, `--cpuset-cpus`, the
-  runtime's highest-numbered CPUs, as many as the machine's CPUs less its
-  CPU reserve in force (§6.13, rounded up to whole CPUs, at least one CPU
-  for kran); the reserve keeps the lowest-numbered ones (CPU 0 takes most
-  interrupts). A runtime no larger than that (a Mac's Docker VM of 11 CPUs
-  on a host of 12 with a reserve of 1) needs no cpuset: the VM's fixed size
-  is the bound. Where Docker cannot pin containers to CPUs (`docker info`
-  `CPUSet` false, e.g. rootless Docker without the cpuset controller
-  delegated) each job gets `--cpus <the pool's size>` instead, which keeps
-  the reserve against any one job but not against several together; the
-  daemon logs it per job. Nothing here needs root: Docker applies both
-  arguments to the container it creates. A reserve changed while jobs run
-  reaches new jobs only (§6.13). A job's `nproc` and Go's GOMAXPROCS (≥
-  1.25) read the cpuset (no quota is left in `cpu.max`), so they see the
+  jobs; it is never a cap. With `"pool"` (the default) a container job is
+  not capped at its ask:
+  * **Weight in proportion to the ask.** Its cgroup `cpu.weight` is 100
+    per CPU of its limit (`Requirements.LimitsFor`: booking or flag,
+    whichever is more; at least one CPU), 25 per CPU when niced
+    (`accept.nice`; every job a daemon starts is niced alike), at most
+    10000 (100 asked CPUs, 400 niced, weigh as much as more). Docker takes
+    `--cpu-shares`, which runc and crun turn into a weight by one of two
+    conversions (the newer maps 1024 to 100 and 256 to 35, the fleet's in
+    2026-11; the older is linear, 256 to 10; cgroup v1 weighs by the
+    shares), neither in proportion; kran picks the fewest shares whose
+    weight under the node's conversion reaches the job's weight. The
+    access check's container (started with `--cpu-shares 256`) reads its
+    `cpu.weight` back once per daemon and Docker, which names the
+    conversion; unread, the newer one is assumed and logged. Under
+    contention the kernel then divides the CPUs by ask: a job asked for 16
+    beside two asked for 4 gets 16 of a pool of 24; asks of 20 in a pool of
+    18 get ask/20 × 18 each.
+  * **One physical bound for all of kran's jobs.** One cpuset they share,
+    `--cpuset-cpus`: of the CPUs a container may run on (the access check
+    reads its `cpuset.cpus.effective`, else its affinity), the
+    highest-numbered, as many as the machine's CPUs less its CPU reserve in
+    force (§6.13, rounded up to whole CPUs, at least one for kran); the
+    reserve keeps the lowest-numbered ones (CPU 0 takes most interrupts).
+    Where containers may use no more than that anyway (a Mac's Docker VM
+    of 11 CPUs on a host of 12 with a reserve of 1) no cpuset is needed:
+    the VM's fixed size is the bound. Beside it always `--cpus <the pool's
+    size>`: a quota as large as the cpuset never throttles, and `cpu.max`
+    keeps saying what the job may use, so tools that size by the quota
+    (Go ≥ 1.25, a script reading `cpu.max`) size to the pool. Where Docker
+    cannot pin containers to CPUs (`docker info` `CPUSet` false, e.g.
+    rootless Docker without the cpuset controller delegated) the quota is
+    the only bound: it keeps the reserve against any one job but not
+    against several together; the daemon logs it once.
+  * **Fail closed.** When the CPUs a container may run on are not known
+    (the access check has not run or could not read them), a job gets the
+    `"ask"` arguments, never none.
+
+  Nothing here needs root: Docker applies the arguments to the container it
+  creates. A reserve changed while jobs run reaches new jobs only (§6.13).
+  `nproc` and `os.availableParallelism()` read the cpuset, so they see the
   pool, not the ask; every job gets `KRAN_CPUS_ASK` (native jobs too): the
   CPUs it was placed and weighed by, to size what costs memory (test
-  processes, workers) while its threads use what is free. `"ask"` is
-  kran's behaviour before the pool: `--cpus <its CPUs>` and, niced,
-  `--cpu-shares 256`. Holds (§6.12) stay the scheduler's: the weights keep
-  a held class's job at its ask's share beside any job that may burst.
-  Native jobs are unchanged (no CPU limit; kran.slice bounds memory only).
+  processes, workers) while its threads use what is free. It is a stable
+  figure for a job with `--cpus`; without it, it is the estimate, which
+  follows the job's use. `"ask"` is kran's behaviour before the pool:
+  `--cpus <its CPUs>` and, niced, `--cpu-shares 256`. Holds (§6.12) stay
+  the scheduler's: with weights in proportion to the ask, a held class's
+  job keeps its ask's share beside any job that may burst. Native jobs are
+  unchanged (no CPU limit; kran.slice bounds memory only).
+  `accept.cpu_cap` is read when the daemon starts: a change needs `kran
+  service restart`, and running jobs keep the arguments they started with.
+  A daemon older than the key refuses a `config.toml` that names it
+  (unknown keys are errors): write it only on a machine that already runs
+  this version, and remove it before going back to an older one.
 * Kill order (container jobs): when a Linux VM (a Mac's Docker VM) or a
   Linux host runs out of memory as a whole, its kernel ends the process
   with the highest badness: resident memory plus `oom_score_adj`
@@ -3463,11 +3490,11 @@ held room to jobs outside the class while no job of the class needs it
 ### 6.13 Room a machine keeps free (`kran reserve`)
 
 `accept.reserve_cpus` and `accept.reserve_mem` are a machine's own
-headroom: no kran job is ever placed into it (§6.3), and the CPU reserve
-is kept physically from container jobs by their shared cpuset (§6.8),
-except a small job
+headroom: no kran job is ever placed into it (§6.3), except a small job
 that may run only on its origin, which may start on the origin under up
-to half of it (§6.3, "Small origin-only jobs under the reserve"). They are the
+to half of it (§6.3, "Small origin-only jobs under the reserve"). The CPU
+reserve is also kept physically from container jobs, by their shared
+cpuset (§6.8, `accept.cpu_cap = "pool"`). They are the
 default; `kran reserve <machine> --cpus N --mem SIZE`, typed on any
 machine linked with it, sets the machine's reserve for every machine
 (either flag alone changes only that part), and `kran reserve <machine>

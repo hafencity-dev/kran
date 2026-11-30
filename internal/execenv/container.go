@@ -60,6 +60,11 @@ type dockerEnv struct {
 	accessKey string
 	accessWhy string
 	accessAt  time.Time
+	// What the access check read of the CPUs (cpupool.go): the CPUs a
+	// container may run on (nil: not read) and the runtime's conversion of
+	// --cpu-shares to weights.
+	cpuIDs  []int
+	cpuConv cpuConv
 }
 
 // syncRecheck: how long a verified sync helper is trusted without asking
@@ -86,10 +91,12 @@ func (dk *dockerEnv) inherit(old *dockerEnv) {
 	old.mu.Lock()
 	ready, gid, bin, at, dirs := old.ready, old.sockGID, old.syncBin, old.syncAt, old.volDirs
 	akey, awhy, aat := old.accessKey, old.accessWhy, old.accessAt
+	ids, conv := old.cpuIDs, old.cpuConv
 	old.mu.Unlock()
 	dk.mu.Lock()
 	dk.ready, dk.sockGID, dk.syncBin, dk.syncAt, dk.volDirs = ready, gid, bin, at, dirs
 	dk.accessKey, dk.accessWhy, dk.accessAt = akey, awhy, aat
+	dk.cpuIDs, dk.cpuConv = ids, conv
 	dk.mu.Unlock()
 }
 
@@ -732,7 +739,7 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	}
 	dk, _ := m.docker()
 	spec.RuntimeMem = dk.info.MemTotal
-	m.containerCPUs(spec, req, dk.info)
+	m.containerCPUs(spec, req, dk)
 	root := path.Clean(req.Spec.Workspace.Root)
 	if reservedMount(root) {
 		return fmt.Errorf("%w: workspace %s cannot be mounted at the same path in a container", ErrRuntimeUnavailable, root)
@@ -1068,8 +1075,9 @@ func ctrLimitArgs(spec *superSpec, rootless bool) []string {
 
 // ctrCPUArgs are a job container's CPU arguments (cpupool.go, SPEC §6.8).
 // "ask": capped at its ask, niced by a flat weight against the owner's own
-// containers (1024), as before. Otherwise no cap of its own: a weight in
-// proportion to its ask and the CPUs every job container shares.
+// containers (1024), as before. Otherwise no cap at its ask: a weight in
+// proportion to it, the CPUs every job container shares and a quota of
+// the pool's size.
 func ctrCPUArgs(spec *superSpec) []string {
 	var a []string
 	if spec.CPUAskCap {
@@ -1081,7 +1089,9 @@ func ctrCPUArgs(spec *superSpec) []string {
 		}
 		return a
 	}
-	a = append(a, "--cpu-shares", strconv.Itoa(cpuShares(spec.CPUs, spec.Nice > 0)))
+	if spec.CPUShares > 0 {
+		a = append(a, "--cpu-shares", strconv.Itoa(spec.CPUShares))
+	}
 	if spec.CPUSet != "" {
 		a = append(a, "--cpuset-cpus", spec.CPUSet)
 	}

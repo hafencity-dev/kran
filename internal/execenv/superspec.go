@@ -45,11 +45,12 @@ type superSpec struct {
 	CPUs         float64 `json:"cpus"`
 	Nice         int     `json:"nice"`
 	// A container job's CPUs (cpupool.go, SPEC §6.8): CPUAskCap caps it at
-	// CPUs (accept.cpu_cap = "ask"); otherwise it is weighted by CPUs and
-	// runs on CPUSet, the CPUs every job container shares ("" = all of the
-	// runtime's), or, where Docker cannot set a cpuset, under CPUPoolMax
-	// (0 = none).
+	// CPUs (accept.cpu_cap = "ask"); otherwise it gets CPUShares (a weight
+	// in proportion to CPUs), runs on CPUSet, the CPUs every job container
+	// shares ("" = every CPU a container may use), under a quota of
+	// CPUPoolMax, the pool's size.
 	CPUAskCap  bool    `json:"cpu_ask_cap,omitempty"`
+	CPUShares  int     `json:"cpu_shares,omitempty"`
 	CPUSet     string  `json:"cpuset,omitempty"`
 	CPUPoolMax float64 `json:"cpu_pool_max,omitempty"`
 

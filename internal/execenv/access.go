@@ -18,10 +18,19 @@ const accessRecheck = 5 * time.Minute
 // accessScript runs in the check's container as the job's user: it makes
 // and removes a file under $1 (where the job's workspace lives) and looks
 // at the Docker socket a job gets ($2). One line per item: "ws=ok" or
-// "ws=<error>", "so=ok|denied|absent".
+// "ws=<error>", "so=ok|denied|absent". It also reads what a job's CPU
+// arguments need (cpupool.go): "cw=" the cpu.weight its --cpu-shares 256
+// became ("v1:<shares>" on cgroup v1), "ca=" the CPUs a container may run
+// on (its cpuset's effective CPUs, else its affinity).
 const accessScript = `w=$1; s=$2; d="$w/.kran-access-$$"
 if e=$( { mkdir "$d" && : >"$d/f" && rm -f "$d/f" && rmdir "$d"; } 2>&1 ); then echo ws=ok; else echo "ws=$(printf '%s' "$e" | tr '\n' ' ' | cut -c1-300)"; fi
-if [ -S "$s" ]; then if [ -r "$s" ] && [ -w "$s" ]; then echo so=ok; else echo so=denied; fi; else echo so=absent; fi`
+if [ -S "$s" ]; then if [ -r "$s" ] && [ -w "$s" ]; then echo so=ok; else echo so=denied; fi; else echo so=absent; fi
+cw=$(cat /sys/fs/cgroup/cpu.weight 2>/dev/null)
+[ -n "$cw" ] || { v=$(cat /sys/fs/cgroup/cpu/cpu.shares /sys/fs/cgroup/cpu,cpuacct/cpu.shares 2>/dev/null | head -n 1); [ -z "$v" ] || cw="v1:$v"; }
+echo "cw=$cw"
+ca=$(cat /sys/fs/cgroup/cpuset.cpus.effective 2>/dev/null)
+[ -n "$ca" ] || ca=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)
+echo "ca=$ca"`
 
 // accessKeyFor names what the check's verdict depends on.
 func (m *manager) accessKeyFor(dk *dockerEnv) string {
@@ -41,7 +50,7 @@ func (m *manager) checkAccessLocked(ctx context.Context, dk *dockerEnv) string {
 	if dk.accessKey == key && (dk.accessWhy == "" || m.now().Sub(dk.accessAt) < accessRecheck) {
 		return dk.accessWhy
 	}
-	why, err := m.runAccessCheck(ctx, dk)
+	why, cpu, err := m.runAccessCheck(ctx, dk)
 	if err != nil {
 		// Docker could not run the check (or the caller gave up): no
 		// verdict on the node, and nothing cached; the job path fails on
@@ -53,6 +62,7 @@ func (m *manager) checkAccessLocked(ctx context.Context, dk *dockerEnv) string {
 	}
 	was := dk.accessKey == key && dk.accessWhy != ""
 	dk.accessKey, dk.accessWhy, dk.accessAt = key, why, m.now()
+	dk.cpuIDs, dk.cpuConv = cpu.ids, cpu.conv
 	switch {
 	case why != "":
 		m.logf("container runtime: %s", why)
@@ -82,13 +92,19 @@ func (m *manager) refreshAccess(ctx context.Context, dk *dockerEnv) string {
 	return m.checkAccessLocked(ctx, dk)
 }
 
+// cpuReading is what the access check read of the CPUs.
+type cpuReading struct {
+	ids  []int
+	conv cpuConv
+}
+
 // runAccessCheck runs the check's container. why is the verdict ("" =
 // fine); err means the check itself could not run.
-func (m *manager) runAccessCheck(ctx context.Context, dk *dockerEnv) (why string, err error) {
+func (m *manager) runAccessCheck(ctx context.Context, dk *dockerEnv) (why string, cpu cpuReading, err error) {
 	uid := os.Getuid()
 	args := []string{"run", "--rm", "--label", "kran.ns=" + m.ns, "--label", "kran.role=access-check",
 		"--network", "none", "--user", fmt.Sprintf("%d:%d", uid, os.Getgid()),
-		"--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
+		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--cpu-shares", "256"}
 	if dk.sockGID > 0 {
 		args = append(args, "--group-add", strconv.Itoa(dk.sockGID))
 	}
@@ -100,7 +116,7 @@ func (m *manager) runAccessCheck(ctx context.Context, dk *dockerEnv) (why string
 		where = filepath.Join(m.l.slotsDir(), ".kran-access")
 		what = where
 		if err := os.MkdirAll(where, 0o755); err != nil {
-			return "", err
+			return "", cpu, err
 		}
 		args = append(args, "--mount", "type=bind,src="+where+",dst="+where)
 	}
@@ -110,10 +126,16 @@ func (m *manager) runAccessCheck(ctx context.Context, dk *dockerEnv) (why string
 	defer cancel()
 	out, err := dk.run(cctx, nil, args...)
 	if err != nil {
-		return "", err
+		return "", cpu, err
 	}
 	ws, so := "", ""
 	for _, l := range strings.Split(string(out), "\n") {
+		if v, ok := strings.CutPrefix(l, "cw="); ok {
+			cpu.conv = cpuConvOf(v)
+		}
+		if v, ok := strings.CutPrefix(l, "ca="); ok {
+			cpu.ids = parseCPUList(v)
+		}
 		if v, ok := strings.CutPrefix(l, "ws="); ok {
 			ws = strings.TrimSpace(v)
 		}
@@ -122,7 +144,7 @@ func (m *manager) runAccessCheck(ctx context.Context, dk *dockerEnv) (why string
 		}
 	}
 	if ws == "" || so == "" {
-		return "", fmt.Errorf("unexpected answer: %q", strings.TrimSpace(string(out)))
+		return "", cpu, fmt.Errorf("unexpected answer: %q", strings.TrimSpace(string(out)))
 	}
 	var probs []string
 	if ws != "ok" {
@@ -135,5 +157,5 @@ func (m *manager) runAccessCheck(ctx context.Context, dk *dockerEnv) (why string
 	default:
 		probs = append(probs, fmt.Sprintf("container jobs cannot use Docker here: the job's user cannot open the Docker socket mounted from %s", sock))
 	}
-	return strings.Join(probs, "; "), nil
+	return strings.Join(probs, "; "), cpu, nil
 }
