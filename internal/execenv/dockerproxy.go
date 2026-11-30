@@ -180,12 +180,23 @@ const createdByLabel = "kran.created_by"
 // rewriteCreate is rewriteCreateContainer for job (its ID, "" for none):
 // the container is also labelled createdByLabel=job.
 func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte, bool, error) {
+	return rewriteCreateSet(maps, score, job, "", body)
+}
+
+// rewriteCreateSet is rewriteCreate with the job's CPU pool (cpuset, "" for
+// none, SPEC §6.8): a container the job creates runs on the pool's CPUs
+// too, so on a node with a cpuset (cpu_pool, a reserve) the job and its
+// siblings together keep at most that many CPUs busy. A create that names
+// CPUs of its own keeps those of them in the pool (the narrower); one whose
+// CPUs lie all outside the pool gets the pool. It bounds WHICH CPUs a
+// sibling runs on, nothing else: no ceiling (cpu.max) and no memory cap.
+func rewriteCreateSet(maps []dockerMap, score int, job, cpuset string, body []byte) ([]byte, bool, error) {
 	// With a score or a job to label, the body must read to Docker as it
 	// reads to kran (checkCreateKeys): Labels, like the score's keys, only
 	// in Docker's own spelling and once, so kran.created_by is not lost to
 	// a "labels" Docker would take instead (review, OOM round 2, F4).
-	if score > 0 || job != "" {
-		if err := checkCreateKeys(body); err != nil {
+	if score > 0 || job != "" || cpuset != "" {
+		if err := checkCreateKeys(body, cpuset != ""); err != nil {
 			return nil, false, err
 		}
 	}
@@ -194,7 +205,7 @@ func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte
 		return nil, false, err
 	}
 	if top == nil {
-		if score > 0 {
+		if score > 0 || cpuset != "" {
 			return nil, false, errors.New("the request body is not a JSON object")
 		}
 		return body, false, nil
@@ -215,14 +226,14 @@ func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte
 	var hc map[string]json.RawMessage
 	if raw, ok := top["HostConfig"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		if err := json.Unmarshal(raw, &hc); err != nil {
-			if score > 0 {
+			if score > 0 || cpuset != "" {
 				return nil, false, errors.New("HostConfig is not a JSON object")
 			}
 			return body, false, nil
 		}
 	}
 	if hc == nil {
-		if score <= 0 {
+		if score <= 0 && cpuset == "" {
 			if labelled {
 				out, err := json.Marshal(top)
 				return out, err == nil, err
@@ -236,6 +247,9 @@ func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte
 		changed = applyOOMFloor(hc)
 	} else {
 		changed = applyOOMScore(hc, score)
+	}
+	if cpuset != "" && applyCPUSet(hc, cpuset) {
+		changed = true
 	}
 	if raw, ok := hc["Binds"]; ok {
 		var binds []string
@@ -271,7 +285,7 @@ func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte
 			hc["Mounts"], _ = json.Marshal(mounts)
 		}
 	}
-	if !changed && score <= 0 && !labelled {
+	if !changed && score <= 0 && !labelled && cpuset == "" {
 		return body, false, nil
 	}
 	top["HostConfig"], _ = json.Marshal(hc)
@@ -282,9 +296,10 @@ func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte
 // checkCreateKeys refuses a create body whose meaning to Docker could
 // differ from kran's reading (see rewriteCreateContainer): exactly one
 // JSON object, HostConfig and Labels in Docker's spelling at most once,
-// and in HostConfig OomScoreAdj, OomKillDisable and RestartPolicy in
-// Docker's spelling at most once.
-func checkCreateKeys(body []byte) error {
+// and in HostConfig OomScoreAdj, OomKillDisable and RestartPolicy (and,
+// with the job's CPU pool to apply, CpusetCpus) in Docker's spelling at
+// most once.
+func checkCreateKeys(body []byte, cpuset bool) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return errors.New("the request body is not a JSON object")
@@ -299,7 +314,11 @@ func checkCreateKeys(body []byte) error {
 	if hc := bytes.TrimSpace(top["HostConfig"]); len(hc) > 0 && hc[0] == '{' {
 		sub := json.NewDecoder(bytes.NewReader(hc))
 		sub.Token()
-		if _, err := scanKeys(sub, "OomScoreAdj", "OomKillDisable", "RestartPolicy"); err != nil {
+		names := []string{"OomScoreAdj", "OomKillDisable", "RestartPolicy"}
+		if cpuset {
+			names = append(names, "CpusetCpus")
+		}
+		if _, err := scanKeys(sub, names...); err != nil {
 			return err
 		}
 	}
@@ -374,6 +393,38 @@ func applyOOMScore(hc map[string]json.RawMessage, score int) bool {
 	return changed
 }
 
+// applyCPUSet sets HostConfig.CpusetCpus to the job's pool, or keeps the
+// CPUs the create names where they lie in the pool (the narrower of the
+// two); a create naming only CPUs outside the pool, or a list kran cannot
+// read, gets the pool.
+func applyCPUSet(hc map[string]json.RawMessage, pool string) bool {
+	want := pool
+	var asked string
+	if raw, ok := hc["CpusetCpus"]; ok && json.Unmarshal(raw, &asked) == nil && strings.TrimSpace(asked) != "" {
+		if a, p := parseCPUList(asked), parseCPUList(pool); a != nil && p != nil {
+			in := map[int]bool{}
+			for _, c := range p {
+				in[c] = true
+			}
+			var both []int
+			for _, c := range a {
+				if in[c] {
+					both = append(both, c)
+				}
+			}
+			if len(both) > 0 {
+				sort.Ints(both)
+				want = cpuList(both)
+			}
+		}
+	}
+	if asked == want {
+		return false
+	}
+	hc["CpusetCpus"], _ = json.Marshal(want)
+	return true
+}
+
 // outlivesJob reports whether a container created with this HostConfig
 // outlives the job that creates it, as the proxy can see it at create time:
 // a restart policy of "always" or "unless-stopped" (Docker starts it again
@@ -409,6 +460,18 @@ func applyOOMFloor(hc map[string]json.RawMessage) bool {
 		changed = true
 	}
 	return changed
+}
+
+// proxyCPUSet reads the job's CPU pool for rewriteCreateSet from
+// KRAN_INIT_CPUSET (set by kran next to its own --cpuset-cpus); anything
+// that is not a CPU list means none.
+func proxyCPUSet(v string) string {
+	ids := parseCPUList(v)
+	if len(ids) == 0 {
+		return ""
+	}
+	sort.Ints(ids)
+	return cpuList(ids)
 }
 
 // proxyOOMScore reads the job's score for applyOOMScore from
@@ -456,13 +519,18 @@ func rewriteCreateVolume(maps []dockerMap, body []byte) ([]byte, bool, error) {
 // it cannot parse goes to Docker unchanged (and Docker reports the error,
 // as without kran).
 func rewriteRequest(maps []dockerMap, score int, job string, req *http.Request) error {
-	if req.Method != http.MethodPost || (len(maps) == 0 && score <= 0 && job == "") {
+	return rewriteRequestSet(maps, score, job, "", req)
+}
+
+// rewriteRequestSet is rewriteRequest with the job's CPU pool (cpuset).
+func rewriteRequestSet(maps []dockerMap, score int, job, cpuset string, req *http.Request) error {
+	if req.Method != http.MethodPost || (len(maps) == 0 && score <= 0 && job == "" && cpuset == "") {
 		return nil
 	}
 	var fn func([]dockerMap, []byte) ([]byte, bool, error)
 	switch p := req.URL.Path; {
 	case createContainerRe.MatchString(p):
-		fn = func(m []dockerMap, b []byte) ([]byte, bool, error) { return rewriteCreate(m, score, job, b) }
+		fn = func(m []dockerMap, b []byte) ([]byte, bool, error) { return rewriteCreateSet(m, score, job, cpuset, b) }
 	case createVolumeRe.MatchString(p):
 		fn = rewriteCreateVolume
 	default:
@@ -480,7 +548,7 @@ func rewriteRequest(maps []dockerMap, score int, job string, req *http.Request) 
 	if errors.Is(err, errTmpfsBind) {
 		return fmt.Errorf("the Docker proxy refused this request: %w", err)
 	}
-	if err != nil && (score > 0 || job != "") && createContainerRe.MatchString(req.URL.Path) {
+	if err != nil && (score > 0 || job != "" || cpuset != "") && createContainerRe.MatchString(req.URL.Path) {
 		// Passed on unread it could reach Docker with any score it asks.
 		return fmt.Errorf("the Docker proxy refused this container create (%v); kran gives the containers a job creates the job's place in the kernel's kill order and passes on only a create it can read", err)
 	}
@@ -527,7 +595,7 @@ func DockerProxy(args []string) int {
 		return 1
 	}
 	os.Chmod(*listen, 0o660)
-	serveDockerProxyFor(ln, *upstream, maps, score, os.Getenv("KRAN_JOB_ID"))
+	serveDockerProxyWith(ln, *upstream, maps, score, os.Getenv("KRAN_JOB_ID"), proxyCPUSet(os.Getenv("KRAN_INIT_CPUSET")))
 	return 1
 }
 
@@ -539,6 +607,12 @@ func serveDockerProxy(ln net.Listener, upstream string, maps []dockerMap, score 
 // serveDockerProxyFor is serveDockerProxy for job (its ID): what it creates
 // is labelled kran.created_by=job (createdByLabel).
 func serveDockerProxyFor(ln net.Listener, upstream string, maps []dockerMap, score int, job string) {
+	serveDockerProxyWith(ln, upstream, maps, score, job, "")
+}
+
+// serveDockerProxyWith is serveDockerProxyFor with the job's CPU pool: what
+// it creates runs on the pool's CPUs too (rewriteCreateSet).
+func serveDockerProxyWith(ln net.Listener, upstream string, maps []dockerMap, score int, job, cpuset string) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -549,7 +623,7 @@ func serveDockerProxyFor(ln net.Listener, upstream string, maps []dockerMap, sco
 			}
 			return
 		}
-		go proxyDockerConn(c, upstream, maps, score, job)
+		go proxyDockerConn(c, upstream, maps, score, job, cpuset)
 	}
 }
 
@@ -559,7 +633,7 @@ func serveDockerProxyFor(ln net.Listener, upstream string, maps []dockerMap, sco
 // connection is sent with "Connection: close", so a client that has more
 // to ask opens a new connection, whose first request is parsed again.
 // Upgraded connections (attach, exec) carry no further requests.
-func proxyDockerConn(c net.Conn, upstream string, maps []dockerMap, score int, job string) {
+func proxyDockerConn(c net.Conn, upstream string, maps []dockerMap, score int, job, cpuset string) {
 	defer c.Close()
 	// A request kran cannot handle must not end the job's proxy (and with
 	// it the job's Docker): it ends this connection only.
@@ -575,7 +649,7 @@ func proxyDockerConn(c net.Conn, upstream string, maps []dockerMap, score int, j
 		return
 	}
 	defer up.Close()
-	if err := rewriteRequest(maps, score, job, req); err != nil {
+	if err := rewriteRequestSet(maps, score, job, cpuset, req); err != nil {
 		proxyError(c, http.StatusBadRequest, "kran: "+err.Error())
 		return
 	}

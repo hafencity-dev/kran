@@ -810,6 +810,10 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		if score, ok := ctrOOMScore(spec, dk.info.rootless()); ok {
 			fixed["KRAN_INIT_OOM_SCORE"] = strconv.Itoa(score)
 		}
+		// ... and the job's CPU pool, where it has a cpuset (SPEC §6.8).
+		if spec.CPUSet != "" {
+			fixed["KRAN_INIT_CPUSET"] = spec.CPUSet
+		}
 	}
 	if m.opts.FsyncOff {
 		if err := m.markFsyncOff(ctx, s); err != nil {

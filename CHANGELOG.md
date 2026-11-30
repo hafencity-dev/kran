@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Containers a job creates run on its CPU pool (SPEC §6.8)
+- On 2026-11-30 a walls job's test databases, e2e stacks and buildkit, started through the Docker socket, ran beside it on any of the Mac VM's 24 vCPUs, outside the cpuset that keeps kran's jobs within `cpu_pool`. kran's Docker proxy now sets `HostConfig.CpusetCpus` on every container a job creates to the job's cpuset (the narrower where the create names CPUs in the pool; the pool where it names only CPUs outside it or a list kran cannot read), so the jobs and their siblings together keep at most the pool's CPUs busy. It does NOT give siblings a ceiling or a memory cap: they stay outside the job's share and its memory cap. A folded or repeated spelling of `CpusetCpus` is refused. Containers created before keep their CPUs until they are created again. Test: `TestSiblingGetsThePoolsCPUs`.
+
 ### Under `"share"` an idle share is lent (`accept.cpu_share_lend`, on by default; SPEC §6.8)
 - A ceiling a job does not use was room nobody else could use: on mariuspc a mostly idle foreign 4-ask job held a lone job to 9 of 18 CPUs (29.7 s against 18.4 s truly alone). Every second the daemon now reads each share job's use; a job that has run its command for 15 s and whose most used in the last 15 s plus a margin (a quarter, at least one CPU) lies at least one CPU below its share lends the rest, never going below its ask, and the jobs that do not lend get it in proportion to their asks. A lender pressing on its lowered ceiling gets its whole share back at the next pass (about 2 s), the borrowers lowered first; its ask is never lent, so a job whose threads sleep and wake keeps its ask at all times. `cpu_share_lend = false` keeps "share" as before. Tests: `TestShareLend`, `TestShareLendThroughPasses`, `TestShareLogsEveryChangeWithoutLending`, `TestCPUShareLendLoads`.
 

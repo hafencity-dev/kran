@@ -3019,6 +3019,21 @@ cache, as an older target does.
     A young job, a stale reading (over 3 s) or nobody to lend to lends
     nothing. A borrower's raise under half a CPU waits (fewer updates; the
     ceilings then sum to less than the pool).
+  * **Containers a job creates run on the pool's CPUs too.** kran's Docker
+    proxy sets `HostConfig.CpusetCpus` to the job's cpuset (`KRAN_INIT_CPUSET`)
+    on every container a job creates through the socket (a test database, an
+    e2e stack, buildkit), also on one meant to outlive it; a create that names
+    CPUs keeps those of them in the pool (the narrower), one naming CPUs all
+    outside the pool gets the pool, and a spelling Docker would read as
+    `CpusetCpus` other than its own is refused, as for the kill-order keys.
+    So where the pool has a cpuset (`cpu_pool`, a reserve) the jobs and their
+    siblings together keep at most that many CPUs busy. It bounds which CPUs a
+    sibling runs on and nothing else: **no ceiling (`cpu.max`) and no memory
+    cap** for siblings; they stay outside the job's share and its memory cap
+    (a parent cgroup per job is the next phase). Containers created before
+    this version keep their CPUs until they are created again; without a
+    cpuset (a Mac VM no larger than the pool, rootless Docker without the
+    controller) nothing changes.
   * **`accept.cpu_pool`: how many CPUs that is.** By default the pool is
     the machine's CPUs less its reserve. `cpu_pool = N` keeps kran within
     N CPUs: the reserve in force is at least the machine's CPUs less N, so
