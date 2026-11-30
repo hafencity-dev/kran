@@ -99,10 +99,19 @@ type cpuShare struct {
 	// hist: each share job's recent CPU readings (cpulend.go).
 	hist map[string][]useSample
 	// lenders: the jobs lending part of their share at the last pass;
-	// loggedAt and loggedN when a lending change was last logged.
-	lenders  map[string]bool
-	loggedAt time.Time
-	loggedN  int
+	// loggedAt, loggedJobs and loggedFail: when a line was last logged, for
+	// which jobs, and whether it named a failure (lending's own changes are
+	// logged at most once a minute).
+	lenders    map[string]bool
+	loggedAt   time.Time
+	loggedJobs string
+	loggedFail bool
+	// retriedAt: when updates that had failed were last sent again (the
+	// lending tick does not resend them more often than shareEvery).
+	retriedAt time.Time
+	// setupGone: jobs whose own container took a ceiling, so their setup
+	// container has ended and is no longer updated.
+	setupGone map[string]bool
 }
 
 // shareMember is one job that counts in the share.
@@ -232,7 +241,7 @@ func (m *manager) shareLoop(ctx context.Context) {
 			}
 		case <-lt.C:
 			if m.lendOn() && m.shareSample(m.now()) > 0 {
-				m.shareRebalance(ctx)
+				m.shareRebalanceFrom(ctx, true)
 			}
 		}
 	}
@@ -244,7 +253,11 @@ func (m *manager) shareLoop(ctx context.Context) {
 // (never a stale small ceiling); the same after a restart in "share" mode
 // before any start: the pool its own start was planned with. Neither is
 // set above the CPUs Docker has now (a VM resized meanwhile).
-func (m *manager) shareRebalance(ctx context.Context) {
+func (m *manager) shareRebalance(ctx context.Context) { m.shareRebalanceFrom(ctx, false) }
+
+// shareRebalanceFrom is a pass; tick: lending's every-second pass, which
+// resends failed updates no more often than shareEvery.
+func (m *manager) shareRebalanceFrom(ctx context.Context, tick bool) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	m.share.mu.Lock()
@@ -254,6 +267,7 @@ func (m *manager) shareRebalance(ctx context.Context) {
 	for id := range m.share.applied { // jobs that ended: forget them
 		if _, ok := members[id]; !ok {
 			delete(m.share.applied, id)
+			delete(m.share.setupGone, id)
 		}
 	}
 	m.share.mu.Unlock()
@@ -307,6 +321,12 @@ func (m *manager) shareRebalance(ctx context.Context) {
 	}
 	var changes []change
 	m.share.mu.Lock()
+	every := m.tun.shareEvery
+	if every <= 0 {
+		every = 5 * time.Second
+	}
+	retryNow := !tick || m.now().Sub(m.share.retriedAt) >= every
+	held := false
 	for id, mm := range members {
 		t, ok := target[id]
 		if !mm.tracked || !ok || t <= 0 {
@@ -314,6 +334,8 @@ func (m *manager) shareRebalance(ctx context.Context) {
 		}
 		from, ok := m.share.applied[id]
 		switch {
+		case ok && from == shareUnknown && !retryNow:
+			held = true // a failed update waits for its retry
 		case ok && math.Abs(from-t) < shareUnit/2:
 		case ok && from >= 0 && t > from && t-from < lendStep && len(lenders) > 0 && !lenders[id]:
 			// A borrower's small raise waits: fewer updates; the ceilings
@@ -322,8 +344,19 @@ func (m *manager) shareRebalance(ctx context.Context) {
 			changes = append(changes, change{id, from, t})
 		}
 	}
-	lendChanged := !sameSet(lenders, m.share.lenders)
+	lendNow := len(lenders) > 0 || len(m.share.lenders) > 0
+	for id := range m.share.lenders { // a lender that took its share back
+		if !lenders[id] { // needs a whole fresh window before it lends again
+			delete(m.share.hist, id)
+		}
+	}
 	m.share.lenders = lenders
+	for _, c := range changes {
+		if c.from == shareUnknown {
+			m.share.retriedAt = m.now()
+			break
+		}
+	}
 	m.share.mu.Unlock()
 	sort.Slice(changes, func(i, j int) bool {
 		di, dj := changes[i].to-changes[i].from, changes[j].to-changes[j].from
@@ -355,7 +388,7 @@ func (m *manager) shareRebalance(ctx context.Context) {
 		done = append(done, c.id+" "+strconv.FormatFloat(c.to, 'f', 2, 64))
 	}
 	m.share.mu.Lock()
-	m.share.pending = pending
+	m.share.pending = pending || held
 	var note string
 	if len(done) > 0 {
 		note = "CPU share: " + strconv.Itoa(len(members)) + " jobs on a pool of " + strconv.FormatFloat(pool, 'f', -1, 64) + " CPUs; ceilings now " + strings.Join(done, ", ")
@@ -367,16 +400,20 @@ func (m *manager) shareRebalance(ctx context.Context) {
 		note += "; lending: " + strings.Join(sortedKeys(lenders), ", ")
 	}
 	changed := note != "" && note != m.share.note
-	// Lending changes come often: logged when who lends changes, when the
-	// jobs change, or once a minute.
-	if changed && len(failed) == 0 && !lendChanged && len(members) == m.share.loggedN && m.now().Sub(m.share.loggedAt) < time.Minute && !m.share.loggedAt.IsZero() {
+	// Lending's own changes come often: while anyone lends (or just did),
+	// a change is logged at once only when the jobs change or a failure
+	// appears or clears, else at most once a minute. Without lending every
+	// change is logged.
+	jobs := strings.Join(sortedKeys(memberSet(members)), ",")
+	if changed && lendNow && len(failed) == 0 && !m.share.loggedFail && jobs == m.share.loggedJobs &&
+		!m.share.loggedAt.IsZero() && m.now().Sub(m.share.loggedAt) < time.Minute {
 		changed = false
 	}
 	if note != "" {
 		m.share.note = note
 	}
 	if changed {
-		m.share.loggedAt, m.share.loggedN = m.now(), len(members)
+		m.share.loggedAt, m.share.loggedJobs, m.share.loggedFail = m.now(), jobs, len(failed) > 0
 	}
 	m.share.mu.Unlock()
 	if changed && m.logf != nil {
@@ -406,8 +443,21 @@ func (m *manager) cpuUpdate(ctx context.Context, id string, cpus float64) error 
 	}
 	fig := strconv.FormatFloat(cpus, 'f', 2, 64)
 	name := m.ns + "-job-" + id
-	dk.run(ctx, nil, "update", "--cpus", fig, name+"-setup") // gone after its setup: not an error
+	m.share.mu.Lock()
+	gone := m.share.setupGone[id]
+	m.share.mu.Unlock()
+	if !gone {
+		dk.run(ctx, nil, "update", "--cpus", fig, name+"-setup") // gone after its setup: not an error
+	}
 	_, err := dk.run(ctx, nil, "update", "--cpus", fig, name)
+	if err == nil {
+		m.share.mu.Lock()
+		if m.share.setupGone == nil {
+			m.share.setupGone = map[string]bool{}
+		}
+		m.share.setupGone[id] = true // its own container runs: the setup has ended
+		m.share.mu.Unlock()
+	}
 	return err
 }
 
@@ -433,5 +483,13 @@ func sortedKeys(m map[string]bool) []string {
 		out = append(out, k)
 	}
 	sort.Strings(out)
+	return out
+}
+
+func memberSet(m map[string]shareMember) map[string]bool {
+	out := make(map[string]bool, len(m))
+	for k := range m {
+		out[k] = true
+	}
 	return out
 }

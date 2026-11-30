@@ -38,6 +38,22 @@ func TestShareLend(t *testing.T) {
 	if len(lenders) != 0 || out["idle"] != 9 || out["busy"] != 9 {
 		t.Fatalf("%v %v: the lender pressing on its ceiling takes its share back", out, lenders)
 	}
+	// Its own ceiling not known (an update failed): it lends nothing.
+	out, lenders = shareLend(map[string]lendIn{
+		"busy": {ask: 4, base: 9, cur: 9, known: true, peak: 9, last: 9},
+		"idle": {ask: 4, base: 9, cur: shareUnknown, known: true, peak: 0.5, last: 0.2},
+	}, 18)
+	if len(lenders) != 0 || out["busy"] != 9 {
+		t.Fatalf("%v %v: a lender whose ceiling is unknown must not lend", out, lenders)
+	}
+	// A lender's ceiling at its ask is on docker's 1/100 grid, rounded up.
+	out, _ = shareLend(map[string]lendIn{
+		"busy": {ask: 4, base: 9, cur: 9, known: true, peak: 9, last: 9},
+		"idle": {ask: 3.333, base: 9, cur: 9, known: true, peak: 0.2, last: 0.1},
+	}, 18)
+	if out["idle"] != 3.34 {
+		t.Fatalf("%v: the lender's ceiling must round up to 3.34", out)
+	}
 	// Not known (young, or readings stale): no lending.
 	out, lenders = shareLend(map[string]lendIn{
 		"busy": {ask: 4, base: 9, cur: 9, known: true, peak: 9, last: 9},
@@ -130,10 +146,43 @@ func TestShareLendThroughPasses(t *testing.T) {
 	if len(r.order) < 2 || r.order[0] != "busy" {
 		t.Fatalf("update order %v: the borrower comes down first", r.order)
 	}
+	// Having taken its share back, it needs a whole fresh window before it
+	// lends again (its throttled readings would lend it again at once).
+	step(3)
+	if got := r.ceilings(); got["busy"] != 9 || got["idle"] != 9 {
+		t.Fatalf("lent again within a window of taking its share back: %v", got)
+	}
 	// Lending off: nothing is lent.
 	r2 := newShareRig("share")
 	r2.m.opts.ShareNoLend = true
 	if r2.m.lendOn() {
 		t.Fatal("cpu_share_lend = false still lends")
+	}
+}
+
+// Without lending, every change of the share is logged, also two in the
+// same pass with the same number of jobs.
+func TestShareLogsEveryChangeWithoutLending(t *testing.T) {
+	r := newShareRig("share")
+	r.m.opts.ShareNoLend = true
+	var lines []string
+	r.m.logf = func(f string, a ...any) { lines = append(lines, f) }
+	r.start("a", 4, 18)
+	r.start("b", 4, 18)
+	n := len(lines)
+	// b ends and c starts before the next pass: same number of jobs.
+	r.m.jobsMu.Lock()
+	close(r.m.jobs["b"].done)
+	r.m.jobsMu.Unlock()
+	r.m.shareJoin("c", 8, 18)
+	r.m.jobsMu.Lock()
+	r.m.jobs["c"] = &jobState{id: "c", done: make(chan struct{}), spec: superSpec{JobID: "c", CPUs: 8, CPUShare: true, CPUSharePool: 18}}
+	r.m.jobsMu.Unlock()
+	r.m.share.mu.Lock()
+	delete(r.m.share.starting, "c")
+	r.m.share.mu.Unlock()
+	r.m.shareRebalance(context.Background())
+	if len(lines) == n {
+		t.Fatalf("a change with the same number of jobs was not logged (%d lines)", len(lines))
 	}
 }

@@ -65,6 +65,9 @@ func shareLend(in map[string]lendIn, pool float64) (out map[string]float64, lend
 		if !j.known {
 			continue
 		}
+		if j.cur < 0 { // its own ceiling is not known: nothing is lent from it
+			continue
+		}
 		ask := math.Min(math.Max(j.ask, shareMinAsk), pool)
 		m := lendMarginFor(j.peak)
 		// Pressing on a lowered ceiling: it wants its share back now.
@@ -73,6 +76,7 @@ func shareLend(in map[string]lendIn, pool float64) (out map[string]float64, lend
 		}
 		want := math.Ceil((j.peak+m)*2) / 2 // whole half CPUs: less churn
 		t := math.Max(math.Min(ask, j.base), want)
+		t = math.Ceil(t/shareUnit-1e-9) * shareUnit // on docker's grid, never below the ask
 		if j.base-t < lendMin {
 			continue
 		}
