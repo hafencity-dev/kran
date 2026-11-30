@@ -92,7 +92,7 @@ func TestEnsurePoolParent(t *testing.T) {
 		}
 		return "ok " + cpus, nil
 	}
-	dk := &dockerEnv{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "2", CPUSet: true}}
+	dk := &dockerEnv{info: dockerInfo{CgroupDriver: "cgroupfs", CgroupVersion: "2", CPUSet: true}, cpuIDs: seqCPUs(24)}
 	if !m.ensurePoolParent(context.Background(), dk, "/kran-pool", "8-23") || !m.ensurePoolParent(context.Background(), dk, "/kran-pool", "8-23") {
 		t.Fatal("ensure failed")
 	}
@@ -122,46 +122,58 @@ func TestEnsurePoolParent(t *testing.T) {
 	m.tun.forceVolume = true
 	m.widenPoolParent(context.Background(), dk)
 	m.widenPoolParent(context.Background(), dk)
-	if writes[len(writes)-1] != "/kran-pool all widen" || len(writes) != 5 {
+	if writes[len(writes)-1] != "/kran-pool 0-23 widen" || len(writes) != 5 {
 		t.Fatalf("writes %v: ask mode widens once", writes)
 	}
 }
 
-// The helper's script refuses anything but one level below the cgroup root
-// and a CPU list, creates the parent, writes cpuset.cpus, and in "widen"
-// mode leaves an absent parent absent. Run here against a plain directory
+// The helper's two steps: the write has no capability and sees only the
+// parent's own directory; the make step has DAC_OVERRIDE and the root, and
+// writes nothing but the new directory. Run here against plain directories
 // standing in for the VM's cgroup root.
-func TestPoolParentScriptGuards(t *testing.T) {
+func TestPoolParentHelperSteps(t *testing.T) {
+	m := &manager{ns: "kran"}
+	w := strings.Join(m.poolParentWriteArgs("/kran-pool", "8-23"), " ")
+	if strings.Contains(w, "--cap-add") || !strings.Contains(w, "src=/sys/fs/cgroup/kran-pool,dst=/kran/host/pool") || strings.Contains(w, "src=/sys/fs/cgroup,") {
+		t.Fatalf("the write step: %s", w)
+	}
+	mk := strings.Join(m.poolParentMakeArgs("/kran-pool"), " ")
+	if !strings.Contains(mk, "--cap-add DAC_OVERRIDE") || strings.Count(mk, "--cap-add") != 1 || strings.Contains(poolParentMakeScript, "cpuset") {
+		t.Fatalf("the make step: %s", mk)
+	}
 	root := t.TempDir()
-	os.WriteFile(filepath.Join(root, "cpuset.cpus.effective"), []byte("0-23\n"), 0o644)
-	script := strings.ReplaceAll(poolParentScript, "/kran/host/cgroup", root)
-	run := func(args ...string) (string, error) {
+	run := func(script string, args ...string) (string, error) {
 		out, err := exec.Command("/bin/sh", append([]string{"-c", script, "sh"}, args...)...).CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
-	for _, bad := range [][]string{{"/a/b", "1"}, {"/..", "1"}, {"/", "1"}, {"", "1"}, {"/p", "1;rm"}, {"/p", ""}} {
-		if out, err := run(bad...); err == nil {
-			t.Fatalf("%v passed: %s", bad, out)
+	mkScript := strings.ReplaceAll(poolParentMakeScript, "/kran/host/cgroup", root)
+	for _, bad := range []string{"/a/b", "/..", "/", ""} {
+		if out, err := run(mkScript, bad); err == nil {
+			t.Fatalf("make %q passed: %s", bad, out)
 		}
 	}
-	if out, err := run("/kran-pool", "all", "widen"); err != nil || out != "absent" {
-		t.Fatalf("widen of an absent parent: %q %v", out, err)
+	if out, err := run(mkScript, "/kran-pool"); err != nil || out != "made" {
+		t.Fatalf("make: %q %v", out, err)
 	}
-	// A real cgroupfs fills cpuset.cpus.effective; a plain directory does
-	// not, so the script's last read is stubbed by writing it first.
-	os.MkdirAll(filepath.Join(root, "kran-pool"), 0o755)
-	os.WriteFile(filepath.Join(root, "kran-pool", "cpuset.cpus.effective"), []byte("8-23\n"), 0o644)
-	if out, err := run("/kran-pool", "8-23"); err != nil || out != "ok 8-23" {
+	if _, err := os.Stat(filepath.Join(root, "kran-pool")); err != nil {
+		t.Fatal("the parent was not made")
+	}
+	pool := filepath.Join(root, "kran-pool")
+	os.WriteFile(filepath.Join(pool, "cpuset.cpus.effective"), []byte("8-23\n"), 0o644)
+	wScript := strings.ReplaceAll(poolParentWriteScript, "/kran/host/pool", pool)
+	for _, bad := range []string{"1;rm", "", "a"} {
+		if out, err := run(wScript, bad); err == nil {
+			t.Fatalf("write %q passed: %s", bad, out)
+		}
+	}
+	if out, err := run(wScript, "8-23"); err != nil || out != "ok 8-23" {
 		t.Fatalf("write: %q %v", out, err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(root, "kran-pool", "cpuset.cpus")); strings.TrimSpace(string(b)) != "8-23" {
+	if b, _ := os.ReadFile(filepath.Join(pool, "cpuset.cpus")); strings.TrimSpace(string(b)) != "8-23" {
 		t.Fatalf("cpuset.cpus = %q", b)
 	}
-	if out, err := run("/kran-pool", "all"); err != nil || !strings.HasPrefix(out, "ok") {
-		t.Fatalf("all: %q %v", out, err)
-	}
-	if b, _ := os.ReadFile(filepath.Join(root, "kran-pool", "cpuset.cpus")); strings.TrimSpace(string(b)) != "0-23" {
-		t.Fatalf("all wrote %q, want the root's 0-23", b)
+	if !bindSourceMissing(errors.New("exit status 125"), `docker: Error response from daemon: invalid mount config for type "bind": bind source path does not exist: /sys/fs/cgroup/kran-pool`) {
+		t.Fatal("Docker's missing bind source is not recognised")
 	}
 }
 

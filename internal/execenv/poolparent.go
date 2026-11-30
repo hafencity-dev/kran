@@ -71,33 +71,61 @@ func (m *manager) poolParent(dk *dockerEnv) string {
 	return p
 }
 
-// poolParentScript runs as the VM's root in a container with no
-// capabilities, no network and a read-only root, with the VM's cgroup2 root
-// bind-mounted. $1 is the parent (one level below the root, refused
-// otherwise), $2 the CPUs ("all": the root's own), $3 "widen" to write only
-// where the parent exists. It prints the parent's effective CPUs.
-const poolParentScript = `set -eu
-p=$1; c=$2
-case "$p" in /*/*|*..*|/|"") echo "refused: $p"; exit 3;; esac
-case "$c" in all) c=$(cat /kran/host/cgroup/cpuset.cpus.effective);; *[!0-9,-]*|"") echo "refused: $c"; exit 3;; esac
-d=/kran/host/cgroup$p
-if [ ! -d "$d" ]; then
-  [ "${3:-}" = widen ] && { echo "absent"; exit 0; }
-  mkdir "$d"
-fi
-echo "$c" > "$d/cpuset.cpus"
-echo "ok $(cat "$d/cpuset.cpus.effective")"`
+// The helper runs in two steps, so that the kernel, not only the script,
+// bounds what it may write:
+//   - poolParentWriteScript runs with no capability and only the parent's own
+//     directory bind-mounted (src=/sys/fs/cgroup/<parent>): it can write
+//     nothing but that cgroup's files, and writes cpuset.cpus ($1, a CPU list).
+//   - poolParentMakeScript runs only when the parent does not exist yet (the
+//     write's bind source is missing): with DAC_OVERRIDE, which making a cgroup
+//     in the VM's mode-555 cgroup root needs, and the root bind-mounted, it
+//     makes the parent ($1, one level below the root, refused otherwise) and
+//     writes nothing.
+//
+// Both run as the VM's root with no network and a read-only root, at
+// Docker's own parent (never under the one they write).
+const poolParentWriteScript = `set -eu
+c=$1
+case "$c" in *[!0-9,-]*|"") echo "refused: $c"; exit 3;; esac
+echo "$c" > /kran/host/pool/cpuset.cpus
+echo "ok $(cat /kran/host/pool/cpuset.cpus.effective)"`
 
-func (m *manager) poolParentArgs(parent, cpus, mode string) []string {
+const poolParentMakeScript = `set -eu
+p=$1
+case "$p" in /*/*|*..*|/|"") echo "refused: $p"; exit 3;; esac
+d=/kran/host/cgroup$p
+[ -d "$d" ] || mkdir "$d"
+echo made`
+
+func (m *manager) poolParentBase() []string {
 	return []string{"run", "--rm", "--name", m.ns + "-poolparent", "--label", "kran.ns=" + m.ns, "--label", "kran.role=poolparent",
-		// DAC_OVERRIDE alone: the VM's cgroup root is mode 555, so even its
-		// owner needs it to make the parent (measured on macbook-temp's
-		// Colima VM, 2026-11-30: mkdir "Permission denied" without it).
-		"--pull=never", "--network", "none", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE",
+		"--pull=never", "--network", "none", "--user", "0:0", "--cap-drop", "ALL"}
+}
+
+// poolParentWriteArgs: no capability, only the parent's directory mounted.
+func (m *manager) poolParentWriteArgs(parent, cpus string) []string {
+	return append(m.poolParentBase(),
+		"--security-opt", "no-new-privileges", "--read-only",
+		"--cpus", "1", "--memory", "64m", "--pids-limit", "16",
+		"--mount", "type=bind,src=/sys/fs/cgroup"+parent+",dst=/kran/host/pool",
+		"--entrypoint", "/bin/sh", m.imageTag(), "-c", poolParentWriteScript, "sh", cpus)
+}
+
+// poolParentMakeArgs: DAC_OVERRIDE alone (the VM's cgroup root is mode
+// 555, so even its owner needs it to make the parent: measured on
+// macbook-temp's Colima VM, 2026-11-30), the root mounted, writes nothing.
+func (m *manager) poolParentMakeArgs(parent string) []string {
+	return append(m.poolParentBase(), "--cap-add", "DAC_OVERRIDE",
 		"--security-opt", "no-new-privileges", "--read-only",
 		"--cpus", "1", "--memory", "64m", "--pids-limit", "16",
 		"--mount", "type=bind,src=/sys/fs/cgroup,dst=/kran/host/cgroup",
-		"--entrypoint", "/bin/sh", m.imageTag(), "-c", poolParentScript, "sh", parent, cpus, mode}
+		"--entrypoint", "/bin/sh", m.imageTag(), "-c", poolParentMakeScript, "sh", parent)
+}
+
+// bindSourceMissing: Docker's answer when a bind mount's source does not
+// exist (here: the parent has not been made yet).
+func bindSourceMissing(err error, out string) bool {
+	return err != nil && strings.Contains(err.Error()+" "+out, "bind source path does not exist")
 }
 
 // writePoolParent writes the parent's cpuset.cpus through the helper; the
@@ -111,13 +139,27 @@ func (m *manager) writePoolParent(ctx context.Context, dk *dockerEnv, parent, cp
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	dk.run(ctx, nil, "rm", "--force", m.ns+"-poolparent") // one left by a write cut short
-	out, err := dk.run(ctx, nil, m.poolParentArgs(parent, cpus, mode)...)
-	s := strings.TrimSpace(string(out))
+	write := func() (string, error) {
+		dk.run(ctx, nil, "rm", "--force", m.ns+"-poolparent") // one left by a write cut short
+		out, err := dk.run(ctx, nil, m.poolParentWriteArgs(parent, cpus)...)
+		return strings.TrimSpace(string(out)), err
+	}
+	s, err := write()
+	if bindSourceMissing(err, s) {
+		if mode == "widen" {
+			return "absent", nil // nothing to widen
+		}
+		dk.run(ctx, nil, "rm", "--force", m.ns+"-poolparent")
+		mo, merr := dk.run(ctx, nil, m.poolParentMakeArgs(parent)...)
+		if merr != nil || strings.TrimSpace(string(mo)) != "made" {
+			return strings.TrimSpace(string(mo)), fmt.Errorf("making the parent: %v %s", merr, strings.TrimSpace(string(mo)))
+		}
+		s, err = write()
+	}
 	if err != nil {
 		return s, err
 	}
-	if !strings.HasPrefix(s, "ok ") && s != "absent" {
+	if !strings.HasPrefix(s, "ok ") {
 		return s, errors.New("the helper said: " + s)
 	}
 	return s, nil
@@ -207,7 +249,11 @@ func (m *manager) widenPoolParent(ctx context.Context, dk *dockerEnv) {
 	if done {
 		return
 	}
-	out, err := m.writePoolParent(ctx, dk, parent, "all", "widen")
+	all := poolCPUsOf(&superSpec{}, dk) // every CPU a container may use
+	if all == "" {
+		return
+	}
+	out, err := m.writePoolParent(ctx, dk, parent, all, "widen")
 	if err != nil {
 		m.logf("pool parent %s: could not give it every CPU again: %v", parent, err)
 		return
