@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -224,5 +225,33 @@ func TestShareNoLendBeforeAWindowOfRunning(t *testing.T) {
 	}
 	if got := r.ceilings(); got["setup"] != 9 {
 		t.Fatalf("lent within its first window of running: %v", got)
+	}
+}
+
+// readEvents sets runningAt when it first reads the running phase, and a
+// replay (a daemon restart reads the file from its start) keeps it.
+func TestRunningAtSetOnceFromEvents(t *testing.T) {
+	dir := t.TempDir()
+	js := &jobState{m: &manager{logf: func(string, ...any) {}}, id: "j", dir: dir, done: make(chan struct{})}
+	writeEvents := func(lines string) {
+		if err := os.WriteFile(filepath.Join(dir, fileEvents), []byte(lines), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEvents(`{"ev":"phase","state":"setup"}` + "\n")
+	js.readEvents()
+	if !js.runningAt.IsZero() {
+		t.Fatal("runningAt set before the running phase")
+	}
+	writeEvents(`{"ev":"phase","state":"setup"}` + "\n" + `{"ev":"phase","state":"running"}` + "\n")
+	js.readEvents()
+	first := js.runningAt
+	if first.IsZero() {
+		t.Fatal("runningAt not set by the running phase")
+	}
+	js.evOff = 0 // a replay
+	js.readEvents()
+	if !js.runningAt.Equal(first) {
+		t.Fatal("a replay moved runningAt")
 	}
 }

@@ -215,8 +215,10 @@ func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 		filepath.Join("internal", "execenv", "dockerproxy.go") + ":DockerProxy"}; !reflect.DeepEqual(envAt, want) {
 		t.Errorf("KRAN_INIT_OOM_SCORE is used at %q, want %q", envAt, want)
 	}
-	if b, err := os.ReadFile("runner-init.sh"); err != nil || !regexp.MustCompile(`(?m)^unset .*\bKRAN_INIT_OOM_SCORE\b`).Match(b) {
-		t.Errorf("runner-init.sh does not unset KRAN_INIT_OOM_SCORE before the job starts (%v)", err)
+	for _, v := range []string{"KRAN_INIT_OOM_SCORE", "KRAN_INIT_CPUSET"} {
+		if b, err := os.ReadFile("runner-init.sh"); err != nil || !regexp.MustCompile(`(?m)^unset .*\b`+v+`\b`).Match(b) {
+			t.Errorf("runner-init.sh does not unset %s before the job starts (%v)", v, err)
+		}
 	}
 	// applyOOMScore sets them (applyOOMFloor for a container that outlives
 	// its job); checkCreateKeys only refuses other spellings of them.

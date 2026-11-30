@@ -33,7 +33,8 @@ func TestSiblingGetsThePoolsCPUs(t *testing.T) {
 		{"partly outside: the narrower", `{"Image":"x","HostConfig":{"CpusetCpus":"4-9"}}`, "8-9"},
 		{"all outside: the pool", `{"Image":"x","HostConfig":{"CpusetCpus":"0-3"}}`, "8-23"},
 		{"unreadable: the pool", `{"Image":"x","HostConfig":{"CpusetCpus":"x"}}`, "8-23"},
-		{"kept container (restart policy) too", `{"Image":"postgres","HostConfig":{"RestartPolicy":{"Name":"unless-stopped"}}}`, "8-23"},
+		{"a container that outlives the job is not pinned", `{"Image":"postgres","HostConfig":{"RestartPolicy":{"Name":"unless-stopped"}}}`, ""},
+		{"a list kran will not expand: the pool", `{"Image":"x","HostConfig":{"CpusetCpus":"0-2147483647"}}`, "8-23"},
 	} {
 		out, _, err := rewriteCreateSet(nil, 1000, "0hqjob1", "8-23", []byte(c.body))
 		if err != nil {

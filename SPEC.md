@@ -3022,12 +3022,18 @@ cache, as an older target does.
   * **Containers a job creates run on the pool's CPUs too.** kran's Docker
     proxy sets `HostConfig.CpusetCpus` to the job's cpuset (`KRAN_INIT_CPUSET`)
     on every container a job creates through the socket (a test database, an
-    e2e stack, buildkit), also on one meant to outlive it; a create that names
+    e2e stack, a buildx container builder) that does not outlive it (no
+    restart policy `always`/`unless-stopped`: Docker checks a cpuset at every
+    start, and the pool's highest CPUs are the first a shrunk VM loses, so a
+    pinned kept container could no longer start); a create that names
     CPUs keeps those of them in the pool (the narrower), one naming CPUs all
     outside the pool gets the pool, and a spelling Docker would read as
     `CpusetCpus` other than its own is refused, as for the kill-order keys.
     So where the pool has a cpuset (`cpu_pool`, a reserve) the jobs and their
-    siblings together keep at most that many CPUs busy. It bounds which CPUs a
+    siblings together keep at most that many CPUs busy, as a default against
+    accidents, not a fence: a job may still `docker update` a container's
+    CPUs, and `docker build` with Docker's own BuildKit (the usual builder)
+    runs inside dockerd, which no create names. It bounds which CPUs a
     sibling runs on and nothing else: **no ceiling (`cpu.max`) and no memory
     cap** for siblings; they stay outside the job's share and its memory cap
     (a parent cgroup per job is the next phase). Containers created before

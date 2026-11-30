@@ -182,8 +182,13 @@ func cpuList(ids []int) string {
 	return b.String()
 }
 
+// maxCPUID bounds the CPU ids parseCPUList reads: the kernel's own limit
+// is far below it, and a list from a job's create request must not make
+// the proxy expand billions of ids.
+const maxCPUID = 4096
+
 // parseCPUList reads a kernel CPU list ("0-3,8,10-11"); nil when it is
-// not one.
+// not one, or names a CPU id of maxCPUID or more.
 func parseCPUList(s string) []int {
 	var out []int
 	for _, part := range strings.Split(strings.TrimSpace(s), ",") {
@@ -200,6 +205,9 @@ func parseCPUList(s string) []int {
 			if b, err = strconv.Atoi(hi); err != nil || b < a {
 				return nil
 			}
+		}
+		if b >= maxCPUID {
+			return nil
 		}
 		for c := a; c <= b; c++ {
 			out = append(out, c)

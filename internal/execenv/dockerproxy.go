@@ -184,9 +184,11 @@ func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte
 }
 
 // rewriteCreateSet is rewriteCreate with the job's CPU pool (cpuset, "" for
-// none, SPEC §6.8): a container the job creates runs on the pool's CPUs
-// too, so on a node with a cpuset (cpu_pool, a reserve) the job and its
-// siblings together keep at most that many CPUs busy. A create that names
+// none, SPEC §6.8): a container the job creates (and that does not outlive
+// it) runs on the pool's CPUs too, so on a node with a cpuset (cpu_pool, a
+// reserve) the job and its siblings together keep at most that many CPUs
+// busy, as a default against accidents, not a fence (the job may still
+// `docker update` them, or reach Docker's socket itself). A create that names
 // CPUs of its own keeps those of them in the pool (the narrower); one whose
 // CPUs lie all outside the pool gets the pool. It bounds WHICH CPUs a
 // sibling runs on, nothing else: no ceiling (cpu.max) and no memory cap.
@@ -248,7 +250,12 @@ func rewriteCreateSet(maps []dockerMap, score int, job, cpuset string, body []by
 	} else {
 		changed = applyOOMScore(hc, score)
 	}
-	if cpuset != "" && applyCPUSet(hc, cpuset) {
+	// A container that outlives the job (a builder, a database served to
+	// later jobs) is not pinned: Docker checks its cpuset at every start,
+	// and the pool's highest CPU ids are the first a shrunk VM loses, so it
+	// could no longer start. It is counted as today and bounded with the
+	// node's kept containers in the parent-cgroup phase.
+	if cpuset != "" && !outlivesJob(hc) && applyCPUSet(hc, cpuset) {
 		changed = true
 	}
 	if raw, ok := hc["Binds"]; ok {
