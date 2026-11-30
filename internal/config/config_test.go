@@ -452,3 +452,19 @@ func TestCPUPoolLoads(t *testing.T) {
 		}
 	}
 }
+
+// runtime.container.cache_trim_margin loads as a size and a bad one is
+// named (SPEC §6.2).
+func TestCacheTrimMarginSetting(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(p, []byte("[runtime.container]\ncache_trim_margin = \"10GiB\"\n"), 0o600)
+	c, err := Load(p)
+	if err != nil || c.Runtime.Container.CacheTrimMargin != "10GiB" {
+		t.Fatalf("%v %q", err, c.Runtime.Container.CacheTrimMargin)
+	}
+	d := Defaults()
+	d.Runtime.Container.CacheTrimMargin = "lots"
+	if err := d.Validate(); err == nil || !strings.Contains(err.Error(), "cache_trim_margin") {
+		t.Fatalf("a bad margin: %v", err)
+	}
+}

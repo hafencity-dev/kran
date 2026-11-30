@@ -191,6 +191,11 @@ type RuntimeConfig struct {
 		// (toolchains, module and package caches), e.g. "20GiB";
 		// "" = min(20 GiB, a quarter of the Docker disk).
 		CacheBudget string `toml:"cache_budget"`
+		// CacheTrimMargin: below kran's disk reserve plus this much free
+		// on the Docker disk, the caches are trimmed while container jobs
+		// run (what may go beside them), up to reserve plus margin, e.g.
+		// "10GiB"; "" = max(5 GiB, 5% of the Docker disk).
+		CacheTrimMargin string `toml:"cache_trim_margin"`
 		// FreshHomeFor names the jobs (terms as accept.refuse) that run
 		// with a fresh, empty home of their own and a PATH without the
 		// shared volumes' bin directories: nothing an earlier job left in
@@ -432,6 +437,11 @@ func (c *Config) Validate() error {
 	if b := c.Runtime.Container.CacheBudget; b != "" {
 		if _, err := ParseSize(b); err != nil {
 			errs = append(errs, fmt.Errorf("runtime.container.cache_budget: %w", err))
+		}
+	}
+	if b := c.Runtime.Container.CacheTrimMargin; b != "" {
+		if _, err := ParseSize(b); err != nil {
+			errs = append(errs, fmt.Errorf("runtime.container.cache_trim_margin: %w", err))
 		}
 	}
 	switch c.Runtime.Container.Enabled {

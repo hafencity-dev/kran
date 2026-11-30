@@ -42,8 +42,11 @@ type cacheTrim struct {
 	running  context.CancelFunc // non-nil while a trim runs
 	live     bool               // the running trim is a live pass (jobs may run beside it)
 	lastLive time.Time          // when the last live pass started
-	trimAt   time.Time          // when the running trim started
-	pause    time.Time          // new container jobs wait for a starved trim since then (zero: none)
+	// liveIdle: the last live pass deleted nothing; a tight disk then
+	// waits the full period for the next, instead of liveTightEvery.
+	liveIdle bool
+	trimAt   time.Time // when the running trim started
+	pause    time.Time // new container jobs wait for a starved trim since then (zero: none)
 	done     chan struct{}
 	last     time.Time
 	report   *cacheReport
@@ -184,6 +187,14 @@ func (m *manager) trimEndedLocked(rep cacheReport, err error) {
 	m.ct.running, m.ct.done, m.ct.trimAt, m.ct.live = nil, nil, time.Time{}, false
 	if !live {
 		m.ct.pause = time.Time{} // a pause waits for a full pass, never a live one
+	} else {
+		m.ct.liveIdle = err != nil || rep.Removed == 0
+		if err == nil && rep.Total > 0 && rep.Free >= rep.Reserve && !m.ct.pause.IsZero() {
+			// A live pass brought the disk back to its reserve: nothing is
+			// left for the pause to wait for (SPEC §6.2).
+			m.ct.pause = time.Time{}
+			m.logf("container caches: a trim while jobs run left the Docker disk %s free, at least kran's reserve of %s: container jobs start again", fmtGiB(rep.Free), fmtGiB(rep.Reserve))
+		}
 	}
 	if err == nil && rep.Total > 0 { // measured (a trim skipped for a running job was not)
 		m.ct.report, m.ct.reportAt = &rep, m.now()
@@ -232,48 +243,67 @@ func (m *manager) maybeTrimCaches(ctx context.Context) {
 	defer m.ct.mu.Unlock()
 	now := m.now()
 	active := m.containerJobsActive()
-	live := false
-	var cutoff time.Time
+	var live *liveArgs
 	if !m.pauseStepLocked(now, active) {
 		// Container jobs run: a live pass deletes what may go beside them
-		// (Go's build cache, SPEC §6.2), once per period; the full pass
-		// waits for its chance as before.
-		if !active || m.ct.running != nil || now.Sub(m.ct.lastLive) < m.tun.cacheTrimEvery {
+		// (Go's build cache, SPEC §6.2), once per period, or every
+		// liveTightEvery while the Docker disk keeps less free than the
+		// reserve plus the margin; the full pass waits for its chance.
+		every := m.tun.cacheTrimEvery
+		aim := int64(0)
+		if tight, a := m.liveTightLocked(now); tight {
+			aim = a
+			if !m.ct.liveIdle {
+				every = min(every, liveTightEvery)
+			}
+		}
+		if !active || m.ct.running != nil || now.Sub(m.ct.lastLive) < every {
 			return // the next pass tries again
 		}
-		live = true
-		cutoff = m.liveCutoff()
+		live = &liveArgs{cutoff: m.liveCutoff(), readerAge: -1, aim: aim}
 	}
 	// Checked at most once per period: most nodes never run a container
 	// job, and these ask Docker.
-	if live {
+	if live != nil {
 		m.ct.lastLive = now
 	} else {
 		m.ct.last = now
 	}
 	if !m.imageBuilt(ctx, dk) || !m.volumeExists(ctx, dk, m.volume("cache")) {
-		if !live {
+		if live == nil {
 			m.ct.pause = time.Time{} // nothing to trim: never hold jobs back for it
 		}
 		return // no container job ran here yet
 	}
 	tctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	done := make(chan struct{})
-	m.ct.running, m.ct.done, m.ct.trimAt, m.ct.live = cancel, done, now, live
+	m.ct.running, m.ct.done, m.ct.trimAt, m.ct.live = cancel, done, now, live != nil
 	go func() {
 		defer close(done)
 		defer cancel()
-		rep, err := m.runCacheTrimIn(tctx, dk, m.imageTag(), live, cutoff)
+		if live != nil {
+			// The processes that may hold a cache path, read just before
+			// the pass (liveproc.go); their age as of the pass's start.
+			if age, ok := m.liveReaderAge(tctx, dk); ok {
+				live.readerAge = age
+				live.readAt = m.now()
+			}
+		}
+		rep, err := m.runCacheTrimIn(tctx, dk, m.imageTag(), live)
 		m.ct.mu.Lock()
 		m.trimEndedLocked(rep, err)
 		m.ct.mu.Unlock()
-		if err == nil && !live && rep.Total > 0 && rep.Free < rep.Reserve {
+		if err == nil && live == nil && rep.Total > 0 && rep.Free < rep.Reserve {
 			// The caches alone did not free enough: idle slots next.
 			m.reclaimVolumeSlots(tctx, true)
 		}
 		what := "container caches"
-		if live {
-			what = "container caches (while jobs run, Go's build cache only)"
+		if live != nil {
+			what = "container caches (while jobs run, Go's build cache only"
+			if live.readerAge >= 0 {
+				what += fmt.Sprintf(", unused since the oldest process that may hold a cache path started %s ago", (time.Duration(live.readerAge) * time.Second).Round(time.Second))
+			}
+			what += ")"
 		}
 		switch {
 		case err != nil && tctx.Err() == nil:
@@ -317,13 +347,50 @@ func (m *manager) volumeExists(ctx context.Context, dk *dockerEnv, name string) 
 // runCacheTrim runs `kran internal cache-trim` in the runner image with
 // both cache volumes, as the node's user, without network.
 func (m *manager) runCacheTrim(ctx context.Context, dk *dockerEnv) (cacheReport, error) {
-	return m.runCacheTrimIn(ctx, dk, m.imageTag(), false, time.Time{})
+	return m.runCacheTrimIn(ctx, dk, m.imageTag(), nil)
+}
+
+// liveArgs are a live pass's bounds: the cutoff by the oldest running
+// job's start (liveCutoff; zero: none), the age of the oldest process that
+// may hold a cache path as read at readAt (liveproc.go; -1: not read, the
+// cutoff applies), and the free space to aim for (0: the reserve).
+type liveArgs struct {
+	cutoff    time.Time
+	readerAge int64
+	readAt    time.Time
+	aim       int64
+}
+
+// liveTightEvery spaces live passes while the Docker disk keeps less free
+// than the reserve plus the margin (liveTightLocked), unless the last one
+// deleted nothing.
+const liveTightEvery = 10 * time.Minute
+
+// trimMargin is how far above the reserve the Docker disk should stay:
+// runtime.container.cache_trim_margin, else max(5 GiB, 5% of the disk).
+func (m *manager) trimMargin(total int64) int64 {
+	if m.opts.CacheTrimMargin > 0 {
+		return m.opts.CacheTrimMargin
+	}
+	return max(5*gib, total/20)
+}
+
+// liveTightLocked reports whether the Docker disk, as last measured (and
+// not stale), keeps less free than the reserve plus the margin, and that
+// sum (m.ct.mu held).
+func (m *manager) liveTightLocked(now time.Time) (bool, int64) {
+	free, total := m.ct.diskFree, m.ct.diskTotal
+	if total <= 0 || now.Sub(m.ct.diskAt) > 2*volumeDiskEvery {
+		return false, 0
+	}
+	aim := m.reserveFor(total) + m.trimMargin(total)
+	return free < aim, aim
 }
 
 // runCacheTrimIn runs the trim in the runner image image (the build guard
 // uses the image of an earlier version while this version's is not built).
 // A live pass gets a cutoff (liveCutoff; zero: none).
-func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image string, live bool, cutoff time.Time) (cacheReport, error) {
+func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image string, live *liveArgs) (cacheReport, error) {
 	name := m.trimName()
 	dk.run(ctx, nil, "rm", "--force", name)
 	args := []string{"run", "--rm", "--pull=never", "--name", name, "--label", "kran.ns=" + m.ns, "--label", "kran.role=trim",
@@ -336,10 +403,17 @@ func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image strin
 		"--cache", ctrCache, "--tools", ctrTools,
 		"--budget", strconv.FormatInt(m.opts.CacheBudget, 10), "--floor", strconv.FormatInt(m.opts.DiskFloor, 10),
 		"--reserve", strconv.FormatInt(m.opts.DiskReserve, 10)}
-	if live {
+	if live != nil {
 		args = append(args, "--live")
-		if !cutoff.IsZero() {
-			args = append(args, "--cutoff", strconv.FormatInt(cutoff.Unix(), 10))
+		if live.readerAge >= 0 {
+			// The age as of now: the container judges it on its own clock.
+			age := live.readerAge + int64(max(0, m.now().Sub(live.readAt))/time.Second) + 1
+			args = append(args, "--reader-age", strconv.FormatInt(age, 10))
+		} else if !live.cutoff.IsZero() {
+			args = append(args, "--cutoff", strconv.FormatInt(live.cutoff.Unix(), 10))
+		}
+		if live.aim > 0 {
+			args = append(args, "--aim", strconv.FormatInt(live.aim, 10))
 		}
 	}
 	out, err := dk.run(ctx, nil, args...)

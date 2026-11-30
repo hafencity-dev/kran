@@ -157,7 +157,8 @@ func (m *manager) reclaimSlotsTo(ctx context.Context, loc slotLoc, disk string, 
 	if floor <= 0 {
 		floor = diskFloor(total)
 	}
-	for i := 0; i < slotReclaimMax && free < reserve && ctx.Err() == nil; i++ {
+	aim := m.slotAim(loc, total, want)
+	for i := 0; i < slotReclaimMax && free < aim && ctx.Err() == nil; i++ {
 		var before time.Time
 		if free >= floor && want <= 0 {
 			before = m.pool.now().Add(-slotReclaimMinIdle) // the clock lastUsed is kept on
@@ -170,7 +171,7 @@ func (m *manager) reclaimSlotsTo(ctx context.Context, loc slotLoc, disk string, 
 			return // the rest was used within slotReclaimMinIdle: kept above the floor
 		}
 		m.logf("disk: removing idle slot %s/%d (last used %s): %s has %s free, kran keeps %s free",
-			short(s.repo), s.index, m.slotLastUsed(s).Format(time.DateTime), disk, fmtGiB(free), fmtGiB(reserve))
+			short(s.repo), s.index, m.slotLastUsed(s).Format(time.DateTime), disk, fmtGiB(free), fmtGiB(aim))
 		if err := m.removeSlot(ctx, s); err != nil {
 			m.giveBackSlot(ctx, s, err)
 			if !slotOwnedError(err) {
@@ -187,6 +188,20 @@ func (m *manager) reclaimSlotsTo(ctx context.Context, loc slotLoc, disk string, 
 			return
 		}
 	}
+}
+
+// slotAim is the free space a reclaim pass on loc works towards: the
+// reserve (or want when more). On the Docker disk, slots idle for
+// slotReclaimMinIdle go already below the reserve plus the trim margin, as
+// the caches do while jobs run (SPEC §6.2): a busy node then never reaches
+// the reserve, where container jobs would wait for a cache trim. An urgent
+// want (the room a runner image needs) is never widened.
+func (m *manager) slotAim(loc slotLoc, total, want int64) int64 {
+	reserve := max(m.reserveFor(total), want)
+	if loc == locVolume && want <= 0 {
+		return max(reserve, m.reserveFor(total)+m.trimMargin(total))
+	}
+	return reserve
 }
 
 // A slot whose deletion fails (a directory or file a job left that the

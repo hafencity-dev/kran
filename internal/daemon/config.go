@@ -28,6 +28,8 @@ type NodeConfig struct {
 	// not run natively here (this machine's own do).
 	NativeOff   bool
 	CacheBudget int64 // runtime.container.cache_budget in bytes (0 = automatic)
+	// CacheTrimMargin: runtime.container.cache_trim_margin in bytes (0 = automatic)
+	CacheTrimMargin int64
 	// JobSpoolBudget: runtime.job_spool_budget in bytes (0 = the default,
 	// below zero = no bound); BlobCap: runtime.blob_cap (0 = the default).
 	JobSpoolBudget, BlobCap int64
@@ -187,6 +189,9 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 	}
 	if b := c.Runtime.Container.CacheBudget; b != "" {
 		nc.CacheBudget, _ = config.ParseSize(b)
+	}
+	if b := c.Runtime.Container.CacheTrimMargin; b != "" {
+		nc.CacheTrimMargin, _ = config.ParseSize(b)
 	}
 	if b := c.Runtime.JobSpoolBudget; b != "" {
 		if nc.JobSpoolBudget, _ = config.ParseSize(b); nc.JobSpoolBudget == 0 {

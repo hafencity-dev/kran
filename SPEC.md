@@ -222,6 +222,7 @@ blob_cap = ""                 # blob cache cap; "" = 20GiB (8GiB on a Mac, whose
 [runtime.container]
 enabled = "auto"              # auto = when docker reachable and needed
 cache_budget = ""             # container jobs' shared caches; "" = min(20GiB, 1/4 of the Docker disk)
+cache_trim_margin = ""        # below disk_reserve + this free on the Docker disk, caches and idle workspaces are trimmed while jobs run; "" = max(5GiB, 5% of the Docker disk) (§6.2)
 host_trim_off_until = ""      # RFC 3339: no trim for the host under a Mac's VM disk until then (a measurement window); "" = on; the placement bound holds regardless (§6.2)
 ```
 
@@ -691,7 +692,12 @@ another directory and goes only with `--print-spec`.
   it is marked in memory and skipped for 10 minutes (doubling per failure,
   at most 4 hours; logged once per back-off, not every pass) and the pass
   takes the next least recently used idle slot; the 8 still bound the
-  attempts. Only an error of the slot's own content (permission denied,
+  attempts. On the Docker disk (the volume layouts: a Mac's VM, rootless
+  Docker) idle slots unused for 30 minutes already go below the reserve
+  plus the trim margin (`runtime.container.cache_trim_margin`, default
+  max(5 GiB, 5% of the disk)), as the live cache pass does (below), so a
+  node that runs container jobs without a gap stays above its reserve
+  instead of reaching the starved-trim pause. Only an error of the slot's own content (permission denied,
   operation not permitted, directory not empty, busy) marks a slot; an
   error of the runtime or the disk ends the pass and marks nothing.
   Deletion copes with what jobs leave in a slot (the slot is kran's): a
@@ -857,7 +863,9 @@ another directory and goes only with `--print-spec`.
   disk until the node was degraded below its disk floor. A pass still
   starts only while no job holds the lock.
   While container jobs run, the reaper runs a *live pass* instead, once an
-  hour (`cache-trim --live`): it takes only the lock shared, as the jobs do,
+  hour, or every 10 minutes while the Docker disk (as measured within the
+  last 10 minutes) keeps less free than the reserve plus the trim margin
+  (above), unless the last live pass deleted nothing (`cache-trim --live`): it takes only the lock shared, as the jobs do,
   and is always a live pass, also when nobody holds the lock (a job
   tracked but not yet at its `flock`; another daemon's full trim, holding
   it exclusively, keeps it out), and
@@ -868,18 +876,48 @@ another directory and goes only with `--print-spec`.
   running container job's start less an hour (the daemon passes it as
   `--cutoff`: a go command keeps the paths of its hits for its whole run),
   least recently used first, each looked at again just before it goes,
-  towards the same target, also when the rest of the caches alone is over
-  it, and never what a job used within those two hours, however short the
-  disk. Go marks an entry it uses by moving its mtime forward when that is
+  towards the same target (on a disk under the reserve plus the margin:
+  until that much is free, `--aim`), also when the rest of the caches
+  alone is over it, and never what a job used within those two hours,
+  however short the disk. The cutoff by the oldest job held the whole
+  cache back while one job ran for hours (2026-11-30, devmac: a live pass
+  freed 9 MiB, the Docker disk fell under the reserve and the gate's walls
+  went to a slower machine for an hour), so the daemon first reads the
+  processes that may hold a cache path: every process of every running
+  container that mounts the cache volume or a directory in it (a sibling
+  with a bind into a job's home), through Docker's process list (`ps -eo
+  pid,etimes,comm`), except programs that never read a cache entry by a
+  path an earlier command handed them (shells, make, init, sleep, kran's
+  own helpers, timeout, env, nice, setsid, flock, xargs, nohup, stdbuf,
+  tee; an unknown program counts). It passes the oldest one's age
+  (`--reader-age`, judged on the trim container's clock); then a file
+  goes when it is older than that process's start less an hour and the
+  5-minute clock margin, with no two-hour floor: an entry a Go command
+  used at t shows a mtime of t less an hour at the oldest, so such a file
+  was not used since any process now running started, and a process that
+  starts later looks entries up afresh (a vanished one is a miss). A go
+  command's compile and link children end with it, a go/packages tool
+  (golangci-lint, staticcheck) is a process of its own and counts. The
+  one assumption: a shell script that kept a GOCACHE path from `go list
+  -export` and reads it itself much later is not seen. When any part of
+  the read fails (the API, a container's list, an unexpected shape, a ps
+  without `etimes`), the pass keeps the cutoff by the oldest job's start
+  and the two hours. Go marks an entry it uses by moving its mtime forward when that is
   older than an hour (cmd/go's cache, `mtimeInterval`), so such a file has
   not been used by any Go command for an hour whatever the volume's atime
   option, and a Go command takes an entry that vanished for a miss and
   builds again (Go's own trim deletes these files while other Go commands
   run). Nothing else goes while jobs run: a module version, a mise
   install or a package store may be needed later by a running job that
-  cannot fetch it, so those wait for a full pass. A live pass runs no
-  tool's own pruning, is never stopped by a starting job, ends no pause
-  (a pause waits for a full pass), keeps its own plan and progress files
+  cannot fetch it, and Go does not mark a module version it reads, so
+  those wait for a full pass; the same holds for the uv and pip caches,
+  npm's cache, cargo's and the home's `.cache/*` (no use mark kran can
+  trust while their tool runs). Idle workspaces go by the slot rule above
+  (never one in use). A live pass runs no
+  tool's own pruning, is never stopped by a starting job, ends a pause
+  only when it leaves the Docker disk at its reserve or above (then there
+  is nothing left to wait for; otherwise the pause waits for a full
+  pass), keeps its own plan and progress files
   (`.kran-live-trim-plan.json`, `.kran-live-trim-progress.json`; the
   two kinds never read or overwrite each other's), resumes with the same
   two hours and cutoff, and is never futile. A resumed plan's entries are

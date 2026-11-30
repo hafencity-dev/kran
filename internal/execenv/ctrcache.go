@@ -428,6 +428,14 @@ type cacheTrimOpts struct {
 	// hits for its whole run and the newest time a file shows can be about
 	// an hour older than the hit (zero: no running job).
 	Cutoff time.Time
+	// ByProcess (live passes): Cutoff was read from the processes that
+	// may use the cache (liveproc.go), not from the oldest job's start;
+	// then a file needs to be unused for liveRecentByProcess only.
+	ByProcess bool
+	// Aim (live passes): the free space a pass that finds the disk under
+	// it frees up to (the reserve plus the trim margin, SPEC §6.2); 0 or
+	// less than the reserve: the reserve.
+	Aim int64
 }
 
 // heldBack: a file last used at last stays, because it was used too
@@ -456,6 +464,13 @@ func isGoExecDir(p string) bool {
 // entry that vanished for a cache miss and builds again (Go's own trim
 // deletes these files while other Go commands run).
 const liveRecent = 2 * time.Hour
+
+// liveRecentByProcess replaces liveRecent when the cutoff was read from
+// the running processes (cacheTrimOpts.ByProcess): an entry a Go command
+// used at t shows a mtime of t less an hour at the oldest, so one older
+// than an hour (and the clock margin) was not used since any process now
+// running started, and the cutoff says when the oldest of those started.
+const liveRecentByProcess = time.Hour + cacheClockMargin
 
 // liveKind: u is a GOCACHE file, the one kind a live pass deletes.
 func liveKind(o cacheTrimOpts, u *cacheUnit) bool {
@@ -498,7 +513,11 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 	if o.Live {
 		// Before the plan is looked at: a resumed pass judges by the same
 		// two hours.
-		o.Recent = max(o.Recent, liveRecent)
+		if o.ByProcess && !o.Cutoff.IsZero() {
+			o.Recent = max(o.Recent, liveRecentByProcess)
+		} else {
+			o.Recent = max(o.Recent, liveRecent)
+		}
 		o.Prune = nil // the tools' own pruning is not safe while they run
 	}
 	removeStaleTrimTmp(o)
@@ -520,8 +539,14 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 	// short: below the floor, where even entries used just now go;
 	// tight: below the reserve the disk should keep free.
 	short, tight := free < rep.Floor, free < rep.Reserve
+	aim := rep.Reserve
 	if o.Live {
 		short = false // what a job may use now stays, however short the disk
+		// A live pass frees up to the reserve plus the margin: a busy node
+		// that waits for the reserve before it trims meets the hold
+		// (SPEC §6.2).
+		aim = max(aim, o.Aim)
+		tight = free < aim
 	}
 	if used <= rep.Budget && !tight {
 		return rep, nil
@@ -534,7 +559,7 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 			return rep, err
 		}
 		if free, _, err = o.DiskSpace(o.Cache); err == nil {
-			short, tight = free < rep.Floor && !o.Live, free < rep.Reserve
+			short, tight = free < rep.Floor && !o.Live, free < aim
 		}
 	}
 	target := used
@@ -544,7 +569,7 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 	if tight {
 		// The disk keeps less free than its reserve: free what it lacks
 		// as well (the product images and slots next to the caches count).
-		target = max(min(target, used-(rep.Reserve-free)), 0)
+		target = max(min(target, used-(aim-free)), 0)
 	}
 	list := make([]*cacheUnit, 0, len(units))
 	var deletable int64
@@ -1065,6 +1090,8 @@ func cacheTrimCLI(args []string, stdout, stderr io.Writer) int {
 	recent := fs.Duration("recent", time.Hour, "keep entries used this recently")
 	live := fs.Bool("live", false, "while jobs hold the caches, delete what may go while they run (Go's build cache) instead of skipping")
 	cutoff := fs.Int64("cutoff", 0, "with --live: unix seconds; only files last used before it may go (the oldest running job's start less an hour)")
+	readerAge := fs.Int64("reader-age", -1, "with --live: seconds since the oldest process that may use the cache started (read by the daemon); replaces --cutoff: files last used before then less an hour may go")
+	aim := fs.Int64("aim", 0, "with --live: free bytes to reach when the disk keeps less (0: the reserve)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -1088,7 +1115,14 @@ func cacheTrimCLI(args []string, stdout, stderr io.Writer) int {
 			break
 		}
 		o.Live = true
-		if *cutoff > 0 {
+		o.Aim = *aim
+		switch {
+		case *readerAge >= 0:
+			// Judged on this container's clock, the one the file times
+			// come from: no clock of another machine enters it.
+			o.Cutoff = time.Now().Add(-time.Duration(*readerAge)*time.Second - time.Hour - cacheClockMargin)
+			o.ByProcess = true
+		case *cutoff > 0:
 			o.Cutoff = time.Unix(*cutoff, 0)
 		}
 		rep, err = trimCaches(context.Background(), o)
