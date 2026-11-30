@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### `accept.hold.prefer_elsewhere`: while the class runs, other jobs go elsewhere (SPEC §6.12)
+- With `prefer_elsewhere = true` under `[accept.hold]` (default off), a machine on which a job of its hold class is booked is the last choice for jobs outside the class: they go to another machine where they fit now, and still to this one when they fit nowhere else. It is a preference, never a refusal; the class's jobs and every job while the class is away are placed as before. On 2026-11-30 other sessions' container jobs beside the land gate's walls job on devmac filled its Docker disk.
+
 ### The runtime's status says a cache-trim pause as data (SPEC §6.2)
 - While new container jobs wait for a starved cache trim, the container runtime carries `hold: {"reason": "cache-trim", "since", "until", "free", "reserve", "trimming", "waiting"}` beside `available: false`; the reason's prose is unchanged. On 2026-11-30 the land gate read `available: false` alone, took devmac for gone and ran the walls elsewhere for an hour; a caller can now wait until `until` (at most 15 minutes).
 

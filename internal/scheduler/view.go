@@ -301,6 +301,17 @@ func (v *nodeView) heldFrom(j proto.AcceptJob) proto.Resources {
 	return proto.Resources{CPUs: math.Max(0, h.CPUs-v.classUse.CPUs-v.loanUse.CPUs), Mem: max(0, h.Mem-v.classUse.Mem-v.loanUse.Mem)}
 }
 
+// prefersElsewhere reports whether v's node prefers a job of these facts
+// elsewhere now: its hold says so (prefer_elsewhere), the job is outside
+// the class, and a job of the class is booked there (classUse).
+func prefersElsewhere(v *nodeView, j proto.AcceptJob) bool {
+	r := v.e.st.AcceptRule
+	if r == nil || r.Hold == nil || !r.Hold.PreferElsewhere || r.Hold.Matches(j) {
+		return false
+	}
+	return v.classUse.CPUs > 0 || v.classUse.Mem > 0
+}
+
 // inHoldClass reports whether a job of these facts is of the node's hold
 // class: the node holds nothing back from it while it holds room.
 func inHoldClass(st proto.NodeState, j proto.AcceptJob) bool {

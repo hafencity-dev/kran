@@ -64,6 +64,10 @@ type cand struct {
 	// it runs under a cap of its own outside kran.slice (Placement.
 	// UnderReserve).
 	underReserveMem bool
+	// elsewhere: the node prefers jobs outside its hold class elsewhere
+	// while a job of the class runs there (accept.hold.prefer_elsewhere,
+	// SPEC §6.12), and this job is outside it: the last choice.
+	elsewhere bool
 }
 
 func (c *cand) total() float64 { return c.run + c.overhead }
@@ -290,6 +294,7 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	// Booked at its learned need from admission where the node lends it
 	// memory (SPEC §6.3); the ask stays its alloc and cap basis.
 	c.holdClass = inHoldClass(v.e.st, j.accept)
+	c.elsewhere = prefersElsewhere(v, j.accept)
 	c.noMemLend = noMemLendOn(v.e.st, rt.rt.Kind)
 	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held, noBorrow: !mayBorrowOn(v.e.st, j.mayBorrow, c.holdClass, c.noMemLend),
 		holds: nodeHolds(v.e.st) && j.mayBorrow && !c.holdClass}
@@ -574,10 +579,16 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 	if own := slicesFilter(fits, func(c *cand) bool { return !c.loan }); len(own) > 0 {
 		fits = own
 	}
+	// So is a node that prefers jobs outside its hold class elsewhere
+	// while the class runs there: never a refusal, only where the job
+	// fits elsewhere as well (SPEC §6.12).
+	if rest := slicesFilter(fits, func(c *cand) bool { return !c.elsewhere }); len(rest) > 0 {
+		fits = rest
+	}
 
 	sort.SliceStable(fits, func(a, b int) bool { return better(fits[a], fits[b]) })
 	best := fits[0]
-	if !best.v.self && selfCand != nil && selfCand.fits {
+	if !best.v.self && selfCand != nil && selfCand.fits && !(selfCand.elsewhere && !best.elsewhere) {
 		// Offload only when it saves real time over running here.
 		hyst := math.Max(1, 0.05*selfCand.total())
 		if best.total()+hyst >= selfCand.total() {

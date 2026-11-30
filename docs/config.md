@@ -36,6 +36,7 @@ for = ["class=ci"]            # the class (same terms as refuse/take)
 lend_to_restartable = false   # lend the held room to restartable jobs while the class is away
 lend_max_run = "10m"          # ... only to jobs estimated to end within this
 lend_after_quiet = "3m"       # ... only this long after the class's last job here
+prefer_elsewhere = false      # true: while a job of the class runs here, other jobs go to another machine where they fit as well (here only when they fit nowhere else)
 [submit]
 prefer = "auto"               # auto | local | remote
 rerun_evicted = false         # true, with a repository's opt-in in its .kran.toml: start a job again by itself when kran's memory lending ended it (only such jobs run on lent memory)

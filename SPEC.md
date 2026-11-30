@@ -209,6 +209,7 @@ env_allow = []                # when set, other machines' jobs get only these fo
 cpus = 0                      # CPUs every other job must leave free
 mem = ""                      # memory every other job must leave free, e.g. "10GiB"
 for = []                      # the class: the same terms as refuse/take
+prefer_elsewhere = false      # true: while a job of the class is booked here, jobs outside it go to another machine where they fit (here only when they fit nowhere else)
 [submit]
 prefer = "auto"               # auto | local | remote
 rerun_evicted = false         # outer bound: with the repository's opt-in (.kran.toml rerun_evicted), start a job again when kran's memory lending ended it; only such a job runs on lent memory (§6.1 step 8, §6.3)
@@ -3585,6 +3586,22 @@ it. One hold per machine; nothing running is ever stopped for it.
   free for other jobs)`, where "free for other jobs" is the free room
   less what is still held (above).
 * A machine older than this version holds nothing back.
+
+**Other jobs elsewhere while the class runs (`prefer_elsewhere`).** With
+`prefer_elsewhere = true` (default off), while a job of the class is
+booked on the machine (its class bookings, `hold_in_use`, above zero), a
+scheduler places a job outside the class on another machine where it fits
+now, as it places a loan last: the machine is the job's last choice, never
+a refusal, so a job that fits nowhere else still goes there, and the
+origin's preference for itself does not take the job to it while another
+machine fits. A job of the class, and every job while no job of the class
+is booked there, is placed as before. The hold travels in the
+`accept_rule` (`prefer_elsewhere`), so every scheduler sees it; a
+scheduler older than this ignores it. Why (2026-11-30, devmac): other
+sessions' container jobs ran beside the land gate's walls job and filled
+the Docker disk until the gate's next walls job went to a slower machine.
+Within the scheduling pass that places a job of the class, the class's
+booking is not counted yet for the jobs placed after it in that pass.
 
 **Lending the held room (`lend_to_restartable`).** A machine may lend its
 held room to jobs outside the class while no job of the class needs it

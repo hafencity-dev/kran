@@ -128,6 +128,10 @@ type HoldConfig struct {
 	LendToRestartable bool   `toml:"lend_to_restartable"`
 	LendMaxRun        string `toml:"lend_max_run"`
 	LendAfterQuiet    string `toml:"lend_after_quiet"`
+	// PreferElsewhere: while a job of the class runs here, a job outside
+	// it goes to another machine where it fits as well; it still runs
+	// here when it fits nowhere else (SPEC §6.12). Off by default.
+	PreferElsewhere bool `toml:"prefer_elsewhere"`
 }
 
 // Lend is the hold's lending rule (nil: it lends nothing).

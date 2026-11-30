@@ -32,6 +32,11 @@ type AcceptHold struct {
 	// started again, while no job of the class needs it (lend_to_restartable,
 	// SPEC §6.12); nil: never.
 	Lend *HoldLend `json:"lend,omitempty"`
+	// PreferElsewhere: while a job of the class runs on the machine, a job
+	// outside the class is placed on another machine where it fits as
+	// well, and here only when it fits nowhere else (accept.hold.
+	// prefer_elsewhere, SPEC §6.12). It refuses nothing.
+	PreferElsewhere bool `json:"prefer_elsewhere,omitempty"`
 }
 
 // HoldLend is how a hold lends its room: only to jobs estimated to run at
@@ -75,6 +80,16 @@ func (r *AcceptRule) HeldFrom(j AcceptJob) Resources {
 	return Resources{CPUs: r.Hold.CPUs, Mem: r.Hold.Mem}
 }
 
+// Matches reports whether j is of the hold's class (one of For matches).
+func (h *AcceptHold) Matches(j AcceptJob) bool {
+	for _, t := range h.For {
+		if AcceptTermMatches(t, j) {
+			return true
+		}
+	}
+	return false
+}
+
 // Back is the hold as a wait or refusal says it: "holds 12 CPUs and
 // 10.0 GiB back for jobs with class=ci".
 func (h *AcceptHold) Back() string {
@@ -83,7 +98,11 @@ func (h *AcceptHold) Back() string {
 
 // Text is the hold in a few words: "12 CPUs, 10.0 GiB held for class=ci".
 func (h *AcceptHold) Text() string {
-	return fmt.Sprintf("%g CPUs, %.1f GiB held for %s", h.CPUs, float64(h.Mem)/(1<<30), strings.Join(h.For, " or "))
+	t := fmt.Sprintf("%g CPUs, %.1f GiB held for %s", h.CPUs, float64(h.Mem)/(1<<30), strings.Join(h.For, " or "))
+	if h.PreferElsewhere {
+		t += ", others go elsewhere while it runs"
+	}
+	return t
 }
 
 // NeedsJobFacts reports whether judging needs the job's labels or pin,

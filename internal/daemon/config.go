@@ -182,7 +182,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 		NativeOff:        c.Runtime.Native.Enabled == "false",
 	}
 	if h := c.Accept.Hold; h.Set() {
-		nc.Accept.Rule.Hold = &proto.AcceptHold{CPUs: float64(h.CPUs), Mem: h.MemBytes(), For: h.For, Lend: h.Lend()}
+		nc.Accept.Rule.Hold = &proto.AcceptHold{CPUs: float64(h.CPUs), Mem: h.MemBytes(), For: h.For, Lend: h.Lend(), PreferElsewhere: h.PreferElsewhere}
 	}
 	if v := c.Runtime.Container.HostTrimOffUntil; v != "" {
 		nc.HostTrimOffUntil, _ = time.Parse(time.RFC3339, v)
