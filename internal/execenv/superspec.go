@@ -44,6 +44,14 @@ type superSpec struct {
 	NodeLendsMem bool    `json:"node_lends_mem,omitempty"`
 	CPUs         float64 `json:"cpus"`
 	Nice         int     `json:"nice"`
+	// A container job's CPUs (cpupool.go, SPEC §6.8): CPUAskCap caps it at
+	// CPUs (accept.cpu_cap = "ask"); otherwise it is weighted by CPUs and
+	// runs on CPUSet, the CPUs every job container shares ("" = all of the
+	// runtime's), or, where Docker cannot set a cpuset, under CPUPoolMax
+	// (0 = none).
+	CPUAskCap  bool    `json:"cpu_ask_cap,omitempty"`
+	CPUSet     string  `json:"cpuset,omitempty"`
+	CPUPoolMax float64 `json:"cpu_pool_max,omitempty"`
 
 	LeaseTTL  time.Duration `json:"lease_ttl"`
 	KillGrace time.Duration `json:"kill_grace"`

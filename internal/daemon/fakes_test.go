@@ -542,6 +542,10 @@ type fakeExec struct {
 	// startBorrower, startNodeLendsMem: StartRequest.Borrower and
 	// NodeLendsMem of the last Start.
 	startBorrower, startNodeLendsMem bool
+	// startCPUCap, startReserveCPUs: StartRequest.CPUCap and ReserveCPUs
+	// of the last start.
+	startCPUCap      string
+	startReserveCPUs float64
 	// evictBorrowers: the next this many starts of a borrower print a line
 	// and end as the supervisor reports a borrower the kernel ended
 	// (Exit.Evicted, SPEC §6.3); started lists every started job's ID.
@@ -724,6 +728,7 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 	x.startMemAvail = req.MemAvailable
 	x.startBorrower = req.Borrower
 	x.startNodeLendsMem = req.NodeLendsMem
+	x.startCPUCap, x.startReserveCPUs = req.CPUCap, req.ReserveCPUs
 	x.started = append(x.started, req.Spec.ID)
 	if x.aliveAtStart == nil {
 		x.aliveAtStart = map[string][]string{}

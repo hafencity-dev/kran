@@ -87,6 +87,8 @@ type dockerInfo struct {
 	ServerVersion string `json:"ServerVersion"`
 	Name          string `json:"Name"`
 	DockerRootDir string `json:"DockerRootDir"`
+	// CPUSet: the daemon can pin a container to CPUs (--cpuset-cpus).
+	CPUSet bool `json:"CPUSet"`
 	// SecurityOptions lists e.g. "name=rootless" for a rootless daemon.
 	SecurityOptions []string `json:"SecurityOptions"`
 }

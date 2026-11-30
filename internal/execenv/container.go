@@ -732,6 +732,7 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	}
 	dk, _ := m.docker()
 	spec.RuntimeMem = dk.info.MemTotal
+	m.containerCPUs(spec, req, dk.info)
 	root := path.Clean(req.Spec.Workspace.Root)
 	if reservedMount(root) {
 		return fmt.Errorf("%w: workspace %s cannot be mounted at the same path in a container", ErrRuntimeUnavailable, root)
@@ -787,6 +788,7 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		"MISE_DATA_DIR": ctrTools + "/mise", "MISE_CACHE_DIR": ctrCache + "/mise", "MISE_STATE_DIR": ctrCache + "/mise-state", "MISE_YES": "1",
 		"MISE_GLOBAL_CONFIG_FILE": ctrMiseConf, "MISE_TRUSTED_CONFIG_PATHS": root,
 		"KRAN_JOB_ID": req.Spec.ID, "KRAN_NODE": m.opts.NodeName, "KRAN_ORIGIN": req.Origin, "KRAN_ORIGIN_ROOT": root,
+		"KRAN_CPUS_ASK": cpusAskEnv(spec.CPUs),
 		// Read by kran-init, which unsets them before the job starts.
 		"KRAN_INIT_UID": strconv.Itoa(os.Getuid()), "KRAN_INIT_GID": strconv.Itoa(os.Getgid()),
 		"KRAN_INIT_GROUPS": strings.Join(groups, ","), "KRAN_INIT_USER": user, "KRAN_INIT_GROUP": nodeGroupName(),
@@ -1057,14 +1059,34 @@ func ctrLimitArgs(spec *superSpec, rootless bool) []string {
 	if spec.MemMax > 0 {
 		a = append(a, "--memory", strconv.FormatInt(spec.MemMax, 10), "--memory-swap", strconv.FormatInt(spec.MemMax, 10))
 	}
-	if spec.CPUs > 0 {
-		a = append(a, "--cpus", strconv.FormatFloat(spec.CPUs, 'f', 2, 64))
-	}
-	if spec.Nice > 0 {
-		a = append(a, "--cpu-shares", "256") // niced relative to the owner's own containers (1024)
-	}
+	a = append(a, ctrCPUArgs(spec)...)
 	if score, ok := ctrOOMScore(spec, rootless); ok {
 		a = append(a, "--oom-score-adj", strconv.Itoa(score))
+	}
+	return a
+}
+
+// ctrCPUArgs are a job container's CPU arguments (cpupool.go, SPEC §6.8).
+// "ask": capped at its ask, niced by a flat weight against the owner's own
+// containers (1024), as before. Otherwise no cap of its own: a weight in
+// proportion to its ask and the CPUs every job container shares.
+func ctrCPUArgs(spec *superSpec) []string {
+	var a []string
+	if spec.CPUAskCap {
+		if spec.CPUs > 0 {
+			a = append(a, "--cpus", strconv.FormatFloat(spec.CPUs, 'f', 2, 64))
+		}
+		if spec.Nice > 0 {
+			a = append(a, "--cpu-shares", "256")
+		}
+		return a
+	}
+	a = append(a, "--cpu-shares", strconv.Itoa(cpuShares(spec.CPUs, spec.Nice > 0)))
+	if spec.CPUSet != "" {
+		a = append(a, "--cpuset-cpus", spec.CPUSet)
+	}
+	if spec.CPUPoolMax > 0 {
+		a = append(a, "--cpus", strconv.FormatFloat(spec.CPUPoolMax, 'f', 2, 64))
 	}
 	return a
 }

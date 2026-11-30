@@ -20,6 +20,7 @@ real_use_booking = true       # memory booked by real use after a 2-minute warm-
 cpu_asks = 2.0                # CPUs jobs here may ask for together, × the CPUs kran may use
 mem_asks = 1.25               # memory jobs here may ask for together, × kran's memory (with "mem")
 nice = 10                     # remote jobs run niced
+cpu_cap = "pool"              # "pool": a container job may use every CPU kran may use here (its CPUs less reserve_cpus), shared by weights in proportion to the asks; "ask": each job capped at its ask, as before
 start_drained = false         # true: join drained, take no job until `kran resume`
 pause_from = []               # who may pause, resume or set the reserve of this machine; [] = every linked machine (guards against mistakes, not against a program that holds a link key)
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>)

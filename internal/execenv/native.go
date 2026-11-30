@@ -477,6 +477,7 @@ func nativeEnv(e *hostEnv, req *StartRequest, node, slotRoot, tmp string, tp too
 	env["KRAN_NODE"] = node
 	env["KRAN_ORIGIN"] = req.Origin
 	env["KRAN_ORIGIN_ROOT"] = req.Spec.Workspace.Root
+	env["KRAN_CPUS_ASK"] = cpusAskEnv(startLimits(*req).CPUs)
 	out := make([]string, 0, len(env))
 	for k, v := range env {
 		out = append(out, k+"="+v)

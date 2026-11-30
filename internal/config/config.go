@@ -63,6 +63,13 @@ type AcceptConfig struct {
 	// capped by the flag (SPEC §6.6); false books the flag. nil: true.
 	MeasuredBooking *bool `toml:"measured_booking"`
 	Nice            int   `toml:"nice"`
+	// CPUCap is what bounds a container job's CPUs here (SPEC §6.8):
+	// "pool" (the default, also "") lets every job use every CPU kran may
+	// use on this machine (its CPUs less the reserve, one cpuset for all
+	// job containers) and divides them under contention by weights in
+	// proportion to the jobs' asks; "ask" caps each job at its ask
+	// (`docker run --cpus`), as kran did before.
+	CPUCap string `toml:"cpu_cap"`
 	// StartDrained: a machine whose pause state was never set (by
 	// `kran drain` or `kran resume`, from anywhere) starts drained, so it
 	// joins the mesh without taking a job until it is resumed. After that
@@ -257,6 +264,12 @@ func SanitizeName(s string) string {
 	return out
 }
 
+// accept.cpu_cap values (SPEC §6.8).
+const (
+	CPUCapPool = "pool"
+	CPUCapAsk  = "ask"
+)
+
 // ValidName reports whether s is usable as a node name.
 func ValidName(s string) bool { return nameRe.MatchString(s) }
 
@@ -282,6 +295,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Accept.MaxJobs < 0 {
 		errs = append(errs, errors.New("accept.max_jobs must be 0 (unlimited) or more"))
+	}
+	if v := c.Accept.CPUCap; v != "" && v != CPUCapPool && v != CPUCapAsk {
+		errs = append(errs, fmt.Errorf("accept.cpu_cap = %q: use \"pool\" (every job may use every CPU kran may use here) or \"ask\" (each job capped at its ask)", v))
 	}
 	if c.Accept.Nice < 0 || c.Accept.Nice > 19 {
 		errs = append(errs, errors.New("accept.nice must be between 0 and 19"))

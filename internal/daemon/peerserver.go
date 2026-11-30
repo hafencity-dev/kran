@@ -679,8 +679,12 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		// by that runtime's memory, not the host's.
 		MemAvailable: memAvail,
 		Nice:         t.d.cfg.Accept.Nice,
-		Origin:       ps.name(),
-		OnPhase:      j.setPhase,
+		// A container job's CPUs: the machine's cap mode and the reserve
+		// in force, which its CPU pool keeps free (SPEC §6.8, §6.13).
+		CPUCap:      t.d.cfg.Accept.CPUCap,
+		ReserveCPUs: t.d.reserve().CPUs,
+		Origin:      ps.name(),
+		OnPhase:     j.setPhase,
 		// Its place in the kernel's kill order (SPEC §6.3, §6.8).
 		Borrower:     j.Borrows,
 		LendsMem:     j.LendsMem,

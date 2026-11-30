@@ -68,7 +68,12 @@ type StartRequest struct {
 	// cap. 0: the host's available memory applies (measured at start).
 	MemAvailable int64
 	Nice         int
-	Origin       string // origin node name (KRAN_ORIGIN)
+	// CPUCap is the machine's accept.cpu_cap ("ask": a container job is
+	// capped at its ask; else it may use every CPU kran may use here) and
+	// ReserveCPUs the machine's CPU reserve in force (SPEC §6.8, §6.13).
+	CPUCap      string
+	ReserveCPUs float64
+	Origin      string // origin node name (KRAN_ORIGIN)
 	// Borrower: the job runs on memory other jobs lent (SPEC §6.3): it goes
 	// first in the kernel's kill order (oom_score_adj 1000) and its end
 	// reason says so. LendsMem: it may lend memory: a container job of it

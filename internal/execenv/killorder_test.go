@@ -59,6 +59,10 @@ func TestCtrLimitArgsKillOrder(t *testing.T) {
 		{"rootless Docker", superSpec{MemMax: 8 * gib, MemDefault: true}, true,
 			[]string{"--memory", "8589934592", "--memory-swap", "8589934592"}},
 	} {
+		// The CPU arguments of accept.cpu_cap = "ask", kran's before the CPU
+		// pool: the cap at the ask and the flat niced weight
+		// (TestCtrCPUArgs has the pool's).
+		c.spec.CPUAskCap = true
 		got := ctrLimitArgs(&c.spec, c.rootless)
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n got  %q\n want %q", c.name, got, c.want)

@@ -627,9 +627,7 @@ func (e *estimator) Observe(job *proto.Job) {
 		gr.W = wall / sp // origin-equivalent seconds
 		if cpuSec > 0 && wall >= minCPUWall {
 			gr.C = cpuSec / wall
-			// Only container jobs run under a CPU cap (docker --cpus).
-			gr.Capped = !job.Local && job.Runtime == proto.RuntimeContainer &&
-				job.Alloc.CPUs > 0 && gr.C >= cpuCappedShare*job.Alloc.CPUs
+			gr.Capped = cpuRunCapped(job, gr.C)
 		}
 	}
 	e.addGroupRunLocked(gid, variant, gr)
@@ -717,4 +715,18 @@ func (e *estimator) loadFamilySpeed() {
 	if json.Unmarshal([]byte(v), &m) == nil && m != nil {
 		e.famSpeed = m
 	}
+}
+
+// cpuRunCapped reports whether a run's CPU use (cores on average) was
+// likely bound by a CPU cap: only container jobs run under one (docker
+// --cpus at the job's limit, proto.Requirements.LimitsFor; with the
+// machine's accept.cpu_cap = "ask"). A run that used most of that limit
+// and not more may have wanted more; one that used more than it ran
+// without a cap of its own (SPEC §6.8).
+func cpuRunCapped(job *proto.Job, used float64) bool {
+	if job.Local || job.Runtime != proto.RuntimeContainer {
+		return false
+	}
+	limit := job.Spec.Req.LimitsFor(job.Alloc).CPUs
+	return limit > 0 && used >= cpuCappedShare*limit && used <= cpuCappedOver*limit
 }

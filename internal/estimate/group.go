@@ -52,12 +52,17 @@ const (
 	failedHangFactor = 4.0
 	// CPU: the typical average core use plus headroom, at most a little
 	// above the most any run used. CPU is shared, not exhausted: a job that
-	// gets less runs slower but does not fail. Container jobs run under a
-	// --cpus cap, though: a run that used most of its cap may have wanted
-	// more, so it counts as cpuCappedGrowth × its use.
+	// gets less runs slower but does not fail. A container job may run
+	// under a --cpus cap at its limit (accept.cpu_cap = "ask"): a run that
+	// used most of it, and not more, may have wanted more, so it counts as
+	// cpuCappedGrowth × its use. A run that used more than its limit ran
+	// on a machine that does not cap (the CPU pool, SPEC §6.8): its use is
+	// what it wanted, and growing it again would book every such job at
+	// half again its real use, run after run.
 	cpuHeadroom     = 1.5
 	cpuOfMax        = 1.2
 	cpuCappedShare  = 0.85
+	cpuCappedOver   = 1.05
 	cpuCappedGrowth = 1.5
 	minGroupCPUs    = 0.5
 	// Runs shorter than this say little about CPU use (process start-up).

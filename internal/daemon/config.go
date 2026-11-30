@@ -49,6 +49,8 @@ type AcceptConfig struct {
 	ReserveMem  int64
 	MaxJobs     int
 	Nice        int
+	// CPUCap is accept.cpu_cap ("" = "pool"; SPEC §6.8).
+	CPUCap string
 	// IOPressureMax and IOPressureWindow: accept.io_pressure_max (percent,
 	// 0 = off) and io_pressure_window (0 = 60 s); SPEC §6.3.
 	IOPressureMax    float64
@@ -147,6 +149,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			ReserveMem:  c.ReserveMemBytes(),
 			MaxJobs:     c.Accept.MaxJobs,
 			Nice:        c.Accept.Nice,
+			CPUCap:      c.Accept.CPUCap,
 
 			IOPressureMax:    float64(c.Accept.IOPressureMax),
 			IOPressureWindow: c.IOPressureWindowDuration(),

@@ -196,6 +196,7 @@ io_pressure_max = 50          # no new job while I/O pressure (PSI some avg10, %
 io_pressure_window = "60s"    # how long it must stay above
 measured_booking = true       # false: book a job's --cpus/--mem flag here, not its measured need (§6.6)
 nice = 10                     # remote jobs run niced
+cpu_cap = "pool"              # "pool": a container job may use every CPU kran may use here (CPUs less the reserve), weighted by its ask; "ask": capped at its ask (§6.8)
 start_drained = false         # true: join drained until `kran resume` (§6.9)
 pause_from = []               # who may drain, resume or set the reserve of this machine; [] = every linked machine (§6.9, §6.13)
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>) (§6.11)
@@ -2068,8 +2069,10 @@ replaces the family default, blended with it in log space (the default
 counts as 2 runs, 5 for memory):
 * duration: mean of the runs with the outer 10% clamped (median below 5);
 * cpu: that mean of cpu-seconds/wall × 1.5, at most 1.2 × the most any run
-  used, at least 0.5; a container run that used ≥ 85% of its `--cpus` cap
-  counts as 1.5 × its use, so a low allocation can grow;
+  used, at least 0.5; a container run that used ≥ 85% of its CPU limit
+  and not more than 105% of it (a `--cpus` cap, `accept.cpu_cap = "ask"`)
+  counts as 1.5 × its use, so a low allocation can grow; one that used more
+  ran without a cap of its own (the CPU pool, §6.8) and counts as its use;
 * memory, for a command without runs of its own: what the family's runs
   typically needed, the median peak × 1.5 (the family default blended in,
   raising only). A family is a coarse bucket of different commands; its
@@ -2690,7 +2693,7 @@ cache, as an older target does.
   version is set". Pinned tools kran has no shims for run via `mise exec
   tool@ver --`. Caches in volume `kran-cache` (GOCACHE, GOMODCACHE, pnpm
   store, npm cache, uv cache, mise), trimmed to a budget (§6.2). Job = `docker run --rm --init --network
-  host --name kran-job-<id> --label kran.job=<id> [--memory <cap>] --cpus <n>
+  host --name kran-job-<id> --label kran.job=<id> [--memory <cap>] <CPU arguments, below>
   --shm-size <cap/2, 2 GiB uncapped> [--tmpfs /kran/tmp:rw,exec,nosuid,nodev,mode=1777,size=<n>] --ulimit nofile=65536:524288 (not on
   rootless Docker) -v <Docker's socket>:/run/kran/docker-host.sock -e …
   -w <origin cwd> --user 0:0
@@ -2919,6 +2922,36 @@ cache, as an older target does.
   cap breach. kran run without a daemon keeps its guard of 3/4 of physical
   memory. Without a cap, memory the machine really lacks is the kernel's
   (and kran.slice's) business, and kran says when it struck:
+* CPUs (`accept.cpu_cap`; `ctrCPUArgs`, `cpupool.go`). An ask (`--cpus`,
+  a rule's `cpus`, the estimate) places a job and weighs it against other
+  jobs; it is never a cap. With `"pool"` (the default) a container job has
+  no CPU limit of its own: `--cpu-shares` = 1024 × its CPUs (its limit,
+  `Requirements.LimitsFor`: booking or flag, whichever is more; at least
+  one CPU's worth; a quarter of that when niced, `accept.nice`), so under
+  contention the kernel divides the CPUs by ask: a job asked for 16 beside
+  one asked for 4 gets four fifths of the pool, whatever the other could
+  use alone. What all of kran's job containers may use together is
+  physical, not booked: one cpuset they share, `--cpuset-cpus`, the
+  runtime's highest-numbered CPUs, as many as the machine's CPUs less its
+  CPU reserve in force (§6.13, rounded up to whole CPUs, at least one CPU
+  for kran); the reserve keeps the lowest-numbered ones (CPU 0 takes most
+  interrupts). A runtime no larger than that (a Mac's Docker VM of 11 CPUs
+  on a host of 12 with a reserve of 1) needs no cpuset: the VM's fixed size
+  is the bound. Where Docker cannot pin containers to CPUs (`docker info`
+  `CPUSet` false, e.g. rootless Docker without the cpuset controller
+  delegated) each job gets `--cpus <the pool's size>` instead, which keeps
+  the reserve against any one job but not against several together; the
+  daemon logs it per job. Nothing here needs root: Docker applies both
+  arguments to the container it creates. A reserve changed while jobs run
+  reaches new jobs only (§6.13). A job's `nproc` and Go's GOMAXPROCS (≥
+  1.25) read the cpuset (no quota is left in `cpu.max`), so they see the
+  pool, not the ask; every job gets `KRAN_CPUS_ASK` (native jobs too): the
+  CPUs it was placed and weighed by, to size what costs memory (test
+  processes, workers) while its threads use what is free. `"ask"` is
+  kran's behaviour before the pool: `--cpus <its CPUs>` and, niced,
+  `--cpu-shares 256`. Holds (§6.12) stay the scheduler's: the weights keep
+  a held class's job at its ask's share beside any job that may burst.
+  Native jobs are unchanged (no CPU limit; kran.slice bounds memory only).
 * Kill order (container jobs): when a Linux VM (a Mac's Docker VM) or a
   Linux host runs out of memory as a whole, its kernel ends the process
   with the highest badness: resident memory plus `oom_score_adj`
@@ -3430,7 +3463,9 @@ held room to jobs outside the class while no job of the class needs it
 ### 6.13 Room a machine keeps free (`kran reserve`)
 
 `accept.reserve_cpus` and `accept.reserve_mem` are a machine's own
-headroom: no kran job is ever placed into it (§6.3), except a small job
+headroom: no kran job is ever placed into it (§6.3), and the CPU reserve
+is kept physically from container jobs by their shared cpuset (§6.8),
+except a small job
 that may run only on its origin, which may start on the origin under up
 to half of it (§6.3, "Small origin-only jobs under the reserve"). They are the
 default; `kran reserve <machine> --cpus N --mem SIZE`, typed on any
