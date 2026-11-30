@@ -919,8 +919,11 @@ another directory and goes only with `--print-spec`.
   the sleep. So each counted container's oldest process (its init, which
   starts with it) is held against the container's `Created`, both on the
   Docker host's clock (`/info` SystemTime): a container older than its
-  oldest process by more than the 5-minute margin (a sleep, or a
-  restarted container) fails the read. The daemon stamps the read before
+  oldest process by more than 60 seconds (a sleep, or a restarted
+  container) fails the read. 60 seconds stays well inside the cutoff's
+  5-minute margin, so a slip the read lets pass leaves 4 minutes against
+  rounding, and is above a container's create-to-start gap (a longer gap
+  only fails the read). The daemon stamps the read before
   it starts and adds the wall-clock time since (never the monotonic one,
   which also stops on a sleeping Mac) to the age it passes. A go
   command's compile and link children end with it, a go/packages tool

@@ -219,7 +219,8 @@ func TestCacheReaderAgeReadsTheContainersThatMountTheCache(t *testing.T) {
 // than the container by more than the clock margin fails the read (the
 // cutoff by the oldest job's start applies): a go test that started at
 // 10:00, slept 10:02-12:02 and is read at 12:05 shows 5 minutes in a
-// container created 2 h 5 min before. Within the margin it reads.
+// container created 2 h 5 min before. A slip up to 60 s reads (well
+// inside the cutoff's 5-minute margin), 61 s does not.
 func TestCacheReaderAgeFailsAfterTheVMClockSlipped(t *testing.T) {
 	mp := "/v/kran-cache/_data"
 	read := func(created, initAge, goAge int64) (int64, bool) {
@@ -237,11 +238,11 @@ func TestCacheReaderAgeFailsAfterTheVMClockSlipped(t *testing.T) {
 	if _, ok := read(86400, 60, 60); ok {
 		t.Error("a container restarted a day after its creation was read")
 	}
-	if age, ok := read(3600+299, 3600, 1800); !ok || age != 1800 {
-		t.Errorf("within the margin: age %d ok %t, want 1800", age, ok)
+	if age, ok := read(3600+60, 3600, 1800); !ok || age != 1800 {
+		t.Errorf("a slip of 60 s: age %d ok %t, want 1800", age, ok)
 	}
-	if _, ok := read(3600+301, 3600, 1800); ok {
-		t.Error("just beyond the margin was read")
+	if _, ok := read(3600+61, 3600, 1800); ok {
+		t.Error("a slip of 61 s was read: the bound is 60 s, well inside the cutoff's 5-minute margin")
 	}
 }
 

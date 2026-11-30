@@ -110,13 +110,22 @@ func oldestReader(t containerTop) (reader, oldest int64, err error) {
 // it, and the entry could go. So each counted container's oldest process
 // (its init, which starts with it) is held against the container's
 // creation on the Docker host's wall clock: when the container is older by
-// more than the clock margin (a sleep, or a container that was restarted),
+// more than cacheSlipMax (a sleep, or a container that was restarted),
 // the read fails and the cutoff by the oldest job's start applies. Both
 // times come from the Docker host (its /info SystemTime and the
 // container's Created), so no other machine's clock enters it.
 func clockSlipped(now, created, oldestAny int64) bool {
-	return now-created-oldestAny > int64(cacheClockMargin/time.Second)
+	return now-created-oldestAny > int64(cacheSlipMax/time.Second)
 }
+
+// cacheSlipMax is the slip a read lets pass: clearly less than the
+// cutoff's 5-minute margin beyond Go's hour (so a slip it lets pass still
+// leaves 4 minutes against the rounding of the +1 s, of etimes and of
+// Created to seconds), and more than a container's gap from its creation
+// to its init's start (under a second for docker run; a compose project
+// or a loaded VM takes seconds; a longer gap fails the read, which only
+// costs the pass its reach, never an entry).
+const cacheSlipMax = 60 * time.Second
 
 // apiGetter is dockerAPI.get (a test gives a fake).
 type apiGetter func(ctx context.Context, path string, v any) error
