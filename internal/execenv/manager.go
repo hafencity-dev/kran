@@ -316,7 +316,7 @@ func (m *manager) Runtimes(ctx context.Context) []proto.Runtime {
 	m.rtMu.Lock()
 	rts := append([]proto.Runtime(nil), m.runtimes...)
 	m.rtMu.Unlock()
-	paused := m.cachePauseReason()
+	paused, hold := m.cachePause()
 	host := hostPipePages()
 	m.ct.mu.Lock()
 	vmPipes := m.ct.vmPipePages
@@ -333,7 +333,7 @@ func (m *manager) Runtimes(ctx context.Context) []proto.Runtime {
 			rts[i].Caches = m.cacheStatus()
 			rts[i].HostTrim = m.hostTrimStatus()
 			if paused != "" && rts[i].Available {
-				rts[i].Available, rts[i].Reason = false, paused
+				rts[i].Available, rts[i].Reason, rts[i].Hold = false, paused, hold
 			}
 		}
 	}

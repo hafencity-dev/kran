@@ -169,7 +169,33 @@ type Runtime struct {
 	// (runtime.container.fsync = "off", SPEC §6.8): a test that depends on
 	// durability can fail there and nowhere else.
 	FsyncOff bool `json:"fsync_off,omitempty"`
+	// Hold: the runtime is unavailable for a while by kran's own choice,
+	// and says so as data beside Available false and Reason (nil: no such
+	// hold). A caller waits for it, at most until Until, instead of taking
+	// the runtime for gone (SPEC §6.2).
+	Hold *RuntimeHold `json:"hold,omitempty"`
 }
+
+// RuntimeHold is a runtime held back for a while (Runtime.Hold).
+type RuntimeHold struct {
+	// Reason is what holds it: RuntimeHoldCacheTrim.
+	Reason string `json:"reason"`
+	// Since when it holds, and when it ends at the latest (UTC).
+	Since time.Time `json:"since"`
+	Until time.Time `json:"until"`
+	// Free and Reserve: the Docker disk's free bytes as last measured and
+	// the free bytes kran keeps there (0: not measured).
+	Free    int64 `json:"free"`
+	Reserve int64 `json:"reserve"`
+	// Trimming: the trim runs; else it waits for Waiting running container
+	// jobs to end before it starts.
+	Trimming bool `json:"trimming"`
+	Waiting  int  `json:"waiting"`
+}
+
+// RuntimeHoldCacheTrim: new container jobs wait for a starved cache trim
+// on the Docker disk (SPEC §6.2), at most 15 minutes.
+const RuntimeHoldCacheTrim = "cache-trim"
 
 // PipeUserPagesDefault is the kernel's default fs.pipe-user-pages-soft:
 // once one user's pipes hold that many pages, every new pipe of the user

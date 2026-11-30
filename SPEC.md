@@ -809,6 +809,15 @@ another directory and goes only with `--print-spec`.
   trimming its caches on the Docker disk (21 GiB free, it keeps 25 GiB):
   since 14:42 container jobs wait for 2 running container jobs to end, at
   most until 14:57`, or `… the trim runs since 14:50, at most until 14:57`.
+  The same state is data beside `available: false` and that reason (which
+  stays as it is: callers grep it): `hold` in the container runtime's
+  status, `{"reason": "cache-trim", "since": <RFC 3339 UTC>, "until":
+  <RFC 3339 UTC, since + 15 min>, "free": <bytes free on the Docker disk as
+  last measured, 0 unknown>, "reserve": <bytes kran keeps there, 0
+  unknown>, "trimming": <the trim runs>, "waiting": <running container
+  jobs it waits for>}` (`proto.RuntimeHold`); no `hold` when it does not
+  pause. A caller (the land gate) waits for such a runtime until `until`
+  instead of taking it for gone.
   The trim runs in a container of the runner image with both volumes, as the
   node user, without network. It measures them (hard links once) and the
   Docker disk; under the budget (`runtime.container.cache_budget`, default

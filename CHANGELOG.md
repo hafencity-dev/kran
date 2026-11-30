@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### The runtime's status says a cache-trim pause as data (SPEC §6.2)
+- While new container jobs wait for a starved cache trim, the container runtime carries `hold: {"reason": "cache-trim", "since", "until", "free", "reserve", "trimming", "waiting"}` beside `available: false`; the reason's prose is unchanged. On 2026-11-30 the land gate read `available: false` alone, took devmac for gone and ran the walls elsewhere for an hour; a caller can now wait until `until` (at most 15 minutes).
+
 ### Caches and idle workspaces are trimmed while container jobs run, before the reserve is reached (SPEC §6.2)
 - On 2026-11-30 devmac's Docker disk fell under kran's reserve (39.4 of 42.4 GiB free) while container jobs ran without a gap: the live pass, bounded by the oldest running job's start less an hour, freed 9 MiB, the runtime paused container jobs for up to 15 minutes, and the land gate's walls went to a slower machine (3971 s instead of about 1200 s).
 - The live pass now reads the processes of every running container that mounts the cache volume (or a directory in it) through Docker's process list. A Go build cache entry goes when it is older than the oldest such process's start less an hour and 5 minutes, instead of the oldest job's start. Shells, make, init, sleep and kran's own helpers do not count; an unknown program does. When the read fails, the old cutoff applies.

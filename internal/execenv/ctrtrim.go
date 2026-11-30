@@ -206,27 +206,39 @@ func (m *manager) trimEndedLocked(rep cacheReport, err error) {
 // starved trim ("" when it does not): since when, what it waits for, until
 // when at most.
 func (m *manager) cachePauseReason() string {
+	r, _ := m.cachePause()
+	return r
+}
+
+// cachePause is cachePauseReason with the same state as data
+// (proto.RuntimeHold; nil when it does not pause). The prose stays as it
+// was: callers grep it.
+func (m *manager) cachePause() (string, *proto.RuntimeHold) {
 	m.ct.mu.Lock()
 	defer m.ct.mu.Unlock()
 	if m.ct.pause.IsZero() {
-		return ""
+		return "", nil
 	}
 	clock := func(t time.Time) string { return t.Local().Format("15:04") }
+	h := &proto.RuntimeHold{Reason: proto.RuntimeHoldCacheTrim, Since: m.ct.pause.UTC(), Until: m.ct.pause.Add(cachePauseMax).UTC()}
 	r := cachePausePrefix
 	if m.ct.diskTotal > 0 {
-		r += fmt.Sprintf(" (%s free, it keeps %s)", fmtGiB(m.ct.diskFree), fmtGiB(m.reserveFor(m.ct.diskTotal)))
+		h.Free, h.Reserve = m.ct.diskFree, m.reserveFor(m.ct.diskTotal)
+		r += fmt.Sprintf(" (%s free, it keeps %s)", fmtGiB(h.Free), fmtGiB(h.Reserve))
 	}
 	if m.ct.running != nil {
+		h.Trimming = true
 		r += ": the trim runs since " + clock(m.ct.trimAt)
 	} else {
 		n := m.containerJobs()
+		h.Waiting = n
 		jobs := "1 running container job"
 		if n != 1 {
 			jobs = fmt.Sprintf("%d running container jobs", n)
 		}
 		r += fmt.Sprintf(": since %s container jobs wait for %s to end", clock(m.ct.pause), jobs)
 	}
-	return r + ", at most until " + clock(m.ct.pause.Add(cachePauseMax))
+	return r + ", at most until " + clock(m.ct.pause.Add(cachePauseMax)), h
 }
 
 // maybeTrimCaches starts a cache trim when one is due and nothing uses
