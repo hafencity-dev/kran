@@ -69,6 +69,10 @@ type tunables struct {
 	// hostFree replaces the statfs of the host volume under the VM's disk
 	// in the trim for it (tests).
 	hostFree func(file string) (int64, error)
+	// cpuUpdate replaces `docker update --cpus` of a job's container (tests).
+	cpuUpdate func(ctx context.Context, jobID string, cpus float64) error
+	// shareEvery: how often failed CPU-share updates are tried again.
+	shareEvery time.Duration
 }
 
 func defaultTunables() tunables {
@@ -81,6 +85,7 @@ func defaultTunables() tunables {
 		livenessEvery:  time.Second,
 		readyTimeout:   20 * time.Second,
 		reapEvery:      30 * time.Second,
+		shareEvery:     5 * time.Second,
 		trimEvery:      10 * time.Minute,
 		cacheTrimEvery: cacheTrimEvery,
 		prepare:        true,
@@ -104,7 +109,8 @@ type manager struct {
 	// once per change.
 	cpuNoteMu sync.Mutex
 	cpuNote   string
-	cpuRead   string // the last CPU reading logged (access.go)
+	cpuRead   string   // the last CPU reading logged (access.go)
+	share     cpuShare // the CPU share's ceilings (cpushare.go)
 	now       func() time.Time
 	blobs     *blobStore
 	pool      *slotPool
@@ -248,6 +254,7 @@ func (m *manager) reindex() {
 	if err != nil {
 		return
 	}
+	restoredShare := false
 	for _, e := range ents {
 		if !e.IsDir() || validJobID(e.Name()) != nil {
 			continue
@@ -271,6 +278,12 @@ func (m *manager) reindex() {
 		// frees it if nobody does within slotHoldIdle).
 		m.track(spec.JobID, dir, spec, nil, m.pool.markBusy(spec.Slot, spec.JobID))
 		m.logf("re-attached running job %s", spec.JobID)
+		restoredShare = restoredShare || spec.CPUShare
+	}
+	if restoredShare {
+		// Ceilings are set again from this start's cap mode, never left
+		// at what the previous daemon gave them (cpushare.go).
+		go m.shareRebalance(context.Background())
 	}
 }
 
@@ -648,6 +661,7 @@ func (m *manager) Start(ctx context.Context, req StartRequest) (Process, error) 
 	defer func() {
 		if !ok {
 			os.RemoveAll(dir)
+			m.shareLeave(id) // counted by its CPU plan (cpushare.go), if it was
 		}
 	}()
 
@@ -707,7 +721,11 @@ func (m *manager) Start(ctx context.Context, req StartRequest) (Process, error) 
 		return nil, fmt.Errorf("start job on %s: %w", m.opts.NodeName, err)
 	}
 	ok = true
-	return &process{js: m.track(id, dir, spec, req.OnPhase, s)}, nil
+	js := m.track(id, dir, spec, req.OnPhase, s)
+	if spec.CPUShare {
+		m.shareTracked(id)
+	}
+	return &process{js: js}, nil
 }
 
 // diskProbes tells the supervisor where to look when the job fails: the
@@ -935,10 +953,20 @@ func (m *manager) Run(ctx context.Context) error {
 	defer trim.Stop()
 	refresh := time.NewTicker(10 * time.Minute)
 	defer refresh.Stop()
+	shareEvery := m.tun.shareEvery
+	if shareEvery <= 0 {
+		shareEvery = 5 * time.Second
+	}
+	share := time.NewTicker(shareEvery)
+	defer share.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-share.C:
+			if m.shareDue() {
+				m.shareRebalance(ctx)
+			}
 		case <-reap.C:
 			if err := m.Reap(ctx); err != nil {
 				m.logf("reaper: %v", err)

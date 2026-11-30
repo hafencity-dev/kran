@@ -43,7 +43,7 @@ func TestLoadErrorsAreHelpful(t *testing.T) {
 		"[accept]\ntake = [\"owner:\"]":                          "accept.take: \"owner:\" is not a term",
 		"[accept]\npause_from = [\"Not A Name\"]":                "accept.pause_from: \"Not A Name\" is not a machine name",
 		"[accept.hold]\ncpus = 4\n":                              "accept.hold.for is empty",
-		"[accept]\ncpu_cap = \"none\"":                           "accept.cpu_cap = \"none\": use \"pool\"",
+		"[accept]\ncpu_cap = \"none\"":                           "accept.cpu_cap = \"none\": use \"share\"",
 		"[accept.hold]\nfor = [\"class=ci\"]\n":                  "accept.hold holds nothing",
 		"[accept.hold]\ncpus = 4\nmem = \"lots\"\nfor = [\"x\"]": "accept.hold.mem",
 	}
@@ -427,12 +427,28 @@ func TestHostBoundSettings(t *testing.T) {
 // accept.cpu_cap: absent is the CPU pool (""), "pool" and "ask" load as
 // written (SPEC §6.8).
 func TestCPUCapLoads(t *testing.T) {
-	for body, want := range map[string]string{"": "", "cpu_cap = \"pool\"\n": CPUCapPool, "cpu_cap = \"ask\"\n": CPUCapAsk} {
+	for body, want := range map[string]string{"": "", "cpu_cap = \"pool\"\n": CPUCapPool, "cpu_cap = \"ask\"\n": CPUCapAsk, "cpu_cap = \"share\"\n": CPUCapShare} {
 		p := filepath.Join(t.TempDir(), "config.toml")
 		os.WriteFile(p, []byte("[accept]\n"+body), 0o600)
 		c, err := Load(p)
 		if err != nil || c.Accept.CPUCap != want {
 			t.Errorf("%q: cpu_cap %q (%v), want %q", body, c.Accept.CPUCap, err, want)
+		}
+	}
+}
+
+func TestCPUPoolLoads(t *testing.T) {
+	for body, want := range map[string]string{
+		"cpu_pool = 16\n":  "",
+		"cpu_pool = 0\n":   "",
+		"cpu_pool = -1\n":  "accept.cpu_pool = -1",
+		"cpu_pool = 0.5\n": "at least 1 CPU",
+	} {
+		p := filepath.Join(t.TempDir(), "config.toml")
+		os.WriteFile(p, []byte("[accept]\n"+body), 0o600)
+		_, err := Load(p)
+		if (want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q: %v, want %q", body, err, want)
 		}
 	}
 }

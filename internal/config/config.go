@@ -68,9 +68,20 @@ type AcceptConfig struct {
 	// (its CPUs less the reserve, one cpuset for all job containers) and
 	// divides them under contention by weights in proportion to the jobs'
 	// asks; "ask" (the default in this version, also "") caps each job at
-	// its ask (`docker run --cpus`), as kran did before. A later version
-	// makes "pool" the default once every machine runs it.
+	// its ask (`docker run --cpus`), as kran did before; "share" is the
+	// pool with a ceiling per job, its share of the pool by ask beside the
+	// container jobs running there, rewritten as jobs start and end, so a
+	// job whose threads sleep and wake keeps its share against busy
+	// neighbours.
 	CPUCap string `toml:"cpu_cap"`
+	// CPUPool bounds the CPUs kran may use here (SPEC §6.8): the CPU pool
+	// and what jobs are booked against, as if the CPU reserve were at
+	// least the machine's CPUs less this many. 0 (the default): the
+	// machine's CPUs less its reserve. For a Mac, the performance cores
+	// its own work leaves free: a VM's vCPUs all slow down together once
+	// more of them are busy than the host has free fast cores, which no
+	// weight or ceiling inside the VM can see (measured 2026-11-30).
+	CPUPool float64 `toml:"cpu_pool"`
 	// StartDrained: a machine whose pause state was never set (by
 	// `kran drain` or `kran resume`, from anywhere) starts drained, so it
 	// joins the mesh without taking a job until it is resumed. After that
@@ -267,8 +278,9 @@ func SanitizeName(s string) string {
 
 // accept.cpu_cap values (SPEC §6.8).
 const (
-	CPUCapPool = "pool"
-	CPUCapAsk  = "ask"
+	CPUCapPool  = "pool"
+	CPUCapAsk   = "ask"
+	CPUCapShare = "share"
 )
 
 // ValidName reports whether s is usable as a node name.
@@ -297,8 +309,8 @@ func (c *Config) Validate() error {
 	if c.Accept.MaxJobs < 0 {
 		errs = append(errs, errors.New("accept.max_jobs must be 0 (unlimited) or more"))
 	}
-	if v := c.Accept.CPUCap; v != "" && v != CPUCapPool && v != CPUCapAsk {
-		errs = append(errs, fmt.Errorf("accept.cpu_cap = %q: use \"pool\" (every job may use every CPU kran may use here) or \"ask\" (each job capped at its ask)", v))
+	if v := c.Accept.CPUCap; v != "" && v != CPUCapPool && v != CPUCapAsk && v != CPUCapShare {
+		errs = append(errs, fmt.Errorf("accept.cpu_cap = %q: use \"share\" (every job may use the CPUs kran may use here, each at most its share by ask beside the running jobs), \"pool\" (every job may use every CPU kran may use here, divided by weights) or \"ask\" (each job capped at its ask)", v))
 	}
 	if c.Accept.Nice < 0 || c.Accept.Nice > 19 {
 		errs = append(errs, errors.New("accept.nice must be between 0 and 19"))
@@ -378,6 +390,11 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("accept.lend: %q is not something kran lends; use [], [\"cpus\"] or [\"cpus\", \"mem\"]", l))
 			}
 		}
+	}
+	if c.Accept.CPUPool < 0 {
+		errs = append(errs, fmt.Errorf("accept.cpu_pool = %g; use 0 (the machine's CPUs less its reserve) or the CPUs kran may use here, at least 1", c.Accept.CPUPool))
+	} else if c.Accept.CPUPool > 0 && c.Accept.CPUPool < 1 {
+		errs = append(errs, fmt.Errorf("accept.cpu_pool = %g; use at least 1 CPU (or 0: the machine's CPUs less its reserve)", c.Accept.CPUPool))
 	}
 	if c.Accept.CPUAsks != 0 && c.Accept.CPUAsks < 1 {
 		errs = append(errs, fmt.Errorf("accept.cpu_asks = %g; use 1 or more (0: the default, 2)", c.Accept.CPUAsks))

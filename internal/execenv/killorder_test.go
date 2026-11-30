@@ -110,12 +110,18 @@ var scoreSetting = regexp.MustCompile(`OOMScoreAdjust=\s*[-+0-9]`)
 // called only where containerSpec builds a job's `docker run`, and no code
 // writes oom_score_adj, runs `docker update`, sets OOMScoreAdjust or
 // --oom-kill-disable. Containers kran finds (reaper, re-index) or did not
-// start (the machine's own) are never touched that way.
+// start (the machine's own) are never touched that way. The one `docker
+// update` is the CPU share's (cpushare.go cpuUpdate), and its arguments
+// are "update", "--cpus", a figure and the job's container name: no
+// other flag.
 func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
-	var flagAt, callers, apiAt, envAt, raiseAt []string
+	var flagAt, callers, apiAt, envAt, raiseAt, updateAt []string
 	raiser := filepath.Join("internal", "oomscore", "oomscore_linux.go") + ":Raise"
+	// The CPU share's ceilings (cpushare.go) are the one `docker update`,
+	// and it names --cpus alone: no kill-order setting.
+	shareUpdater := filepath.Join("internal", "execenv", "cpushare.go") + ":cpuUpdate"
 	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -180,6 +186,10 @@ func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 					for _, a := range x.Args {
 						if bl, ok := a.(*ast.BasicLit); ok && bl.Kind == token.STRING && bl.Value == `"update"` {
 							if sel, ok := x.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "run" || sel.Sel.Name == "docker") {
+								if onlyCPUs(x) && rel+":"+fn == shareUpdater {
+									updateAt = append(updateAt, rel+":"+fn)
+									continue
+								}
 								t.Errorf("%s: docker update of an existing container", fset.Position(x.Pos()))
 							}
 						}
@@ -192,6 +202,9 @@ func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := []string{shareUpdater}; !reflect.DeepEqual(updateAt, want) {
+		t.Errorf("docker update --cpus appears at %q, want only %q", updateAt, want)
 	}
 	if want := []string{filepath.Join("internal", "execenv", "container.go") + ":ctrLimitArgs"}; !reflect.DeepEqual(flagAt, want) {
 		t.Errorf("--oom-score-adj appears at %q, want only %q", flagAt, want)
@@ -716,4 +729,19 @@ func TestProxyLabelsWhatAJobCreates(t *testing.T) {
 	if got := <-seen; !strings.Contains(got, `"kran.created_by":"0hqjob2"`) {
 		t.Errorf("through the proxy: upstream saw %s", got)
 	}
+}
+
+// onlyCPUs reports whether a docker CLI call's string literals are
+// "update" and "--cpus" alone (the figure and the name are not literals).
+func onlyCPUs(call *ast.CallExpr) bool {
+	for _, a := range call.Args {
+		bl, ok := a.(*ast.BasicLit)
+		if !ok || bl.Kind != token.STRING {
+			continue
+		}
+		if bl.Value != `"update"` && bl.Value != `"--cpus"` {
+			return false
+		}
+	}
+	return true
 }

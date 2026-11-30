@@ -223,7 +223,8 @@ type cpuPlan struct {
 }
 
 // planCPUs sets a container job's CPU fields. "ask" (or "", this
-// version's default) caps it at its ask.
+// version's default) caps it at its ask; "share" is "pool" with a ceiling
+// per job (cpushare.go).
 // Otherwise it is weighted by its ask and bounded by the pool: the shared
 // cpuset where Docker can set one, and always a quota of the pool's size
 // (which a cpuset of that size never reaches: no throttling); without a
@@ -231,7 +232,8 @@ type cpuPlan struct {
 // together. CPUs not known: "ask" (why says so).
 func planCPUs(spec *superSpec, p cpuPlan) (why string) {
 	spec.CPUAskCap, spec.CPUSet, spec.CPUPoolMax, spec.CPUShares = false, "", 0, 0
-	if p.CapMode != "pool" { // "ask", and "" (this version's default)
+	spec.CPUShare, spec.CPUSharePool = false, 0
+	if p.CapMode != "pool" && p.CapMode != "share" { // "ask", and "" (this version's default)
 		spec.CPUAskCap = true
 		return ""
 	}
@@ -242,6 +244,12 @@ func planCPUs(spec *superSpec, p cpuPlan) (why string) {
 	}
 	spec.CPUShares = cpuShares(spec.CPUs, p.Niced, p.Conv)
 	spec.CPUPoolMax = float64(pool.N)
+	// "share": the same pool, under a ceiling per job that the manager
+	// sets from the running jobs' asks (cpushare.go).
+	spec.CPUShare = p.CapMode == "share"
+	if spec.CPUShare {
+		spec.CPUSharePool = float64(pool.N)
+	}
 	switch {
 	case pool.Set == "":
 	case p.CPUSet:
@@ -264,6 +272,9 @@ func (m *manager) containerCPUs(spec *superSpec, req *StartRequest, dk *dockerEn
 	dk.mu.Unlock()
 	why := planCPUs(spec, cpuPlan{CapMode: req.CPUCap, Reserve: req.ReserveCPUs, IDs: ids, Conv: conv,
 		CPUSet: dk.info.CPUSet, HostCPUs: runtime.NumCPU(), Niced: req.Nice > 0})
+	if spec.CPUShare {
+		spec.CPUPoolMax = m.shareJoin(spec.JobID, spec.CPUs, spec.CPUSharePool)
+	}
 	m.cpuNoteMu.Lock()
 	changed := why != m.cpuNote
 	m.cpuNote = why

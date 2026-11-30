@@ -183,6 +183,10 @@ type Options struct {
 	// disk off until then (runtime.container.host_trim_off_until; zero:
 	// on). The placement bound holds regardless.
 	HostTrimOffUntil time.Time
+	// CPUCap is accept.cpu_cap as the daemon read it at its start: jobs
+	// that run under the CPU share and survive a restart get their
+	// ceilings from it (cpushare.go); each start passes its own too.
+	CPUCap string
 }
 
 // Trimmer is the optional part of a Manager that runs the trim pass on

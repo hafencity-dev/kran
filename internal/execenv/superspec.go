@@ -53,6 +53,11 @@ type superSpec struct {
 	CPUShares  int     `json:"cpu_shares,omitempty"`
 	CPUSet     string  `json:"cpuset,omitempty"`
 	CPUPoolMax float64 `json:"cpu_pool_max,omitempty"`
+	// CPUShare: accept.cpu_cap = "share" (cpushare.go): CPUPoolMax is the
+	// job's ceiling at its start, rewritten while it runs; CPUSharePool the
+	// pool's size it was planned with.
+	CPUShare     bool    `json:"cpu_share,omitempty"`
+	CPUSharePool float64 `json:"cpu_share_pool,omitempty"`
 
 	LeaseTTL  time.Duration `json:"lease_ttl"`
 	KillGrace time.Duration `json:"kill_grace"`

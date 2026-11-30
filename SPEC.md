@@ -196,7 +196,8 @@ io_pressure_max = 50          # no new job while I/O pressure (PSI some avg10, %
 io_pressure_window = "60s"    # how long it must stay above
 measured_booking = true       # false: book a job's --cpus/--mem flag here, not its measured need (§6.6)
 nice = 10                     # remote jobs run niced
-cpu_cap = "ask"               # "ask" (this version's default): capped at its ask; "pool": a container job may use every CPU kran may use here (CPUs less the reserve), weighted by its ask (§6.8); read at daemon start, unknown to older kran
+cpu_cap = "ask"               # "ask" (this version's default): capped at its ask; "pool": a container job may use every CPU kran may use here (CPUs less the reserve), weighted by its ask; "share": the pool, each job under a ceiling of its share by ask beside the running jobs (§6.8); read at daemon start, unknown to older kran
+cpu_pool = 0                  # CPUs kran may use here, as if the CPU reserve were at least the machine's CPUs less this; 0 = CPUs less the reserve (§6.8); unknown to older kran
 start_drained = false         # true: join drained until `kran resume` (§6.9)
 pause_from = []               # who may drain, resume or set the reserve of this machine; [] = every linked machine (§6.9, §6.13)
 pinned_only = false           # true: take only jobs that name this machine (kran run -n <it>) (§6.11)
@@ -2963,6 +2964,41 @@ cache, as an older target does.
     rootless Docker without the cpuset controller delegated) the quota is
     the only bound: it keeps the reserve against any one job but not
     against several together; the daemon logs it once.
+  * **`"share"`: a ceiling per job that sums to the pool.** Weights divide
+    CPU time only among threads runnable at the same moment: a job whose
+    threads sleep and wake through pipes (a build, a test runner) loses its
+    weight's share to a neighbour of busy loops (measured 2026-11-30: an
+    8-ask job got 3.3-5.0 of the 10.3 CPUs its weight entitled it to; a
+    4-ask job ran 2.6× slower beside a 2-ask one). With `"share"` every
+    container job also gets a quota: `max(min(ask, pool), pool × ask / Σ
+    asks of the running container jobs)` (ask at least one CPU), rewritten
+    with `docker update --cpus` for every running job whenever one starts
+    or ends, the lowered ones first (`cpushare.go`). A job alone gets the
+    whole pool; while the asks fit the pool (kran books by ask) the
+    ceilings sum to it and each is at least the job's ask, so no neighbour
+    holds a job below its share whatever its threads do; when lent CPUs let
+    the asks exceed the pool, each job keeps its ask as its ceiling, as with
+    `"ask"`. A share one job leaves idle is not used by another until the
+    next start or end. A start counts the jobs still starting, so two that
+    start together each see the other. An update that fails (the container
+    is still being set up) is tried again every few seconds. After a
+    daemon restart the restored jobs' ceilings are set again from the new
+    start's cap mode, never left at a stale small value (another mode: the
+    whole pool they were planned with). `cpu.max` therefore changes while
+    a job runs: a job sizing itself by the quota at its start sizes to its
+    share then (the whole pool when alone); `KRAN_CPUS_ASK` stays the
+    stable figure. Weights stay as with `"pool"` for the split below the
+    ceilings.
+  * **`accept.cpu_pool`: how many CPUs that is.** By default the pool is
+    the machine's CPUs less its reserve. `cpu_pool = N` keeps kran within
+    N CPUs: the reserve in force is at least the machine's CPUs less N, so
+    the cpuset, the ceilings and the bookings all follow it. On a Mac it is
+    the lever that matters: a VM's vCPUs all slow down together once more
+    of them are busy than the host has free performance cores (measured on
+    an M4 Pro, 8 performance cores, Spotlight busy: one vCPU's work took
+    2.7 s alone, 3.1 s with 4 busy, 4.9 s with 6, 6.2 s with 11), which no
+    weight or ceiling inside the VM can see; a cpuset of N vCPUs bounds how
+    many are busy at once, the quotas alone only on average.
   * **Fail closed.** When the CPUs a container may run on are not known
     (the access check has not run or could not read them), a job gets the
     `"ask"` arguments, never none. The daemon logs the reading once per
@@ -2988,7 +3024,8 @@ cache, as an older target does.
   A daemon older than the key refuses a `config.toml` that names it
   (unknown keys are errors): write it only on a machine that already runs
   this version, and remove it before going back to an older one. The way
-  back from `"pool"` is deleting the key and restarting.
+  back from `"pool"` or `"share"` is deleting the key and restarting
+  (running jobs are given their whole pool back at the restart).
 * Kill order (container jobs): when a Linux VM (a Mac's Docker VM) or a
   Linux host runs out of memory as a whole, its kernel ends the process
   with the highest badness: resident memory plus `oom_score_adj`

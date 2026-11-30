@@ -155,6 +155,7 @@ func run(ctx context.Context, opts Options) error {
 		// The host under the container runtime's VM disk (SPEC §6.2, §6.3).
 		VMDisk:           func() *proto.VMHostDisk { return prober.Sample().Runtimes[proto.RuntimeContainer].VMDisk },
 		HostTrimOffUntil: cfg.HostTrimOffUntil,
+		CPUCap:           cfg.Accept.CPUCap,
 	}); err != nil {
 		logf("execenv: %v; this node will not run jobs for other nodes", err)
 	} else {

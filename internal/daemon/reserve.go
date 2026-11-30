@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 
@@ -57,7 +59,8 @@ func (b reserveBody) validate() error {
 }
 
 // reserve is the reserve in force: the one set by `kran reserve`, else the
-// configured one.
+// configured one; its CPUs at least the machine's CPUs less accept.cpu_pool
+// when that is set, so the pool and the bookings stay within it.
 func (d *Daemon) reserve() proto.Resources {
 	d.resMu.Lock()
 	defer d.resMu.Unlock()
@@ -70,7 +73,20 @@ func (d *Daemon) reserve() proto.Resources {
 			r.Mem = *rec.Mem
 		}
 	}
+	r.CPUs = poolReserve(r.CPUs, d.cfg.Accept.CPUPool, hostCPUs())
 	return r
+}
+
+// hostCPUs is the machine's CPU count (a variable for tests).
+var hostCPUs = runtime.NumCPU
+
+// poolReserve is the CPU reserve that keeps kran within accept.cpu_pool:
+// the reserve, or the machine's CPUs less the pool when that keeps more.
+func poolReserve(reserve, pool float64, cpus int) float64 {
+	if pool <= 0 || cpus <= 0 {
+		return reserve
+	}
+	return math.Max(reserve, float64(cpus)-pool)
 }
 
 // reserveSetBy says who set the reserve in force and when ("" when it is
