@@ -3052,9 +3052,10 @@ cache, as an older target does.
     read-only root, the VM's cgroup root bind-mounted, itself at Docker's own
     parent), writes only that parent's `cpuset.cpus` = the pool's CPUs: before
     a job's container goes under it when the pool changed or ten minutes have
-    passed (one write at a time), and at every refresh, the ten-minute tick
-    (so within ten minutes of a Docker or VM restart, which removes the
-    parent; after a daemon start, from its first job start). A write that
+    passed (one write at a time), and at every refresh unless written within
+    the last minute (the ten-minute tick, so within ten minutes of a Docker or
+    VM restart, which removes the parent; after a daemon start, from its first
+    job start; a refresh that fails only logs). A write that
     fails keeps jobs at Docker's own parent and is tried again after ten
     minutes. A VM whose Docker reports another cgroup driver, cgroup v1, no
     cpuset or rootless gets no parent, logged once. Builds (`POST /build`)

@@ -136,8 +136,11 @@ func (m *manager) ensurePoolParentAt(ctx context.Context, dk *dockerEnv, parent,
 	m.pp.wmu.Lock()
 	defer m.pp.wmu.Unlock()
 	m.pp.mu.Lock()
-	fresh := !force && m.pp.key == key && m.now().Sub(m.pp.at) < poolParentEvery
-	backoff := !m.pp.failedAt.IsZero() && m.now().Sub(m.pp.failedAt) < poolParentEvery
+	fresh := m.pp.key == key && m.now().Sub(m.pp.at) < poolParentEvery
+	if force { // Refresh: write again unless written within the last minute
+		fresh = m.pp.key == key && m.now().Sub(m.pp.at) < time.Minute
+	}
+	backoff := !force && !m.pp.failedAt.IsZero() && m.now().Sub(m.pp.failedAt) < poolParentEvery
 	m.pp.mu.Unlock()
 	if fresh {
 		return true
@@ -147,6 +150,12 @@ func (m *manager) ensurePoolParentAt(ctx context.Context, dk *dockerEnv, parent,
 	}
 	out, err := m.writePoolParent(ctx, dk, parent, cpus, "")
 	if err != nil {
+		if force {
+			// A slow refresh must not put every job start at Docker's own
+			// parent: the parent most likely holds the right CPUs still.
+			m.logf("pool parent %s: the refresh could not write its CPUs (%v)", parent, err)
+			return false
+		}
 		m.pp.mu.Lock()
 		m.pp.failedAt, m.pp.key = m.now(), ""
 		m.pp.mu.Unlock()
