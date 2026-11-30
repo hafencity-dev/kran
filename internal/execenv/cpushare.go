@@ -121,6 +121,9 @@ type shareMember struct {
 	pool    float64 // the pool its start was planned with
 	tracked bool    // its container may exist (else: still starting)
 	dir     string  // its job dir (its supervisor's readings), when tracked
+	// since: when its command started running (zero: still syncing or in
+	// its setup, whose container its readings do not cover).
+	since time.Time
 }
 
 // shareTrackedJobs lists the tracked container jobs that count: those
@@ -135,11 +138,14 @@ func (m *manager) shareTrackedJobs() map[string]shareMember {
 		if js.isDone() {
 			continue
 		}
+		js.mu.Lock()
+		since := js.runningAt
+		js.mu.Unlock()
 		switch {
 		case js.spec.CPUShare:
-			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUSharePool, tracked: true, dir: js.dir}
+			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUSharePool, tracked: true, dir: js.dir, since: since}
 		case m.opts.CPUCap == "share" && js.spec.Runtime == proto.RuntimeContainer && !js.spec.CPUAskCap && js.spec.CPUPoolMax > 0:
-			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUPoolMax, tracked: true, dir: js.dir}
+			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUPoolMax, tracked: true, dir: js.dir, since: since}
 		}
 	}
 	return out

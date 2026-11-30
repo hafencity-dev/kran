@@ -3002,8 +3002,11 @@ cache, as an older target does.
     ceiling a job does not use is room nobody else may use (measured: a
     mostly idle 4-ask job halved a lone job's ceiling, 29.7 s against 18.4
     s alone). Every second the daemon reads each share job's use (its
-    supervisor's live reading). A job whose readings cover a whole window
-    (5 s) and whose most used in it, plus a margin (a quarter, at least one
+    supervisor's live reading). A job that has run its command (after its
+    sync and setup, whose container its readings do not cover) for a whole
+    window (15 s, longer than common pauses: with 5 s a job pausing 10 s
+    between bursts lent and paid about 2 s at its ask at each next burst)
+    and whose most used in it, plus a margin (a quarter, at least one
     CPU; rounded up to half CPUs), lies at least one CPU below its share
     lends the rest: its ceiling goes down to that, **never below its ask**,
     and what it frees is added to the ceilings of the jobs that do not lend,

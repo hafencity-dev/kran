@@ -11,7 +11,8 @@ import (
 // less of it is room nobody else may use: on 2026-11-30 a mostly idle 4-ask
 // job beside a job alone on mariuspc's pool of 18 cut the second one's
 // ceiling to 9 (29.7 s against 18.4 s truly alone). So a job whose use
-// stayed well below its share for a whole window lends the part of its
+// stayed well below its share for a whole window (15 s, counted only while
+// its command runs, after its sync and setup) lends the part of its
 // ceiling it does not use: its ceiling goes down to what it used in the
 // window plus a margin, never below its ask, and what it frees is added to
 // the ceilings of the jobs that do not lend, in proportion to their asks;
@@ -35,6 +36,12 @@ const (
 	// lendFresh: a reading older than this does not count (a supervisor
 	// that stopped writing).
 	lendFresh = 3 * time.Second
+	// lendWindowDefault: how long a job's use must stay low before it
+	// lends. Longer than common pauses (measured 2026-11-30, case (v): with
+	// 5 s, a job pausing 10 s between bursts lent and paid about 2 s at its
+	// ask at each next burst, 4 % slower overall); a lender pays that only
+	// after an idle stretch longer than this, which the others used.
+	lendWindowDefault = 15 * time.Second
 )
 
 // lendIn is what lending knows of one job.
@@ -161,7 +168,11 @@ func (m *manager) lendInputsLocked(members map[string]shareMember, base map[stri
 			j.cur = c
 		}
 		h := m.share.hist[id]
-		if mm.tracked && len(h) > 0 && !h[0].at.After(now.Add(-window)) && now.Sub(h[len(h)-1].at) <= lendFresh {
+		// Known only for a job that has run its command for a whole window:
+		// before that its readings miss its sync and its setup container,
+		// and it would lend just before its work begins.
+		running := !mm.since.IsZero() && !mm.since.After(now.Add(-window))
+		if mm.tracked && running && len(h) > 0 && !h[0].at.After(now.Add(-window)) && now.Sub(h[len(h)-1].at) <= lendFresh {
 			j.known, j.last = true, h[len(h)-1].cpus
 			for _, s := range h {
 				if !s.at.Before(now.Add(-window)) || s == h[0] {
@@ -178,7 +189,7 @@ func (m *manager) lendWindow() time.Duration {
 	if m.tun.lendWindow > 0 {
 		return m.tun.lendWindow
 	}
-	return 5 * time.Second
+	return lendWindowDefault
 }
 
 // lendOn reports whether this daemon lends shares.

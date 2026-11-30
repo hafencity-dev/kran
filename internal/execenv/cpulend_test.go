@@ -115,6 +115,7 @@ func TestShareLendThroughPasses(t *testing.T) {
 	r.start("idle", 4, 18)
 	for id, d := range dirs {
 		r.m.jobs[id].dir = d
+		r.m.jobs[id].runningAt = clock // both run their commands from here
 	}
 	use := map[string]float64{"busy": 9, "idle": 0.3}
 	step := func(n int) {
@@ -184,5 +185,44 @@ func TestShareLogsEveryChangeWithoutLending(t *testing.T) {
 	r.m.shareRebalance(context.Background())
 	if len(lines) == n {
 		t.Fatalf("a change with the same number of jobs was not logged (%d lines)", len(lines))
+	}
+}
+
+// A job still in its sync or setup (its command not running yet) never
+// lends: its readings miss its setup container, and it would lend just
+// before its work begins; nor in its first window of running.
+func TestShareNoLendBeforeAWindowOfRunning(t *testing.T) {
+	r := newShareRig("share")
+	clock := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	r.m.now = func() time.Time { return clock }
+	r.m.tun.lendWindow = 5 * time.Second
+	d := map[string]string{"busy": t.TempDir(), "setup": t.TempDir()}
+	r.start("busy", 4, 18)
+	r.start("setup", 4, 18)
+	r.m.jobs["busy"].dir, r.m.jobs["busy"].runningAt = d["busy"], clock
+	r.m.jobs["setup"].dir = d["setup"] // not running yet
+	use := map[string]float64{"busy": 9, "setup": 0}
+	for i := 0; i < 8; i++ {
+		clock = clock.Add(time.Second)
+		for id, dd := range d {
+			writeJSONAtomic(filepath.Join(dd, fileLive), liveSample{Time: clock, CPUs: use[id]})
+		}
+		r.m.shareSample(clock)
+		r.m.shareRebalance(context.Background())
+	}
+	if got := r.ceilings(); got["setup"] != 9 || got["busy"] != 9 {
+		t.Fatalf("a job in its setup lent: %v", got)
+	}
+	r.m.jobs["setup"].runningAt = clock // its command starts now
+	for i := 0; i < 3; i++ {
+		clock = clock.Add(time.Second)
+		for id, dd := range d {
+			writeJSONAtomic(filepath.Join(dd, fileLive), liveSample{Time: clock, CPUs: use[id]})
+		}
+		r.m.shareSample(clock)
+		r.m.shareRebalance(context.Background())
+	}
+	if got := r.ceilings(); got["setup"] != 9 {
+		t.Fatalf("lent within its first window of running: %v", got)
 	}
 }

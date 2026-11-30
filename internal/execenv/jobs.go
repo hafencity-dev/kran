@@ -39,7 +39,8 @@ type jobState struct {
 	evOff            int64
 	ready            bool
 	running          bool
-	runningDelivered bool // OnPhase(running) has returned (readEvents)
+	runningAt        time.Time // when running was first seen
+	runningDelivered bool      // OnPhase(running) has returned (readEvents)
 	// Two connections to the supervisor: stdin may block for as long as
 	// the job does not read it, signals and resizes must never wait
 	// behind it.
@@ -143,6 +144,9 @@ func (js *jobState) readEvents() {
 			js.ready = true
 		case "phase":
 			if ev.State == proto.JobRunning {
+				if !js.running {
+					js.runningAt = time.Now() // the CPU share's lending counts from here (cpulend.go)
+				}
 				js.running = true
 			}
 			phases = append(phases, proto.Phase{State: ev.State, Message: ev.Message})
