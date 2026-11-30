@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // The CPU share (SPEC §6.8, accept.cpu_cap = "share"): the pool, with a
@@ -17,47 +19,55 @@ import (
 // pipes (a build, a test runner, `head | sha256sum`) loses its share to a
 // neighbour of busy loops, measured 2026-11-30 on mariuspc (an 8-ask job
 // got 3.3-5.0 of its 10.3 CPUs) and devmac (a 4-ask job 2.6× slower beside a
-// 2-ask neighbour). With "share" each container job's cpu.max is
-//
-//	max(min(ask, pool), pool × ask / Σ asks of the running container jobs)
-//
-// rewritten for every running job whenever one starts or ends. A job alone
-// gets the whole pool; while the asks fit the pool (kran books by ask) the
-// ceilings sum to the pool and each is at least its ask, so no neighbour
-// can hold a job below its share; when lent CPUs let the asks exceed the
-// pool every job keeps its ask as its ceiling, exactly as "ask" does. A
-// share one job leaves idle is not used by another until the next start or
-// end: the price of a guarantee that holds for every kind of thread.
+// 2-ask neighbour). With "share" each container job's cpu.max is its ask
+// plus a part of what the asks leave of the pool, the part in proportion
+// to the ask (an ask under one CPU weighs one), rewritten for every
+// running job whenever one starts or ends. A job alone gets the whole
+// pool; while the asks fit the pool (kran books by ask) the ceilings sum to
+// it and each is at least its ask, so no neighbour can hold a job below
+// its share; when lent CPUs let the asks exceed the pool every job keeps
+// its ask (at least one CPU, at most the pool) as its ceiling, as "ask"
+// does. A share one job leaves idle is not used by another until the next
+// start or end: the price of a guarantee that holds for every kind of
+// thread.
 
-// shareUnit rounds a ceiling down to what docker --cpus takes (1/100 CPU),
-// so the ceilings never sum above the pool.
-const shareUnit = 0.01
-
-// shareAsk is the ask a job counts with: at least one CPU, as for its
-// weight (cpuWeightFor), so a job without an ask is never squeezed to
-// nothing.
-func shareAsk(ask float64) float64 {
-	if math.IsNaN(ask) || ask < 1 {
-		return 1
-	}
-	return ask
-}
+const (
+	// shareUnit: docker --cpus takes 1/100 CPU; ceilings are rounded down
+	// to it, so they never sum above the pool.
+	shareUnit = 0.01
+	// shareMinAsk: the least a job counts as asking (an estimate never
+	// books less, estimate.minGroupCPUs), so no ceiling is near zero.
+	shareMinAsk = 0.5
+)
 
 // shareCeilings computes every job's ceiling (CPUs) from the asks of the
-// running container jobs and the pool's size.
+// container jobs running or starting and the pool's size.
 func shareCeilings(asks map[string]float64, pool float64) map[string]float64 {
 	out := make(map[string]float64, len(asks))
-	if pool <= 0 {
+	if pool <= 0 || math.IsNaN(pool) || math.IsInf(pool, 0) {
 		return out
 	}
-	var sum float64
+	real := func(a float64) float64 {
+		if math.IsNaN(a) || a < shareMinAsk {
+			return shareMinAsk
+		}
+		return math.Min(a, pool)
+	}
+	var sumA, sumS float64
 	for _, a := range asks {
-		sum += shareAsk(a)
+		a = real(a)
+		sumA += a
+		sumS += math.Max(a, 1)
 	}
 	for id, a := range asks {
-		a = shareAsk(a)
-		share := math.Floor(pool*a/sum/shareUnit+1e-9) * shareUnit
-		out[id] = math.Max(math.Min(a, pool), share)
+		a = real(a)
+		s := math.Max(a, 1)
+		if sumA > pool+1e-9 { // past the pool: the ask, as "ask" caps
+			out[id] = math.Min(s, pool)
+			continue
+		}
+		c := a + (pool-sumA)*s/sumS
+		out[id] = math.Max(shareUnit, math.Floor(c/shareUnit+1e-9)*shareUnit)
 	}
 	return out
 }
@@ -76,12 +86,13 @@ type cpuShare struct {
 	// by the last update that worked).
 	applied map[string]float64
 	// pending: an update failed (the container did not exist yet, say);
-	// the periodic pass tries again.
+	// the loop tries again.
 	pending bool
 	// note: the last line logged, so a pass that changes nothing is quiet.
 	note string
-
-	runMu sync.Mutex // one pass at a time, so updates never interleave
+	// kick asks the loop (shareLoop, owned by Run) for a pass; one pending
+	// kick is enough, so bursts of starts and ends make one pass.
+	kick chan struct{}
 }
 
 // shareMember is one job that counts in the share.
@@ -91,44 +102,61 @@ type shareMember struct {
 	tracked bool    // its container may exist (else: still starting)
 }
 
-// shareMembers lists the container jobs that count: tracked ones that have
-// not ended and run under the share, and the ones starting.
-func (m *manager) shareMembers() map[string]shareMember {
+// shareTrackedJobs lists the tracked container jobs that count: those
+// running under the share, and (when this daemon runs "share") jobs a
+// previous daemon started under the plain pool, which would otherwise
+// crowd the share's jobs until they end.
+func (m *manager) shareTrackedJobs() map[string]shareMember {
 	out := map[string]shareMember{}
 	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
 	for id, js := range m.jobs {
-		if js.spec.CPUShare && !js.isDone() {
+		if js.isDone() {
+			continue
+		}
+		switch {
+		case js.spec.CPUShare:
 			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUSharePool, tracked: true}
+		case m.opts.CPUCap == "share" && js.spec.Runtime == proto.RuntimeContainer && !js.spec.CPUAskCap && js.spec.CPUPoolMax > 0:
+			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUPoolMax, tracked: true}
 		}
 	}
-	m.jobsMu.Unlock()
-	m.share.mu.Lock()
+	return out
+}
+
+// shareMembersLocked adds the starting jobs; m.share.mu is held (the lock
+// order is share.mu, then jobsMu, never the other way).
+func (m *manager) shareMembersLocked() map[string]shareMember {
+	out := m.shareTrackedJobs()
 	for id, a := range m.share.starting {
 		if _, ok := out[id]; !ok {
 			out[id] = shareMember{ask: a, pool: m.share.pool}
 		}
 	}
-	m.share.mu.Unlock()
 	return out
 }
 
-// shareJoin counts a starting job and returns the ceiling its container
-// starts with: its share beside every job running or starting now.
-func (m *manager) shareJoin(id string, ask, pool float64) float64 {
-	members := m.shareMembers()
-	m.share.mu.Lock()
-	defer m.share.mu.Unlock()
+func (m *manager) shareInitLocked() {
 	if m.share.starting == nil {
 		m.share.starting, m.share.applied = map[string]float64{}, map[string]float64{}
 	}
+}
+
+// shareJoin counts a starting job and returns the ceiling its container
+// starts with: its share beside every job running or starting now. The
+// join reads the others under the same lock its own entry is written
+// under, so two starts at once each see the other.
+func (m *manager) shareJoin(id string, ask, pool float64) float64 {
+	m.share.mu.Lock()
+	defer m.share.mu.Unlock()
+	m.shareInitLocked()
 	m.share.pool = pool
 	m.share.starting[id] = ask
-	asks := map[string]float64{id: ask}
-	for mid, mm := range members {
-		if mid != id {
-			asks[mid] = mm.ask
-		}
+	asks := map[string]float64{}
+	for mid, mm := range m.shareMembersLocked() {
+		asks[mid] = mm.ask
 	}
+	asks[id] = ask
 	c := shareCeilings(asks, pool)[id]
 	m.share.applied[id] = c
 	return c
@@ -140,7 +168,7 @@ func (m *manager) shareTracked(id string) {
 	m.share.mu.Lock()
 	delete(m.share.starting, id)
 	m.share.mu.Unlock()
-	go m.shareRebalance(context.Background())
+	m.shareKick()
 }
 
 // shareLeave: the job's start failed, or it ended; the others grow.
@@ -152,7 +180,38 @@ func (m *manager) shareLeave(id string) {
 	delete(m.share.applied, id)
 	m.share.mu.Unlock()
 	if s || a {
-		go m.shareRebalance(context.Background())
+		m.shareKick()
+	}
+}
+
+// shareKick asks the loop for a pass (a no-op without a loop: tests).
+func (m *manager) shareKick() {
+	select {
+	case m.share.kick <- struct{}{}:
+	default:
+	}
+}
+
+// shareLoop runs the passes: on a kick, and every few seconds while an
+// update failed. Run owns it.
+func (m *manager) shareLoop(ctx context.Context) {
+	every := m.tun.shareEvery
+	if every <= 0 {
+		every = 5 * time.Second
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.share.kick:
+			m.shareRebalance(ctx)
+		case <-t.C:
+			if m.shareDue() {
+				m.shareRebalance(ctx)
+			}
+		}
 	}
 }
 
@@ -160,17 +219,14 @@ func (m *manager) shareLeave(id string) {
 // first, so the ceilings never sum above the pool while they change. A job
 // restored after a restart under another cap mode gets its whole pool back
 // (never a stale small ceiling); the same after a restart in "share" mode
-// before any start: the pool its own start was planned with.
+// before any start: the pool its own start was planned with. Neither is
+// set above the CPUs Docker has now (a VM resized meanwhile).
 func (m *manager) shareRebalance(ctx context.Context) {
-	m.share.runMu.Lock()
-	defer m.share.runMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	members := m.shareMembers()
 	m.share.mu.Lock()
-	if m.share.applied == nil {
-		m.share.starting, m.share.applied = map[string]float64{}, map[string]float64{}
-	}
+	m.shareInitLocked()
+	members := m.shareMembersLocked()
 	pool := m.share.pool
 	for id := range m.share.applied { // jobs that ended: forget them
 		if _, ok := members[id]; !ok {
@@ -184,6 +240,18 @@ func (m *manager) shareRebalance(ctx context.Context) {
 		m.share.mu.Unlock()
 		return
 	}
+	ncpu := 0
+	if m.tun.cpuUpdate == nil {
+		if dk, _ := m.docker(); dk != nil {
+			ncpu = dk.info.NCPU
+		}
+	}
+	clamp := func(c float64) float64 {
+		if ncpu > 0 {
+			return math.Min(c, float64(ncpu))
+		}
+		return c
+	}
 	var target map[string]float64
 	if m.opts.CPUCap == "share" {
 		if pool <= 0 {
@@ -191,6 +259,7 @@ func (m *manager) shareRebalance(ctx context.Context) {
 				pool = math.Max(pool, mm.pool)
 			}
 		}
+		pool = clamp(pool)
 		asks := make(map[string]float64, len(members))
 		for id, mm := range members {
 			asks[id] = mm.ask
@@ -199,7 +268,7 @@ func (m *manager) shareRebalance(ctx context.Context) {
 	} else {
 		target = make(map[string]float64, len(members))
 		for id, mm := range members {
-			target[id] = mm.pool
+			target[id] = clamp(mm.pool)
 		}
 	}
 	type change struct {
@@ -257,16 +326,18 @@ func (m *manager) shareRebalance(ctx context.Context) {
 	}
 }
 
-// shareDue reports whether the periodic pass has work: a failed update to
-// retry, or share jobs whose ceilings may have drifted (a container that
-// did not exist yet when its update was tried).
+// shareDue reports whether an update failed and waits to be tried again.
 func (m *manager) shareDue() bool {
 	m.share.mu.Lock()
 	defer m.share.mu.Unlock()
 	return m.share.pending
 }
 
-// cpuUpdate sets a running job container's ceiling.
+// cpuUpdate sets a running job container's ceiling, and its setup
+// container's while that runs (it was created with the job's starting
+// ceiling and must follow too). Only the job's own container decides
+// success: it is created later with the ceiling in the spec file, so a
+// ceiling counts as set only once that one took it.
 func (m *manager) cpuUpdate(ctx context.Context, id string, cpus float64) error {
 	if m.tun.cpuUpdate != nil {
 		return m.tun.cpuUpdate(ctx, id, cpus)
@@ -275,7 +346,10 @@ func (m *manager) cpuUpdate(ctx context.Context, id string, cpus float64) error 
 	if dk == nil {
 		return &shareErr{why}
 	}
-	_, err := dk.run(ctx, nil, "update", "--cpus", strconv.FormatFloat(cpus, 'f', 2, 64), m.ns+"-job-"+id)
+	fig := strconv.FormatFloat(cpus, 'f', 2, 64)
+	name := m.ns + "-job-" + id
+	dk.run(ctx, nil, "update", "--cpus", fig, name+"-setup") // gone after its setup: not an error
+	_, err := dk.run(ctx, nil, "update", "--cpus", fig, name)
 	return err
 }
 

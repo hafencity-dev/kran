@@ -193,6 +193,7 @@ func newManagerWith(opts Options, tun tunables) (*manager, error) {
 		opts: opts, tun: tun, l: l, ns: opts.Namespace, logf: opts.Logf, now: time.Now,
 		jobs: map[string]*jobState{},
 	}
+	m.share.kick = make(chan struct{}, 1)
 	var err error
 	if m.blobs, err = newBlobStore(l, opts.Logf); err != nil {
 		return nil, err
@@ -280,10 +281,11 @@ func (m *manager) reindex() {
 		m.logf("re-attached running job %s", spec.JobID)
 		restoredShare = restoredShare || spec.CPUShare
 	}
-	if restoredShare {
+	if restoredShare || m.opts.CPUCap == "share" {
 		// Ceilings are set again from this start's cap mode, never left
-		// at what the previous daemon gave them (cpushare.go).
-		go m.shareRebalance(context.Background())
+		// at what the previous daemon gave them (cpushare.go); the pass
+		// runs once Run's loop is up.
+		m.shareKick()
 	}
 }
 
@@ -953,20 +955,13 @@ func (m *manager) Run(ctx context.Context) error {
 	defer trim.Stop()
 	refresh := time.NewTicker(10 * time.Minute)
 	defer refresh.Stop()
-	shareEvery := m.tun.shareEvery
-	if shareEvery <= 0 {
-		shareEvery = 5 * time.Second
-	}
-	share := time.NewTicker(shareEvery)
-	defer share.Stop()
+	// The CPU share's passes (cpushare.go) run beside this loop, so a
+	// slow Docker never holds up the reaper; ctx ends both.
+	go m.shareLoop(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-share.C:
-			if m.shareDue() {
-				m.shareRebalance(ctx)
-			}
 		case <-reap.C:
 			if err := m.Reap(ctx); err != nil {
 				m.logf("reaper: %v", err)

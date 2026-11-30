@@ -2970,21 +2970,29 @@ cache, as an older target does.
     weight's share to a neighbour of busy loops (measured 2026-11-30: an
     8-ask job got 3.3-5.0 of the 10.3 CPUs its weight entitled it to; a
     4-ask job ran 2.6× slower beside a 2-ask one). With `"share"` every
-    container job also gets a quota: `max(min(ask, pool), pool × ask / Σ
-    asks of the running container jobs)` (ask at least one CPU), rewritten
-    with `docker update --cpus` for every running job whenever one starts
-    or ends, the lowered ones first (`cpushare.go`). A job alone gets the
-    whole pool; while the asks fit the pool (kran books by ask) the
-    ceilings sum to it and each is at least the job's ask, so no neighbour
-    holds a job below its share whatever its threads do; when lent CPUs let
-    the asks exceed the pool, each job keeps its ask as its ceiling, as with
-    `"ask"`. A share one job leaves idle is not used by another until the
-    next start or end. A start counts the jobs still starting, so two that
-    start together each see the other. An update that fails (the container
-    is still being set up) is tried again every few seconds. After a
-    daemon restart the restored jobs' ceilings are set again from the new
-    start's cap mode, never left at a stale small value (another mode: the
-    whole pool they were planned with). `cpu.max` therefore changes while
+    container job also gets a quota: its ask plus a part of what the asks
+    of the container jobs running or starting there leave of the pool, the
+    part in proportion to the ask (an ask under one CPU weighs one; an ask
+    counts at least half a CPU), rounded down to 1/100 CPU, rewritten with
+    `docker update --cpus` for every running job (and its setup container
+    while that runs) whenever one starts or ends, the lowered ones first
+    (`cpushare.go`). A job alone gets the whole pool. While the asks fit the
+    pool (kran books by ask) the ceilings sum to it and each is at least the
+    job's ask, so no neighbour holds a job below its share whatever its
+    threads do. When they do not (CPU lending lets the asks reach
+    `accept.cpu_asks` × the pool) each job's ceiling is its ask (at least one
+    CPU, at most the pool), as with `"ask"`, and the guarantee is the ask's,
+    not the share's. A share one job leaves idle is not used by another
+    until the next start or end. A start counts the jobs still starting
+    under the same lock it records itself, so two that start together each
+    see the other. An update that fails (the job's container is still being
+    set up) is tried again every few seconds; the passes run in a loop the
+    manager owns, one at a time. After a daemon restart the restored jobs'
+    ceilings are set again from the new start's cap mode, never left at a
+    stale small value (another mode: the whole pool they were planned
+    with), never above the CPUs Docker has now; under `"share"` a job a
+    previous daemon started under `"pool"` counts with its ask and gets its
+    share. `cpu.max` therefore changes while
     a job runs: a job sizing itself by the quota at its start sizes to its
     share then (the whole pool when alone); `KRAN_CPUS_ASK` stays the
     stable figure. Weights stay as with `"pool"` for the split below the
@@ -3546,7 +3554,11 @@ default; `kran reserve <machine> --cpus N --mem SIZE`, typed on any
 machine linked with it, sets the machine's reserve for every machine
 (either flag alone changes only that part), and `kran reserve <machine>
 --clear` returns it to its configuration. Say someone works on a laptop
-beside the jobs: `kran reserve laptop --cpus 4 --mem 12G`.
+beside the jobs: `kran reserve laptop --cpus 4 --mem 12G`. A machine with
+`accept.cpu_pool = N` (§6.8) keeps at least its CPUs less N whatever the
+reserve says: the CPU reserve in force (its capacity, its status, the
+reply of `kran reserve`, and the room a small origin-only job may start
+under) is the larger of the two.
 
 It travels like a drain (§6.9, §6.10): its own name, the daemon sets
 it; a linked peer's, the daemon asks the peer over the link

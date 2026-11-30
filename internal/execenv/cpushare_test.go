@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+
+	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // The ceilings: a job alone gets the pool; while the asks fit the pool they
@@ -25,7 +27,9 @@ func TestShareCeilings(t *testing.T) {
 			map[string]float64{"b": 10.28, "n1": 2.57, "n2": 2.57, "n3": 2.57}},
 		{"asks past the pool keep their ask", map[string]float64{"a": 16, "b": 16}, 24, map[string]float64{"a": 16, "b": 16}},
 		{"an ask above the pool is the pool", map[string]float64{"a": 40, "b": 8}, 24, map[string]float64{"a": 24, "b": 8}},
-		{"no ask counts one CPU", map[string]float64{"a": 0, "b": 0.5, "c": 2}, 8, map[string]float64{"a": 2, "b": 2, "c": 4}},
+		{"small asks: their ask plus a part as if one CPU", map[string]float64{"a": 0, "b": 0.5, "c": 2}, 8, map[string]float64{"a": 1.75, "b": 1.75, "c": 4.5}},
+		{"small asks that fill the pool sum to it", map[string]float64{"big": 4, "s1": 0.5, "s2": 0.5, "s3": 0.5, "s4": 0.5, "s5": 0.5, "s6": 0.5, "s7": 0.5, "s8": 0.5}, 8,
+			map[string]float64{"big": 4, "s1": 0.5, "s2": 0.5, "s3": 0.5, "s4": 0.5, "s5": 0.5, "s6": 0.5, "s7": 0.5, "s8": 0.5}},
 		{"no pool", map[string]float64{"a": 4}, 0, map[string]float64{}},
 	} {
 		got := shareCeilings(c.asks, c.pool)
@@ -45,16 +49,16 @@ func TestShareCeilings(t *testing.T) {
 		asks := map[string]float64{}
 		var sum float64
 		for i := 0; i < n; i++ {
-			a := float64(1 + (i*7)%5)
+			a := []float64{0, 0.3, 0.5, 1, 2, 3.7, 4, 8}[(i*5)%8]
 			asks[string(rune('a'+i))] = a
-			sum += a
+			sum += math.Max(a, shareMinAsk)
 		}
 		for _, pool := range []float64{sum, sum + 0.5, 24, 28} {
 			got := shareCeilings(asks, pool)
 			var tot float64
 			for id, c := range got {
 				tot += c
-				if sum <= pool && c < asks[id]-1e-9 {
+				if sum <= pool && c < math.Max(asks[id], shareMinAsk)-shareUnit {
 					t.Errorf("n=%d pool=%v: %s gets %v below its ask %v", n, pool, id, c, asks[id])
 				}
 			}
@@ -274,5 +278,61 @@ func TestShareRestoredJobsAfterARestart(t *testing.T) {
 		if got := r.ceilings(); !near(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.mode, got, c.want)
 		}
+	}
+}
+
+// The hook in a job's end gives its share back: driven through finish.
+func TestShareJobEndThroughFinish(t *testing.T) {
+	r := newShareRig("share")
+	r.start("a", 4, 24)
+	r.start("b", 4, 24)
+	if got := r.ceilings(); !near(got, map[string]float64{"a": 12, "b": 12}) {
+		t.Fatalf("%v", got)
+	}
+	r.m.jobsMu.Lock()
+	js := r.m.jobs["b"]
+	r.m.jobsMu.Unlock()
+	js.m = r.m
+	js.finish(proto.Exit{JobID: "b", State: proto.JobSucceeded})
+	r.m.shareRebalance(context.Background()) // the pass the kick asks for
+	if got := r.ceilings(); got["a"] != 24 {
+		t.Fatalf("a after b ended: %v", got)
+	}
+}
+
+// Under "share", a container job a previous daemon started under the plain
+// pool counts with its ask, so it does not crowd the share's jobs.
+func TestShareCountsRestoredPoolJobs(t *testing.T) {
+	r := newShareRig("share")
+	r.m.jobs["old"] = &jobState{id: "old", done: make(chan struct{}), spec: superSpec{JobID: "old", Runtime: proto.RuntimeContainer, CPUs: 2, CPUPoolMax: 24}}
+	r.m.jobs["askjob"] = &jobState{id: "askjob", done: make(chan struct{}), spec: superSpec{JobID: "askjob", Runtime: proto.RuntimeContainer, CPUs: 2, CPUAskCap: true}}
+	if c := r.start("new", 4, 24); c != 16 {
+		t.Fatalf("new starts at %v beside the old pool job, want 16", c)
+	}
+	if got := r.ceilings(); got["old"] != 8 || got["askjob"] != 0 {
+		t.Fatalf("%v: the old pool job goes to 8, the ask-capped one is left alone", got)
+	}
+}
+
+// Starts at the same moment each see the others: their ceilings never sum
+// above the pool, whatever the interleaving.
+func TestShareJoinsAtOnce(t *testing.T) {
+	r := newShareRig("share")
+	var wg sync.WaitGroup
+	got := make([]float64, 6)
+	for i := range got {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			got[i] = r.m.shareJoin(string(rune('a'+i)), 2, 12)
+		}(i)
+	}
+	wg.Wait()
+	var min float64 = 99
+	for _, c := range got {
+		min = math.Min(min, c)
+	}
+	if min != 2 { // the last to join saw all six
+		t.Fatalf("ceilings at join %v: the last join must see every other start (2 each)", got)
 	}
 }
