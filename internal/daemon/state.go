@@ -165,6 +165,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 	ns.IOGate = d.ioGate.state(d.now())
 	ns.AcceptRule = d.acceptRule()
 	ns.ReserveBy, ns.ReserveAt = d.reserveSetBy()
+	ns.OriginSpool = d.originSpool.Load()
 	withHoldFree(&ns)
 	if on, by, at := d.peers.selfDrain(); on {
 		ns.Status, ns.Reason = proto.NodeDraining, drainReason(d.self, by, at)

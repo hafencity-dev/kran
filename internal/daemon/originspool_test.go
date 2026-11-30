@@ -86,7 +86,7 @@ func TestOriginSpoolBudgetKeepsActiveAndYoungSpools(t *testing.T) {
 	if f.kept("old") || r.Removed != 1 || r.Freed != 4000 {
 		t.Errorf("old kept=%t, result %+v: want only old removed", f.kept("old"), r)
 	}
-	if r.Before != 10000 || r.After != 6000 || r.YoungOver != 6000 {
+	if r.Before != 10000 || r.After != 6000 || r.YoungOver != 6000 || r.Day != 6000 {
 		t.Errorf("result %+v: want before 10000 (final, not held), after 6000, all of it from the last day", r)
 	}
 	if at, ok := spoolGone(f.dir, "old"); !ok || !at.Equal(f.now.UTC().Truncate(time.Second)) {
@@ -157,7 +157,84 @@ func TestLogsOfARemovedSpoolSaySo(t *testing.T) {
 	if code != 404 || !strings.Contains(body, want) {
 		t.Errorf("%d %s: want %q", code, body, want)
 	}
-	if code, body = get("aged"); !strings.Contains(body, "is no longer kept") {
+	// Neither spool nor tombstone, a final row: the plain thing it knows.
+	if code, body = get("aged"); code != 404 || !strings.Contains(body, "no output is kept for job aged any more") {
 		t.Errorf("%d %s", code, body)
+	}
+	// Asking never recreates a removed spool (review N3).
+	for _, id := range []string{"gone", "aged"} {
+		if f.kept(id) {
+			t.Errorf("kran logs recreated the spool of %s", id)
+		}
+	}
+}
+
+// A job the daemon takes up between the listing and the delete keeps its
+// spool: the delete looks again (review mutation C).
+func TestOriginSpoolKeepsAJobHeldBetweenListingAndDelete(t *testing.T) {
+	f := newSpoolFixture(t, 1)
+	f.job("flip", 5000, 72*time.Hour, 72*time.Hour, proto.JobSucceeded)
+	f.job("other", 5000, 73*time.Hour, 73*time.Hour, proto.JobSucceeded)
+	calls := 0
+	p := originSpoolPass{dir: f.dir, budget: 1, now: f.now,
+		active: func(id string) bool {
+			if id != "flip" {
+				return false
+			}
+			calls++
+			return calls > 1 // not held at the listing, held at the delete
+		},
+		final: func(id string) (time.Time, bool) { return f.now.Add(-72 * time.Hour), true },
+	}
+	r := p.run()
+	if !f.kept("flip") || f.kept("other") || r.Removed != 1 || calls < 2 {
+		t.Errorf("flip kept %t, other kept %t, %+v, active asked %d times: the job held at the delete must keep its spool", f.kept("flip"), f.kept("other"), r, calls)
+	}
+}
+
+// On a disk too full for the tombstone the spool still goes (the case the
+// budget exists for), and the pass counts the missing note (review N1).
+func TestOriginSpoolRemovesWhenTheTombstoneCannotBeWritten(t *testing.T) {
+	f := newSpoolFixture(t, 1)
+	f.job("full", 5000, 72*time.Hour, 72*time.Hour, proto.JobSucceeded)
+	if err := os.Mkdir(filepath.Join(f.dir, "full"+spoolGoneSuffix), 0o700); err != nil { // the write fails as on ENOSPC
+		t.Fatal(err)
+	}
+	r := f.d.trimOriginSpools(context.Background(), false)
+	if f.kept("full") || r.Removed != 1 || r.TombFailed != 1 {
+		t.Errorf("kept %t, %+v: want removed with one missing tombstone", f.kept("full"), r)
+	}
+}
+
+// Two passes that pick the same spool (the janitor and kran trim): the
+// second finds it gone and leaves the first's tombstone (review N2).
+func TestOriginSpoolSecondPassKeepsTheFirstsTombstone(t *testing.T) {
+	f := newSpoolFixture(t, 1)
+	f.job("twice", 5000, 72*time.Hour, 72*time.Hour, proto.JobSucceeded)
+	first := originSpoolPass{dir: f.dir, budget: 1, now: f.now, active: func(string) bool { return false },
+		final: func(string) (time.Time, bool) { return f.now.Add(-72 * time.Hour), true }}
+	if removed, _ := first.removeSpool("twice"); !removed {
+		t.Fatal("the first pass did not remove it")
+	}
+	second := first
+	second.now = f.now.Add(time.Minute)
+	if removed, _ := second.removeSpool("twice"); removed {
+		t.Error("the second pass claims a spool the first removed")
+	}
+	if at, ok := spoolGone(f.dir, "twice"); !ok || !at.Equal(f.now.UTC().Truncate(time.Second)) {
+		t.Errorf("tombstone %v %t: want the first pass's", at, ok)
+	}
+}
+
+// The node's state carries the last pass's count (kran doctor reads it).
+func TestTheNodeStateCarriesTheOriginSpoolCount(t *testing.T) {
+	f := newSpoolFixture(t, 1000)
+	if ns := f.d.selfNodeState(f.d.deps.Sched.Snapshot()); ns.OriginSpool != nil {
+		t.Fatalf("a count before any pass: %+v", ns.OriginSpool)
+	}
+	want := &proto.OriginSpoolStatus{Kept: 6000, Budget: 1000, Day: 6000, At: f.now.UTC()}
+	f.d.originSpool.Store(want)
+	if ns := f.d.selfNodeState(f.d.deps.Sched.Snapshot()); ns.OriginSpool == nil || *ns.OriginSpool != *want {
+		t.Errorf("node state %+v", ns.OriginSpool)
 	}
 }

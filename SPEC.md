@@ -803,11 +803,17 @@ another directory and goes only with `--print-spec`.
   job's end go first, never one of a job that is not final or that the
   daemon still holds, never one younger than a day by its file or by its
   job's end (so `kran logs` of the last day always works: a last day that
-  alone exceeds the budget keeps it over, and the log says so once, `kran
-  doctor` warns and says why). The job's row stays (a rerun needs only
-  that); `<id>.gone` records when, and `kran logs` then says "the output
-  of job <id> was removed by the origin's spool budget on <date>". The
-  7 days stay the upper age, for the tombstones too. The sync hash cache
+  alone exceeds the budget keeps it over, and the log says so once; `kran
+  doctor` warns and says why, by the daemon's own count, which the node's
+  state carries as `origin_spool`). The job's row stays (a rerun needs only
+  that). The spool is deleted first, then `<id>.gone` records when, best
+  effort: on a disk too full for that small file the spool still goes and
+  the log counts the missing notes; a second pass that finds the spool
+  gone leaves the first's note. `kran logs` then says "the output of job
+  <id> was removed by the origin's spool budget on <date>", or, without a
+  note, "no output is kept for job <id> any more"; reading a final job's
+  spool never creates it again. The 7 days stay the upper age, for the
+  tombstones too. The sync hash cache
   (`cache/hashcache/`, one file per synced tree, never pruned before: 3,235
   files and 10.9 GiB on gx10) loses files unused for 7 days: a load moves
   a file's mtime forward when it is a day old, a changed scan rewrites it,

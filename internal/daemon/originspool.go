@@ -54,6 +54,11 @@ type originSpoolResult struct {
 	// YoungOver: after the pass the final spools still exceed the budget,
 	// and these bytes of them are younger than a day (kept).
 	YoungOver int64
+	// Day: the bytes of final spools younger than a day (they stay).
+	Day int64
+	// TombFailed: spools removed whose tombstone could not be written
+	// (a full disk); kran logs of those says the plain "no output kept".
+	TombFailed int
 }
 
 func (p originSpoolPass) run() originSpoolResult {
@@ -88,6 +93,9 @@ func (p originSpoolPass) run() originSpoolResult {
 		young := p.now.Sub(fi.ModTime()) < originSpoolMinAge || p.now.Sub(ended) < originSpoolMinAge
 		finals = append(finals, spoolFile{id, fi.Size(), ended, young})
 		r.Before += fi.Size()
+		if young {
+			r.Day += fi.Size()
+		}
 	}
 	cur := r.Before
 	if p.budget >= 0 && cur > p.budget {
@@ -101,8 +109,15 @@ func (p originSpoolPass) run() originSpoolResult {
 			if cur <= p.budget {
 				break
 			}
-			if f.young || !p.removeSpool(f.id) {
+			if f.young {
 				continue
+			}
+			removed, tombErr := p.removeSpool(f.id)
+			if !removed {
+				continue
+			}
+			if tombErr != nil {
+				r.TombFailed++
 			}
 			cur -= f.size
 			r.Removed++
@@ -120,26 +135,23 @@ func (p originSpoolPass) run() originSpoolResult {
 	return r
 }
 
-// removeSpool removes id's spool and leaves its tombstone; a dry pass only
-// says it would. The job is looked at again first: a job the daemon took
-// up since the scan keeps its spool.
-func (p originSpoolPass) removeSpool(id string) bool {
+// removeSpool removes id's spool, then leaves its tombstone best-effort (a
+// full disk, the case the budget exists for, must not keep the spool); a
+// dry pass only says it would. The job is looked at again first: a job the
+// daemon took up since the listing keeps its spool. A spool another pass
+// removed meanwhile is not this pass's (its tombstone stays the other's).
+func (p originSpoolPass) removeSpool(id string) (removed bool, tombErr error) {
 	if p.active(id) {
-		return false
+		return false, nil
 	}
 	if p.dry {
-		return true
+		return true, nil
 	}
 	path := filepath.Join(p.dir, id)
-	tomb := path + spoolGoneSuffix
-	if err := os.WriteFile(tomb, []byte(p.now.UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
-		return false
-	}
 	if err := os.Remove(path); err != nil {
-		os.Remove(tomb)
-		return false
+		return false, nil
 	}
-	return true
+	return true, os.WriteFile(path+spoolGoneSuffix, []byte(p.now.UTC().Format(time.RFC3339)+"\n"), 0o600)
 }
 
 // spoolGone reports when the budget removed id's spool (false: it did not).

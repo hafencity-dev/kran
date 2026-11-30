@@ -176,6 +176,16 @@ type Runtime struct {
 	Hold *RuntimeHold `json:"hold,omitempty"`
 }
 
+// OriginSpoolStatus is an origin's spool after its last pass: the bytes of
+// final jobs' output kept, the budget (below zero: none), what of the kept
+// is from the last day (it stays whatever the budget), and when.
+type OriginSpoolStatus struct {
+	Kept   int64     `json:"kept"`
+	Budget int64     `json:"budget"`
+	Day    int64     `json:"day"`
+	At     time.Time `json:"at"`
+}
+
 // RuntimeHold is a runtime held back for a while (Runtime.Hold).
 type RuntimeHold struct {
 	// Reason is what holds it: RuntimeHoldCacheTrim.
@@ -697,6 +707,10 @@ type NodeState struct {
 	// or "a through c". Empty: the reserve is the machine's configuration.
 	ReserveBy string    `json:"reserve_by,omitempty"`
 	ReserveAt time.Time `json:"reserve_at,omitempty"`
+	// OriginSpool: the output this machine keeps of the final jobs it
+	// submitted, as its last spool pass counted it (SPEC §6.2); nil until
+	// one ran, or from an older node. kran doctor reads it.
+	OriginSpool *OriginSpoolStatus `json:"origin_spool,omitempty"`
 }
 
 // The host OS's memory pressure levels (NodeMetrics.MemPressureLevel).

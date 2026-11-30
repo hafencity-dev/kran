@@ -24,6 +24,10 @@ import (
 // leave a stale hash behind (git's "racy clean" problem).
 const racyWindow = 2 * time.Second
 
+// afterCacheLoad runs between a scan's hash cache load and its save
+// (tests: a prune that runs while a scan holds the file).
+var afterCacheLoad = func(root string) {}
+
 type scanner struct {
 	cacheDir string
 	now      func() time.Time
@@ -94,6 +98,7 @@ func (s *scanner) Scan(ctx context.Context, ws proto.Workspace, include, exclude
 	}
 
 	cache := loadCache(s.cacheDir, root)
+	afterCacheLoad(root)
 	entries := make([]proto.ManifestEntry, 0, len(cands))
 	newCache := make(map[string]cacheEntry, len(cands))
 	var toHash []int // indexes into entries

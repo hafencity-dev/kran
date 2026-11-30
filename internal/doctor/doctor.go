@@ -75,9 +75,6 @@ type Options struct {
 	// SlotsDir is where other machines' native jobs get their copies
 	// (default paths.SlotsDir).
 	SlotsDir string
-	// SpoolDir holds the output of the jobs this machine submitted
-	// (default <state dir>/spool).
-	SpoolDir string
 }
 
 func (o *Options) defaults() {
@@ -157,6 +154,7 @@ func Run(ctx context.Context, o Options) []Result {
 	c.checkService(ctx)
 	c.checkVersion(ctx)
 	c.checkLocalResources(ctx)
+	c.connect(ctx)
 	c.checkOriginSpool()
 	c.checkRuntimes(ctx)
 	c.checkSyncHelper(ctx)

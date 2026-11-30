@@ -44,8 +44,15 @@ func isOutput(t proto.FrameType) bool { return t == proto.FrameStdout || t == pr
 
 // openSpool opens or creates the spool at path. Reopening (after a daemon
 // restart) recounts the output and drops a torn final frame.
-func openSpool(path string) (*spool, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+func openSpool(path string) (*spool, error) { return openSpoolFlags(path, os.O_CREATE|os.O_RDWR) }
+
+// openFinishedSpool opens a final job's spool that must already be there:
+// never creates it (a spool the budget just removed stays removed, and
+// kran logs says so instead of showing an empty output).
+func openFinishedSpool(path string) (*spool, error) { return openSpoolFlags(path, os.O_RDWR) }
+
+func openSpoolFlags(path string, flags int) (*spool, error) {
+	f, err := os.OpenFile(path, flags, 0o600)
 	if err != nil {
 		return nil, err
 	}

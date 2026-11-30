@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -430,18 +431,19 @@ func (d *Daemon) handleLog(w http.ResponseWriter, r *http.Request) {
 		sp = e.spool
 	} else {
 		path := filepath.Join(d.deps.Dirs.spoolDir(), id)
-		if _, err := os.Stat(path); err != nil {
+		var err error
+		if sp, err = openFinishedSpool(path); err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				writeAPIError(w, http.StatusInternalServerError, "open output: "+err.Error(), "")
+				return
+			}
 			if at, ok := spoolGone(d.deps.Dirs.spoolDir(), id); ok {
 				writeAPIError(w, http.StatusNotFound, "the output of job "+id+" was removed by the origin's spool budget on "+at.Local().Format("2006-01-02 15:04"),
 					"the output of final jobs is kept for at least a day, beyond it within runtime.origin_spool_budget (default 10GiB); the job's record stays in kran jobs")
 				return
 			}
-			writeAPIError(w, http.StatusNotFound, "the output of job "+id+" is no longer kept", "output is kept for 7 days")
-			return
-		}
-		var err error
-		if sp, err = openSpool(path); err != nil {
-			writeAPIError(w, http.StatusInternalServerError, "open output: "+err.Error(), "")
+			writeAPIError(w, http.StatusNotFound, "no output is kept for job "+id+" any more",
+				"the output of final jobs is kept for at least a day and at most 7 days, within runtime.origin_spool_budget; the job's record stays in kran jobs")
 			return
 		}
 		sp.finish()

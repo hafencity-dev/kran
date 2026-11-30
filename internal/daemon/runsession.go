@@ -346,7 +346,7 @@ func (d *Daemon) serveFinished(rc *runConn, ra proto.Reattach) {
 	}
 	path := filepath.Join(d.deps.Dirs.spoolDir(), ra.JobID)
 	if _, err := os.Stat(path); err == nil {
-		if sp, err := openSpool(path); err == nil {
+		if sp, err := openFinishedSpool(path); err == nil {
 			sp.finish()
 			rd, err := sp.reader(ra.Offset, true)
 			if err == nil {

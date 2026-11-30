@@ -165,6 +165,8 @@ type Daemon struct {
 	// originOver: the origin's final spools stay over their budget by the
 	// last day's (logged once per stretch, janitorOrigin).
 	originOver atomic.Bool
+	// originSpool: the last pass's count, for the node's state (doctor).
+	originSpool atomic.Pointer[proto.OriginSpoolStatus]
 	// strayAsks counts reattach requests that were unreadable or for a job
 	// this daemon does not hold (restored jobs' wait-end log).
 	strayAsks atomic.Int64
@@ -690,6 +692,10 @@ func (d *Daemon) janitorOrigin() {
 		d.logf("origin spools: removed the output of %d final jobs, oldest first (%s), to keep them within runtime.origin_spool_budget %s (%s → %s)",
 			r.Removed, humanBytes(r.Freed), humanBytes(r.Budget), humanBytes(r.Before), humanBytes(r.After))
 	}
+	if r.TombFailed > 0 {
+		d.logf("origin spools: %d of the removed outputs got no note of their removal (the disk refused the small file); kran logs of them says no output is kept", r.TombFailed)
+	}
+	d.originSpool.Store(&proto.OriginSpoolStatus{Kept: r.After, Budget: r.Budget, Day: r.Day, At: d.now().UTC()})
 	over := r.YoungOver > 0
 	if over && !d.originOver.Load() {
 		d.logf("origin spools: %s of final jobs' output, over runtime.origin_spool_budget %s: %s of it is from the last day, which stays (kran logs of the last day)",

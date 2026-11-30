@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/hafencity-dev/kran/internal/config"
 	"github.com/hafencity-dev/kran/internal/paths"
@@ -241,53 +240,32 @@ func caseInsensitive(dir string) (bool, error) {
 	return err == nil, nil
 }
 
-// defaultOriginSpoolBudget mirrors the daemon's default (SPEC §6.2).
-const defaultOriginSpoolBudget int64 = 10 << 30
-
-// checkOriginSpool warns when the output this machine keeps of the jobs it
-// submitted is over runtime.origin_spool_budget, and says why: the daemon
-// trims it every hour, oldest first, but never a spool younger than a day,
-// so a last day that alone exceeds the budget keeps it over.
+// checkOriginSpool warns when the output this machine keeps of the final
+// jobs it submitted is over runtime.origin_spool_budget, and says why, by
+// the daemon's own count (its last hourly pass: the same spools it keeps,
+// final jobs only): the daemon trims oldest first, but never a spool
+// younger than a day, so a last day that alone exceeds the budget keeps it
+// over. Without a daemon that counts (older, or none yet) it says nothing.
 func (c *checker) checkOriginSpool() {
-	dir := c.o.SpoolDir
-	if dir == "" {
-		dir = filepath.Join(paths.StateDir(), "spool")
-	}
-	budget := defaultOriginSpoolBudget
-	if cfg, err := c.o.Config(); err == nil && cfg != nil && cfg.Runtime.OriginSpoolBudget != "" {
-		n, err := config.ParseSize(cfg.Runtime.OriginSpoolBudget)
-		if err != nil || n == 0 {
-			return // no bound, or the config check names the error
+	var o *proto.OriginSpoolStatus
+	if c.state != nil {
+		for _, n := range c.state.Nodes {
+			if n.Self {
+				o = n.OriginSpool
+			}
 		}
-		budget = n
 	}
-	ents, err := os.ReadDir(dir)
-	if err != nil {
+	if o == nil || o.Budget < 0 {
 		return
 	}
-	var total, day int64
-	now := c.o.Now()
-	for _, e := range ents {
-		if !e.Type().IsRegular() || strings.Contains(e.Name(), ".") {
-			continue
-		}
-		fi, err := e.Info()
-		if err != nil {
-			continue
-		}
-		total += fi.Size()
-		if now.Sub(fi.ModTime()) < 24*time.Hour {
-			day += fi.Size()
-		}
-	}
-	detail := fmt.Sprintf("%s of job output kept here, budget %s", gib(total), gib(budget))
-	if total <= budget {
+	detail := fmt.Sprintf("%s of final jobs' output kept here, budget %s", gib(o.Kept), gib(o.Budget))
+	if o.Kept <= o.Budget {
 		c.add(Result{ID: "origin.spool", Title: "job output kept here", Level: OK, Detail: detail})
 		return
 	}
 	why := "the daemon trims it every hour, oldest first; `kran trim` does it now"
-	if day > budget {
-		why = fmt.Sprintf("the last day alone holds %s, which stays so that kran logs of the last day works (jobs that stream artifacts through their output fill it)", gib(day))
+	if o.Day > o.Budget {
+		why = fmt.Sprintf("the last day alone holds %s, which stays so that kran logs of the last day works (jobs that stream artifacts through their output fill it)", gib(o.Day))
 	}
 	c.add(Result{ID: "origin.spool", Title: "job output kept here", Level: Warn, Detail: detail + "; over it: " + why,
 		Fix: "raise runtime.origin_spool_budget, or stream large artifacts another way than through stdout"})

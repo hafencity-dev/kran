@@ -521,41 +521,34 @@ func TestDoctorNamesAShortSyncHelperBinary(t *testing.T) {
 	}
 }
 
-// kran doctor warns when the output kept of the jobs submitted here is
-// over runtime.origin_spool_budget, and says why: the daemon's hourly trim,
-// or a last day that alone exceeds it (SPEC §6.2).
+// kran doctor warns when the output kept of the final jobs submitted here
+// is over runtime.origin_spool_budget, by the daemon's own count (the same
+// spools it keeps), and says why: the daemon's hourly trim, or a last day
+// that alone exceeds it (SPEC §6.2); without a count it says nothing.
 func TestDoctorWarnsOverTheOriginSpoolBudget(t *testing.T) {
-	now := time.Now()
 	for _, c := range []struct {
-		name     string
-		old, day int64
-		level    Level
-		want     string
+		name  string
+		o     *proto.OriginSpoolStatus
+		level Level
+		want  string
 	}{
-		{"within", 1000, 1000, OK, "of job output kept here"},
-		{"old part over", 5000, 1000, Warn, "the daemon trims it every hour"},
-		{"the last day alone", 0, 5000, Warn, "the last day alone holds"},
+		{"within", &proto.OriginSpoolStatus{Kept: 3000, Budget: 4000, Day: 1000}, OK, "of final jobs' output kept here"},
+		{"old part over", &proto.OriginSpoolStatus{Kept: 6000, Budget: 4000, Day: 1000}, Warn, "the daemon trims it every hour"},
+		{"the last day alone", &proto.OriginSpoolStatus{Kept: 5000, Budget: 4000, Day: 5000}, Warn, "the last day alone holds"},
+		{"no count", nil, "", ""},
+		{"no bound", &proto.OriginSpoolStatus{Kept: 5000, Budget: -1, Day: 5000}, "", ""},
 	} {
-		dir := t.TempDir()
-		write := func(id string, size int64, at time.Time) {
-			p := filepath.Join(dir, id)
-			os.WriteFile(p, make([]byte, size), 0o600)
-			os.Chtimes(p, at, at)
-		}
-		write("old", c.old, now.Add(-72*time.Hour))
-		write("day", c.day, now.Add(-time.Hour))
-		write("x.gone", 99999, now.Add(-time.Hour)) // a tombstone does not count
-		o := baseOpts(t)
-		o.Now = func() time.Time { return now }
-		o.SpoolDir = dir
-		o.Config = func() (*config.Config, error) {
-			cfg := config.Defaults()
-			cfg.Runtime.OriginSpoolBudget = "4000"
-			return &cfg, nil
-		}
-		ch := &checker{o: o}
+		ch := &checker{o: baseOpts(t), state: &proto.State{Nodes: []proto.NodeState{
+			{Info: proto.NodeInfo{Name: "peer"}, OriginSpool: &proto.OriginSpoolStatus{Kept: 1 << 40, Budget: 1}},
+			{Info: proto.NodeInfo{Name: "me"}, Self: true, OriginSpool: c.o}}}}
 		ch.checkOriginSpool()
 		r := find(ch.results, "origin.spool")
+		if c.level == "" {
+			if r != nil {
+				t.Errorf("%s: %+v, want nothing", c.name, r)
+			}
+			continue
+		}
 		if r == nil || r.Level != c.level || !strings.Contains(r.Detail, c.want) {
 			t.Errorf("%s: %+v", c.name, r)
 		}
