@@ -188,7 +188,8 @@ func cpuList(ids []int) string {
 const maxCPUID = 4096
 
 // parseCPUList reads a kernel CPU list ("0-3,8,10-11"); nil when it is
-// not one, or names a CPU id of maxCPUID or more.
+// not one, names a CPU id of maxCPUID or more, or expands to more ids
+// than that (a list repeating its ranges).
 func parseCPUList(s string) []int {
 	var out []int
 	for _, part := range strings.Split(strings.TrimSpace(s), ",") {
@@ -206,8 +207,8 @@ func parseCPUList(s string) []int {
 				return nil
 			}
 		}
-		if b >= maxCPUID {
-			return nil
+		if b >= maxCPUID || len(out)+(b-a+1) > maxCPUID {
+			return nil // ids or their count beyond any kernel's: not a CPU list
 		}
 		for c := a; c <= b; c++ {
 			out = append(out, c)
