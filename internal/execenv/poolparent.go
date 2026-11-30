@@ -94,7 +94,7 @@ const poolParentMakeScript = `set -eu
 p=$1
 case "$p" in /*/*|*..*|/|"") echo "refused: $p"; exit 3;; esac
 d=/kran/host/cgroup$p
-[ -d "$d" ] || mkdir "$d"
+mkdir "$d" 2>/dev/null || [ -d "$d" ]
 echo made`
 
 func (m *manager) poolParentBase() []string {
@@ -251,6 +251,13 @@ func (m *manager) widenPoolParent(ctx context.Context, dk *dockerEnv) {
 	}
 	all := poolCPUsOf(&superSpec{}, dk) // every CPU a container may use
 	if all == "" {
+		m.pp.mu.Lock()
+		note := m.pp.key != parent+"|unknown"
+		m.pp.key = parent + "|unknown"
+		m.pp.mu.Unlock()
+		if note {
+			m.logf("pool parent %s: not widened: the CPUs a container may use are not known yet (tried again at the next job start)", parent)
+		}
 		return
 	}
 	out, err := m.writePoolParent(ctx, dk, parent, all, "widen")

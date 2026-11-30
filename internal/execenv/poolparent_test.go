@@ -217,3 +217,61 @@ func TestEnsurePoolParentOneWriteAtATime(t *testing.T) {
 		t.Fatalf("overlap %v, writes %d: want one write, never two at once", overlap, writes)
 	}
 }
+
+// writePoolParent's sequence against a fake docker CLI: a missing parent
+// makes the write fail with Docker's own words, the make step runs, the
+// write runs again; widen of a missing parent makes nothing; any other
+// error makes nothing either.
+func TestWritePoolParentSequence(t *testing.T) {
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "docker")
+	// The fake: "rm" answers nothing; a run with the parent mounted fails
+	// with Docker's words until the make step has run; the make step
+	// answers "made"; FAILWRITE forces another error.
+	script := `#!/bin/sh
+echo "$*" >> ` + filepath.Join(dir, "calls") + `
+case "$1" in rm) exit 0;; esac
+case "$*" in
+  *dst=/kran/host/cgroup*) touch ` + filepath.Join(dir, "made") + `; echo made; exit 0;;
+  *dst=/kran/host/pool*)
+    [ -f ` + filepath.Join(dir, "failwrite") + ` ] && { echo "some other error" >&2; exit 125; }
+    [ -f ` + filepath.Join(dir, "made") + ` ] || { echo 'docker: Error response from daemon: invalid mount config for type "bind": bind source path does not exist: /sys/fs/cgroup/kran-pool' >&2; exit 125; }
+    echo "ok 8-23"; exit 0;;
+esac
+exit 1
+`
+	if err := os.WriteFile(cli, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dk := &dockerEnv{cli: cli, cliEnv: []string{"PATH=/usr/bin:/bin"}}
+	m := &manager{ns: "kran", logf: func(string, ...any) {}}
+	calls := func() string {
+		b, _ := os.ReadFile(filepath.Join(dir, "calls"))
+		os.Remove(filepath.Join(dir, "calls"))
+		return string(b)
+	}
+	// widen of a missing parent: absent, no make step
+	if out, err := m.writePoolParent(context.Background(), dk, "/kran-pool", "0-23", "widen"); err != nil || out != "absent" {
+		t.Fatalf("widen: %q %v", out, err)
+	}
+	if c := calls(); strings.Contains(c, "/kran/host/cgroup") {
+		t.Fatalf("widen ran the make step: %s", c)
+	}
+	// write of a missing parent: make, then write again
+	if out, err := m.writePoolParent(context.Background(), dk, "/kran-pool", "8-23", ""); err != nil || out != "ok 8-23" {
+		t.Fatalf("write: %q %v", out, err)
+	}
+	c := calls()
+	if strings.Count(c, "dst=/kran/host/pool") != 2 || strings.Count(c, "dst=/kran/host/cgroup") != 1 {
+		t.Fatalf("calls:\n%s", c)
+	}
+	// another error: no make step, an error
+	os.WriteFile(filepath.Join(dir, "failwrite"), nil, 0o644)
+	os.Remove(filepath.Join(dir, "made"))
+	if _, err := m.writePoolParent(context.Background(), dk, "/kran-pool", "8-23", ""); err == nil {
+		t.Fatal("another error passed")
+	}
+	if c := calls(); strings.Contains(c, "/kran/host/cgroup") {
+		t.Fatalf("another error ran the make step: %s", c)
+	}
+}
