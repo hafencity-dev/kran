@@ -336,3 +336,24 @@ func TestShareJoinsAtOnce(t *testing.T) {
 		t.Fatalf("ceilings at join %v: the last join must see every other start (2 each)", got)
 	}
 }
+
+// A failed update leaves the ceiling unknown, so a later pass sends again
+// even when the target comes back to the value the job was given at its
+// join: its setup container may hold the one that failed for its own.
+func TestShareFailedUpdateIsSentAgain(t *testing.T) {
+	r := newShareRig("share")
+	r.start("b", 4, 24)
+	r.mu.Lock()
+	r.fail["a"] = true // a is in its setup: its own container does not exist
+	r.mu.Unlock()
+	r.start("a", 4, 24) // a given 12 at its join, b → 12
+	r.end("b")          // a → 24 fails (the setup container took it)
+	r.start("c", 4, 24) // a's target is 12 again: it must be sent
+	r.mu.Lock()
+	r.fail["a"] = false
+	r.mu.Unlock()
+	r.m.shareRebalance(context.Background())
+	if got := r.ceilings(); got["a"] != 12 || got["c"] != 12 {
+		t.Fatalf("%v: a must be set to 12 once its container exists", got)
+	}
+}

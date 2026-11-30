@@ -190,8 +190,8 @@ func (js *jobState) finish(exit proto.Exit) {
 	close(js.done)
 	js.mu.Unlock()
 	js.m.logf("job %s ended: %s (exit %d)", js.id, exit.State, exit.Code)
-	if js.spec.CPUShare {
-		js.m.shareLeave(js.id) // the others grow (cpushare.go)
+	if js.spec.CPUShare || js.spec.Runtime == proto.RuntimeContainer {
+		js.m.shareLeave(js.id) // the others grow, if it counted (cpushare.go)
 	}
 }
 

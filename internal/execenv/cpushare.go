@@ -38,6 +38,9 @@ const (
 	// shareMinAsk: the least a job counts as asking (an estimate never
 	// books less, estimate.minGroupCPUs), so no ceiling is near zero.
 	shareMinAsk = 0.5
+	// shareUnknown: an applied ceiling not known (an update that failed);
+	// it equals no target.
+	shareUnknown = -1
 )
 
 // shareCeilings computes every job's ceiling (CPUs) from the asks of the
@@ -298,6 +301,15 @@ func (m *manager) shareRebalance(ctx context.Context) {
 	var done, failed []string
 	for _, c := range changes {
 		if err := m.cpuUpdate(ctx, c.id, c.to); err != nil {
+			// Not known any more: the setup container may have taken it
+			// while the job's own did not exist yet, so every later pass
+			// sends again until that one takes a ceiling (never a delete:
+			// shareLeave still finds the entry).
+			m.share.mu.Lock()
+			if _, ok := m.share.applied[c.id]; ok || members[c.id].tracked {
+				m.share.applied[c.id] = shareUnknown
+			}
+			m.share.mu.Unlock()
 			pending = true
 			failed = append(failed, c.id+": "+err.Error())
 			continue
