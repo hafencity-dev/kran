@@ -3359,10 +3359,18 @@ cache, as an older target does.
   was full keeps its exit code, but the supervisor marks it
   (`Exit.DiskShort`, `disk_short` in the job and the `exit` event) and the
   reason says so (`kran: disk short: the Docker disk on mac had 300 MiB
-  free when the job failed; rerun it`). Full means the job's output
-  contained an ENOSPC message (`No space left on device`, `ENOSPC`), or at
-  its end less than 1 GiB was free on its slot's or job dir's disk (the
-  Docker disk through the sync helper in the volume layout).
+  free when the job failed; rerun it`). Full is a measured ground: at the
+  job's end, less than 10 GiB (`proto.DiskFloor`, the floor under which kran
+  starts no job) or fewer than 1024 inodes free on a disk the job wrote to
+  (its slot's or job dir's, the Docker disk through the sync helper in the
+  volume layout), when the output also contained an ENOSPC message (`No space
+  left on device`, `ENOSPC`); or, with no message, less than 1 GiB free. The
+  message alone never says "rerun it": with room left the reason is a note
+  (`the job's output mentions no space left on device; <node> had X free at
+  its end: not a disk-short eviction`, `disk_short` false), a job that exits 0
+  gets nothing, and a disk that cannot be read keeps the warning and says so.
+  Nothing reruns a disk-short job by itself (`--rerun-evicted` covers kran's
+  memory lending only).
 
 ### 6.9 Draining (pausing) a machine
 

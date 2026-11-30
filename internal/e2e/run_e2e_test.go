@@ -159,21 +159,19 @@ func TestE2ELocalRecordsMatchExit(t *testing.T) {
 	}
 }
 
-// A remote job that fails on a full disk keeps its exit code, and kran run
-// says why (a `kran: disk short:` line, disk_short in the exit event), so a
-// caller can rerun it instead of counting a red test.
+// A remote job whose output mentions a full disk keeps its exit code. kran
+// only says "disk short ... rerun it" on a measured ground (a node under its
+// free-space floor at the job's end); a test node with room gets a note.
 func TestE2EDiskShortReported(t *testing.T) {
 	_, a, _, repo := twoNodes(t, map[string]string{"f": "x"}, nil)
 	r := a.kran(runOpts{dir: repo}, "run", "--json-events", "-n", "b", "--", "sh", "-c", `echo "write /tmp/x: no space left on device" >&2; exit 1`)
-	if r.code != 1 || !strings.Contains(string(r.stderr), `"reason":"disk short: the job's output says no space left on device on b; rerun it"`) {
-		t.Fatalf("disk short over json events: %s", r)
-	}
+	// The host's own disk decides which; either way the reason names a
+	// measured figure, and the bare mark never says "rerun it" alone.
 	ex := event(r.events(), "exit")
-	if ex == nil || ex["disk_short"] != true {
-		t.Fatalf("exit event %v", ex)
+	if r.code != 1 || ex == nil || !strings.Contains(string(r.stderr), "no space left on device") || !strings.Contains(string(r.stderr), " free") {
+		t.Fatalf("a text mark carries the measured free space: %s", r)
 	}
-	r = a.kran(runOpts{dir: repo}, "run", "-n", "b", "--", "sh", "-c", `echo "no space left on device" >&2; exit 3`)
-	if r.code != 3 || !strings.Contains(string(r.stderr), "kran: disk short: ") {
-		t.Fatalf("disk short on stderr: %s", r)
+	if ex["disk_short"] != true && strings.Contains(string(r.stderr), "rerun it") {
+		t.Fatalf("rerun it without a short disk: %s", r)
 	}
 }

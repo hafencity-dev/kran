@@ -1179,12 +1179,15 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 		if r := s.tmpfsFullReason(); r != "" {
 			// Not DiskShort: a rerun fails the same way.
 			exit.Reason = r
-		} else if r := s.diskShortReason(); r != "" {
+		} else if r, short := s.diskShortReason(); short {
 			exit.DiskShort, exit.Reason = true, r
 		} else if res.signal != "" && res.signal != "PIPE" && !s.passedOn(res.signal) {
 			// Nobody asked for it through kran: someone or something on
 			// the node killed the job (SPEC §6.8).
 			exit.Reason = fmt.Sprintf("job ended by signal %s on %s", res.signal, s.spec.Node)
+		} else if r != "" {
+			// A text mark on a disk with room: a quiet note, no DiskShort.
+			exit.Reason = r
 		}
 	}
 	if res.oom && exit.Reason != "" {
