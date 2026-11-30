@@ -187,6 +187,9 @@ type Options struct {
 	// that run under the CPU share and survive a restart get their
 	// ceilings from it (cpushare.go); each start passes its own too.
 	CPUCap string
+	// ShareNoLend: accept.cpu_share_lend = false: under "share" a job's
+	// unused share is not lent to the others (cpulend.go).
+	ShareNoLend bool
 }
 
 // Trimmer is the optional part of a Manager that runs the trim pass on

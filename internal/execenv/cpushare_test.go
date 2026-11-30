@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
 )
@@ -101,7 +102,7 @@ type shareRig struct {
 
 func newShareRig(mode string) *shareRig {
 	r := &shareRig{set: map[string]float64{}, fail: map[string]bool{}}
-	r.m = &manager{opts: Options{CPUCap: mode}, jobs: map[string]*jobState{}, logf: func(string, ...any) {}}
+	r.m = &manager{opts: Options{CPUCap: mode}, jobs: map[string]*jobState{}, logf: func(string, ...any) {}, now: time.Now}
 	r.m.tun.cpuUpdate = func(_ context.Context, id string, cpus float64) error {
 		r.mu.Lock()
 		defer r.mu.Unlock()

@@ -82,6 +82,10 @@ type AcceptConfig struct {
 	// more of them are busy than the host has free fast cores, which no
 	// weight or ceiling inside the VM can see (measured 2026-11-30).
 	CPUPool float64 `toml:"cpu_pool"`
+	// CPUShareLend: under "share", a job whose use stays well below its
+	// share lends the part above its ask to the others until it needs it
+	// again (SPEC §6.8). nil: on.
+	CPUShareLend *bool `toml:"cpu_share_lend"`
 	// StartDrained: a machine whose pause state was never set (by
 	// `kran drain` or `kran resume`, from anywhere) starts drained, so it
 	// joins the mesh without taking a job until it is resumed. After that

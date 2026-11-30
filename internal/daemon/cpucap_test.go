@@ -79,3 +79,22 @@ func TestCPUPoolRaisesTheReserve(t *testing.T) {
 		t.Fatalf("the reserve in force is %v CPUs, want 12 (28 less the pool of 16)", got)
 	}
 }
+
+// accept.cpu_share_lend reaches the daemon's config (nil: on).
+func TestCPUShareLendLoads(t *testing.T) {
+	for body, want := range map[string]string{"": "nil", "cpu_share_lend = false\n": "false", "cpu_share_lend = true\n": "true"} {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "config.toml"), []byte("name = \"box\"\n[accept]\ncpu_cap = \"share\"\n"+body), 0o600)
+		c, err := loadNodeConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := "nil"
+		if c.Accept.CPUShareLend != nil {
+			got = map[bool]string{true: "true", false: "false"}[*c.Accept.CPUShareLend]
+		}
+		if got != want {
+			t.Errorf("%q: %s, want %s", body, got, want)
+		}
+	}
+}

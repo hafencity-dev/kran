@@ -197,6 +197,7 @@ io_pressure_window = "60s"    # how long it must stay above
 measured_booking = true       # false: book a job's --cpus/--mem flag here, not its measured need (§6.6)
 nice = 10                     # remote jobs run niced
 cpu_cap = "ask"               # "ask" (this version's default): capped at its ask; "pool": a container job may use every CPU kran may use here (CPUs less the reserve), weighted by its ask; "share": the pool, each job under a ceiling of its share by ask beside the running jobs (§6.8); read at daemon start, unknown to older kran
+cpu_share_lend = true         # with "share": a job using well below its share lends the part above its ask until it needs it (§6.8); unknown to older kran
 cpu_pool = 0                  # CPUs kran may use here, as if the CPU reserve were at least the machine's CPUs less this; 0 = CPUs less the reserve (§6.8); unknown to older kran
 start_drained = false         # true: join drained until `kran resume` (§6.9)
 pause_from = []               # who may drain, resume or set the reserve of this machine; [] = every linked machine (§6.9, §6.13)
@@ -2997,6 +2998,24 @@ cache, as an older target does.
     share then (the whole pool when alone); `KRAN_CPUS_ASK` stays the
     stable figure. Weights stay as with `"pool"` for the split below the
     ceilings.
+  * **Lending the share (`accept.cpu_share_lend`, on by default).** A
+    ceiling a job does not use is room nobody else may use (measured: a
+    mostly idle 4-ask job halved a lone job's ceiling, 29.7 s against 18.4
+    s alone). Every second the daemon reads each share job's use (its
+    supervisor's live reading). A job whose readings cover a whole window
+    (5 s) and whose most used in it, plus a margin (a quarter, at least one
+    CPU; rounded up to half CPUs), lies at least one CPU below its share
+    lends the rest: its ceiling goes down to that, **never below its ask**,
+    and what it frees is added to the ceilings of the jobs that do not lend,
+    in proportion to their asks (each at most the pool); the ceilings still
+    sum to the pool. A lender whose latest reading comes within half its
+    margin of its lowered ceiling gets its whole share back at the next
+    pass, the borrowers' ceilings lowered first. So a job whose threads
+    sleep and wake keeps its ask at all times, and waits for the part above
+    it about one reading plus one pass (about 2 s) plus the docker updates.
+    A young job, a stale reading (over 3 s) or nobody to lend to lends
+    nothing. A borrower's raise under half a CPU waits (fewer updates; the
+    ceilings then sum to less than the pool).
   * **`accept.cpu_pool`: how many CPUs that is.** By default the pool is
     the machine's CPUs less its reserve. `cpu_pool = N` keeps kran within
     N CPUs: the reserve in force is at least the machine's CPUs less N, so

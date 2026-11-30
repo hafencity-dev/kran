@@ -96,6 +96,13 @@ type cpuShare struct {
 	// kick asks the loop (shareLoop, owned by Run) for a pass; one pending
 	// kick is enough, so bursts of starts and ends make one pass.
 	kick chan struct{}
+	// hist: each share job's recent CPU readings (cpulend.go).
+	hist map[string][]useSample
+	// lenders: the jobs lending part of their share at the last pass;
+	// loggedAt and loggedN when a lending change was last logged.
+	lenders  map[string]bool
+	loggedAt time.Time
+	loggedN  int
 }
 
 // shareMember is one job that counts in the share.
@@ -103,6 +110,7 @@ type shareMember struct {
 	ask     float64
 	pool    float64 // the pool its start was planned with
 	tracked bool    // its container may exist (else: still starting)
+	dir     string  // its job dir (its supervisor's readings), when tracked
 }
 
 // shareTrackedJobs lists the tracked container jobs that count: those
@@ -119,9 +127,9 @@ func (m *manager) shareTrackedJobs() map[string]shareMember {
 		}
 		switch {
 		case js.spec.CPUShare:
-			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUSharePool, tracked: true}
+			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUSharePool, tracked: true, dir: js.dir}
 		case m.opts.CPUCap == "share" && js.spec.Runtime == proto.RuntimeContainer && !js.spec.CPUAskCap && js.spec.CPUPoolMax > 0:
-			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUPoolMax, tracked: true}
+			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUPoolMax, tracked: true, dir: js.dir}
 		}
 	}
 	return out
@@ -204,6 +212,14 @@ func (m *manager) shareLoop(ctx context.Context) {
 	}
 	t := time.NewTicker(every)
 	defer t.Stop()
+	// Lending reads every share job's use each tick and passes when there
+	// are share jobs (a pass sends docker updates only for changes).
+	tick := m.tun.shareTick
+	if tick <= 0 {
+		tick = time.Second
+	}
+	lt := time.NewTicker(tick)
+	defer lt.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -212,6 +228,10 @@ func (m *manager) shareLoop(ctx context.Context) {
 			m.shareRebalance(ctx)
 		case <-t.C:
 			if m.shareDue() {
+				m.shareRebalance(ctx)
+			}
+		case <-lt.C:
+			if m.lendOn() && m.shareSample(m.now()) > 0 {
 				m.shareRebalance(ctx)
 			}
 		}
@@ -256,6 +276,7 @@ func (m *manager) shareRebalance(ctx context.Context) {
 		return c
 	}
 	var target map[string]float64
+	var lenders map[string]bool
 	if m.opts.CPUCap == "share" {
 		if pool <= 0 {
 			for _, mm := range members {
@@ -268,6 +289,12 @@ func (m *manager) shareRebalance(ctx context.Context) {
 			asks[id] = mm.ask
 		}
 		target = shareCeilings(asks, pool)
+		if m.lendOn() {
+			m.share.mu.Lock()
+			in := m.lendInputsLocked(members, target, m.now())
+			m.share.mu.Unlock()
+			target, lenders = shareLend(in, pool)
+		}
 	} else {
 		target = make(map[string]float64, len(members))
 		for id, mm := range members {
@@ -285,10 +312,18 @@ func (m *manager) shareRebalance(ctx context.Context) {
 		if !mm.tracked || !ok || t <= 0 {
 			continue
 		}
-		if from, ok := m.share.applied[id]; !ok || math.Abs(from-t) >= shareUnit/2 {
+		from, ok := m.share.applied[id]
+		switch {
+		case ok && math.Abs(from-t) < shareUnit/2:
+		case ok && from >= 0 && t > from && t-from < lendStep && len(lenders) > 0 && !lenders[id]:
+			// A borrower's small raise waits: fewer updates; the ceilings
+			// then sum to less than the pool, never more.
+		default:
 			changes = append(changes, change{id, from, t})
 		}
 	}
+	lendChanged := !sameSet(lenders, m.share.lenders)
+	m.share.lenders = lenders
 	m.share.mu.Unlock()
 	sort.Slice(changes, func(i, j int) bool {
 		di, dj := changes[i].to-changes[i].from, changes[j].to-changes[j].from
@@ -328,9 +363,20 @@ func (m *manager) shareRebalance(ctx context.Context) {
 	if len(failed) > 0 {
 		note = strings.TrimPrefix(note+"; not set yet (tried again): "+strings.Join(failed, "; "), "; ")
 	}
+	if len(lenders) > 0 && note != "" {
+		note += "; lending: " + strings.Join(sortedKeys(lenders), ", ")
+	}
 	changed := note != "" && note != m.share.note
+	// Lending changes come often: logged when who lends changes, when the
+	// jobs change, or once a minute.
+	if changed && len(failed) == 0 && !lendChanged && len(members) == m.share.loggedN && m.now().Sub(m.share.loggedAt) < time.Minute && !m.share.loggedAt.IsZero() {
+		changed = false
+	}
 	if note != "" {
 		m.share.note = note
+	}
+	if changed {
+		m.share.loggedAt, m.share.loggedN = m.now(), len(members)
 	}
 	m.share.mu.Unlock()
 	if changed && m.logf != nil {
@@ -368,3 +414,24 @@ func (m *manager) cpuUpdate(ctx context.Context, id string, cpus float64) error 
 type shareErr struct{ why string }
 
 func (e *shareErr) Error() string { return "the container runtime is not usable: " + e.why }
+
+func sameSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}

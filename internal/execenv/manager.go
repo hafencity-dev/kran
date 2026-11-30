@@ -71,8 +71,12 @@ type tunables struct {
 	hostFree func(file string) (int64, error)
 	// cpuUpdate replaces `docker update --cpus` of a job's container (tests).
 	cpuUpdate func(ctx context.Context, jobID string, cpus float64) error
-	// shareEvery: how often failed CPU-share updates are tried again.
+	// shareEvery: how often failed CPU-share updates are tried again;
+	// shareTick how often lending reads the jobs' use (cpulend.go);
+	// lendWindow how long a job's use must stay low before it lends.
 	shareEvery time.Duration
+	shareTick  time.Duration
+	lendWindow time.Duration
 }
 
 func defaultTunables() tunables {

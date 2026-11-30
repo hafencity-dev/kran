@@ -54,6 +54,8 @@ type AcceptConfig struct {
 	// CPUPool is accept.cpu_pool (0: none): the reserve in force is at
 	// least the machine's CPUs less this many (reserve.go).
 	CPUPool float64
+	// CPUShareLend is accept.cpu_share_lend (nil: on).
+	CPUShareLend *bool
 	// IOPressureMax and IOPressureWindow: accept.io_pressure_max (percent,
 	// 0 = off) and io_pressure_window (0 = 60 s); SPEC §6.3.
 	IOPressureMax    float64
@@ -147,13 +149,14 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 	nc := NodeConfig{
 		Name: c.Name,
 		Accept: AcceptConfig{
-			Enabled:     c.Accept.Enabled,
-			ReserveCPUs: float64(c.Accept.ReserveCPUs),
-			ReserveMem:  c.ReserveMemBytes(),
-			MaxJobs:     c.Accept.MaxJobs,
-			Nice:        c.Accept.Nice,
-			CPUCap:      c.Accept.CPUCap,
-			CPUPool:     c.Accept.CPUPool,
+			Enabled:      c.Accept.Enabled,
+			ReserveCPUs:  float64(c.Accept.ReserveCPUs),
+			ReserveMem:   c.ReserveMemBytes(),
+			MaxJobs:      c.Accept.MaxJobs,
+			Nice:         c.Accept.Nice,
+			CPUCap:       c.Accept.CPUCap,
+			CPUPool:      c.Accept.CPUPool,
+			CPUShareLend: c.Accept.CPUShareLend,
 
 			IOPressureMax:    float64(c.Accept.IOPressureMax),
 			IOPressureWindow: c.IOPressureWindowDuration(),
