@@ -90,7 +90,10 @@ echo "ok $(cat "$d/cpuset.cpus.effective")"`
 
 func (m *manager) poolParentArgs(parent, cpus, mode string) []string {
 	return []string{"run", "--rm", "--name", m.ns + "-poolparent", "--label", "kran.ns=" + m.ns, "--label", "kran.role=poolparent",
-		"--pull=never", "--network", "none", "--user", "0:0", "--cap-drop", "ALL",
+		// DAC_OVERRIDE alone: the VM's cgroup root is mode 555, so even its
+		// owner needs it to make the parent (measured on macbook-temp's
+		// Colima VM, 2026-11-30: mkdir "Permission denied" without it).
+		"--pull=never", "--network", "none", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE",
 		"--security-opt", "no-new-privileges", "--read-only",
 		"--cpus", "1", "--memory", "64m", "--pids-limit", "16",
 		"--mount", "type=bind,src=/sys/fs/cgroup,dst=/kran/host/cgroup",

@@ -3048,9 +3048,10 @@ cache, as an older target does.
     created with `--cgroup-parent /<ns>-pool` (`<ns>` the daemon's namespace,
     so a scratch daemon never shares it); the proxy overwrites any parent a
     create names and refuses other spellings of `CgroupParent`. A one-shot
-    helper, as for returning the VM's memory (no capabilities, no network, a
-    read-only root, the VM's cgroup root bind-mounted, itself at Docker's own
-    parent), writes only that parent's `cpuset.cpus` = the pool's CPUs: before
+    helper, as for returning the VM's memory (no capability but
+    `DAC_OVERRIDE`, which making a cgroup in the VM's mode-555 cgroup root
+    needs; no network, a read-only root, the VM's cgroup root bind-mounted,
+    itself at Docker's own parent), writes only that parent's `cpuset.cpus` = the pool's CPUs: before
     a job's container goes under it when the pool changed or ten minutes have
     passed (one write at a time), and at every refresh unless written within
     the last minute (the ten-minute tick, so within ten minutes of a Docker or
