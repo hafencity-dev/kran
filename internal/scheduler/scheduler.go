@@ -209,4 +209,14 @@ type TreeError struct {
 func (e *TreeError) Error() string { return e.Err.Error() }
 func (e *TreeError) Unwrap() error { return e.Err }
 
+// OriginError is a failed start that came from the origin's own machine and
+// that every other node would repeat: its disk did not let it list the
+// job's tree. Reject takes every other node from the job, for good: it runs
+// on the origin or, where its flags forbid that, is unplaceable. Nothing is
+// counted against a node or a tree.
+type OriginError struct{ Err error }
+
+func (e *OriginError) Error() string { return e.Err.Error() }
+func (e *OriginError) Unwrap() error { return e.Err }
+
 func New(opts Options) Scheduler { return newScheduler(opts) }

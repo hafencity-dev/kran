@@ -82,7 +82,11 @@ type sjob struct {
 	excluded     map[string]*exclusion
 	backoffUntil time.Time // the latest end of any exclusion above
 	rejects      int
-	requeued     bool
+	// originOnlyNow: a start failed on the origin's own machine
+	// (OriginError): no other node is tried for this job.
+	originOnlyNow bool
+	originFailure string
+	requeued      bool
 	// mayBorrow: it may run on lent memory (JobSpec.MayBorrow); attempt:
 	// its attempt (Job.Attempt), a restart after kran's lending ended it
 	// goes first (SPEC §6.1 step 8) and has its own ID on its target.
@@ -595,7 +599,13 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 	busy := errors.As(err, &ae) && (ae.Code == "busy" || ae.Code == "max_jobs" || ae.Code == "refused")
 	var te *TreeError
 	tree := errors.As(err, &te)
-	if node != s.opts.Origin && !busy {
+	var oe *OriginError
+	if errors.As(err, &oe) {
+		// Counted as the job's failed remote start (it may fall back
+		// here), never against the node or the tree.
+		j.originOnlyNow, j.originFailure = true, msg
+		j.rejects++
+	} else if node != s.opts.Origin && !busy {
 		j.rejects++
 		switch {
 		case tree:
@@ -622,6 +632,9 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 	if !s.canStillRun(j, now) {
 		delete(s.jobs, jobID)
 		reason := fmt.Sprintf("%s failed to start the job (%s) and no other node can run it", node, msg)
+		if j.originOnlyNow {
+			reason = fmt.Sprintf("%s failed to start the job (%s); no other machine is tried, because the cause is this machine's own", node, msg)
+		}
 		switch {
 		case j.req.Prefer == proto.PreferRemote:
 			reason += "; rerun without --remote to run it here"
@@ -647,11 +660,24 @@ func (s *sched) canStillRun(j *sjob, now time.Time) bool {
 		if _, bad := j.excluded[name]; bad {
 			continue
 		}
+		if j.originOnlyNow && name == s.opts.Origin && !s.couldEverRunHere(j, now) {
+			continue // it would wait here for ever
+		}
 		if s.policyAllows(j, name) && (name == s.opts.Origin || !s.remoteHeld(j, now)) {
 			return true
 		}
 	}
 	return false
+}
+
+// couldEverRunHere reports whether the origin lacks nothing the job needs
+// for good (a GPU, a runtime of its OS, a toolchain).
+func (s *sched) couldEverRunHere(j *sjob, now time.Time) bool {
+	if s.nodes[s.opts.Origin] == nil {
+		return false
+	}
+	_, why := s.eligible(j, s.view(s.opts.Origin, now), now)
+	return why == nil || why.kind != whyGPU && why.kind != whyRuntime && why.kind != whyToolchain
 }
 
 func (s *sched) tripBreaker(n *nodeEntry, msg string, now time.Time) {

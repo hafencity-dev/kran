@@ -11,6 +11,7 @@ import (
 
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/scheduler"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 type driveMode int
@@ -405,7 +406,13 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 		d.notable("warn", p.Node, e.id, "job %s: %s failed before the job started: %v", e.id, p.Node, pe.err)
 		var rejectErr error = pe.err
 		var tf *treeFailure
-		if errors.As(pe.err, &tf) {
+		var le *workspace.ListError
+		if errors.As(pe.err, &le) {
+			// This machine's disk did not let it list the tree: another
+			// node would scan the same disk again, for up to the whole of
+			// the listing's bounds. Here, or not at all (SPEC §6.7).
+			rejectErr = &scheduler.OriginError{Err: pe.err}
+		} else if errors.As(pe.err, &tf) {
 			// Its working tree's failure, not the node's: that tree backs
 			// off there; the node stays for every other job.
 			rejectErr = &scheduler.TreeError{Root: spec.Workspace.Root, Err: pe.err}

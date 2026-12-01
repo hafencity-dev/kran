@@ -4,6 +4,10 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A listing that was given up is not tried again on another node (SPEC §6.7)
+- The scan reads the origin's own disk, so the next node scanned the same disk again, up to 20 minutes per try, before the job ran here or ended with 125.
+- Now the job goes straight there: it runs here, or ends where its flags forbid that. The node and the tree are not counted against. No wire change.
+
 ### A repository git cannot read no longer becomes a plain directory (SPEC §6.7)
 - Any failure of `git rev-parse` (its 10 s time-out on a loaded disk, "dubious ownership", no git binary) silently made the directory a plain workspace. Run from a subdirectory, its walk never read the repository's root `.gitignore`, `.git/info/exclude` or the global excludes, so files git ignores, credentials among them, could be sent to another machine.
 - Now a directory is plain only when no `.git` is at or above it (and no `GIT_DIR` is set). Otherwise `kran run` ends with 125, "nothing was synced and nothing ran", also with `--local`. This is stricter than git's own answer: a `.git` file whose repository is gone, or a stray invalid `.git` above a plain directory, now stops the run and is named in the message.

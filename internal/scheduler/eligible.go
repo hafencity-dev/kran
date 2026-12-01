@@ -42,7 +42,7 @@ func (j *sjob) originOnly() bool {
 func (s *sched) policyAllows(j *sjob, node string) bool {
 	self := node == s.opts.Origin
 	switch {
-	case j.originOnly() && !self:
+	case (j.originOnly() || j.originOnlyNow) && !self:
 		return false
 	case j.req.Prefer == proto.PreferRemote && self:
 		return false
@@ -111,6 +111,9 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 	st := v.e.st
 	no := func(k whyKind, format string, args ...any) ([]rtView, *ineligible) {
 		return nil, &ineligible{node: name, kind: k, reason: name + ": " + fmt.Sprintf(format, args...)}
+	}
+	if j.originOnlyNow && !v.self {
+		return no(whyFailed, "not tried: the job's start failed on this machine (%s)", j.originFailure)
 	}
 	if !s.policyAllows(j, name) {
 		return no(whyPolicy, "excluded by the job's flags")

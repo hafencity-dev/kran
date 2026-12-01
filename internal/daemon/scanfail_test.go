@@ -67,3 +67,47 @@ func TestAFailedScanOfARestartSaysThatOnlyThisAttemptDidNotRun(t *testing.T) {
 		t.Fatalf("reason %q", r)
 	}
 }
+
+// A given-up listing is this machine's disk: no second node scans the same
+// tree again. A job that may not run here ends; others are tried here.
+func TestAGivenUpListingTriesNoOtherNode(t *testing.T) {
+	c := newCluster(t, "a", "b", "c")
+	a := c.nodes["a"]
+	for _, name := range []string{"a", "b", "c"} {
+		c.nodes[name].real = true
+	}
+	c.nodes["b"].start()
+	c.nodes["c"].start()
+	a.start()
+	waitFor(t, 10*time.Second, "b and c online in a's real scheduler", func() bool {
+		online := 0
+		for _, n := range a.daemon().State().Nodes {
+			if n.Info.Name != "a" && n.Status == proto.NodeOnline && n.Info.CPUs > 0 {
+				online++
+			}
+		}
+		return online == 2
+	})
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	a.scanner.mu.Lock()
+	a.scanner.failRoot = ws.Root
+	a.scanner.failErr = &workspace.ListError{Root: ws.Root, Dir: ws.Root, Waited: 20 * time.Minute, Ceiling: true, Limit: 20 * time.Minute}
+	a.scanner.mu.Unlock()
+	ctx, cancel := testContext(30 * time.Second)
+	defer cancel()
+	spec := shSpec(ws, "cat f")
+	spec.Req.Prefer, spec.NoFallback = proto.PreferRemote, true
+	res, err := runCLI(ctx, a.sock(), spec, cliOpts{})
+	if err != nil || res.exit == nil || res.exit.Code != proto.ExitInfra {
+		t.Fatalf("%v %+v, want exit 125", err, res.exit)
+	}
+	if !strings.Contains(res.exit.Reason, "no other machine is tried") {
+		t.Errorf("reason %q", res.exit.Reason)
+	}
+	a.scanner.mu.Lock()
+	scans := a.scanner.scans
+	a.scanner.mu.Unlock()
+	if scans != 1 {
+		t.Fatalf("%d scans of a tree this machine could not list, want 1", scans)
+	}
+}

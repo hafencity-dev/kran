@@ -2324,10 +2324,13 @@ cache, as an older target does.
   workspace (and the submodule), the time waited and the paths listed so
   far; as a job's failed start it adds that nothing of the job ran, because
   the scan precedes `job.start` (for a job kran starts again, §6.1 step 8:
-  that nothing of this attempt ran and an earlier one had been started). The job then goes on as after any failed start
-  (§6.1 step 6): another node, which scans again, or here; where
-  `--remote` or `--no-fallback` leaves it no place, it ends with kran's 125
-  (§11).
+  that nothing of this attempt ran and an earlier one had been started). **No other node is tried**: it would scan the
+  same disk again, for up to these bounds. The job runs here (it waits for
+  room like any job), or, where its flags forbid that (`--remote`,
+  `--no-fallback`, a pin to another node, a need this machine never meets),
+  it ends as after any failed start with no node left: kran's 125 (§11), or
+  for a pin alone `kran run` runs it itself. Nothing is counted against the
+  node or the tree.
 * Scans at a time: every job placed on another machine scans its tree, and
   unbounded those scans read one disk at once (2026-12-01: the daemon was
   the largest reader of an origin's saturated disk). The origin runs **2
