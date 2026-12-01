@@ -90,8 +90,11 @@ func TestCPULendFollowsTheNodesFigures(t *testing.T) {
 	}
 }
 
-// cpuLendOf reads the node's figures, the old ones where it does not say or
-// says nonsense, and keeps a window within the peaks kept.
+// cpuLendOf reads the node's figures as they came over the link: each held
+// within the bounds the config enforces (10 s to 10 min; 30 s to 30 min),
+// the old ones (2 and 5 minutes) for a node that says none and for a figure
+// that is zero, negative or not a number, never "no warm-up"; a huge figure
+// does not overflow into a negative duration.
 func TestCPULendOf(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -102,6 +105,12 @@ func TestCPULendOf(t *testing.T) {
 		{"the defaults", &proto.CPULend{AfterSeconds: 45, WindowSeconds: 90}, 45 * time.Second, 90 * time.Second},
 		{"zero figures", &proto.CPULend{}, 2 * time.Minute, 5 * time.Minute},
 		{"a window above the peaks kept", &proto.CPULend{AfterSeconds: 30, WindowSeconds: 7200}, 30 * time.Second, cpuPeakKeep},
+		{"the bounds themselves", &proto.CPULend{AfterSeconds: 10, WindowSeconds: 1800}, 10 * time.Second, 30 * time.Minute},
+		{"below the bounds", &proto.CPULend{AfterSeconds: 0.001, WindowSeconds: 5}, 10 * time.Second, 30 * time.Second},
+		{"a huge figure", &proto.CPULend{AfterSeconds: 1e12, WindowSeconds: 1e300}, 10 * time.Minute, 30 * time.Minute},
+		{"negative", &proto.CPULend{AfterSeconds: -45, WindowSeconds: -90}, 2 * time.Minute, 5 * time.Minute},
+		{"zero after, a good window", &proto.CPULend{WindowSeconds: 90}, 2 * time.Minute, 90 * time.Second},
+		{"not a number", &proto.CPULend{AfterSeconds: math.NaN(), WindowSeconds: math.Inf(1)}, 2 * time.Minute, 5 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			after, window := cpuLendOf(proto.NodeState{CPULend: tc.say})

@@ -745,6 +745,37 @@ type CPULend struct {
 // (older): 2 minutes of readings, the peak of the last 5 minutes.
 var CPULendOld = CPULend{AfterSeconds: 120, WindowSeconds: 300}
 
+// The bounds of a node's CPU figures (accept.cpu_lend_after and
+// cpu_lend_window): the config refuses a value outside them, and a figure
+// received from a node is held within them (CPULend.Durations).
+const (
+	CPULendAfterMin  = 10 * time.Second
+	CPULendAfterMax  = 10 * time.Minute
+	CPULendWindowMin = 30 * time.Second
+	CPULendWindowMax = 30 * time.Minute
+)
+
+// Durations are the figures a scheduler books a node's jobs by (SPEC §6.3):
+// each one the node said, held within its bounds; CPULendOld's for a node
+// that says none (c nil) and for a figure that is zero, negative or not a
+// number, never "no warm-up".
+func (c *CPULend) Durations() (after, window time.Duration) {
+	fig := func(said, old float64, lo, hi time.Duration) time.Duration {
+		if c == nil || !(said > 0) || math.IsInf(said, 0) {
+			return time.Duration(old * float64(time.Second))
+		}
+		// Held within the bounds in seconds, before the conversion, so a
+		// huge figure cannot overflow a Duration.
+		return time.Duration(math.Min(math.Max(said, lo.Seconds()), hi.Seconds()) * float64(time.Second))
+	}
+	var a, w float64
+	if c != nil {
+		a, w = c.AfterSeconds, c.WindowSeconds
+	}
+	return fig(a, CPULendOld.AfterSeconds, CPULendAfterMin, CPULendAfterMax),
+		fig(w, CPULendOld.WindowSeconds, CPULendWindowMin, CPULendWindowMax)
+}
+
 // LendsWhat reports whether lends holds what.
 func LendsWhat(lends []string, what string) bool {
 	for _, l := range lends {

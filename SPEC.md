@@ -1154,7 +1154,10 @@ never has a booking lent, by any scheduler.
   says its two figures (`NodeState.cpu_lend`) and every scheduler books
   its own jobs there by them; a node that does not say (older) books by
   the figures before them, 2 and 5 minutes (`proto.CPULendOld`), and so
-  does every scheduler for its jobs there. The idle reading that keeps a
+  does every scheduler for its jobs there. A figure received is held
+  within the bounds the config enforces (10 s to 10 min, 30 s to 30 min),
+  and one that is zero, negative or not a number counts as the old one,
+  never as no first measurement (`proto.CPULend.Durations`). The idle reading that keeps a
   job's memory ask (`unmeasuredUse`, below) still reads 5 minutes of CPU
   peaks: it is a rule of memory.
   Why sooner: the figures before held a job's whole ask for its first 2

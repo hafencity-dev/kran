@@ -246,11 +246,11 @@ const (
 const (
 	DefaultCPULendAfter  = 45 * time.Second
 	DefaultCPULendWindow = 90 * time.Second
-	minCPULendAfter      = 10 * time.Second
-	maxCPULendAfter      = 10 * time.Minute
-	minCPULendWindow     = 30 * time.Second
+	minCPULendAfter      = proto.CPULendAfterMin
+	maxCPULendAfter      = proto.CPULendAfterMax
+	minCPULendWindow     = proto.CPULendWindowMin
 	// MaxCPULendWindow: a job's CPU peaks are kept this long at most.
-	MaxCPULendWindow = 30 * time.Minute
+	MaxCPULendWindow = proto.CPULendWindowMax
 )
 
 // CPULendDurations are accept.cpu_lend_after and cpu_lend_window (45 s and

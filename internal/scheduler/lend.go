@@ -52,7 +52,7 @@ const (
 	// lendCPUBucket: CPU peaks are kept per bucket of this length, for
 	// cpuPeakKeep (the longest cpu_lend_window a node may set).
 	lendCPUBucket = 30 * time.Second
-	cpuPeakKeep   = 30 * time.Minute
+	cpuPeakKeep   = proto.CPULendWindowMax
 	// lendMemWindow: memory is booked by its use and rise within this
 	// long; lendMemBucket: readings are kept per bucket of this length.
 	lendMemWindow = 5 * time.Minute
@@ -166,17 +166,14 @@ func (a *allocation) recentCPU(now time.Time, window time.Duration) float64 {
 }
 
 // cpuLendOf is how the node books a lending job's CPUs (SPEC §6.3): the
-// figures it says (NodeState.CPULend), or the old rule's where it does not
-// say (an older node, which books so itself: an origin of this version
-// then counts its jobs there as the node does).
+// figures it says (NodeState.CPULend), held within the bounds the config
+// enforces, or the old rule's where it does not say (an older node, which
+// books so itself: an origin of this version then counts its jobs there as
+// the node does) or says a figure that is zero, negative or not a number
+// (proto.CPULend.Durations).
 func cpuLendOf(st proto.NodeState) (after, window time.Duration) {
-	c := proto.CPULendOld
-	if st.CPULend != nil && st.CPULend.AfterSeconds > 0 && st.CPULend.WindowSeconds > 0 {
-		c = *st.CPULend
-	}
-	after = time.Duration(c.AfterSeconds * float64(time.Second))
-	window = min(time.Duration(c.WindowSeconds*float64(time.Second)), cpuPeakKeep)
-	return after, window
+	after, window = st.CPULend.Durations()
+	return after, min(window, cpuPeakKeep)
 }
 
 // lendStop reports whether nothing may be lent on the node now by a job
