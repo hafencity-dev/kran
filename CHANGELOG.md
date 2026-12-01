@@ -4,6 +4,16 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A job of the held class counts the memory the loans use as given back (SPEC §6.12)
+- On 2026-12-01 a 13 GiB job of the class waited on a Mac five minutes behind one loan using 10.6 GiB: the node gave back the loan's booking in its VM, but to the Mac's live memory only what the loan had not used yet. Where the VM is not measured that charged the job its full size, it was never admitted, and since a loan ends only when the class's job is admitted, the loan was never ended.
+- Now a job of the class is judged with what each loan uses given back, in every memory bound that can refuse it: the live figure, the "its Linux VM would take N more" charge, the reserve guard and the guards that charge a VM job in full. A loan on the host gives the host what it uses; a loan in the VM gives jobs in the VM its pages, which they take first. A job on the host gets nothing from a VM loan's pages, also where the VM hands freed memory back (that comes only after the guest freed them). Use is not capped at the booking, and counts only for a loan placed before the host's last sample (the sample never saw a later loan's use).
+- The job is admitted before those pages are free, but its command starts only once every loan it ended is gone, so nothing runs on their memory while they hold it. Before, it started after 15 s anyway. Now a loan still alive 30 s after the start was asked for (a hung KILL) keeps it from starting: the node lets the reservation go, the start fails as busy naming the loans, and the origin places the job again. A job pinned there waits until a KILL works or its caller gives up.
+- A loan picked first that the job does not need beside the later ones is no longer ended; a job that does not fit even with every loan gone is refused by the figures without them, names the loans and ends none.
+- Wire: `hold_loans.counts_use` and `hold_loans.jobs[].used`, added. Both ends need this version: a newer origin asks an older node, which refuses as before and is named with its version in the reason; an older origin does not ask a newer node for more than before.
+
+### A job that may borrow is told which dimension the loan room lacks (SPEC §6.12)
+- A job estimated at 4.3 CPUs against a 4-CPU hold waited with a sentence about memory. The reason now says "this job counts 4.3 CPUs where a loan may take 4", the memory, or both, on the origin and in the node's refusal. A job of the class judged without the loans names them.
+
 ### `*.pfx` is never synced (SPEC §6.7)
 - The same format as `*.p12`, which already was on the list of files that never leave the origin.
 

@@ -1045,6 +1045,10 @@ type HoldLoans struct {
 	// EvictedToday is how many loans the node ended for its class since
 	// its local midnight (from its daemon's start).
 	EvictedToday int `json:"evicted_today,omitempty"`
+	// CountsUse: the node judges a job of its class with the memory its
+	// loans use given back, on the host as well as in its VM (SPEC §6.12);
+	// false: an older node, which gives back only their bookings there.
+	CountsUse bool `json:"counts_use,omitempty"`
 }
 
 // HoldLoan is one job on a node's held room: its ID there, its booking and
@@ -1060,6 +1064,10 @@ type HoldLoan struct {
 	// (SPEC §6.7): a job of the class sees them as free too.
 	Repo    string      `json:"repo,omitempty"`
 	Runtime RuntimeKind `json:"runtime,omitempty"`
+	// Used is the memory the loan uses now by the node's reading of it
+	// (0: no reading, or an older node): what it gives back when it ends,
+	// so a job of the class is judged with it free (SPEC §6.12).
+	Used int64 `json:"used,omitempty"`
 }
 
 // LentTotal is what the loans booked together.

@@ -85,12 +85,16 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	// this node lends it and the job is one it lends to.
 	var victims []loanRec
 	loan := false
+	loansGone := "" // a job of the class judged with every loan ended: they are named
 	switch {
 	case holdClass && len(v.loans) > 0 && res.Mem <= v.capMem(rv):
 		if vs, rest, ok := v.classVictims(rv, book.CPUs, book.Mem, ak, job.Spec.Workspace.RepoID); ok {
 			victims, v = vs, rest
 		} else {
-			v = rest
+			// It does not fit even with every loan ended: refused below
+			// by the figures without them, and none ends (SPEC §6.12).
+			loansGone = "; counted with the " + loansNamed(v.loans) + " ended"
+			v = rest.without(func(loanRec) bool { return true })
 		}
 	case holdClass && len(v.loans) > 0:
 		// Larger than this node: it runs alone, so every loan ends (review
@@ -117,9 +121,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		case !loanable(job.Spec.MayBorrow(), job.Spec.Req.HoldEvicted, est.Duration, holdLend(st)):
 			ak.loanWhy = "; this job is not one it lends that room to (it must be one that may be started again, estimated to end within the rule's bound, and ended there for the class fewer than 2 times)"
 		case !withinHold(book, v.loanRoom(held, st.AcceptRule.HeldFrom(facts)), st.AcceptRule.HeldFrom(facts)):
-			room := v.loanRoom(held, st.AcceptRule.HeldFrom(facts))
-			ak.loanWhy = fmt.Sprintf("; what is left of that room (%s CPUs, %s, after what one more job of the class would take) is less than this job needs, and a loan never takes more than the held room",
-				fmtNum(room.CPUs), fmtBytes(room.Mem))
+			ak.loanWhy = beyondLoanRoom(book, v.loanRoom(held, st.AcceptRule.HeldFrom(facts)), st.AcceptRule.HeldFrom(facts))
 		case v.fits(rv, book.CPUs, book.Mem, free, false):
 			loan, held, ak = true, proto.Resources{}, free
 			reason = "admitted on held room, lent until a job of the class needs it"
@@ -151,6 +153,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 			// job's: refused as busy, so any origin places it elsewhere.
 			sh.note += ", but it " + st.AcceptRule.Hold.Back() + ak.loanWhy
 		}
+		sh.note += loansGone
 		return Placement{}, &AdmitError{Code: "busy", Reason: fmt.Sprintf("%s: needs %s and %s, %s %s and %s free%s",
 			self, fmtCPUs(res.CPUs), fmtBytes(res.Mem), has, fmtCPUs(nonNeg(sh.freeCPU)), fmtBytes(sh.freeMem), sh.note)}
 	}

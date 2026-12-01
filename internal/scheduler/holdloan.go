@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -34,6 +35,19 @@ type loanRec struct {
 	// its runtime's slot location; SPEC §6.7).
 	repo string
 	rt   proto.RuntimeKind
+	// used is what it uses now by the node's reading (0: none): the pages
+	// it gives back when it ends (SPEC §6.12).
+	used int64
+}
+
+// loanUsed is the memory a loan uses now by the last reading of it (its
+// own reading, else the node's report of it; 0: neither). Not capped at
+// its booking: it gives back the pages it holds, also beyond its booking.
+func loanUsed(a *allocation, reported int64) int64 {
+	if a != nil && a.live != nil {
+		return max(0, a.live.Mem)
+	}
+	return max(0, reported)
 }
 
 // loanable reports whether a job may borrow a hold's room by what the
@@ -83,7 +97,7 @@ func (v *nodeView) collectLoans() {
 		}
 		own[a.reportID()] = true
 		l := loanRec{id: a.reportID(), booked: a.book, asked: a.res, vm: a.vm && v.vm != nil, at: a.at, ending: a.ending, a: a,
-			repo: a.repo, rt: a.rt}
+			repo: a.repo, rt: a.rt, used: loanUsed(a, r.Used)}
 		if isReported && !r.Ending.IsZero() {
 			l.ending = r.Ending
 		}
@@ -94,7 +108,7 @@ func (v *nodeView) collectLoans() {
 			continue
 		}
 		v.loans = append(v.loans, loanRec{id: id, booked: r.Booked, asked: r.Asked, vm: r.VM && v.vm != nil, ending: r.Ending,
-			repo: r.Repo, rt: r.Runtime})
+			repo: r.Repo, rt: r.Runtime, used: loanUsed(nil, r.Used)})
 	}
 	sort.Slice(v.loans, func(i, k int) bool { return v.loans[i].id < v.loans[k].id })
 	v.loanUse = proto.Resources{}
@@ -106,9 +120,17 @@ func (v *nodeView) collectLoans() {
 
 // without is a copy of the view in which the loans pick selects are not
 // there: their bookings go back to the ledger, the asks and the CPUs, and
-// their memory to the live figure of the pool that holds it (a loan in
-// the node's VM gives it back to the VM, which keeps the pages, not to the
-// host's live memory). Callers hold s.mu.
+// their memory to the live figure of the pool that holds it. What a loan
+// uses comes back too (SPEC §6.12): a loan on the host gives the host's
+// live figure what it uses, also beyond its booking; a loan in the node's
+// VM gives the VM its booking or its use, whichever is more, and jobs in
+// the VM what it uses, as pages the VM holds and hands to its next jobs
+// first, which take that much less from the host (liveInputs.reuse); a
+// job on the host gets nothing from them, also where the VM hands freed
+// memory back (it does so only after the guest freed it). Use counts only
+// for a loan placed before the host's sample: the sample did not see a
+// later one's use, and its whole booking is still counted as pending
+// (pendingMem). Callers hold s.mu.
 func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 	w := *v
 	if v.vm != nil {
@@ -139,8 +161,27 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 				w.slotsGiven[l.repo+"\x00"+loc]++
 			}
 		}
+		// Its use is in the host's sample only if it was placed before it
+		// (another origin's loan comes with the sample it was read in).
+		used := l.used
+		if l.a != nil && w.liveIn.ok && !l.a.at.Before(w.liveIn.mt) {
+			used = 0
+		}
 		if l.vm && w.vm != nil {
 			giveBack(w.vm, l, true)
+			// Inside the VM it gives back its booking, or what it uses
+			// where that is more (its pages are in the VM's available
+			// memory).
+			vmLive := w.vm.liveMem < unlimited
+			if over := used - l.booked.Mem; over > 0 && vmLive {
+				w.vm.liveMem += over
+			}
+			if over := used - l.asked.Mem; over > 0 && w.vm.liveAsk < unlimited {
+				w.vm.liveAsk += over
+			}
+			// The host gets back what it uses, beyond what is given back
+			// below already.
+			already := int64(0)
 			if l.a != nil && w.liveIn.ok {
 				// What it has not used yet comes off the host's live
 				// figure and claims the VM's growth (and may set the guard):
@@ -148,10 +189,25 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 				w.liveIn.pendingVM -= pendingMem(l.a, w.liveIn.mt, v.self)
 				w.liveIn.pendingVMAsk -= pendingAskMem(l.a, w.liveIn.mt, v.self)
 				giveBack(&w.host, l, false)
+				if vmLive {
+					w.vm.livePending = max(0, w.vm.livePending-pendingMem(l.a, w.liveIn.mt, false))
+				}
 			} else {
 				// Another origin's loan as the node reports it: charged to
 				// the host in full only while the guard is on.
 				giveBack(&w.host, l, v.vmGuard != guardNone)
+				if v.vmGuard != guardNone {
+					// Its booking went back to the live figure, its ask to
+					// the figure by asks: only use beyond the larger of
+					// them is more (never counted twice).
+					already = max(l.booked.Mem, l.asked.Mem)
+				}
+			}
+			if vmLive {
+				w.vm.liveAvail = w.vm.liveMem + w.vm.livePending
+			}
+			if back := used - already; back > 0 && w.liveIn.ok {
+				w.liveIn.reuse += back
 			}
 		} else {
 			if l.a != nil && w.liveIn.ok {
@@ -165,16 +221,24 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 			} else {
 				giveBack(&w.host, l, true)
 			}
+			// What it uses beyond its booking (its ask) comes back as well.
+			if over := used - l.booked.Mem; over > 0 && w.host.liveMem < unlimited {
+				w.host.liveMem += over
+			}
+			if over := used - l.asked.Mem; over > 0 && w.host.liveAsk < unlimited {
+				w.host.liveAsk += over
+			}
 		}
 	}
 	if w.liveIn.ok && w.liveIn != v.liveIn {
 		// The host's live figure, the VM's guard and its growth claim
-		// without those loans' pending memory, as a delta on what this
-		// pass already took (review R9).
+		// without those loans' pending memory and with what they use given
+		// back, as a delta on what this pass already took (review R9).
 		before, after := v.liveIn.compute(), w.liveIn.compute()
 		w.vmGuard = after.guard
 		w.vmGrow += after.grow - before.grow
 		w.vmClaimed += after.claimed - before.claimed
+		w.vmReuse = max(0, w.vmReuse+after.reuse-before.reuse)
 		if w.host.liveMem < unlimited {
 			w.host.liveMem += after.live - before.live
 		}
@@ -331,7 +395,8 @@ func (s *sched) EndHoldLoans() []HoldEviction {
 func (v *nodeView) loansReport() []proto.HoldLoan {
 	var out []proto.HoldLoan
 	for _, l := range v.loans {
-		out = append(out, proto.HoldLoan{Job: l.id, Booked: l.booked, Asked: l.asked, VM: l.vm, Ending: l.ending, Repo: l.repo, Runtime: l.rt})
+		out = append(out, proto.HoldLoan{Job: l.id, Booked: l.booked, Asked: l.asked, VM: l.vm, Ending: l.ending, Repo: l.repo, Runtime: l.rt,
+			Used: l.used})
 	}
 	return out
 }
@@ -394,6 +459,18 @@ func (v *nodeView) classVictims(rt rtView, cpu float64, mem int64, ak ask, repo 
 		gone[pick.id] = true
 		w = rest.without(func(x loanRec) bool { return gone[x.id] })
 		if fitsBeside(w) {
+			// A loan picked earlier that the job does not need beside the
+			// later ones stays (a newer loan using little was picked before
+			// an older one using much): no loan ends for nothing.
+			for i := 0; i < len(victims)-1; {
+				delete(gone, victims[i].id)
+				if w2 := rest.without(func(x loanRec) bool { return gone[x.id] }); fitsBeside(w2) {
+					victims, w = append(victims[:i:i], victims[i+1:]...), w2
+					continue
+				}
+				gone[victims[i].id] = true
+				i++
+			}
 			return victims, w, true
 		}
 	}
@@ -429,9 +506,10 @@ func withinHold(own, left, hold proto.Resources) bool {
 }
 
 // loanWords says, after "<node> … holds … back for jobs with …", whether
-// and when the node lends that room to this job (SPEC §6.12): "" where its
-// hold lends nothing.
-func loanWords(j *sjob, st proto.NodeState) string {
+// and when the node lends that room to the job of candidate c (SPEC
+// §6.12): "" where its hold lends nothing.
+func loanWords(j *sjob, c *cand) string {
+	st := c.v.e.st
 	l := holdLend(st)
 	if l == nil {
 		return ""
@@ -447,8 +525,86 @@ func loanWords(j *sjob, st proto.NodeState) string {
 		return ""
 	case !st.HoldLoans.Open && st.HoldLoans.Why != "":
 		return "; it lends that room to no job now: " + st.HoldLoans.Why
+	case st.HoldLoans.Open && !c.v.self:
+		return beyondLoanRoom(proto.Resources{CPUs: c.cpu, Mem: c.mem}, c.v.loanRoom(c.held, c.hold), c.hold)
 	}
 	return ""
+}
+
+// beyondLoanRoom names each dimension in which a job of own exceeds what
+// is left of the held room for a loan (withinHold), "" when none does: the
+// reason names the one that decides, CPUs too (2026-12-01: a job estimated
+// at 4.3 CPUs against a 4-CPU hold waited with a sentence about memory).
+func beyondLoanRoom(own, room, hold proto.Resources) string {
+	var over []string
+	if hold.CPUs > 0 && own.CPUs > room.CPUs+1e-9 {
+		over = append(over, fmt.Sprintf("%s CPUs where a loan may take %s", fmtNum(own.CPUs), fmtNum(nonNeg(room.CPUs))))
+	}
+	if hold.Mem > 0 && own.Mem > room.Mem {
+		over = append(over, fmt.Sprintf("%s where a loan may take %s", fmtBytes(own.Mem), fmtBytes(max(0, room.Mem))))
+	}
+	if len(over) == 0 {
+		return ""
+	}
+	return "; it lends that room, but this job counts " + strings.Join(over, ", and ") +
+		" (a loan never takes more than the held room: what is left of it, after what one more job of the class would take)"
+}
+
+// loansNamed names the loans of a view for a reason: "2 jobs on its held
+// room (a, b)".
+func loansNamed(loans []loanRec) string {
+	ids := make([]string, 0, len(loans))
+	for _, l := range loans {
+		ids = append(ids, l.id)
+	}
+	sort.Strings(ids)
+	shown, more := ids, ""
+	if len(ids) > 3 {
+		shown, more = ids[:3], fmt.Sprintf(" and %d more", len(ids)-3)
+	}
+	return fmt.Sprintf("%d %s on its held room (%s%s)", len(ids), plural(len(ids), "job", "jobs"), strings.Join(shown, ", "), more)
+}
+
+// classLoansNote says, for a job of the node's hold class judged without
+// its loans (view c), that the figures count those loans as ended: they
+// are not what it waits for (SPEC §6.12). "" without loans.
+func classLoansNote(c *cand) string {
+	if c.v.base == nil || len(c.v.base.loans) == 0 {
+		return ""
+	}
+	return "; counted with the " + loansNamed(c.v.base.loans) + " ended, which end when the job fits without them"
+}
+
+// ClassBehindLoans says, after a busy refusal by node of a job of its hold
+// class, which loans run there (SPEC §6.12): that the node judged the job
+// with them ended, or, for a node that does not count what they use as
+// given back (older: no hold_loans.counts_use), that it judged it beside
+// the memory they use and ends them only once the job fits beside that.
+// "" where no loan runs there or the job is not of its class.
+func (s *sched) ClassBehindLoans(node string, spec proto.JobSpec) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.nodes[node]
+	if e == nil || node == s.opts.Origin {
+		return ""
+	}
+	h := e.st.HoldLoans
+	if h == nil || len(h.Jobs) == 0 || !inHoldClass(e.st, proto.AcceptJob{Node: spec.Req.Node, Labels: spec.Labels, Owner: spec.Owner}) {
+		return ""
+	}
+	loans := make([]loanRec, 0, len(h.Jobs))
+	for _, l := range h.Jobs {
+		loans = append(loans, loanRec{id: l.Job})
+	}
+	if h.CountsUse {
+		return "; " + node + " judged it with the " + loansNamed(loans) + " ended"
+	}
+	v := e.st.Info.Version
+	if v == "" {
+		v = "an older version"
+	}
+	return fmt.Sprintf("; %s runs %s, and its kran (%s) gives back for the class only their bookings, not the memory they use, so it ends them only once the job fits beside that memory",
+		node, loansNamed(loans), v)
 }
 
 func slicesFilter[T any](in []T, keep func(T) bool) []T {

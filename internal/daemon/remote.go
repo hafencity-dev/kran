@@ -284,9 +284,11 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 			go abandon()
 			return fail(fmt.Errorf("start: %w", err))
 		}
-		if peerCode(err) == codeRefused {
+		if c := peerCode(err); c == codeRefused || c == codeBusy {
 			// The target's accept rule refused the job before starting
-			// anything (SPEC §6.11): place it again.
+			// anything (SPEC §6.11), or it is busy (a job of the held class
+			// whose ended loans still run, SPEC §6.12): nothing started;
+			// place it again.
 			return fail(fmt.Errorf("start: %w", err))
 		}
 		// The target may have started the job although its answer was

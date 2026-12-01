@@ -243,6 +243,8 @@ func (s *fakeSched) Admit(job *proto.Job, rt proto.RuntimeKind) (scheduler.Place
 	return p, nil
 }
 
+func (s *fakeSched) ClassBehindLoans(string, proto.JobSpec) string { return "" }
+
 func (s *fakeSched) UpdateJobUsage(id string, live proto.Resources) {
 	s.mu.Lock()
 	s.usage[id] = live

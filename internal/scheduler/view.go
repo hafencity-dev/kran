@@ -293,6 +293,11 @@ type nodeView struct {
 	vmGuard    string
 	vmGrow     int64
 	vmHeldGrow int64
+	// vmReuse is what loans this view is without left in the node's VM
+	// that its pending jobs do not take (liveInputs.reuse): a further job
+	// in the VM takes that much of its memory from the VM's own pages,
+	// not newly from the host. vmHeldReuse is the part a hold took.
+	vmReuse, vmHeldReuse int64
 	// vmWhy says, while the node does not read what the host holds for its
 	// VM (so all free memory inside counts as new), why; "" when it does,
 	// or without a reading from inside.
@@ -375,7 +380,16 @@ func (v *nodeView) inVM(rt rtView) bool { return rt.vm && v.vm != nil }
 // runtime serves the job from memory it already holds, and only its free
 // memory can be new to the host (SPEC §6.3).
 func (v *nodeView) hostLive(rt rtView, mem int64, ignoreHolds bool) int64 {
-	if !v.inVM(rt) || v.vmGuard != guardNone {
+	if !v.inVM(rt) {
+		return mem
+	}
+	// Pages loans left in the VM serve it first (SPEC §6.12).
+	reuse := v.vmReuse
+	if ignoreHolds {
+		reuse += v.vmHeldReuse
+	}
+	mem = max(0, mem-reuse)
+	if v.vmGuard != guardNone {
 		return mem
 	}
 	if v.vmMeasured {
@@ -539,6 +553,7 @@ func (v *nodeView) take(rt rtView, r, ak proto.Resources) {
 	// What its ask takes from each pool's live memory by asks, judged
 	// before its booking claims the VM's growth below.
 	askCh := v.charges(rt, ak.Mem, false)
+	reused := v.reused(rt, r.Mem)
 	for i, c := range v.charges(rt, r.Mem, false) {
 		if c.p.liveAsk < unlimited {
 			c.p.liveAsk -= askCh[i].live
@@ -548,15 +563,26 @@ func (v *nodeView) take(rt rtView, r, ak proto.Resources) {
 		c.p.askMem += ak.Mem
 		if c.p == &v.host && v.inVM(rt) && v.vmGuard == guardNone {
 			v.vmGrow -= c.live
-			v.vmClaimed += c.mem
+			v.vmClaimed += c.mem - reused
 		}
 	}
+	v.vmReuse -= reused
+}
+
+// reused is what of a job of mem in rt the pages loans left in the VM
+// serve (vmReuse): taken by the job that is placed or held first.
+func (v *nodeView) reused(rt rtView, mem int64) int64 {
+	if !v.inVM(rt) {
+		return 0
+	}
+	return min(max(0, v.vmReuse), max(0, mem))
 }
 
 // hold keeps room for a starving job in the runtime's pools for the rest
 // of the pass.
 func (v *nodeView) hold(rt rtView, r proto.Resources) heldRoom {
 	took := heldRoom{v: v}
+	reused := v.reused(rt, r.Mem)
 	for _, c := range v.charges(rt, r.Mem, false) {
 		c.p.holdCPU += r.CPUs
 		c.p.holdMem += c.mem
@@ -565,11 +591,14 @@ func (v *nodeView) hold(rt rtView, r proto.Resources) heldRoom {
 		if c.p == &v.host && v.inVM(rt) && v.vmGuard == guardNone {
 			v.vmGrow -= c.live
 			v.vmHeldGrow += c.live
-			v.vmClaimed += c.mem
-			v.vmHeldClaimed += c.mem
-			took.grow, took.vmMem = c.live, c.mem
+			v.vmClaimed += c.mem - reused
+			v.vmHeldClaimed += c.mem - reused
+			took.grow, took.vmMem = c.live, c.mem-reused
 		}
 	}
+	v.vmReuse -= reused
+	v.vmHeldReuse += reused
+	took.reuse = reused
 	return took
 }
 
@@ -750,10 +779,14 @@ func (v *nodeView) room(rt rtView) proto.Resources {
 				// A job of m takes m and the hypervisor's share for it.
 				live -= (live + vmmOverhead) / (vmmOverhead + 1)
 			}
+			// Pages loans left in the VM serve a job first (hostLive).
+			reuse := max(0, v.vmReuse)
 			if v.vmGuard == guardNone && v.vmMeasured {
-				mem = min(mem, v.vmShare.fits(live, v.vmClaimed))
+				if f := v.vmShare.fits(live, v.vmClaimed); f < math.MaxInt64-reuse {
+					mem = min(mem, f+reuse)
+				}
 			} else {
-				mem = min(mem, live)
+				mem = min(mem, max(0, live)+reuse)
 			}
 		}
 	}
@@ -1369,9 +1402,14 @@ type liveInputs struct {
 	pending, pendingVM       int64 // what admitted jobs on the host and in the VM have not used yet
 	pendingAsk, pendingVMAsk int64 // the same at their asks
 	grow                     int64 // the VM's growth before the bookings claim their part of it
-	guard                    string
-	measured                 bool
-	share                    vmShare // how the VM's jobs claim that growth
+	// reuse is what loans a job of the hold class is judged without used
+	// in the VM (holdloan.go, without): pages the VM holds already, which
+	// its jobs take first, so that much of them is not new to the host
+	// (SPEC §6.12). A job on the host gets nothing from them.
+	reuse    int64
+	guard    string
+	measured bool
+	share    vmShare // how the VM's jobs claim that growth
 }
 
 type liveOut struct {
@@ -1379,6 +1417,7 @@ type liveOut struct {
 	grow                   int64
 	claimed                int64 // the memory of the VM's pending jobs the share charges
 	live, liveAsk, pending int64
+	reuse                  int64 // what of reuse the VM's pending jobs leave to further jobs
 }
 
 // claim is what the VM's jobs of x bytes together take newly from the host:
@@ -1393,7 +1432,10 @@ func (in liveInputs) claim(x int64) int64 {
 
 func (in liveInputs) compute() liveOut {
 	o := liveOut{guard: in.guard, grow: in.grow}
-	pendingVM, pendingVMAsk := in.pendingVM, in.pendingVMAsk
+	// The VM's pending jobs take the pages loans left in it first (reuse):
+	// only beyond them do they take anything from the host.
+	pendingVM, pendingVMAsk := max(0, in.pendingVM-in.reuse), max(0, in.pendingVMAsk-in.reuse)
+	o.reuse = max(0, in.reuse-max(0, in.pendingVM))
 	if o.guard == guardNone && in.avail-in.pending-withVMMOverhead(in.claim(pendingVM), in.measured) < in.reserve {
 		// What admitted jobs have not used yet will come off the host's
 		// available memory: jobs on the host with all of it, jobs in the

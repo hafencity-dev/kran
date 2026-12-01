@@ -134,7 +134,7 @@ type tjob struct {
 	squeezeKilling bool
 	squeezeKillAt  time.Time
 	// victims are the loans this job of the class ended at its admission:
-	// its command starts once they are gone (or after holdVictimWait).
+	// its command starts once they are gone (its start fails as busy after Timing.HoldVictimWait).
 	victims []string
 }
 
@@ -421,12 +421,9 @@ func (t *targetSide) endHoldLoansLocked() []string {
 }
 
 // holdLateAfter: a loan still running this long after it was told to end
-// is named in the log; holdVictimWait bounds how long a job of the class
-// waits for the loans it ended before its command starts.
-const (
-	holdLateAfter  = 30 * time.Second
-	holdVictimWait = 15 * time.Second
-)
+// is named in the log. How long a job of the class waits for the loans it
+// ended is Timing.HoldVictimWait.
+const holdLateAfter = 30 * time.Second
 
 // killLoanLocked sends a loan the node ends for its class KILL, one at a
 // time; the sweep sends it again while the job lives (a failed or hung
@@ -471,31 +468,30 @@ func (t *targetSide) retryHoldKillsLocked(now time.Time) {
 }
 
 // waitVictims holds a job of the class until the loans it ended are gone,
-// at most holdVictimWait: the class never runs its command on room a loan
-// still uses because a KILL is slow (review R4, R5). It returns the memory
-// the loans still alive at the end held, and the memory of those that are
+// at most Timing.HoldVictimWait: its admission counted the memory they use
+// as given back, so its command never starts while one of them still runs
+// (SPEC §6.12; review of 2026-12-01: before, it started after 15 s beside a
+// loan whose KILL hung). It returns the loans still alive at the end (the
+// caller then fails the start as busy), and the memory of those that are
 // gone and when the last of them went (by their asks).
-func (t *targetSide) waitVictims(j *tjob) (alive, freed int64, gone time.Time) {
+func (t *targetSide) waitVictims(j *tjob) (alive []string, freed int64, gone time.Time) {
 	t.mu.Lock()
 	victims := j.victims
 	t.mu.Unlock()
 	if len(victims) == 0 {
-		return 0, 0, time.Time{}
+		return nil, 0, time.Time{}
 	}
-	deadline := t.d.now().Add(holdVictimWait)
+	deadline := t.d.now().Add(t.d.t.HoldVictimWait)
 	for {
-		var alive int64
+		alive = alive[:0]
 		t.mu.Lock()
 		for _, id := range victims {
 			if v := t.jobs[id]; v != nil && v.started && !v.ended {
-				alive += v.Alloc.Mem
+				alive = append(alive, id)
 			}
 		}
 		t.mu.Unlock()
-		if alive == 0 || !t.d.now().Before(deadline) {
-			if alive > 0 {
-				t.d.logf("target: job %s of the held class starts while loans it ended still run (%s)", j.ID, holdVictimWait)
-			}
+		if len(alive) == 0 || !t.d.now().Before(deadline) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -510,6 +506,9 @@ func (t *targetSide) waitVictims(j *tjob) (alive, freed int64, gone time.Time) {
 		}
 	}
 	t.mu.Unlock()
+	if len(alive) == 0 {
+		alive = nil
+	}
 	return alive, freed, gone
 }
 

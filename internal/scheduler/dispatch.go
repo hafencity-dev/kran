@@ -1025,7 +1025,10 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 			sh.mem, sh.cpu, sh.freeMem, sh.freeCPU, sh.note = x.mem, x.cpu, x.freeMem, x.freeCPU, x.note
 			if c.outside {
 				// The room it may not use is named (SPEC §6.12).
-				sh.holdText = c.v.e.st.AcceptRule.Hold.Back() + loanWords(j, c.v.e.st)
+				sh.holdText = c.v.e.st.AcceptRule.Hold.Back() + loanWords(j, c)
+			} else if c.holdClass {
+				// A job of the class names the loans it was judged without.
+				sh.note += classLoansNote(c)
 			}
 		}
 		anyMem = anyMem || sh.mem

@@ -56,6 +56,7 @@ func testTiming() Timing {
 	t.SlotWait = 3 * time.Second
 	t.PrestartTimeout = 10 * time.Second
 	t.KillGrace = 300 * time.Millisecond
+	t.HoldVictimWait = 5 * time.Second
 	t.CLIDropGrace = 2 * time.Second
 	t.StdinWindow = 64 << 10
 	t.StdinQueue = 256 << 10
