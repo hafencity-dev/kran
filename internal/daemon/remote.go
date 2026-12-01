@@ -58,9 +58,15 @@ func (e *treeFailure) Unwrap() error { return e.err }
 
 // scanFailure is a start that failed because this origin could not scan the
 // job's tree. The scan comes before job.start, so the message says that
-// nothing of the job ran, for whoever reads it as the job's end.
-func scanFailure(err error) error {
-	return &treeFailure{fmt.Errorf("scan workspace: %w; nothing of the job ran", err)}
+// nothing of this start ran, for whoever reads it as the job's end: nothing
+// of the job, or, when it was started before (SPEC §6.1 step 8), nothing of
+// this attempt.
+func scanFailure(err error, attempt int) error {
+	ran := "nothing of the job ran"
+	if attempt > 1 {
+		ran = fmt.Sprintf("nothing of attempt %d ran (an earlier attempt of the job had been started)", attempt)
+	}
+	return &treeFailure{fmt.Errorf("scan workspace: %w; %s", err, ran)}
 }
 
 // evictedError: the job ran on lent memory and kran's lending ended it
@@ -138,7 +144,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	scanDone()
 	scanTick.Stop()
 	if err != nil {
-		return fail(scanFailure(err))
+		return fail(scanFailure(err, job.Attempt))
 	}
 	repoID := m.RepoID
 	if repoID == "" {
@@ -214,7 +220,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		// The target holds room for the job now: this scan waits for no slot.
 		if m, err = d.deps.Scanner.Scan(workspace.Urgent(pctx), spec.Workspace, spec.SyncInclude, spec.SyncExclude); err != nil {
 			leave()
-			return fail(scanFailure(err))
+			return fail(scanFailure(err, job.Attempt))
 		}
 	}
 	if err != nil {

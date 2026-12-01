@@ -2304,8 +2304,9 @@ cache, as an older target does.
   has. The ceiling is twice the longest waits a job's start otherwise has
   (10 minutes, `HandoverTTL` and `SyncRetryWait`). The error names the
   workspace (and the submodule), the time waited and the paths listed so
-  far; as a job's failed start it adds that nothing of the job ran: the scan
-  precedes `job.start`. The job then goes on as after any failed start
+  far; as a job's failed start it adds that nothing of the job ran, because
+  the scan precedes `job.start` (for a job kran starts again, §6.1 step 8:
+  that nothing of this attempt ran and an earlier one had been started). The job then goes on as after any failed start
   (§6.1 step 6): another node, which scans again, or here; where
   `--remote` or `--no-fallback` leaves it no place, it ends with kran's 125
   (§11).

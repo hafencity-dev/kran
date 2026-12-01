@@ -409,6 +409,8 @@ type fakeScanner struct {
 	failRoot string
 	// failErr is that scan's error (nil: a git that exits 128).
 	failErr error
+	// failFrom: only the failFrom-th scan and later ones fail (0: all).
+	failFrom int
 	// scanGate: a scan waits until it is closed (nil: no wait); scanned
 	// is told (non-blocking) when a scan reached the gate.
 	scanGate chan struct{}
@@ -422,7 +424,7 @@ func (s *fakeScanner) Scan(ctx context.Context, ws proto.Workspace, include, exc
 	s.mu.Lock()
 	s.scans++
 	s.urgent = append(s.urgent, workspace.IsUrgent(ctx))
-	broken, failErr := s.failRoot != "" && s.failRoot == ws.Root, s.failErr
+	broken, failErr := s.failRoot != "" && s.failRoot == ws.Root && s.scans >= s.failFrom, s.failErr
 	gate, scanned := s.scanGate, s.scanned
 	s.mu.Unlock()
 	if gate != nil {
