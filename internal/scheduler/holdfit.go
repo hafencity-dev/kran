@@ -205,6 +205,7 @@ type heldRoom struct {
 	pools []heldPool
 	grow  int64 // of the VM's growth (view.go, hold)
 	vmMem int64
+	reuse int64 // of the pages loans left in the VM (view.go, vmReuse)
 }
 
 type heldPool struct {
@@ -224,6 +225,8 @@ func (r heldRoom) apply(sign int) {
 	r.v.vmHeldGrow += k * r.grow
 	r.v.vmClaimed += k * r.vmMem
 	r.v.vmHeldClaimed += k * r.vmMem
+	r.v.vmReuse -= k * r.reuse
+	r.v.vmHeldReuse += k * r.reuse
 }
 
 func (h hold) apply(sign int) {

@@ -357,6 +357,11 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			// Another origin filled the node first (our view of it lags by
 			// up to one metrics interval): it is busy, not broken.
 			why := strings.TrimPrefix(pe.err.Error(), "admission: ")
+			if code == codeBusy {
+				// A job of the node's hold class names the loans there
+				// (SPEC §6.12).
+				why += d.deps.Sched.ClassBehindLoans(p.Node, spec)
+			}
 			e.unplace()
 			e.setState(proto.JobQueued, "waiting: "+why)
 			if spec.Req.Node == p.Node || spec.NoFallback || spec.Req.Prefer == proto.PreferRemote {

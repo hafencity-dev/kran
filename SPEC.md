@@ -3792,18 +3792,46 @@ held room to jobs outside the class while no job of the class needs it
   machine's admission, in every bound a loan holds: its booking (ledger,
   CPUs), its ask (the ask bounds), its memory in the live figure of the
   pool that holds it, the host's live figure, the VM's growth claim and the
-  host's reserve guard as far as its unused memory set them, the job count
-  (`accept.max_jobs`), and its workspace slot (its repository and slot
-  location travel in `hold_loans`). A reservation a waiting job of the
-  class makes there holds the machine for every other job too. `free` and
-  `free_by_runtime`, what a job of the class gets, count the loans as free.
+  host's reserve guard, the job count (`accept.max_jobs`), and its
+  workspace slot (its repository and slot location travel in
+  `hold_loans`). A reservation a waiting job of the class makes there holds
+  the machine for every other job too. `free` and `free_by_runtime`, what a
+  job of the class gets, count the loans as free.
+* The memory a loan uses comes back too, not only what it has not used
+  yet: what it uses now by the node's reading of it (`hold_loans.jobs[].used`
+  for another origin's loan), not capped at its booking, since it gives
+  back the pages it holds, also beyond its booking. A loan on the host gives
+  the host's live figure what it uses. A loan in the node's VM gives the VM
+  its booking or its use, whichever is more, and the host what it uses: as
+  available memory where the VM hands what its guest frees back to the host
+  (`vm_returns_free`), else as pages the VM keeps, which the next jobs in
+  the VM take first and so take that much less from the host (a job on the
+  host gets nothing from them there). The host's live figure, the "its
+  Linux VM would take N more of it" charge, the reserve guard (`placed`)
+  and the guards that charge a job in the VM in full (VM not measured from
+  inside, host short, pressure not reported) all count it; the host's own
+  pressure verdict is a reading and changes only with the next one. Why
+  (2026-12-01, macbook-main): a VM whose holdings are not measured, a loan
+  using 10.6 GiB of its 11, and a 13 GiB job of the class 0.3–0.9 GiB short
+  of the Mac's live memory for five minutes; the loan was never ended,
+  because a loan ends only when the class's job is admitted. The limit:
+  the job is admitted before those pages are free. Its command starts once
+  the loans it ended are gone (at most 15 s, below); until the guest frees
+  their pages, and on a VM that hands them back until the host has them,
+  the host may hold up to their size more than kran counts, for seconds,
+  within the owner's reserve. A reading of the use older than the node's
+  last sample can count memory a loan already let go of; the reserve takes
+  that too.
 * When the class comes: the admission of a job of the class that does not
   fit beside the loans (the loans that stay judged at their ask for CPUs:
   one booked low may grow back) picks loans one at a time until it fits:
   while its repository has no free slot, the newest loan holding such a
   slot; else the newest loan (the least work lost). It admits the job in
   the same call (a job of the class larger than the machine, which runs
-  alone, ends every loan) and ends them at once (KILL, no grace; a
+  alone, ends every loan), keeping any loan picked first that the job
+  turns out not to need beside the later ones (no loan ends for nothing;
+  a job that does not fit even with every loan gone is refused, says so,
+  names the loans and ends none) and ends them at once (KILL, no grace; a
   container by `docker kill`, a native job by its cgroup or process group;
   a loan not started yet loses its reservation and its origin's next step
   is told busy). The KILL is sent again at every sweep while the loan
@@ -3825,11 +3853,24 @@ held room to jobs outside the class while no job of the class needs it
   made firm; these ends do not use up `MaxEvictionRestarts`).
 * Versions: an older origin never asks for a loan (the machine holds the
   room from it as before); an older machine says no `hold.lend`, so no
-  origin asks it. While a connected linked machine does not know loans, the
+  origin asks it. The use a loan gives back for the class
+  (`hold_loans.counts_use`) needs both ends: an origin that counts it may
+  ask an older machine for a job of the class that machine refuses as busy
+  beside what its loans use, as before; the origin then names the loans and
+  the machine's version in the job's reason. An older origin does not
+  count it, so it asks a newer machine for such a job only when it fits by
+  the older rule, as before. An origin counts another origin's loan's use
+  only where the machine reports it (`used`). While a connected linked machine does not know loans, the
   machine lends nothing, says which one, and ends running loans at once
   (its jobs of the class could not see them as free).
-* What others see: `hold_loans` (`open`, `why`, each loan's job, booking,
-  ask, VM and since when it is being ended, `evicted_today`); `kran status`:
+* Why a job waits: one that may borrow but needs more than a loan may take
+  is told which: "this job counts 4.3 CPUs where a loan may take 4", the
+  memory, or both. A job of the class judged without the loans says its
+  figures count them as ended and names them ("counted with the 2 jobs on
+  its held room (a, b) ended").
+* What others see: `hold_loans` (`open`, `why`, `counts_use`, each loan's
+  job, booking, ask, use, VM and since when it is being ended,
+  `evicted_today`); `kran status`:
   `… · 10 cpus, 16.0 GiB of the held room lent to 3 jobs that may be started
   again (ended when the class needs it) · 2 jobs ended for the held class
   today`, or `held room not lent: <why>`.

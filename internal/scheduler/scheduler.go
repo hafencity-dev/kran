@@ -46,6 +46,10 @@ type Scheduler interface {
 	// node's live metrics) from memory it may still grow into, instead of
 	// assuming every job uses its full allocation after a short ramp-up.
 	UpdateJobUsage(jobID string, live proto.Resources)
+	// ClassBehindLoans says, after node refused a job of its hold class
+	// as busy, which loans run there and whether the node counted them as
+	// ended (SPEC §6.12): "" where none runs or the job is not of its class.
+	ClassBehindLoans(node string, spec proto.JobSpec) string
 	// Admit is the target side of two-phase admission (proto.PeerAdmit): it
 	// reserves resources on this node for a job placed here by another
 	// origin, or returns an *AdmitError saying why not. Release frees it.

@@ -880,7 +880,7 @@ func (s *sched) Snapshot() Snapshot {
 		}
 		if name == s.opts.Origin && (holdLend(v.e.st) != nil || len(v.loans) > 0) {
 			open, why := s.holdLendState(now)
-			snap.HoldLoans = &proto.HoldLoans{Open: open, Why: why, Jobs: v.loansReport()}
+			snap.HoldLoans = &proto.HoldLoans{Open: open, Why: why, Jobs: v.loansReport(), CountsUse: true}
 		}
 		var use proto.Resources
 		for _, a := range v.e.allocs {
