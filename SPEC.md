@@ -1171,9 +1171,7 @@ never has a booking lent, by any scheduler.
   does every scheduler for its jobs there. A figure received is held
   within the bounds the config enforces (10 s to 10 min, 30 s to 30 min),
   and one that is zero, negative or not a number counts as the old one,
-  never as no first measurement (`proto.CPULend.Durations`). The idle reading that keeps a
-  job's memory ask (`unmeasuredUse`, below) still reads 5 minutes of CPU
-  peaks: it is a rule of memory.
+  never as no first measurement (`proto.CPULend.Durations`).
   Why sooner: the figures before held a job's whole ask for its first 2
   minutes and, after a compile's peak, for 5 minutes more. On 2026-12-01 a
   node with 22 usable cores had 21 of them booked by five jobs that used
@@ -1440,17 +1438,66 @@ never has a booking lent, by any scheduler.
   0.06 GiB for an hour, while jobs waited for memory. In a runtime with
   memory of its own the same containers were counted twice: at their
   peaks for the node and inside the creator's ask for the job.
-* *An idle reading is no measurement.* A job whose readings (with the
-  containers it created, above), after its warm-up, show less than 0.25
-  CPUs at their most over the last 5 minutes keeps its memory ask (its
-  CPUs are lent as before, at least one CPU over what it shows): such a
-  reading does not tell what the job uses. On 2026-11-26 a job on
-  mariuspc read about 0.004 CPUs (peaks 0.09) and 40 MiB for 30 minutes
-  while a container it had started through the Docker socket did its
-  work; a node whose CPU reader fails reads the same. Since its created
-  containers are in its reading, what is left idle is a job that waits
-  for real or whose work runs out of view (above: a raw socket, a server
-  another job created), and that keeps its ask.
+* *An idle reading is a measurement* (with one exception, below). A job
+  whose readings (with the containers it created, above) show it idle
+  after its warm-up, that is under 0.25 CPUs at their most over the last 5
+  minutes, is booked by its use and rise like every job, never above its
+  ask. What it booked and does not use is lent as every job's is: only to
+  a job that may be started again (*borrowers go first*, below), and only
+  within what the node measures as free, which a borrower must fit beside
+  what every placed job has not used yet (*live memory*, guard (c)); a
+  job that may not be started again still needs every job's ask beside it.
+  Work a job runs out of its reading (a container started through a raw
+  Docker socket, a server another job created) uses memory the node's
+  measurement already holds. When that work or the job itself grows, its
+  booking follows at the next reading (its use plus what it grew),
+  admission stops while the node is short (then every job counts its ask),
+  and within one kernel's kill order a borrower goes before a lender:
+  kran gives a borrower 1000 on native jobs and on rootful and rootless
+  Docker alike (on rootless Docker only the borrower's score is set, a
+  raise above the daemon's inherited one, measured 2026-12-01: 200
+  inherited, 1000 read back; every other job keeps the inherited score).
+  A job inside its warm-up books as before.
+  *The exception:* on a Linux node while a native kran job is booked
+  there, an idle job keeps its memory ask, as before 2026-12-01 (native or
+  container, not one in a runtime with memory of its own). Native jobs run
+  in kran.slice, whose `MemoryMax` follows the machine's available memory
+  less the reserve (§6.13); container jobs run in Docker's own cgroups,
+  outside it. A lender that wakes on room a borrower took pushes the
+  machine below its reserve, the slice's limit falls to what the slice
+  holds or below it (`memory.current + available − reserve`, at least
+  1 GiB), and the kernel ends a native job there, the waking lender itself
+  or another, whether or not it may be started again; the borrower, in
+  Docker's cgroups, is no candidate. Lending an idle job's room there
+  could end a job that was never allowed to be ended, so it is not lent.
+  And on a Linux node while a native kran job that may not be started
+  again is booked there, no container job borrows (its ask must fit beside
+  every job's ask): the same mechanism ends that native job when a
+  *working* lender grows back faster than its booking follows; a native
+  borrower is inside the slice, first there, and borrows as before.
+  The same holds on a node whose container runtime says it gives
+  borrowers no kill score (`no_kill_score` in its runtime): an idle job
+  there keeps its memory ask, since a lender waking into the machine's
+  out-of-memory could be the job the kernel ends. No runtime of this
+  version says so (rootless Docker takes the borrower's raise); the field
+  stays for a runtime that cannot.
+  The scheduler of the node itself knows every job booked there and
+  decides admission by this rule; an origin that does not know the node's
+  native jobs may see more room there and is refused (`busy`).
+  Why (2026-12-01, 13:20 to 13:37 UTC, a node of the mesh): a job whose database
+  tests ran in a Postgres container read 0.01 CPUs and 0.4 GiB for 43
+  minutes and kept its 13.5 GiB ask, on a node with 0 MiB of live memory
+  free, while jobs waited; over five readings of the mesh 14 to 17 GiB
+  were booked so and not used. The rule it replaces (from 2026-11-26: a
+  job reading under 0.25 CPUs over 5 minutes kept its memory ask) was
+  made for a job whose work ran in a container out of its reading. Such
+  containers are in the job's reading since (above), and what is still
+  out of it is in the node's measured memory, which every borrower must
+  fit: the ask it kept covered only that work's growth beyond the
+  measurement, which the next reading, the guards and the kill order meet
+  for every job alike, except across kran.slice (the exception above).
+  No floor at the job's own earlier peak: the work the rule was for is not
+  in that peak either.
 * *No exception for firm jobs or the hold class* (the owner's decision of
   2026-11-26: "the land gate's walls and every other job are booked the
   same way"). A `--firm` job and a job of the node's `[accept.hold]`
@@ -1801,8 +1848,8 @@ applies to it. A runtime with memory of its own has a pool of its own:
   server that outlives its job stands at 0 with the owner's processes (§6.8)
   and so goes after kran's jobs, firm and class jobs (kept, 50) among them.
   Why 10 minutes: twice the 5 minutes of readings by which a job's booking
-  (`top`) and an idle reading are judged; a server used again within the
-  window never counts below that use, and one its tool stops only after
+  (`top`) is judged; a server used again within the window never counts
+  below that use, and one its tool stops only after
   hours idle is booked by its use for nearly all of them. Too short costs
   more wakes into handed-out room, too long only room held for a while. Why
   the margin: an idle database server drifts by tens of MiB (autovacuum,
@@ -3480,7 +3527,12 @@ cache, as an older target does.
   `labels` Docker would take instead loses the label). It sends every request with `Connection:
   close`, one request per connection, so nothing follows a request unread.
   Updates, execs and every other request pass unchanged. On rootless Docker
-  kran sets no score. The score is given only at create time (the `docker
+  kran sets only a borrower's 1000 (and the proxy raises what a borrower
+  creates to it): a raise above the daemon's own score needs no privilege
+  (measured 2026-12-01 on a rootless node: a container inherits 200, and
+  `--oom-score-adj 1000` reads back 1000), while 900, 500, 100 or 50 may
+  lie below the inherited score and be refused, so the others keep it and
+  a borrower still goes first. The score is given only at create time (the `docker
   run` of a job container kran creates, a job's create request through the
   proxy): never with `docker update`, never through `/proc`, never to a
   container kran finds or did not start.

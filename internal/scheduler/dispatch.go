@@ -296,8 +296,9 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	c.holdClass = inHoldClass(v.e.st, j.accept)
 	c.elsewhere = prefersElsewhere(v, j.accept)
 	c.noMemLend = noMemLendOn(v.e.st, rt.rt.Kind)
-	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held, noBorrow: !mayBorrowOn(v.e.st, j.mayBorrow, c.holdClass, c.noMemLend),
-		holds: nodeHolds(v.e.st) && j.mayBorrow && !c.holdClass}
+	besideFixed := j.mayBorrow && rt.rt.Kind == proto.RuntimeContainer && v.fixedNative
+	c.ak = ask{cpu: c.cpu, mem: c.mem, held: c.held, noBorrow: !mayBorrowOn(v.e.st, j.mayBorrow, c.holdClass, c.noMemLend) || besideFixed,
+		holds: nodeHolds(v.e.st) && j.mayBorrow && !c.holdClass, besideFixed: besideFixed}
 	c.mem = admissionMem(v.e.st, rt.rt.Kind, rt.vm, c.mem, admissionNeed(j.est), c.noMemLend)
 	c.needCPU, c.needMem = c.cpu+c.held.CPUs, c.mem+c.held.Mem
 	if !c.oversize {
@@ -817,7 +818,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		learnedMem: j.est.LearnedMem, memCurve: j.est.MemCurve, holdClass: c.holdClass, noMemLend: c.noMemLend, borrows: pl.Borrows,
 		facts: j.accept, noDocker: j.req.NoDocker, rid: ridOf(j), holdLoan: c.loan,
 		end:  now.Add(time.Duration((c.overhead + c.run) * float64(time.Second))),
-		repo: j.repo, root: j.root, pl: pl, passed: c.passes, passedFirst: c.passFirst,
+		repo: j.repo, root: j.root, pl: pl, passed: c.passes, passedFirst: c.passFirst, mayRerun: j.mayBorrow,
 	}
 	if c.holdClass && c.v.self && c.v.base != nil {
 		// A job of this node's hold class placed here by this node itself

@@ -392,8 +392,8 @@ func scanKeys(dec *json.Decoder, names ...string) (map[string]json.RawMessage, e
 // machine's own containers. This is a default against accidents, not a
 // fence: the job can reach Docker's own socket, a privileged exec can
 // re-score a container, and build steps run at dockerd's score (SPEC
-// §6.8). score <= 0 (rootless Docker, or an image of an older kran):
-// nothing changes.
+// §6.8). score <= 0 (rootless Docker for a job that is no borrower, or an
+// image of an older kran): nothing changes.
 func applyOOMScore(hc map[string]json.RawMessage, score int) bool {
 	if score <= 0 {
 		return false

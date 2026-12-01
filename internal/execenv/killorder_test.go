@@ -27,7 +27,8 @@ import (
 // for the kinds of job (SPEC §6.3, §6.8 kill order). A job on lent memory
 // (a borrower) gets oom_score_adj 1000, one without --mem (the node's
 // default cap, or none) 900, one with --mem 500, one that may lend memory
-// 100; on rootless Docker kran sets neither the score nor the nofile limit.
+// 100; on rootless Docker kran sets only a borrower's 1000 (a raise above
+// the daemon's inherited score) and no nofile limit.
 // Never --oom-kill-disable.
 func TestCtrLimitArgsKillOrder(t *testing.T) {
 	for _, c := range []struct {
@@ -57,6 +58,12 @@ func TestCtrLimitArgsKillOrder(t *testing.T) {
 			[]string{"--ulimit", "nofile=65536:524288", "--memory", "17179869184", "--memory-swap", "17179869184",
 				"--cpus", "4.00", "--oom-score-adj", "500"}},
 		{"rootless Docker", superSpec{MemMax: 8 * gib, MemDefault: true}, true,
+			[]string{"--memory", "8589934592", "--memory-swap", "8589934592"}},
+		{"borrower on rootless Docker", superSpec{MemMax: 8 * gib, MemDefault: true, Borrower: true}, true,
+			[]string{"--memory", "8589934592", "--memory-swap", "8589934592", "--oom-score-adj", "1000"}},
+		{"lender on rootless Docker", superSpec{MemMax: 8 * gib, MemDefault: true, LendsMem: true}, true,
+			[]string{"--memory", "8589934592", "--memory-swap", "8589934592"}},
+		{"firm job on rootless Docker", superSpec{MemMax: 8 * gib, Kept: true, NodeLendsMem: true}, true,
 			[]string{"--memory", "8589934592", "--memory-swap", "8589934592"}},
 	} {
 		// The CPU arguments of accept.cpu_cap = "ask", kran's before the CPU
@@ -326,7 +333,7 @@ func TestCtrOOMScoreInRealContainer(t *testing.T) {
 	for _, c := range []struct {
 		spec superSpec
 		want string
-	}{{superSpec{MemMax: 256 << 20, MemDefault: true, CPUs: 1}, "1000"}, {superSpec{MemMax: 256 << 20, CPUs: 1}, "500"}} {
+	}{{superSpec{MemMax: 256 << 20, MemDefault: true, CPUs: 1}, "900"}, {superSpec{MemMax: 256 << 20, CPUs: 1}, "500"}} {
 		args := append([]string{"run", "--rm", "--pull", "never", "--label", "kran.ns=kran-test"}, ctrLimitArgs(&c.spec, false)...)
 		args = append(args, image, "cat", "/proc/self/oom_score_adj")
 		out, err := exec.CommandContext(context.Background(), cli, args...).CombinedOutput()

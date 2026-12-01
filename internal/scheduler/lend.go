@@ -31,7 +31,13 @@ import (
 // node ending its youngest low-priority job that may be started again
 // (SPEC §6.3, daemon/squeeze.go). Every job's memory is booked so, a firm
 // one and one of the node's hold class too (booksByUse); they keep their
-// CPU ask and their kept place in the kill order.
+// CPU ask and their kept place in the kill order. A job whose readings
+// show it idle is booked so too (SPEC §6.3: an idle reading is a
+// measurement): room it booked and does not use is lent only to a job that
+// may be started again, only within what the node measures as free
+// (pool.liveMem), and what the job's work uses out of its reading is in
+// that measurement. Except on a Linux node while a native kran job is
+// booked there (idleKeepsAskOn): there an idle job keeps its memory ask.
 //
 // Memory by age: a job whose curve family has a use curve
 // (Estimate.MemCurve) is booked, from its admission, at the curve's entry
@@ -46,8 +52,8 @@ const (
 	lendFactor    = 1.5
 	lendCPUMargin = 1.0
 	// lendCPUWindow is the window of CPU peaks the idle test
-	// (unmeasuredUse) reads, a rule of memory that stays as it was; a
-	// job's CPU booking reads the node's cpu_lend_window (cpuLendOf).
+	// (unmeasuredUse) reads, a rule of memory; a job's CPU booking reads
+	// the node's cpu_lend_window (cpuLendOf).
 	lendCPUWindow = 5 * time.Minute
 	// lendCPUBucket: CPU peaks are kept per bucket of this length, for
 	// cpuPeakKeep (the longest cpu_lend_window a node may set).
@@ -58,25 +64,53 @@ const (
 	lendMemWindow = 5 * time.Minute
 	lendMemBucket = 30 * time.Second
 	// lendIdleCPU: a job whose readings showed less than this many CPUs at
-	// their most over lendCPUWindow, after its warm-up, is not measured by
-	// them (unmeasuredUse). The job of 2026-11-26 read about 0.004 CPUs
-	// with peaks of 0.09; a docs check that works reads 0.3 steadily.
+	// their most over lendCPUWindow, after its warm-up, reads idle
+	// (unmeasuredUse). The job of 2026-11-26 read about 0.004 CPUs with
+	// peaks of 0.09; a docs check that works reads 0.3 steadily.
 	lendIdleCPU = 0.25
 )
 
 // unmeasuredUse reports a job whose readings, after its warm-up, show it
 // doing nothing: at most lendIdleCPU over the whole of lendCPUWindow. Such
-// a reading does not tell what the job uses: its work runs where the
-// reading does not look (2026-11-26, mariuspc: a job read 0 CPUs and 40 MiB
-// for 30 minutes while the container it had started through the Docker
-// socket did its work), or the node's reader is broken. It keeps its
-// memory ask, as a job without readings does; a job that idles for real
-// keeps it too, which costs only room that sits unused anyway (SPEC §6.3).
+// a job keeps its memory ask only where the room it would lend could cost
+// a job that may not be started again (idleKeepsAsk); elsewhere its
+// reading is a measurement like any other (SPEC §6.3).
 func (a *allocation) unmeasuredUse(now time.Time) bool {
 	if a.live == nil || now.Sub(a.liveSince) < lendWarmup {
 		return false
 	}
 	return math.Max(a.recentCPU(now, lendCPUWindow), a.live.CPUs) < lendIdleCPU
+}
+
+// idleKeepsAskOn reports whether an idle job on the node keeps its memory
+// ask (SPEC §6.3, "An idle reading"): on a Linux node while a native kran
+// job is booked there. Native jobs run in kran.slice, whose MemoryMax
+// follows the machine's available memory less the reserve; a container
+// lender that wakes on room a borrower took pushes the machine below its
+// reserve, the slice's limit falls to what it holds, and the kernel ends a
+// native job there, not the borrower, which runs outside the slice. A job
+// in a runtime with memory of its own (vm) grows inside its VM.
+//
+// And on a node whose container runtime says it gives borrowers no kill
+// score (proto.Runtime.NoKillScore; none in this version, rootless Docker
+// included): there a borrower is not first in the kernel's kill order, and
+// a lender that wakes into the machine's out-of-memory may be the job the
+// kernel ends.
+func idleKeepsAskOn(st proto.NodeState, allocs map[string]*allocation) bool {
+	for _, rt := range st.Info.Runtimes {
+		if rt.Kind == proto.RuntimeContainer && rt.NoKillScore {
+			return true
+		}
+	}
+	if st.Info.OS != "linux" {
+		return false
+	}
+	for _, a := range allocs {
+		if a.rt != proto.RuntimeContainer {
+			return true
+		}
+	}
+	return false
 }
 
 // memSpan is the least and the most memory a job used in one bucket of
@@ -239,6 +273,27 @@ func noMemLendOn(st proto.NodeState, rt proto.RuntimeKind) bool {
 	return rt != proto.RuntimeContainer && st.Info.OS == "darwin"
 }
 
+// fixedNativeOn reports a Linux node on which a native kran job that may
+// not be started again is booked (SPEC §6.3): there no container job
+// borrows. Native jobs run in kran.slice, whose MemoryMax follows the
+// machine's available memory less the reserve; a container borrower runs
+// outside it, so when a lender grows back into what it lent (an idle one
+// that wakes, or a working one faster than its booking follows) the
+// slice's limit falls and the kernel ends a job inside the slice, not the
+// borrower. A native borrower is inside the slice, first there (score
+// 1000), and may borrow as before.
+func fixedNativeOn(st proto.NodeState, allocs map[string]*allocation) bool {
+	if st.Info.OS != "linux" {
+		return false
+	}
+	for _, a := range allocs {
+		if a.rt != proto.RuntimeContainer && !a.mayRerun {
+			return true
+		}
+	}
+	return false
+}
+
 // mayBorrowOn reports whether a job may be placed on lent memory on the
 // node (SPEC §6.3): only a job that may be started again (JobSpec.MayBorrow,
 // which also keeps firm jobs out), and that kran can rank first in the
@@ -332,10 +387,10 @@ func (a *allocation) bookingBelowUse(st proto.NodeState, now time.Time) proto.Re
 		p := math.Max(a.recentCPU(now, window), a.live.CPUs)
 		b.CPUs = math.Min(a.res.CPUs, math.Max(p*lendFactor, p+lendCPUMargin))
 	}
-	// An idle reading is no measurement of memory: the job keeps its memory
-	// ask (its CPUs are lent as before, at least one CPU more than it shows:
-	// a CPU lent slows, it kills nothing).
-	if a.unmeasuredUse(now) {
+	// An idle reading where the room it lends could cost a job that may not
+	// be started again (idleKeepsAskOn): the job keeps its memory ask (its
+	// CPUs are lent as before).
+	if a.idleKeepsAsk && !a.vm && a.unmeasuredUse(now) {
 		return b
 	}
 	if c, on := a.curveBooking(now); on && booksByUse(st, a.noMemLend || noMemLendOn(st, a.rt)) {
