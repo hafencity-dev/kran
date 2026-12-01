@@ -128,27 +128,156 @@ func TestLendBookingNeverBelowUse(t *testing.T) {
 	pending(t, e.s.Submit(newJob("k", "y", 1, 10*gib, 600, onNode("there"), rerunnable())))
 }
 
-// A job whose readings show it doing nothing after its warm-up is not
-// measured by them (2026-11-26, mariuspc: a job read 0 CPUs and 40 MiB for
-// 30 minutes while the container it had started did its work): it keeps
-// its memory ask (its CPUs are lent as ever, at least one CPU over what it
-// shows), and no job needing that memory borrows it; a job that shows a
-// little CPU is booked by its use, and one idle reading among busy ones
-// changes nothing.
-func TestLendIdleReadingIsNotAMeasurement(t *testing.T) {
-	idle := proto.Resources{CPUs: 0.09, Mem: 40 << 20} // its peaks; mostly 0.004
-	e := lendSetupUse(t, nil, idle)
-	e.step(10*time.Minute, idle)
-	if b := e.booked(); b.Mem != askA.Mem || b.CPUs != 1.09 {
-		t.Fatalf("a job reading 0.09 CPUs at most for 10 minutes books %+v, want its memory ask and 1.09 CPUs", b)
-	}
-	pending(t, e.s.Submit(bJob(rerunnable())))
+// idleEnv is a node as one stood on 2026-12-01 at 13:20Z: a job of 4
+// CPUs and 13.5 GiB ("a", no learned need, its work in a server out of
+// its reading) on a node of 64 GiB with a 4 GiB reserve, whose measured
+// available memory is base less what a and b use now (b: a job placed
+// beside a later) and less outside, what the node's other processes use
+// (a's server among them), set after a's admission.
+type idleEnv struct {
+	t          *testing.T
+	clk        *fakeClock
+	s          *sched
+	base       int64
+	useA, useB proto.Resources
+	bPlaced    bool
+	outside    int64
+	mut        func(n *proto.NodeState)
+}
 
-	busy := proto.Resources{CPUs: 0.3, Mem: 4 * gib}
-	f := lendSetupUse(t, nil, busy)
-	f.step(lendWarmup, busy)
-	f.step(2*time.Second, proto.Resources{CPUs: 0, Mem: 4 * gib})
-	if b := f.booked(); b.Mem != 4*gib || b.CPUs >= askA.CPUs {
-		t.Fatalf("a busy job with one idle reading books %+v, want its use", b)
+const idleAsk = 27 * gib / 2 // 13.5 GiB
+
+var idleUse = proto.Resources{CPUs: 0.01, Mem: 2 * gib / 5} // 0.4 GiB
+
+func newIdleEnv(t *testing.T, base, outside int64, mut func(n *proto.NodeState), aOpts ...jobOpt) *idleEnv {
+	t.Helper()
+	e := &idleEnv{t: t, clk: &fakeClock{t0}, base: base, useA: idleUse, mut: mut}
+	e.s = schedAt(t, e.clk, "here", smallOrigin(t0), e.node(t0))
+	pl := placed(t, e.s.Submit(newJob("a", "x", 4, idleAsk, 3600, append([]jobOpt{onNode("there")}, aOpts...)...)))
+	if pl.Node != "there" {
+		t.Fatalf("a: %+v", pl)
+	}
+	e.outside = outside
+	e.clk.Advance(2 * time.Second)
+	e.step(0)
+	return e
+}
+
+func (e *idleEnv) node(now time.Time) proto.NodeState {
+	n := lender(now)
+	n.Metrics.MemAvailable = e.base - e.outside - e.useA.Mem - e.useB.Mem
+	if e.mut != nil {
+		e.mut(&n)
+	}
+	return n
+}
+
+// step advances the clock by d in readings every 2 s.
+func (e *idleEnv) step(d time.Duration) {
+	end := e.clk.Now().Add(d)
+	for {
+		e.s.UpdateJobUsage("a", e.useA)
+		if e.bPlaced {
+			e.s.UpdateJobUsage("b", e.useB)
+		}
+		e.s.UpdateNode(e.node(e.clk.Now()))
+		e.s.UpdateNode(smallOrigin(e.clk.Now()))
+		if !e.clk.Now().Before(end) {
+			return
+		}
+		e.clk.Advance(min(2*time.Second, end.Sub(e.clk.Now())))
+	}
+}
+
+func (e *idleEnv) booked(id string) proto.Resources {
+	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	e.s.view("there", e.clk.Now())
+	return e.s.jobs[id].alloc.book
+}
+
+// An idle reading is a measurement (SPEC §6.3): the job of
+// 2026-12-01 that read 0.01 CPUs and 0.4 GiB for 43 minutes of a 13.5 GiB
+// ask (its database tests ran in a Postgres container out of its reading)
+// is booked at the 0.4 GiB it uses. The node offers the rest only to a job
+// that may be started again, and only within what it measures as free:
+// 12 GiB available less the 4 GiB reserve is 8, so a 7 GiB borrower starts
+// and then a 2 GiB one waits, though the ledger has 50 GiB left. A job
+// that may not be started again still needs a's whole ask beside it.
+func TestLendIdleJobIsBookedByItsUse(t *testing.T) {
+	e := newIdleEnv(t, 56*gib, 44*gib-idleUse.Mem, nil)
+	e.step(43 * time.Minute)
+	if b := e.booked("a"); b.Mem != idleUse.Mem || b.CPUs != 1.01 {
+		t.Fatalf("a job reading 0.01 CPUs and 0.4 GiB for 43 minutes books %s and %g CPUs, want the 0.4 GiB it uses and 1.01 CPUs", fmtBytes(b.Mem), b.CPUs)
+	}
+	pl := placed(t, e.s.Submit(newJob("b", "y", 1, 7*gib, 600, onNode("there"), rerunnable())))
+	if !pl.Borrows {
+		t.Fatalf("b starts on room a booked and does not use, so it borrows: %+v", pl)
+	}
+	pending(t, e.s.Submit(newJob("c", "y", 1, 2*gib, 600, onNode("there"), rerunnable())))
+	pending(t, e.s.Submit(newJob("d", "z", 1, 1*gib, 600, onNode("there"))))
+}
+
+// An idle job that wakes and allocates (SPEC §6.3): a, idle at 0.4 GiB for
+// ten minutes, lends; b (7 GiB, may be started again) starts beside it
+// within the node's measured free memory (24 − 4 reserve = 20 GiB). At the
+// first reading of a at 4 GiB it books 4 plus the 3.6 it grew, 7.6 GiB, and
+// what is left live (13.4 available − 4 − 3.6 not used yet) keeps a 6 GiB
+// borrower out. When a grows to 12 GiB the node is short (available below
+// its reserve): every job counts its ask again and nothing more starts; b,
+// the borrower, is first in the kernel's kill order as every borrower is.
+func TestLendIdleJobThatWakesIsBookedAtItsFirstReading(t *testing.T) {
+	e := newIdleEnv(t, 56*gib, 32*gib-idleUse.Mem, nil)
+	e.step(10 * time.Minute)
+	pl := placed(t, e.s.Submit(newJob("b", "y", 1, 7*gib, 3600, onNode("there"), rerunnable())))
+	if !pl.Borrows {
+		t.Fatalf("b starts on room a booked and does not use, so it borrows: %+v", pl)
+	}
+	e.bPlaced, e.useB = true, proto.Resources{CPUs: 1, Mem: 7 * gib}
+	e.step(lendWarmup)
+	e.useA = proto.Resources{CPUs: 2, Mem: 4 * gib}
+	e.step(0)
+	if b := e.booked("a"); b.Mem != 4*gib+(4*gib-idleUse.Mem) {
+		t.Fatalf("a books %s at its first reading of 4 GiB after 0.4, want 7.6 GiB (4 used, 3.6 grown)", fmtBytes(b.Mem))
+	}
+	pending(t, e.s.Submit(newJob("c", "y", 1, 6*gib, 600, onNode("there"), rerunnable())))
+	e.useA = proto.Resources{CPUs: 2, Mem: 12 * gib}
+	e.step(2 * time.Second)
+	if b := e.booked("a"); b.Mem != idleAsk {
+		t.Fatalf("a books %s with the node short, want its 13.5 GiB ask", fmtBytes(b.Mem))
+	}
+	pending(t, e.s.Submit(newJob("d", "y", 1, gib/2, 600, onNode("there"), rerunnable())))
+}
+
+// A firm job and one of the node's hold class that read idle (SPEC §6.3):
+// changed, their memory is booked by their use like every job's (they kept
+// their ask under the old idle rule); unchanged, their CPUs stay at their
+// ask, and a job inside its warm-up books its learned need as before.
+func TestLendIdleFirmAndHoldClassJobsBookTheirUse(t *testing.T) {
+	idle := proto.Resources{CPUs: 0.01, Mem: 40 << 20}
+	for _, tc := range []struct {
+		name string
+		mut  func(n *proto.NodeState)
+		opt  jobOpt
+	}{
+		{"firm", nil, firmJob()},
+		{"hold class", func(n *proto.NodeState) { *n = holdOn(*n, 4, 8*gib) }, classJob()},
+		{"plain", nil, func(*proto.Job) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := lendSetupUse(t, tc.mut, idle, tc.opt)
+			e.step(time.Minute, idle)
+			if b := e.booked(); b.Mem != 5*gib {
+				t.Fatalf("a books %s idle in its warm-up, want its learned 5 GiB (no change)", fmtBytes(b.Mem))
+			}
+			e.step(10*time.Minute, idle)
+			b := e.booked()
+			if b.Mem != idle.Mem {
+				t.Fatalf("a (%s) books %s reading 40 MiB idle for 10 minutes, want the 40 MiB it uses", tc.name, fmtBytes(b.Mem))
+			}
+			if tc.name != "plain" && b.CPUs != askA.CPUs {
+				t.Fatalf("a (%s) books %g CPUs, want its CPU ask (no change)", tc.name, b.CPUs)
+			}
+		})
 	}
 }

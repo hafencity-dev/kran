@@ -31,7 +31,12 @@ import (
 // node ending its youngest low-priority job that may be started again
 // (SPEC §6.3, daemon/squeeze.go). Every job's memory is booked so, a firm
 // one and one of the node's hold class too (booksByUse); they keep their
-// CPU ask and their kept place in the kill order.
+// CPU ask and their kept place in the kill order. A job whose readings
+// show it idle is booked so too (SPEC §6.3: an idle reading is a
+// measurement): room it booked and does not use is lent only to a job that
+// may be started again, only within what the node measures as free
+// (pool.liveMem), and what the job's work uses out of its reading is in
+// that measurement.
 //
 // Memory by age: a job whose curve family has a use curve
 // (Estimate.MemCurve) is booked, from its admission, at the curve's entry
@@ -45,10 +50,6 @@ const (
 	lendStale     = 20 * time.Second
 	lendFactor    = 1.5
 	lendCPUMargin = 1.0
-	// lendCPUWindow is the window of CPU peaks the idle test
-	// (unmeasuredUse) reads, a rule of memory that stays as it was; a
-	// job's CPU booking reads the node's cpu_lend_window (cpuLendOf).
-	lendCPUWindow = 5 * time.Minute
 	// lendCPUBucket: CPU peaks are kept per bucket of this length, for
 	// cpuPeakKeep (the longest cpu_lend_window a node may set).
 	lendCPUBucket = 30 * time.Second
@@ -57,27 +58,7 @@ const (
 	// long; lendMemBucket: readings are kept per bucket of this length.
 	lendMemWindow = 5 * time.Minute
 	lendMemBucket = 30 * time.Second
-	// lendIdleCPU: a job whose readings showed less than this many CPUs at
-	// their most over lendCPUWindow, after its warm-up, is not measured by
-	// them (unmeasuredUse). The job of 2026-11-26 read about 0.004 CPUs
-	// with peaks of 0.09; a docs check that works reads 0.3 steadily.
-	lendIdleCPU = 0.25
 )
-
-// unmeasuredUse reports a job whose readings, after its warm-up, show it
-// doing nothing: at most lendIdleCPU over the whole of lendCPUWindow. Such
-// a reading does not tell what the job uses: its work runs where the
-// reading does not look (2026-11-26, mariuspc: a job read 0 CPUs and 40 MiB
-// for 30 minutes while the container it had started through the Docker
-// socket did its work), or the node's reader is broken. It keeps its
-// memory ask, as a job without readings does; a job that idles for real
-// keeps it too, which costs only room that sits unused anyway (SPEC §6.3).
-func (a *allocation) unmeasuredUse(now time.Time) bool {
-	if a.live == nil || now.Sub(a.liveSince) < lendWarmup {
-		return false
-	}
-	return math.Max(a.recentCPU(now, lendCPUWindow), a.live.CPUs) < lendIdleCPU
-}
 
 // memSpan is the least and the most memory a job used in one bucket of
 // time (lendMemBucket).
@@ -331,12 +312,6 @@ func (a *allocation) bookingBelowUse(st proto.NodeState, now time.Time) proto.Re
 	if after, window := cpuLendOf(st); !a.firm && !hold && proto.LendsWhat(st.Lends, proto.LendCPUs) && fresh && now.Sub(a.liveSince) >= after {
 		p := math.Max(a.recentCPU(now, window), a.live.CPUs)
 		b.CPUs = math.Min(a.res.CPUs, math.Max(p*lendFactor, p+lendCPUMargin))
-	}
-	// An idle reading is no measurement of memory: the job keeps its memory
-	// ask (its CPUs are lent as before, at least one CPU more than it shows:
-	// a CPU lent slows, it kills nothing).
-	if a.unmeasuredUse(now) {
-		return b
 	}
 	if c, on := a.curveBooking(now); on && booksByUse(st, a.noMemLend || noMemLendOn(st, a.rt)) {
 		switch {

@@ -287,7 +287,7 @@ func TestLendGrowsBackAndFollowsUse(t *testing.T) {
 	}
 	// Back to little use: after their windows both drop back to what it
 	// uses now.
-	e.step(lendCPUWindow+2*lendCPUBucket, useA)
+	e.step(time.Duration(proto.CPULendOld.WindowSeconds)*time.Second+2*lendCPUBucket, useA)
 	if b := e.booked(); b.Mem != useA.Mem || b.CPUs != 2 {
 		t.Fatalf("a books %+v, want the 4 GiB it uses (its 40 GiB peak forgotten) and 2 CPUs", b)
 	}

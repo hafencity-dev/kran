@@ -1157,9 +1157,7 @@ never has a booking lent, by any scheduler.
   does every scheduler for its jobs there. A figure received is held
   within the bounds the config enforces (10 s to 10 min, 30 s to 30 min),
   and one that is zero, negative or not a number counts as the old one,
-  never as no first measurement (`proto.CPULend.Durations`). The idle reading that keeps a
-  job's memory ask (`unmeasuredUse`, below) still reads 5 minutes of CPU
-  peaks: it is a rule of memory.
+  never as no first measurement (`proto.CPULend.Durations`).
   Why sooner: the figures before held a job's whole ask for its first 2
   minutes and, after a compile's peak, for 5 minutes more. On 2026-12-01 a
   node with 22 usable cores had 21 of them booked by five jobs that used
@@ -1426,17 +1424,34 @@ never has a booking lent, by any scheduler.
   0.06 GiB for an hour, while jobs waited for memory. In a runtime with
   memory of its own the same containers were counted twice: at their
   peaks for the node and inside the creator's ask for the job.
-* *An idle reading is no measurement.* A job whose readings (with the
-  containers it created, above), after its warm-up, show less than 0.25
-  CPUs at their most over the last 5 minutes keeps its memory ask (its
-  CPUs are lent as before, at least one CPU over what it shows): such a
-  reading does not tell what the job uses. On 2026-11-26 a job on
-  mariuspc read about 0.004 CPUs (peaks 0.09) and 40 MiB for 30 minutes
-  while a container it had started through the Docker socket did its
-  work; a node whose CPU reader fails reads the same. Since its created
-  containers are in its reading, what is left idle is a job that waits
-  for real or whose work runs out of view (above: a raw socket, a server
-  another job created), and that keeps its ask.
+* *An idle reading is a measurement.* A job whose readings (with the
+  containers it created, above) show it idle after its warm-up is booked
+  by its use and rise like every job, never above its ask. What it booked
+  and does not use is lent as every job's is: only to a job that may be
+  started again (*borrowers go first*, below), and only within what the
+  node measures as free, which a borrower must fit beside what every
+  placed job has not used yet (*live memory*, guard (c)); a job that may
+  not be started again still needs every job's ask beside it. Work a job
+  runs out of its reading (a container started through a raw Docker
+  socket, a server another job created) uses memory the node's
+  measurement already holds, so it bounds every admission; when that work
+  or the job itself grows, its booking follows at the next reading (its
+  use plus what it grew), admission stops while the node is short (then
+  every job counts its ask), and the kernel ends a borrower before a
+  lender. A job inside its warm-up books as before.
+  Why (2026-12-01, 13:20 to 13:37 UTC, a node of the mesh): a job whose database
+  tests ran in a Postgres container read 0.01 CPUs and 0.4 GiB for 43
+  minutes and kept its 13.5 GiB ask, on a node with 0 MiB of live memory
+  free, while jobs waited; over five readings of the mesh 14 to 17 GiB
+  were booked so and not used. The rule it replaces (from 2026-11-26: a
+  job reading under 0.25 CPUs over 5 minutes kept its memory ask) was
+  made for a job whose work ran in a container out of its reading. Such
+  containers are in the job's reading since (above), and what is still
+  out of it is in the node's measured memory, which every borrower must
+  fit: the ask it kept covered only that work's growth beyond the
+  measurement, which the next reading, the guards and the kill order meet
+  for every job alike. No floor at the job's own earlier peak: the work
+  the rule was for is not in that peak either.
 * *No exception for firm jobs or the hold class* (the owner's decision of
   2026-11-26: "the land gate's walls and every other job are booked the
   same way"). A `--firm` job and a job of the node's `[accept.hold]`
@@ -1743,7 +1758,7 @@ applies to it. A runtime with memory of its own has a pool of its own:
   owner's processes (§6.8) and so goes after kran's jobs, firm and class
   jobs (kept, 50) among them; the peak rule alone had ruled that out.
   Why 10 minutes: twice the 5 minutes of readings by which a job's booking
-  (`top`) and an idle reading are judged; a server used again within 10
+  (`top`) is judged; a server used again within 10
   minutes never rests below that use, and one its tool stops only after
   hours idle is booked by its use for nearly all of them. Too short costs
   more wakes into handed-out room, too long only room held for a while.
