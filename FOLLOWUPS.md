@@ -12,24 +12,30 @@ before it is scanned (SPEC §6.1 step 6a). With the scans bounded (§6.7,
 **Built and taken back.** Commit `fbe065e` placed such a job only when its
 scan could run; until then it was `queued` (`wait_for` "other"), booked
 nothing and had no `decision` event, where it is `syncing` with one. The
-callers that read exactly that did worse with it than with the booking
-(lokalaise, `origin/main` at `29a892319f`):
-- `product/backend/cmd/lk/check_place.go:67,483,636,663`: a check job with no
-  `decision` after 90 s is withdrawn, and the rest of the check runs on the
-  origin.
-- `ops/land/gate.sh:2970-2971` (read at `:3118`, `:3609-3623`) and
-  `product/backend/cmd/lk/land_stage.go:812`: a `queued` gate job reads as a
-  gate job waiting for room, so other sessions are not placed and, at
-  `gate.sh:4275-4290` and `:4353-4369`, their jobs make way, running ones too.
-- `ops/land/gate.sh:4222-4232`, `:4253-4269`: a session's wait for a turn
-  counts against its short queue bound instead of its sync bound.
-- `ops/land/gate.sh:3038`, `:3057`, `:5608`: a peer's free room reads higher
-  while jobs wait.
+callers that read exactly that did worse with it than with the booking:
+- A check runner that withdraws a job with no `decision` after 90 s: the rest
+  of the check then runs on the origin.
+- A CI land gate's placement reader: a `queued` gate job reads as a gate job
+  waiting for room, so other sessions are not placed and their jobs make
+  way, running ones too.
+- A gate's queue bound: a session's wait for a turn counts against its short
+  queue bound instead of its sync bound.
+- A gate's free-room reader: a peer's free room reads higher while jobs
+  wait.
 
 **Wanted, before it comes back:** a `wait_for` word of its own for this wait,
-**and** the gate (`gate.sh`, `land_stage.go`) and `lk check`
-(`check_place.go`) reading it: not a gate job waiting for room, and not
-counted against a placement bound.
+**and** the callers above reading it: not a gate job waiting for room, and
+not counted against a placement bound. `TestAJobWaitingForAScanSlotIsPlacedAndSyncing`
+holds today's contract and changes with them.
 
 **When.** Only once both are in the versions that submit jobs.
 
+## Before the next public copy: scrub one commit message (2026-12-01)
+
+**Seen.** The message of `f388524` (the revert of `fbe065e`) names a private
+caller's files and line numbers. History is not rewritten for it.
+
+**Wanted.** When `public-prep` is next built from this history, squash or
+reword `f388524` with the other commits that name private callers.
+
+**When.** At that build.
