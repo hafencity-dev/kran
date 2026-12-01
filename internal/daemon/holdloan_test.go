@@ -219,25 +219,28 @@ func TestHoldEndSurvivesARestart(t *testing.T) {
 	}
 }
 
-// TestHoldLendingStaysClosedOverARestartWhileTheClassRuns (live,
-// 2026-11-20): a job of the class running on b when b's daemon restarts is
-// still a job of the class: b lends nothing while it runs (on 3748a41 the
-// restored job was not counted and b opened lending its quiet time after
-// the restart).
-func TestHoldLendingStaysClosedOverARestartWhileTheClassRuns(t *testing.T) {
+// TestHoldARestoredClassJobKeepsItsClass (live, 2026-11-20): a job of the
+// class running on b when b's daemon restarts is still counted as a job of
+// the class: b's record of it keeps its labels, so what b counts as booked
+// by the class is the same after the restart as before it, and the job is no
+// loan. The held room the class has not booked may still be lent meanwhile
+// (SPEC §6.12).
+func TestHoldARestoredClassJobKeepsItsClass(t *testing.T) {
 	_, a, b := holdLendPair(t)
 	ws := workspaceDir(t, map[string]string{"f": "x"})
 	ctx, cancel := testContext(60 * time.Second)
 	defer cancel()
-	class := shSpec(ws, "sleep 30")
+	class := shSpec(ws, "sleep 120") // outlives the restart; the cluster's cleanup ends it
 	class.Labels = map[string]string{"class": "ci"}
 	go runCLI(ctx, a.sock(), class, cliOpts{})
 	var id string
-	waitFor(t, 20*time.Second, "the class's job runs on b and b says so", func() bool {
-		h := viewOf(b, "b").HoldLoans
-		if b.exec.startedCount() != 1 || h == nil || h.Open {
+	var before proto.Resources
+	waitFor(t, 20*time.Second, "the class's job runs on b and b counts it for the class", func() bool {
+		u := viewOf(b, "b").HoldInUse
+		if b.exec.startedCount() != 1 || u == nil || *u == (proto.Resources{}) {
 			return false
 		}
+		before = *u
 		b.exec.mu.Lock()
 		id = b.exec.started[0]
 		b.exec.mu.Unlock()
@@ -245,10 +248,21 @@ func TestHoldLendingStaysClosedOverARestartWhileTheClassRuns(t *testing.T) {
 	})
 	b.stop()
 	b.start()
-	waitFor(t, 20*time.Second, "b restored the class's job", func() bool { return b.daemon().target.get(id) != nil })
-	h := viewOf(b, "b").HoldLoans
-	if h == nil || h.Open || !strings.Contains(h.Why, "a job of the class runs here") {
-		t.Fatalf("b after its restart, the class's job running: %+v", h)
+	// restore holds the job table's lock until the scheduler has each job, so
+	// a view read after the table lists the job counts it.
+	var own proto.NodeState
+	waitFor(t, 20*time.Second, "b restored the class's job", func() bool {
+		if b.daemon().target.get(id) == nil {
+			return false
+		}
+		own = viewOf(b, "b")
+		return own.HoldInUse != nil
+	})
+	if *own.HoldInUse != before {
+		t.Fatalf("b after its restart counts %+v as booked by the class, before it %+v", *own.HoldInUse, before)
+	}
+	if h := own.HoldLoans; h == nil || len(h.Jobs) != 0 {
+		t.Fatalf("b after its restart takes the class's job for a loan: %+v", h)
 	}
 }
 
