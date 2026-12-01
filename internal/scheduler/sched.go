@@ -152,7 +152,10 @@ type allocation struct {
 	holdClass  bool
 	noMemLend  bool
 	restored   bool
-	borrows    bool
+	// idleKeepsAsk: an idle reading keeps the job's memory ask on its node
+	// now (idleKeepsAskOn), set by each view before its booking.
+	idleKeepsAsk bool
+	borrows      bool
 	// holdLoan: placed in room the node holds for a class it is not of,
 	// lent until a job of the class needs it (SPEC §6.12); ending: since
 	// when the node ends it for the class (zero: it does not).

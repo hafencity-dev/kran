@@ -136,6 +136,26 @@ func TestCPULendOf(t *testing.T) {
 	}
 }
 
+// The idle test (unmeasuredUse), a rule of memory, keeps reading 5 minutes
+// of CPU peaks whatever the node's CPU figures: a job that worked 4 minutes
+// ago is not idle, so it does not keep its memory ask for that.
+func TestCPULendLeavesTheIdleTestAtFiveMinutes(t *testing.T) {
+	e := lendSetupUse(t, func(n *proto.NodeState) { n.CPULend = &proto.CPULend{AfterSeconds: 45, WindowSeconds: 90} },
+		proto.Resources{CPUs: 2, Mem: 4 * gib})
+	e.step(28*time.Second, proto.Resources{CPUs: 2, Mem: 4 * gib})
+	e.step(4*time.Minute, proto.Resources{CPUs: 0.1, Mem: 4 * gib})
+	e.s.mu.Lock()
+	a := e.s.jobs["a"].alloc
+	idle := a.unmeasuredUse(e.clk.Now())
+	e.s.mu.Unlock()
+	if idle {
+		t.Fatal("a used 2 CPUs within the last 5 minutes but reads idle")
+	}
+	if b := e.booked(); math.Abs(b.CPUs-1.1) > 1e-9 {
+		t.Fatalf("a books %g CPUs, want 0.1 + 1 (its CPU booking follows the 90-s window)", b.CPUs)
+	}
+}
+
 // A recorded mix replayed (2026-12-01, a node with 22 usable cores: five jobs
 // that asked 21 of them and used 3.6): a walls job running for 51 minutes
 // (asks 4, uses 1), then a queue of jobs of the four shapes seen there,

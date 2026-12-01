@@ -133,7 +133,8 @@ func TestLendBookingNeverBelowUse(t *testing.T) {
 // its reading) on a node of 64 GiB with a 4 GiB reserve, whose measured
 // available memory is base less what a and b use now (b: a job placed
 // beside a later) and less outside, what the node's other processes use
-// (a's server among them), set after a's admission.
+// (a's server among them), set after a's admission. Its jobs run in its
+// container runtime (containerOnly): no native kran job is booked there.
 type idleEnv struct {
 	t          *testing.T
 	clk        *fakeClock
@@ -165,6 +166,7 @@ func newIdleEnv(t *testing.T, base, outside int64, mut func(n *proto.NodeState),
 
 func (e *idleEnv) node(now time.Time) proto.NodeState {
 	n := lender(now)
+	containerOnly(&n)
 	n.Metrics.MemAvailable = e.base - e.outside - e.useA.Mem - e.useB.Mem
 	if e.mut != nil {
 		e.mut(&n)
@@ -196,6 +198,15 @@ func (e *idleEnv) booked(id string) proto.Resources {
 	return e.s.jobs[id].alloc.book
 }
 
+// containerOnly makes the node offer only its container runtime, on its own
+// kernel (no memory of its own): every job placed there runs in Docker's
+// cgroups, outside kran.slice.
+func containerOnly(n *proto.NodeState) {
+	rt := n.Info.Runtimes[0]
+	rt.Kind, rt.Docker = proto.RuntimeContainer, true
+	n.Info.Runtimes = []proto.Runtime{rt}
+}
+
 // An idle reading is a measurement (SPEC §6.3): the job of
 // 2026-12-01 that read 0.01 CPUs and 0.4 GiB for 43 minutes of a 13.5 GiB
 // ask (its database tests ran in a Postgres container out of its reading)
@@ -224,8 +235,10 @@ func TestLendIdleJobIsBookedByItsUse(t *testing.T) {
 // first reading of a at 4 GiB it books 4 plus the 3.6 it grew, 7.6 GiB, and
 // what is left live (13.4 available − 4 − 3.6 not used yet) keeps a 6 GiB
 // borrower out. When a grows to 12 GiB the node is short (available below
-// its reserve): every job counts its ask again and nothing more starts; b,
-// the borrower, is first in the kernel's kill order as every borrower is.
+// its reserve): every job counts its ask again and nothing more starts.
+// Who the kernel would end is not the scheduler's to show: both run in
+// containers here (a borrower scores 1000 under rootful Docker, nothing
+// under rootless), outside kran.slice.
 func TestLendIdleJobThatWakesIsBookedAtItsFirstReading(t *testing.T) {
 	e := newIdleEnv(t, 56*gib, 32*gib-idleUse.Mem, nil)
 	e.step(10 * time.Minute)
@@ -265,7 +278,12 @@ func TestLendIdleFirmAndHoldClassJobsBookTheirUse(t *testing.T) {
 		{"plain", nil, func(*proto.Job) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := lendSetupUse(t, tc.mut, idle, tc.opt)
+			e := lendSetupUse(t, func(n *proto.NodeState) {
+				containerOnly(n)
+				if tc.mut != nil {
+					tc.mut(n)
+				}
+			}, idle, tc.opt)
 			e.step(time.Minute, idle)
 			if b := e.booked(); b.Mem != 5*gib {
 				t.Fatalf("a books %s idle in its warm-up, want its learned 5 GiB (no change)", fmtBytes(b.Mem))
@@ -280,4 +298,47 @@ func TestLendIdleFirmAndHoldClassJobsBookTheirUse(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Where an idle job keeps its memory ask (SPEC §6.3, idleKeepsAskOn): on a
+// Linux node while a native kran job is booked there, every idle job does:
+// a native one (it runs in kran.slice), and a container one beside a
+// native job (when it wakes on room a borrower took, the machine falls
+// below its reserve and kran.slice's limit with it, and the kernel ends a
+// native job, not the borrower). A container job on a Linux node without
+// native kran jobs is booked by its use (TestLendIdleJobIsBookedByItsUse).
+func TestLendIdleJobKeepsItsAskBesideNativeJobsOnLinux(t *testing.T) {
+	idle := proto.Resources{CPUs: 0.01, Mem: 40 << 20}
+	t.Run("native", func(t *testing.T) {
+		e := lendSetupUse(t, nil, idle)
+		e.step(10*time.Minute, idle)
+		if b := e.booked(); b.Mem != askA.Mem {
+			t.Fatalf("a native job reading 40 MiB idle for 10 minutes on Linux books %s, want its 48 GiB ask", fmtBytes(b.Mem))
+		}
+		pending(t, e.s.Submit(bJob(rerunnable())))
+	})
+	t.Run("container beside a native job", func(t *testing.T) {
+		both := func(n *proto.NodeState) {
+			rt := n.Info.Runtimes[0]
+			rt.Kind, rt.Docker = proto.RuntimeContainer, true
+			n.Info.Runtimes = append(n.Info.Runtimes, rt)
+		}
+		e := lendSetupUse(t, func(n *proto.NodeState) { containerOnly(n) }, idle)
+		e.step(10*time.Minute, idle)
+		if b := e.booked(); b.Mem != idle.Mem {
+			t.Fatalf("a container job reading 40 MiB idle on Linux without native jobs books %s, want the 40 MiB it uses", fmtBytes(b.Mem))
+		}
+		// The node offers its native runtime again and a native job starts
+		// there: from then on a books its ask.
+		e.node = func(now time.Time) proto.NodeState { n := lender(now); both(&n); return n }
+		e.step(2*time.Second, idle)
+		pl := placed(t, e.s.Submit(newJob("n", "z", 1, 1*gib, 600, onNode("there"))))
+		if pl.Runtime != proto.RuntimeNative {
+			t.Fatalf("n: %+v", pl)
+		}
+		e.step(2*time.Second, idle)
+		if b := e.booked(); b.Mem != askA.Mem {
+			t.Fatalf("a container job reading idle beside a native job on Linux books %s, want its 48 GiB ask", fmtBytes(b.Mem))
+		}
+	})
 }

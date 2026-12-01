@@ -780,7 +780,9 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	// admits). A peer's report also counts jobs other origins placed there.
 	// Each counts its booking (lend.go) in the ledger and the live bound,
 	// and its ask in the ask bounds.
+	keep := idleKeepsAskOn(st, e.allocs)
 	for _, a := range e.allocs {
+		a.idleKeepsAsk = keep
 		a.book = a.booking(st, now)
 	}
 	var ownCPU, vmCPU, ownAskCPU, vmAskCPU float64

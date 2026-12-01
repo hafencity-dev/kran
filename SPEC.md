@@ -1424,21 +1424,36 @@ never has a booking lent, by any scheduler.
   0.06 GiB for an hour, while jobs waited for memory. In a runtime with
   memory of its own the same containers were counted twice: at their
   peaks for the node and inside the creator's ask for the job.
-* *An idle reading is a measurement.* A job whose readings (with the
-  containers it created, above) show it idle after its warm-up is booked
-  by its use and rise like every job, never above its ask. What it booked
-  and does not use is lent as every job's is: only to a job that may be
-  started again (*borrowers go first*, below), and only within what the
-  node measures as free, which a borrower must fit beside what every
-  placed job has not used yet (*live memory*, guard (c)); a job that may
-  not be started again still needs every job's ask beside it. Work a job
-  runs out of its reading (a container started through a raw Docker
-  socket, a server another job created) uses memory the node's
-  measurement already holds, so it bounds every admission; when that work
-  or the job itself grows, its booking follows at the next reading (its
-  use plus what it grew), admission stops while the node is short (then
-  every job counts its ask), and the kernel ends a borrower before a
-  lender. A job inside its warm-up books as before.
+* *An idle reading is a measurement* (with one exception, below). A job
+  whose readings (with the containers it created, above) show it idle
+  after its warm-up, that is under 0.25 CPUs at their most over the last 5
+  minutes, is booked by its use and rise like every job, never above its
+  ask. What it booked and does not use is lent as every job's is: only to
+  a job that may be started again (*borrowers go first*, below), and only
+  within what the node measures as free, which a borrower must fit beside
+  what every placed job has not used yet (*live memory*, guard (c)); a
+  job that may not be started again still needs every job's ask beside it.
+  Work a job runs out of its reading (a container started through a raw
+  Docker socket, a server another job created) uses memory the node's
+  measurement already holds. When that work or the job itself grows, its
+  booking follows at the next reading (its use plus what it grew),
+  admission stops while the node is short (then every job counts its ask),
+  and within one kernel's kill order a borrower goes before a lender.
+  A job inside its warm-up books as before.
+  *The exception:* on a Linux node while a native kran job is booked
+  there, an idle job keeps its memory ask, as before 2026-12-01 (native or
+  container, not one in a runtime with memory of its own). Native jobs run
+  in kran.slice, whose `MemoryMax` follows the machine's available memory
+  less the reserve (§6.13); container jobs run in Docker's own cgroups,
+  outside it. A lender that wakes on room a borrower took pushes the
+  machine below its reserve, the slice's limit falls to what the slice
+  holds, and the kernel ends a native job there, the waking lender itself
+  or another, whether or not it may be started again; the borrower, in
+  Docker's cgroups, is no candidate. Lending an idle job's room there
+  could end a job that was never allowed to be ended, so it is not lent.
+  The scheduler of the node itself knows every job booked there and
+  decides admission by this rule; an origin that does not know the node's
+  native jobs may see more room there and is refused (`busy`).
   Why (2026-12-01, 13:20 to 13:37 UTC, a node of the mesh): a job whose database
   tests ran in a Postgres container read 0.01 CPUs and 0.4 GiB for 43
   minutes and kept its 13.5 GiB ask, on a node with 0 MiB of live memory
@@ -1450,8 +1465,9 @@ never has a booking lent, by any scheduler.
   out of it is in the node's measured memory, which every borrower must
   fit: the ask it kept covered only that work's growth beyond the
   measurement, which the next reading, the guards and the kill order meet
-  for every job alike. No floor at the job's own earlier peak: the work
-  the rule was for is not in that peak either.
+  for every job alike, except across kran.slice (the exception above).
+  No floor at the job's own earlier peak: the work the rule was for is not
+  in that peak either.
 * *No exception for firm jobs or the hold class* (the owner's decision of
   2026-11-26: "the land gate's walls and every other job are booked the
   same way"). A `--firm` job and a job of the node's `[accept.hold]`
