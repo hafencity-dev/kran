@@ -4,7 +4,20 @@ import (
 	"context"
 	"path"
 	"strings"
+	"time"
 )
+
+// checkBound bounds the one-path check `kran run` makes before it submits
+// a job, in all: it only decides whether the job must stay here, so it never
+// holds the caller as long as a scan may.
+const checkBound = 60 * time.Second
+
+// checkRunner is the check's git (a variable: tests drive it).
+var checkRunner = func() *listRunner {
+	r := newListRunner()
+	r.idle, r.ceiling = checkBound, checkBound
+	return r
+}
 
 // Synced reports whether rel (slash form, relative to the git work tree at
 // root) reaches a target: tracked or untracked-but-not-ignored, named by
@@ -41,7 +54,7 @@ func Synced(ctx context.Context, root, rel string, include []string) bool {
 			return true
 		}
 	}
-	out, err := newListRunner().run(ctx, root, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", rel)
+	out, err := checkRunner().run(ctx, root, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", rel)
 	if err != nil {
 		return true
 	}

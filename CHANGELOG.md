@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### `kran run`'s check of one path has 60 s again (SPEC §6.7)
+- With the listing's new bounds the check made before a job is submitted could hold the caller for 20 minutes. It now ends after 60 s in all, as before, and counts the path as synced.
+
 ### A job is booked only when its tree can be scanned (SPEC §6.7)
 - A placed job that queued for one of the origin's scan slots held its booking on the target in the origin's view for the whole wait.
 - Now a job for another node stays queued, booking nothing, until its scan may run (a free slot, or sharing the next scan of a tree being scanned), and its waiting line says so. No wire change.

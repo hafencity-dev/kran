@@ -2310,8 +2310,8 @@ cache, as an older target does.
   every `rev-parse` failure, a 10 s time-out included, made a git
   subdirectory a plain workspace.
 * Listing bounds: a scan that is slow is not a failed scan. A listing (`git
-  ls-files`, per work tree and submodule, and the CLI's one-path check), like
-  the `rev-parse` that finds the work tree, is
+  ls-files`, per work tree and submodule), like the `rev-parse` that finds the
+  work tree, is
   given up only when git showed **no sign of progress for 5 minutes** or
   **was not done after 20 minutes** (until 2026-12-01 a fixed 60 s: on an
   origin whose disk answered small reads at 18 to 46 ms, jobs that had
@@ -2331,6 +2331,9 @@ cache, as an older target does.
   it ends as after any failed start with no node left: kran's 125 (§11), or
   for a pin alone `kran run` runs it itself. Nothing is counted against the
   node or the tree.
+  The CLI's one-path check (is the program this command runs synced at
+  all?) has 60 s in all: it only decides whether a job must stay here, and a
+  check given up counts the path as synced.
 * Scans at a time: every job placed on another machine scans its tree, and
   unbounded those scans read one disk at once (2026-12-01: the daemon was
   the largest reader of an origin's saturated disk). The origin runs **2
