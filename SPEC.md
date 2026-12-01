@@ -135,6 +135,7 @@ targets linux/darwin × arm64/amd64.
 | `internal/workspace` | origin-side: repo root/ID detection, file scan, manifest with hash cache, toolchain detection, project config `.kran.toml` |
 | `internal/scheduler` | queue, fair share, admission, placement scoring, reasons |
 | `internal/metrics` | node probe (static info) + live metrics, linux + darwin + docker VM + nvidia |
+| `internal/loopback` | how a closed loopback port answers on this machine (§6.14) |
 | `internal/estimate` | fingerprints, learned estimates (cpu, mem, duration, per-node speed) |
 | `internal/store` | sqlite (modernc.org/sqlite), migrations, job history |
 | `internal/ui` + `web/` | embedded web dashboard (Vite + Preact + TS, built to `internal/ui/dist`, committed) |
@@ -4072,6 +4073,80 @@ Nov 19 14:03; kran reserve laptop --clear)`; `kran top` and the
 dashboard show it on the machine's row, and the dashboard changes it
 beside the Drain button. An older machine shows its configured reserve,
 as before.
+
+### 6.14 Closed loopback ports (`internal/loopback`)
+
+A connect to a port nothing listens on is refused at once, and programs
+and tests rely on that. Under WSL2 with mirrored networking it is not for
+127.0.0.1: the connect gets no answer and Linux gives up after about two
+minutes (upstream: microsoft/WSL#10855; 135 s measured on 2026-12-01 with
+Linux's defaults). `::1` and the machine's other addresses refuse there.
+Container jobs run on the host's network (§6.8), so every job on such a
+machine meets it, and a test that expects a refusal turns slow or fails on
+its time limit with nothing that says why.
+
+Each daemon reads this once at start and then every 30 minutes, on a
+goroutine of its own that nothing waits for: one connect to 127.0.0.1 and
+one to `::1`, each bounded by 2 s. It connects to port 1, then 2 and 3
+only where something listens. These are privileged ports, as good as never
+bound: where the fault was measured, a port that had been bound before was
+refused at once, so asking the kernel for a free port and closing it would
+hide the fault. Refused reads `ok`; no answer within the 2 s, `hangs`;
+anything else (no `::1`, a connect not permitted, a listener on all three
+ports), `unknown`.
+
+`NodeState.loopback_refusal` carries the reading: `state` and `ms` for
+127.0.0.1, `ipv6: {state, ms}` for `::1`, `wsl` (the kernel's release
+names Microsoft) and `at` (when, by the node's clock). It is absent until
+the first probe ran and from an older node, which both mean unknown; an
+older origin ignores it. Only a `state` of `hangs` is announced (a hang of
+`::1` alone is recorded and nothing more):
+
+* `kran status`, on the machine's line unless it is offline: `closed
+  127.0.0.1 ports do not refuse here (a WSL kernel; this is what mirrored
+  networking does): tests that expect a refusal wait about two minutes;
+  ::1 refuses`. "here" stands on the answering machine's own line; on any
+  other it names the machine (`… do not refuse on <machine> …`). The end is
+  said only of what `::1` read.
+* `kran doctor`: a warning per such machine with the same words and, on a
+  WSL kernel, the upstream bug's number.
+* A job whose command runs there, on this machine or another, gets one
+  notice in its output (`kran: closed 127.0.0.1 ports do not refuse on
+  <machine> …`), once per job and machine (a daemon restart between two
+  starts of one job forgets that it was told): for a job on another machine
+  behind its running phase and before its first output (or before its exit,
+  where a short command ended before that phase arrived), for a local one
+  when `kran run` reports the start, which may follow the command's first
+  output. A job that waits or never starts there gets none, so that no
+  caller reads the line as kran's reason for that; a job that started may
+  still end with it as kran's last notice. It is an ordinary notice: `kran
+  run --quiet` hides it.
+
+The parenthesis is said only on a WSL kernel and is an inference: kran reads
+the kernel's release and that nothing answered, not the networking mode.
+Mirrored networking is the known cause; a rule of another kind that swallows
+the connect there would be described the same way.
+
+The probe reads the daemon's own network. On a Mac that is the host's, not
+the Linux VM its container jobs run in.
+
+**What kran does not do.** It changes no route, firewall rule or network
+setting, on the machine or in a job, it does not repair the fault, and no
+scheduling decision rests on the reading. The owner of an affected WSL
+machine has these cures; kran neither applies nor recommends one:
+
+* A routing rule in the distribution, as root, that sends 127.0.0.0/8 back
+  to Linux's own loopback (`ip rule add pref 0 to 127.0.0.0/8 lookup
+  local`, made permanent at the distribution's boot). It is reported to
+  break `localhost` between Windows and WSL in both directions, and the
+  network stack is shared by the machine's WSL 2 distributions.
+* A third-party tc/eBPF filter on the distribution's `loopback0` that
+  repairs the refusal Windows sends. It claims to keep `localhost` between
+  the two; it is code kran's authors have neither reviewed nor run.
+* `networkingMode=nat` in Windows' `.wslconfig` instead of mirrored. It
+  needs `wsl --shutdown`, which stops every distribution and running job,
+  and a link to the machine's mirrored address then needs port forwarding
+  or a new address.
 
 ## 7. Public types (`internal/proto`)
 

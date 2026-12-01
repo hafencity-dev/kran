@@ -554,3 +554,58 @@ func TestDoctorWarnsOverTheOriginSpoolBudget(t *testing.T) {
 		}
 	}
 }
+
+// kran doctor warns about each machine whose closed 127.0.0.1 ports do not
+// refuse, with the words kran status uses and, on a WSL kernel, the
+// upstream bug; nothing of other readings or offline machines (SPEC §6.14).
+func TestDoctorWarnsOverClosedPortsThatDoNotRefuse(t *testing.T) {
+	hangs := func(wsl bool) *proto.LoopbackRefusal {
+		return &proto.LoopbackRefusal{State: proto.LoopbackHangs, WSL: wsl, IPv6: proto.LoopbackReading{State: proto.LoopbackOK}}
+	}
+	st := &proto.State{Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "me"}, Self: true, Status: proto.NodeOnline, LoopbackRefusal: hangs(false)},
+		{Info: proto.NodeInfo{Name: "fine"}, Status: proto.NodeOnline, LoopbackRefusal: &proto.LoopbackRefusal{State: proto.LoopbackOK}},
+		{Info: proto.NodeInfo{Name: "pc"}, Status: proto.NodeOnline, LoopbackRefusal: hangs(true)},
+		{Info: proto.NodeInfo{Name: "box"}, Status: proto.NodeOnline, LoopbackRefusal: hangs(false)},
+		{Info: proto.NodeInfo{Name: "gone"}, Status: proto.NodeOffline, LoopbackRefusal: hangs(true)},
+		{Info: proto.NodeInfo{Name: "old"}, Status: proto.NodeOnline},
+	}}
+	o := baseOpts(t)
+	o.Dial = func(context.Context) (client.Client, error) {
+		return &fakeClient{ver: version.Info(), st: st}, nil
+	}
+	var got []Result
+	for _, r := range Run(context.Background(), o) {
+		if r.ID == "loopback.refusal" {
+			got = append(got, r)
+		}
+	}
+	if len(got) != 3 || got[0].Node != "me" || got[1].Node != "pc" || got[2].Node != "box" {
+		t.Fatalf("%+v, want me, pc and box", got)
+	}
+	for i, where := range []string{"here", "on pc", "on box"} {
+		r := got[i]
+		if r.Level != Warn || !strings.HasPrefix(r.Detail, "closed 127.0.0.1 ports do not refuse "+where) || !strings.Contains(r.Detail, "; ::1 refuses") || r.Fix == "" {
+			t.Errorf("%+v, want %q", r, where)
+		}
+	}
+	if want := "closed 127.0.0.1 ports do not refuse on pc (a WSL kernel; this is what mirrored networking does): tests that expect a refusal wait about two minutes; ::1 refuses (upstream bug microsoft/WSL#10855)"; got[1].Detail != want {
+		t.Errorf("pc: %q, want %q", got[1].Detail, want)
+	}
+	if strings.Contains(got[2].Detail, "WSL") {
+		t.Errorf("box is no WSL machine: %q", got[2].Detail)
+	}
+	o.Node = "box"
+	n := 0
+	for _, r := range Run(context.Background(), o) {
+		if r.ID == "loopback.refusal" {
+			n++
+			if r.Node != "box" {
+				t.Errorf("kran doctor box: %+v", r)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("kran doctor box: %d warnings", n)
+	}
+}

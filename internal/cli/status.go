@@ -158,6 +158,11 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 				problems = append(problems, fmt.Sprintf("%s cannot run container jobs: %s", n.Info.Name, rt.Reason))
 			}
 		}
+		if n.Status != proto.NodeOffline {
+			if w := n.LoopbackWords(); w != "" {
+				detail += " · " + w
+			}
+		}
 		fmt.Fprintf(w, "%s\t%s\t%s\n", s.Bold(name), status, detail)
 	}
 	w.Flush()

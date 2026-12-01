@@ -55,6 +55,9 @@ type jobEntry struct {
 	// exitReported: the CLI sent the exit of a local job (its disconnect
 	// right after is not a cancel).
 	exitReported bool
+	// loopbackSaid: the nodes whose closed-port reading this job's output
+	// was already told (sayLoopback).
+	loopbackSaid map[string]bool
 
 	cancelOnce   sync.Once
 	cancelCh     chan struct{}
@@ -341,6 +344,14 @@ func (e *jobEntry) markPlaced(p scheduler.Placement) {
 		j.QueuePos = 0
 		j.PlacedAt = e.d.now().UTC()
 	})
+}
+
+// runs reports whether the job's record says its command runs: also after a
+// daemon restart or a reattach, when it started in an earlier look.
+func (e *jobEntry) runs() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.job.State == proto.JobRunning
 }
 
 func (e *jobEntry) isPlaced() bool {

@@ -828,7 +828,11 @@ func (d *Daemon) waitLocal(ctx context.Context, e *jobEntry) *proto.Exit {
 				e.pid, e.pgid, e.scope = ev.started.PID, ev.started.PGID, ev.started.Scope
 				e.started = true
 				e.mu.Unlock()
+				starts := !e.runs()
 				e.setState(proto.JobRunning, "")
+				if starts {
+					d.sayLoopback(e, d.self)
+				}
 				if c, _, _ := e.canceled(); c {
 					kill()
 				}

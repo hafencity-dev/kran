@@ -136,6 +136,9 @@ type testNode struct {
 	admitHidesLabels bool
 	// omitLeaseInfo: this node publishes no lease, as a kran older than it.
 	omitLeaseInfo bool
+	// loopbackProbe overrides the closed-port probe (nil: a node whose
+	// ports refuse, whatever the machine running the tests does).
+	loopbackProbe func(context.Context) proto.LoopbackRefusal
 
 	mu     sync.Mutex
 	d      *Daemon
@@ -237,9 +240,10 @@ func (n *testNode) start() *Daemon {
 		Logf:    n.logf(),
 		Timing:  n.timing,
 
-		ClientAlive:  n.clientAlive,
-		NetSignature: n.netSignature(),
-		Slice:        n.slice,
+		ClientAlive:   n.clientAlive,
+		NetSignature:  n.netSignature(),
+		LoopbackProbe: n.probeLoopback(),
+		Slice:         n.slice,
 	})
 	if err != nil {
 		n.t.Fatal(err)
@@ -281,6 +285,15 @@ func (n *testNode) logf() func(string, ...any) {
 	return func(format string, args ...any) {
 		base(format, args...)
 		n.logs.add(fmt.Sprintf(format, args...))
+	}
+}
+
+func (n *testNode) probeLoopback() func(context.Context) proto.LoopbackRefusal {
+	if n.loopbackProbe != nil {
+		return n.loopbackProbe
+	}
+	return func(context.Context) proto.LoopbackRefusal {
+		return proto.LoopbackRefusal{State: proto.LoopbackOK, IPv6: proto.LoopbackReading{State: proto.LoopbackOK}}
 	}
 }
 

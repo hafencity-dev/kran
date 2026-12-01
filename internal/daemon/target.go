@@ -736,6 +736,7 @@ func (t *targetSide) status() peerStatus {
 		KnowsHoldLoans:  true,
 		Booked:          resourcesPtr(snap.Booked[d.self]),
 		BookedByAsk:     bookedByAsk(snap, d.self),
+		LoopbackRefusal: d.loopback.Load(),
 	}
 	if on, by, at := d.peers.selfDrain(); on {
 		st.DrainedBy, st.DrainedAt = by, at
