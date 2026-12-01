@@ -259,8 +259,9 @@ function VitalsList({ node: n }: { node: NodeState }) {
   )
 }
 
-// What the machine's jobs booked and use now (SPEC §6.3), and what it
-// keeps free (§6.13).
+// What the machine's jobs asked for, are booked at and use now (SPEC
+// §6.3), whether they asked for more cores than kran may use there, and
+// what it keeps free (§6.13).
 function Bookings({ node: n }: { node: NodeState }) {
   const r = n.reserve
   const keeps = (
@@ -270,10 +271,29 @@ function Bookings({ node: n }: { node: NodeState }) {
     </>
   )
   const a = n.allocated
-  if (!n.in_use || (a.cpus <= 0 && a.mem <= 0)) return <p class="vm-note booking-note">{keeps}</p>
+  const u = n.in_use
+  if (!u || (a.cpus <= 0 && a.mem <= 0)) return <p class="vm-note booking-note">{keeps}</p>
+  const b = n.booked
+  const lent = b && (cores(b.cpus) !== cores(a.cpus) || bytes(b.mem) !== bytes(a.mem))
+  const over = n.capacity.cpus > 0 && a.cpus > n.capacity.cpus
   return (
     <p class="vm-note booking-note">
-      Jobs here booked {cores(a.cpus)} cores and {bytes(a.mem)}, use {cores(n.in_use.cpus)} cores and {bytes(n.in_use.mem)}. {keeps}
+      {b && lent ? (
+        <>
+          Jobs here asked for {cores(a.cpus)} cores and {bytes(a.mem)}, are booked at {cores(b.cpus)} cores and {bytes(b.mem)}, use{' '}
+          {cores(u.cpus)} cores and {bytes(u.mem)}.{' '}
+        </>
+      ) : (
+        <>
+          Jobs here booked {cores(a.cpus)} cores and {bytes(a.mem)}, use {cores(u.cpus)} cores and {bytes(u.mem)}.{' '}
+        </>
+      )}
+      {over && (
+        <>
+          Oversubscribed: jobs asked for {cores(a.cpus)}, use {cores(u.cpus)} of {cores(n.capacity.cpus)} cores.{' '}
+        </>
+      )}
+      {keeps}
     </p>
   )
 }

@@ -22,7 +22,24 @@ func (n NodeState) BookingSummary() string {
 			s += fmt.Sprintf(" (memory by use %s, by ask %s)", fmtGiBWords(max(0, b.Mem-a.Mem)), fmtGiBWords(min(a.Mem, b.Mem)))
 		}
 	}
-	return s + " · using " + resWords(*n.InUse)
+	s += " · using " + resWords(*n.InUse)
+	if o := n.OversubscribedWords(); o != "" {
+		s += " · " + o
+	}
+	return s
+}
+
+// OversubscribedWords says when the CPUs the node's kran jobs asked for
+// exceed the CPUs kran may use there (Capacity), which lending CPUs allows
+// up to its ask bound (SPEC §6.3): "oversubscribed: jobs asked for 30, use
+// 4.2 of 22 cores". Nothing is ended or slowed for it; jobs that all want
+// their ask at once share the cores. "" when they asked for no more than
+// the cores, or the node does not say what they use (older).
+func (n NodeState) OversubscribedWords() string {
+	if n.InUse == nil || n.Capacity.CPUs <= 0 || n.Allocated.CPUs <= n.Capacity.CPUs {
+		return ""
+	}
+	return fmt.Sprintf("oversubscribed: jobs asked for %s, use %s of %s cores", cpuWords(n.Allocated.CPUs), cpuWords(n.InUse.CPUs), cpuWords(n.Capacity.CPUs))
 }
 
 // BookingWords says what a placed job asked for, what it is booked at and
@@ -68,9 +85,11 @@ func (n NodeState) ReserveSummary() string {
 }
 
 func resWords(r Resources) string {
-	c := strings.TrimSuffix(fmt.Sprintf("%.1f", r.CPUs), ".0")
-	return fmt.Sprintf("%s cpus, %.1f GiB", c, float64(r.Mem)/(1<<30))
+	return fmt.Sprintf("%s cpus, %.1f GiB", cpuWords(r.CPUs), float64(r.Mem)/(1<<30))
 }
+
+// cpuWords is a CPU count to one decimal without a needless ".0".
+func cpuWords(c float64) string { return strings.TrimSuffix(fmt.Sprintf("%.1f", c), ".0") }
 
 // fmtGiBWords renders memory as resWords does: "3.4 GiB".
 func fmtGiBWords(b int64) string { return fmt.Sprintf("%.1f GiB", float64(b)/(1<<30)) }

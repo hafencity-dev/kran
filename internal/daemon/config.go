@@ -76,6 +76,9 @@ type AcceptConfig struct {
 	// MemAsks accept.cpu_asks and mem_asks (0: the defaults).
 	Lend             *[]string
 	CPUAsks, MemAsks float64
+	// CPULendAfter and CPULendWindow are accept.cpu_lend_after and
+	// cpu_lend_window (0: the defaults, 45 s and 90 s; SPEC §6.3).
+	CPULendAfter, CPULendWindow time.Duration
 	// MeasuredBooking is accept.measured_booking (nil: on; SPEC §6.6).
 	MeasuredBooking *bool
 	// RealUse is accept.real_use_booking (SPEC §6.3): memory is booked by
@@ -93,12 +96,25 @@ func (a AcceptConfig) measuredBooking() bool {
 
 // Defaults of what a node lends and how much may be asked for together
 // (SPEC §6.3): CPUs, an overcommitted one slows and kills nothing, at most
-// twice the CPUs kran may book; memory only where switched on, at most a
-// quarter over what kran may book.
+// three times the CPUs kran may book; memory only where switched on, at
+// most a quarter over what kran may book.
 const (
-	defaultCPUAsks = 2.0
+	defaultCPUAsks = 3.0
 	defaultMemAsks = 1.25
 )
+
+// cpuLend is how this node books a lending job's CPUs by its use
+// (proto.NodeState.CPULend, SPEC §6.3).
+func (a AcceptConfig) cpuLend() *proto.CPULend {
+	after, window := a.CPULendAfter, a.CPULendWindow
+	if after <= 0 {
+		after = config.DefaultCPULendAfter
+	}
+	if window <= 0 {
+		window = config.DefaultCPULendWindow
+	}
+	return &proto.CPULend{AfterSeconds: after.Seconds(), WindowSeconds: window.Seconds()}
+}
 
 // lends is what this node lends (proto.NodeState.Lends).
 //
@@ -151,6 +167,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 	if err != nil {
 		return defaultNodeConfig(), err
 	}
+	after, window := c.CPULendDurations()
 	nc := NodeConfig{
 		Name: c.Name,
 		Accept: AcceptConfig{
@@ -173,6 +190,8 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			Lend:            c.Accept.Lend,
 			CPUAsks:         c.Accept.CPUAsks,
 			MemAsks:         c.Accept.MemAsks,
+			CPULendAfter:    after,
+			CPULendWindow:   window,
 			RealUse:         c.RealUse(),
 		},
 		Prefer:           c.Submit.Prefer,

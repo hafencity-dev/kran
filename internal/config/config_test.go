@@ -379,6 +379,32 @@ func TestIOPressureGateConfig(t *testing.T) {
 	}
 }
 
+// accept.cpu_lend_after and cpu_lend_window default to 45 s and 90 s; a
+// value is a duration within its bounds (10 s to 10 min, 30 s to 30 min) or
+// refused, saying the bounds (SPEC §6.3).
+func TestCPULendConfig(t *testing.T) {
+	c := Defaults()
+	if a, w := c.CPULendDurations(); a != 45*time.Second || w != 90*time.Second {
+		t.Fatalf("defaults: %s, %s", a, w)
+	}
+	p := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(p, []byte("[accept]\ncpu_lend_after = \"2m\"\ncpu_lend_window = \"5m\"\n"), 0o600)
+	got, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, w := got.CPULendDurations(); a != 2*time.Minute || w != 5*time.Minute {
+		t.Fatalf("explicit: %s, %s", a, w)
+	}
+	for _, bad := range []string{`cpu_lend_after = "5s"`, `cpu_lend_after = "11m"`, `cpu_lend_after = "soon"`,
+		`cpu_lend_window = "10s"`, `cpu_lend_window = "31m"`} {
+		os.WriteFile(p, []byte("[accept]\n"+bad+"\n"), 0o600)
+		if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "use a duration from") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+}
+
 // runtime.container.host_trim_off_until is an RFC 3339 time or empty.
 func TestHostTrimOffUntilSetting(t *testing.T) {
 	for _, v := range []string{"", "2026-11-27T15:15:00Z"} {

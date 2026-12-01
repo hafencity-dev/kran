@@ -694,6 +694,12 @@ type NodeState struct {
 	// (accept.cpu_asks and mem_asks × Capacity, SPEC §6.3). nil: no such
 	// bound (older; it lends nothing).
 	AskLimit *Resources `json:"ask_limit,omitempty"`
+	// CPULend says how the node books a lending job's CPUs by its use
+	// (accept.cpu_lend_after and cpu_lend_window, SPEC §6.3), so every
+	// scheduler books its jobs there by the node's own figures. nil from a
+	// node that does not say (older): the rule before them, 2 minutes and
+	// 5 minutes (CPULendOld).
+	CPULend *CPULend `json:"cpu_lend,omitempty"`
 	// IOGate is the node's own I/O-pressure gate (accept.io_pressure_max
 	// and io_pressure_window, SPEC §6.3): while Above, the node takes no
 	// new job. nil: no gate (off, or an older node: no limit).
@@ -725,6 +731,19 @@ const (
 	LendCPUs = "cpus"
 	LendMem  = "mem"
 )
+
+// CPULend is how a node books a job's CPUs once they follow its use
+// (NodeState.CPULend, SPEC §6.3): after AfterSeconds of fresh readings,
+// min(ask, max(p × 1.5, p + 1)), p the most CPUs it used within the last
+// WindowSeconds.
+type CPULend struct {
+	AfterSeconds  float64 `json:"after_s"`
+	WindowSeconds float64 `json:"window_s"`
+}
+
+// CPULendOld is the rule of every node that does not say its figures
+// (older): 2 minutes of readings, the peak of the last 5 minutes.
+var CPULendOld = CPULend{AfterSeconds: 120, WindowSeconds: 300}
 
 // LendsWhat reports whether lends holds what.
 func LendsWhat(lends []string, what string) bool {

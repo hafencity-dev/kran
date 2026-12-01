@@ -12,8 +12,12 @@ import (
 // need where it has one). Once it has been measured for lendWarmup, what it
 // booked and does not use is lent to other jobs.
 //
-// CPUs: half again the most it used in the last lendCPUWindow, at least
-// lendCPUMargin more, never more than its ask.
+// CPUs: once it has been measured for the node's cpu_lend_after (45 s by
+// default; 2 minutes where the node does not say: proto.CPULendOld), half
+// again the most it used in the node's cpu_lend_window (90 s; 5 minutes
+// where it does not say), at least lendCPUMargin more, never more than its
+// ask (cpuLendOf). A job's CPUs follow its use sooner than its
+// memory: a CPU lent and wanted back slows jobs, it ends none.
 //
 // Memory: what it uses now that the kernel cannot take back (anonymous
 // memory, shmem/tmpfs, kernel memory; never page cache) at its highest in
@@ -41,9 +45,14 @@ const (
 	lendStale     = 20 * time.Second
 	lendFactor    = 1.5
 	lendCPUMargin = 1.0
+	// lendCPUWindow is the window of CPU peaks the idle test
+	// (unmeasuredUse) reads, a rule of memory that stays as it was; a
+	// job's CPU booking reads the node's cpu_lend_window (cpuLendOf).
 	lendCPUWindow = 5 * time.Minute
-	// lendCPUBucket: CPU peaks are kept per bucket of this length.
+	// lendCPUBucket: CPU peaks are kept per bucket of this length, for
+	// cpuPeakKeep (the longest cpu_lend_window a node may set).
 	lendCPUBucket = 30 * time.Second
+	cpuPeakKeep   = 30 * time.Minute
 	// lendMemWindow: memory is booked by its use and rise within this
 	// long; lendMemBucket: readings are kept per bucket of this length.
 	lendMemWindow = 5 * time.Minute
@@ -67,7 +76,7 @@ func (a *allocation) unmeasuredUse(now time.Time) bool {
 	if a.live == nil || now.Sub(a.liveSince) < lendWarmup {
 		return false
 	}
-	return math.Max(a.recentCPU(now), a.live.CPUs) < lendIdleCPU
+	return math.Max(a.recentCPU(now, lendCPUWindow), a.live.CPUs) < lendIdleCPU
 }
 
 // memSpan is the least and the most memory a job used in one bucket of
@@ -138,20 +147,36 @@ func (a *allocation) observe(live proto.Resources, now time.Time) {
 	} else {
 		a.cpuPeaks = append(a.cpuPeaks, cpuPeak{at: now, max: live.CPUs})
 	}
-	for len(a.cpuPeaks) > 0 && now.Sub(a.cpuPeaks[0].at) > lendCPUWindow+lendCPUBucket {
+	for len(a.cpuPeaks) > 0 && now.Sub(a.cpuPeaks[0].at) > cpuPeakKeep+lendCPUBucket {
 		a.cpuPeaks = a.cpuPeaks[1:]
 	}
 }
 
-// recentCPU is the most CPUs the job used within lendCPUWindow.
-func (a *allocation) recentCPU(now time.Time) float64 {
+// recentCPU is the most CPUs the job used within window (by buckets of
+// lendCPUBucket: a bucket counts while it started at most window +
+// lendCPUBucket ago).
+func (a *allocation) recentCPU(now time.Time, window time.Duration) float64 {
 	p := 0.0
 	for _, b := range a.cpuPeaks {
-		if now.Sub(b.at) <= lendCPUWindow+lendCPUBucket {
+		if now.Sub(b.at) <= window+lendCPUBucket {
 			p = math.Max(p, b.max)
 		}
 	}
 	return p
+}
+
+// cpuLendOf is how the node books a lending job's CPUs (SPEC §6.3): the
+// figures it says (NodeState.CPULend), or the old rule's where it does not
+// say (an older node, which books so itself: an origin of this version
+// then counts its jobs there as the node does).
+func cpuLendOf(st proto.NodeState) (after, window time.Duration) {
+	c := proto.CPULendOld
+	if st.CPULend != nil && st.CPULend.AfterSeconds > 0 && st.CPULend.WindowSeconds > 0 {
+		c = *st.CPULend
+	}
+	after = time.Duration(c.AfterSeconds * float64(time.Second))
+	window = min(time.Duration(c.WindowSeconds*float64(time.Second)), cpuPeakKeep)
+	return after, window
 }
 
 // lendStop reports whether nothing may be lent on the node now by a job
@@ -274,9 +299,10 @@ func admissionMem(st proto.NodeState, rt proto.RuntimeKind, vm bool, ask, learne
 
 // booking is what the allocation counts on its node now (SPEC §6.3).
 //
-// CPUs: after lendWarmup of fresh readings, half again the most it used in
-// the last lendCPUWindow, at least lendCPUMargin more, never above its ask.
-// A firm job and one of the hold class keep their CPU ask.
+// CPUs: after the node's cpu_lend_after of fresh readings, half again the
+// most it used in the node's last cpu_lend_window, at least lendCPUMargin
+// more, never above its ask (cpuLendOf). A firm job and one of the hold
+// class keep their CPU ask.
 // Memory (where lent, for every job: booksByUse): from admission its
 // learned need (its ask without one) until it has been measured for
 // lendWarmup; then its recent use and
@@ -305,8 +331,8 @@ func (a *allocation) bookingBelowUse(st proto.NodeState, now time.Time) proto.Re
 	// A firm job and one of the hold class keep their CPU ask (a CPU lent
 	// slows, and these jobs are the timing-sensitive ones); their memory is
 	// booked by real use like every job's (booksByUse).
-	if !a.firm && !hold && proto.LendsWhat(st.Lends, proto.LendCPUs) && fresh && now.Sub(a.liveSince) >= lendWarmup {
-		p := math.Max(a.recentCPU(now), a.live.CPUs)
+	if after, window := cpuLendOf(st); !a.firm && !hold && proto.LendsWhat(st.Lends, proto.LendCPUs) && fresh && now.Sub(a.liveSince) >= after {
+		p := math.Max(a.recentCPU(now, window), a.live.CPUs)
 		b.CPUs = math.Min(a.res.CPUs, math.Max(p*lendFactor, p+lendCPUMargin))
 	}
 	// An idle reading is no measurement of memory: the job keeps its memory

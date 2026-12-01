@@ -102,6 +102,8 @@ export interface NodeState {
   last_seen?: string
   // what its kran jobs use now, measured (absent: an older machine); allocated is what they were admitted with
   in_use?: Resources
+  // what those jobs are booked at now: less than allocated where the machine lends what they do not use (absent: an older machine, booked = allocated)
+  booked?: Resources
   // who set the reserve with `kran reserve`, and when; absent: its configuration
   reserve_by?: string
   reserve_at?: string
@@ -195,6 +197,8 @@ export interface Job {
   reason?: string
   estimate: Estimate
   alloc: Resources
+  // what a running job is booked at now: below alloc where its machine lends what it does not use (absent: at alloc, or an older machine)
+  booked?: Resources
   usage: Usage
   live?: Resources | null
   exit_code?: number | null

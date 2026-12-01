@@ -35,9 +35,14 @@ type AcceptConfig struct {
 	// default, CPUs only; [] = nothing.
 	Lend *[]string `toml:"lend"`
 	// CPUAsks and MemAsks bound what the jobs here may ask for together,
-	// as a multiple of what kran may book (0 = the default: 2 and 1.25).
+	// as a multiple of what kran may book (0 = the default: 3 and 1.25).
 	CPUAsks float64 `toml:"cpu_asks"`
 	MemAsks float64 `toml:"mem_asks"`
+	// CPULendAfter and CPULendWindow: once a job here has been measured for
+	// CPULendAfter, its CPU booking follows the most it used within the
+	// last CPULendWindow (SPEC §6.3). Durations; "" = 45s and 90s.
+	CPULendAfter  string `toml:"cpu_lend_after"`
+	CPULendWindow string `toml:"cpu_lend_window"`
 	// RealUseBooking: this machine books its jobs' memory by what they
 	// really use after their warm-up and lends the rest (SPEC §6.3),
 	// whatever Lend says of memory. nil: on (the default). false: memory is
@@ -236,6 +241,31 @@ const (
 	DefaultIOPressureWindow = "60s"
 )
 
+// How a job's CPU booking follows its use (SPEC §6.3): after this long of
+// readings, by the most it used within the window; and the bounds of both.
+const (
+	DefaultCPULendAfter  = 45 * time.Second
+	DefaultCPULendWindow = 90 * time.Second
+	minCPULendAfter      = 10 * time.Second
+	maxCPULendAfter      = 10 * time.Minute
+	minCPULendWindow     = 30 * time.Second
+	// MaxCPULendWindow: a job's CPU peaks are kept this long at most.
+	MaxCPULendWindow = 30 * time.Minute
+)
+
+// CPULendDurations are accept.cpu_lend_after and cpu_lend_window (45 s and
+// 90 s when unset or invalid).
+func (c *Config) CPULendDurations() (after, window time.Duration) {
+	after, window = DefaultCPULendAfter, DefaultCPULendWindow
+	if d, err := time.ParseDuration(c.Accept.CPULendAfter); err == nil && d >= minCPULendAfter && d <= maxCPULendAfter {
+		after = d
+	}
+	if d, err := time.ParseDuration(c.Accept.CPULendWindow); err == nil && d >= minCPULendWindow && d <= MaxCPULendWindow {
+		window = d
+	}
+	return after, window
+}
+
 // IOPressureWindowDuration is accept.io_pressure_window (60 s when unset or invalid).
 func (c *Config) IOPressureWindowDuration() time.Duration {
 	if d, err := time.ParseDuration(c.Accept.IOPressureWindow); err == nil && d > 0 {
@@ -322,6 +352,20 @@ func (c *Config) Validate() error {
 	if w := c.Accept.IOPressureWindow; w != "" {
 		if d, err := time.ParseDuration(w); err != nil || d <= 0 {
 			errs = append(errs, fmt.Errorf("accept.io_pressure_window = %q: use a duration such as \"60s\"", w))
+		}
+	}
+	for _, d := range []struct {
+		key, v   string
+		min, max time.Duration
+	}{
+		{"accept.cpu_lend_after", c.Accept.CPULendAfter, minCPULendAfter, maxCPULendAfter},
+		{"accept.cpu_lend_window", c.Accept.CPULendWindow, minCPULendWindow, MaxCPULendWindow},
+	} {
+		if d.v == "" {
+			continue
+		}
+		if x, err := time.ParseDuration(d.v); err != nil || x < d.min || x > d.max {
+			errs = append(errs, fmt.Errorf("%s = %q: use a duration from %s to %s", d.key, d.v, d.min, d.max))
 		}
 	}
 	if c.Accept.MaxJobs < 0 {
@@ -415,7 +459,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("accept.cpu_pool = %g; use at least 1 CPU (or 0: the machine's CPUs less its reserve)", c.Accept.CPUPool))
 	}
 	if c.Accept.CPUAsks != 0 && c.Accept.CPUAsks < 1 {
-		errs = append(errs, fmt.Errorf("accept.cpu_asks = %g; use 1 or more (0: the default, 2)", c.Accept.CPUAsks))
+		errs = append(errs, fmt.Errorf("accept.cpu_asks = %g; use 1 or more (0: the default, 3)", c.Accept.CPUAsks))
 	}
 	if c.Accept.MemAsks != 0 && c.Accept.MemAsks < 1 {
 		errs = append(errs, fmt.Errorf("accept.mem_asks = %g; use 1 or more (0: the default, 1.25)", c.Accept.MemAsks))

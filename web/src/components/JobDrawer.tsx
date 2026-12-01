@@ -186,13 +186,19 @@ function Detail({ job: j }: { job: Job }) {
           <tr>
             <th scope="row">CPU</th>
             <td class="r">{cores(est.cpus)} cores</td>
-            <td class="r">{j.alloc?.cpus ? `${cores(j.alloc.cpus)} cores` : '–'}</td>
+            <td class="r">
+              {j.alloc?.cpus ? `${cores(j.alloc.cpus)} cores` : '–'}
+              {active && j.booked && cores(j.booked.cpus) !== cores(j.alloc.cpus) ? `, booked ${cores(j.booked.cpus)}` : ''}
+            </td>
             <td class="r">{j.live && active ? `${cores(j.live.cpus)} now` : avgCPU ? `${cores(avgCPU)} on average` : '–'}</td>
           </tr>
           <tr>
             <th scope="row">Memory</th>
             <td class="r">{bytes(est.mem)}</td>
-            <td class="r">{j.alloc?.mem ? bytes(j.alloc.mem) : '–'}</td>
+            <td class="r">
+              {j.alloc?.mem ? bytes(j.alloc.mem) : '–'}
+              {active && j.booked && bytes(j.booked.mem) !== bytes(j.alloc.mem) ? `, booked ${bytes(j.booked.mem)}` : ''}
+            </td>
             <td class="r">{j.usage?.peak_mem ? `${bytes(j.usage.peak_mem)} peak` : '–'}</td>
           </tr>
           <tr>
