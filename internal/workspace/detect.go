@@ -17,17 +17,9 @@ import (
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
-// gitTimeout bounds every git call made while detecting or scanning; a hung
+// gitTimeout bounds every git call made while detecting a workspace; a hung
 // git (network filesystem, lock contention) must not hang `kran run`.
 const gitTimeout = 10 * time.Second
-
-// listTimeout bounds the git calls that list a work tree's files (the
-// scan): on a loaded machine they took more than gitTimeout (2026-11-20:
-// load 44, I/O pressure about 50 %, a listing that takes 57 ms when quiet),
-// and a scan that fails sends its job to run here or fails it, which adds
-// to that very load. A minute holds on such a machine; a listing that is
-// really hung still ends.
-const listTimeout = 60 * time.Second
 
 func detect(ctx context.Context, cwd string) (proto.Workspace, error) {
 	abs, err := filepath.Abs(cwd)
@@ -208,12 +200,20 @@ func git(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	return gitWithin(ctx, gitTimeout, dir, args...)
 }
 
-// gitWithin is git with its own time limit.
+// gitCommand is every git call's command: optional locks disabled, messages
+// in English.
+func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+	return cmd
+}
+
+// gitWithin is git with its own time limit (the listing of a work tree has
+// bounds of its own, listing.go).
 func gitWithin(ctx context.Context, limit time.Duration, dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+	cmd := gitCommand(ctx, dir, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

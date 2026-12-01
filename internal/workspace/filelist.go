@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -20,13 +21,17 @@ const maxPlainFiles = 200_000
 // returned relative to root. Entries ending in "/" are nested repositories
 // (untracked) and submodules show up as plain paths that turn out to be
 // directories; the caller recurses into both.
-func gitList(ctx context.Context, root, prefix string) ([]string, error) {
+func gitList(ctx context.Context, l *listRunner, root, prefix string) ([]string, error) {
 	dir := root
 	if prefix != "" {
 		dir = filepath.Join(root, filepath.FromSlash(prefix))
 	}
-	out, err := gitWithin(ctx, listTimeout, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	out, err := l.run(ctx, root, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	if err != nil {
+		var le *ListError
+		if errors.As(err, &le) {
+			return nil, le // names the workspace and the directory itself
+		}
 		return nil, fmt.Errorf("list files in %s: %w", dir, err)
 	}
 	var names []string

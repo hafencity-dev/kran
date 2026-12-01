@@ -56,6 +56,13 @@ type treeFailure struct{ err error }
 func (e *treeFailure) Error() string { return e.err.Error() }
 func (e *treeFailure) Unwrap() error { return e.err }
 
+// scanFailure is a start that failed because this origin could not scan the
+// job's tree. The scan comes before job.start, so the message says that
+// nothing of the job ran, for whoever reads it as the job's end.
+func scanFailure(err error) error {
+	return &treeFailure{fmt.Errorf("scan workspace: %w; nothing of the job ran", err)}
+}
+
 // evictedError: the job ran on lent memory and kran's lending ended it
 // there (proto.Exit.Evicted, SPEC §6.3). The driver starts it again where
 // its caller allows (rerunEvicted), else records the exit.
@@ -131,7 +138,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	scanDone()
 	scanTick.Stop()
 	if err != nil {
-		return fail(&treeFailure{fmt.Errorf("scan workspace: %w", err)})
+		return fail(scanFailure(err))
 	}
 	repoID := m.RepoID
 	if repoID == "" {
@@ -206,7 +213,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		e.phase(proto.Phase{State: proto.JobSyncing, Message: "files changed while sending; scanning again"})
 		if m, err = d.deps.Scanner.Scan(pctx, spec.Workspace, spec.SyncInclude, spec.SyncExclude); err != nil {
 			leave()
-			return fail(&treeFailure{fmt.Errorf("scan workspace: %w", err)})
+			return fail(scanFailure(err))
 		}
 	}
 	if err != nil {

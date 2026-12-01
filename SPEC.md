@@ -321,9 +321,10 @@ another directory and goes only with `--print-spec`.
 6. **Remote placement:** daemon replies `decision{mode:"remote", node,
    runtime}`; the origin daemon then:
    a. scans the workspace (`workspace.Scan`, hash cache) → manifest; the git
-      calls that list the tree's files may take up to 60 s (an overloaded
-      origin is slow, not broken; other git calls keep 10 s), and from 3 s
-      on the job's waiting line says "scanning the working tree (Ns so far)";
+      calls that list the tree's files are bound on no progress, not on
+      their total time (§6.7, "Listing bounds"; other git calls keep 10 s),
+      and from 3 s on the job's waiting line says "scanning the working tree
+      (Ns so far)";
       only then is the target asked for room (admission: a reservation it
       lets go after 30 s, `ReservationTTL`, without a step of the job or
       `job.start`), so however long a scan takes it holds nothing there
@@ -2291,6 +2292,21 @@ cache, as an older target does.
   `*.p12`, `id_*` keys, `.kran/`). Submodules: their files included.
   Symlinks preserved as symlinks (never followed out of the workspace).
   Without git: walk with the same hard excludes + `.gitignore` parsing.
+* Listing bounds: a scan that is slow is not a failed scan. A listing (`git
+  ls-files`, per work tree and submodule, and the CLI's one-path check) is
+  given up only when git showed **no sign of progress for 5 minutes** or
+  **was not done after 20 minutes** (until 2026-12-01 a fixed 60 s: on an
+  origin whose disk answered small reads at 18 to 46 ms, jobs that had
+  waited up to 51 minutes for room ended with 125). Progress is output, and
+  on Linux also CPU time or a context switch of git's process, because `git
+  ls-files --others` prints nothing while it walks the tree for untracked
+  files; elsewhere output is the only sign, and 5 minutes is all that walk
+  has. The ceiling is twice the longest waits a job's start otherwise has
+  (10 minutes, `HandoverTTL` and `SyncRetryWait`). The error names the
+  workspace (and the submodule), the time waited and the paths listed so
+  far; as a job's failed start it adds that nothing of the job ran: the scan
+  precedes `job.start`. A job that may not run elsewhere ends with kran's
+  125 (§11), otherwise it falls back as after any failed start (§6.1 step 6).
 * Manifest entry: path, mode, size, mtime (ns), sha256 (hash cache keyed by
   dev+inode+size+mtime+ctime in a per-worktree cache file, so a re-scan of an unchanged 30k-file
   repo is < 300 ms).

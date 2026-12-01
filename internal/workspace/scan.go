@@ -31,6 +31,7 @@ var afterCacheLoad = func(root string) {}
 type scanner struct {
 	cacheDir string
 	now      func() time.Time
+	list     *listRunner
 
 	mu    sync.Mutex
 	blobs map[string]map[string]blobRef // root → hash → file
@@ -55,7 +56,7 @@ func newScanner(cacheDir string) (Scanner, error) {
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, fmt.Errorf("hash cache dir %s: %w", cacheDir, err)
 	}
-	return &scanner{cacheDir: cacheDir, now: time.Now, blobs: map[string]map[string]blobRef{}, inUse: map[string]int{}}, nil
+	return &scanner{cacheDir: cacheDir, now: time.Now, list: newListRunner(), blobs: map[string]map[string]blobRef{}, inUse: map[string]int{}}, nil
 }
 
 func (s *scanner) Close() error { return nil }
@@ -79,7 +80,7 @@ func (s *scanner) Scan(ctx context.Context, ws proto.Workspace, include, exclude
 	var names []string
 	var err error
 	if ws.Git {
-		names, err = gitList(ctx, root, "")
+		names, err = gitList(ctx, s.list, root, "")
 	} else {
 		names, err = plainWalk(ctx, root)
 	}
@@ -216,7 +217,7 @@ func (s *scanner) collect(ctx context.Context, root string, gitMode bool, names 
 				if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(sub), ".git")); err != nil {
 					continue // uninitialized submodule: nothing to send
 				}
-				more, err := gitList(ctx, root, sub)
+				more, err := gitList(ctx, s.list, root, sub)
 				if err != nil {
 					return nil, err
 				}
