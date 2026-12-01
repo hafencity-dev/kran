@@ -61,7 +61,7 @@ func secretFile(name string) bool {
 		}
 		return true
 	}
-	for _, ext := range []string{".pem", ".key", ".p12"} {
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx"} {
 		if strings.HasSuffix(name, ext) {
 			return true
 		}

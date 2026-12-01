@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### `*.pfx` is never synced (SPEC §6.7)
+- The same format as `*.p12`, which already was on the list of files that never leave the origin.
+
 ### The origin refuses a job marked plain inside a repository (SPEC §6.7)
 - An older `kran run` still makes a git subdirectory a plain workspace when git fails, and a job stored before the upgrade may carry that mark. The daemon now refuses such a job before it lists anything, at the first scan and at a rescan during sync: it ends with 125, "nothing was synced and nothing ran". No wire change.
 

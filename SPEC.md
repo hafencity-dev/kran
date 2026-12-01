@@ -2292,7 +2292,7 @@ cache, as an older target does.
 * File set = `git ls-files -z --cached --others --exclude-standard` +
   `sync.include` − `sync.exclude` − hard excludes (`.git/`, `node_modules/`,
   `.env`, `.env.*` except `.example/.sample/.template`, `*.pem`, `*.key`,
-  `*.p12`, `id_*` keys, `.kran/`). Submodules: their files included.
+  `*.p12`, `*.pfx`, `id_*` keys, `.kran/`). Submodules: their files included.
   Symlinks preserved as symlinks (never followed out of the workspace).
   Without git: walk with the same hard excludes + `.gitignore` parsing
   (the files from the workspace root down; never `.git/info/exclude` or the
