@@ -25,10 +25,10 @@ const (
 	// ScanSlots: how many scans run at once unless submit.scans_at_once
 	// says otherwise.
 	ScanSlots = 2
-	// ScanSlotLease: a scan that has run this long stops counting against
+	// scanSlotLease: a scan that has run this long stops counting against
 	// ScanSlots and no longer holds back the next scan of its tree, so a
 	// stuck one (a hung network file system) cannot stop every job.
-	ScanSlotLease = listIdle
+	scanSlotLease = listIdle
 )
 
 type urgentKey struct{}
@@ -74,7 +74,7 @@ type scanQueue struct {
 func newScanQueue() *scanQueue {
 	return &scanQueue{slots: ScanSlots, next: map[string]*flight{}, running: map[string]int{},
 		lease: func() (<-chan time.Time, func()) {
-			t := time.NewTimer(ScanSlotLease)
+			t := time.NewTimer(scanSlotLease)
 			return t.C, func() { t.Stop() }
 		}}
 }

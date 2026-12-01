@@ -2366,16 +2366,6 @@ cache, as an older target does.
   bounds, so a stuck one cannot stop every job. A scan nobody waits for any
   more is canceled, or dropped before it starts. The job's waiting line
   ("scanning the working tree") covers the wait for a slot too.
-  **A job is booked when it has its turn.** The scan follows the
-  placement and precedes admission, so a placement that had to queue for the
-  scanner would hold room in this origin's view of the node while it waited.
-  The scheduler therefore places a job on another node only when its scan
-  may run: fewer trees are being scanned than the origin scans at once, or the job's tree's first
-  scan runs and it shares the next one (while only such sharers are left, no
-  more join, so the slot passes on). Until then the job stays queued, books
-  nothing, takes no other place instead (it does not run here for lack of a
-  turn), and says why (`wait_for` "other"). The turn ends when the scan is
-  done, when the placement ends, or after 5 minutes.
 * `kran scan --explain [dir]` (hidden) times the listing, the includes and
   the stats of one scan here and counts their paths; it asks no daemon and
   writes no hash cache.

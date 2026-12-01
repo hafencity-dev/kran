@@ -622,14 +622,6 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 			best, reason = c, s.placeReason(j, c, selfCand, cands, fits, whys)+note
 		}
 	}
-	if !best.v.self {
-		// Not here instead: it waits for its turn to be scanned, and books
-		// nothing until then.
-		if why := s.scanWait(j, now); why != "" {
-			j.reason, j.waitFor = why, proto.WaitOther
-			return deferred
-		}
-	}
 	s.place(j, best, now, reason)
 	return placedJob
 }
@@ -664,12 +656,6 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, starving bool,
 		capMem := big.v.capMem(big.rt)
 		if big.v.empty(big.rt) {
 			big.mem, big.ak.mem = capMem, capMem
-			if !big.v.self {
-				if why := s.scanWait(j, now); why != "" {
-					j.reason, j.waitFor = why, proto.WaitOther
-					return deferred
-				}
-			}
 			s.place(j, big, now, fmt.Sprintf("%s: needs %s, more than any node has; runs alone on the largest (%s)",
 				big.label(), fmtBytes(j.est.Mem), fmtBytes(capMem)))
 			return placedJob
@@ -848,7 +834,6 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 			}
 		}
 	}
-	s.startScan(j, a, now)
 	c.v.e.allocs[j.id] = a
 	// The node's view and the view its hold class is judged against
 	// (holdloan.go) both take the job, except a loan, which the class

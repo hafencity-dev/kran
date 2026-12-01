@@ -114,8 +114,7 @@ func run(ctx context.Context, opts Options) error {
 		}
 		return 0
 	}})
-	sched := scheduler.New(scheduler.Options{Origin: cfg.Name, Speed: est.Speed, Now: time.Now, Logf: logf,
-		ScanSlots: cfg.scanSlots(), ScanLease: workspace.ScanSlotLease})
+	sched := scheduler.New(scheduler.Options{Origin: cfg.Name, Speed: est.Speed, Now: time.Now, Logf: logf})
 
 	// KRAN_NAMESPACE (development and test installs next to a real one)
 	// prefixes the systemd slice and scopes and the Docker resources so the

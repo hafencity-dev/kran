@@ -20,10 +20,6 @@ type Scheduler interface {
 	Submit(job *proto.Job) Ticket
 	// Cancel removes a queued job (no-op if already placed).
 	Cancel(jobID string)
-	// Scanned reports that the origin has scanned the tree of a job it
-	// placed on another node: the job's turn at the scan slots is over
-	// (Options.ScanSlots).
-	Scanned(jobID string)
 	// Release frees a placed job's allocation (job ended or placement
 	// abandoned). usage may be nil when the job never ran.
 	Release(jobID string, usage *proto.Usage)
@@ -178,13 +174,6 @@ type Options struct {
 	// MaxRemoteAttempts is how many failed remote placements (Reject) a
 	// job gets before it falls back to the origin (default 2).
 	MaxRemoteAttempts int
-	// ScanSlots is how many working trees the origin scans at once (0: no
-	// bound). A job for another node is placed, and so booked, only when
-	// its scan may run: a slot is free, or it shares the next scan of a
-	// tree being scanned (slotsForScans). ScanLease is how long a
-	// placement counts against the slots without Scanned (default 5 min).
-	ScanSlots int
-	ScanLease time.Duration
 }
 
 // ErrCanceled resolves a ticket whose job was canceled while queued.
