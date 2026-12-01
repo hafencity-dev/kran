@@ -8,23 +8,25 @@ import (
 	"time"
 )
 
-// What survives a daemon restart (SPEC §6.3): the peak and the recent
-// behaviour of each container a kran job created. Docker reports no peak of
-// its own, so without this a restart (an upgrade) would count every such
-// container at what it holds until it peaked again, and a node could be
-// booked over.
+// What survives a daemon restart (SPEC §6.3): the peak, the recent
+// behaviour and the rest of each container a kran job created. Docker
+// reports no peak of its own, so without this a restart (an upgrade) would
+// count every such container at what it holds until it peaked again, and a
+// node could be booked over.
 //
 // The state is a small file in the daemon's state directory, written
-// atomically when what a container counts at changes (its peak, the start
-// of its stretch of readings, the most of a bucket) and otherwise at most
-// once a minute, for the containers the last stats read showed, at most
-// othersStateCap of them (the largest peaks). It is read once at start. An
-// entry is used only for the container it was written for: the same ID and
-// the same StartedAt and creator; any other is dropped, and so is one whose
-// container the first stats read does not list. A file that cannot be read
-// or parsed is ignored (and logged); the containers then count from what
-// they hold, as new ones. So is the file of an older kran (version 1): its
-// peaks counted page cache.
+// atomically when what a container counts at changes (its peak, its rest and
+// its level, the start of its stretch of readings, the most of a bucket) and
+// otherwise at most once a minute, for the containers the last stats read
+// showed, at most othersStateCap of them (the largest peaks). It is read once
+// at start. An entry is used only for the container it was written for: the
+// same ID and the same StartedAt and creator; any other is dropped, and so is
+// one whose container the first stats read does not list. A file that cannot
+// be read or parsed is ignored (and logged); the containers then count from
+// what they hold, as new ones. Of the file of an older kran (version 1) only
+// the peaks are taken: they counted page cache, so they are never below what
+// the containers held, while its readings and rests are of that other
+// measure.
 const (
 	othersStateFile  = "others-peaks.json"
 	othersStateCap   = 256
@@ -41,6 +43,8 @@ type savedCtr struct {
 	Since     time.Time   `json:"since"`
 	Last      time.Time   `json:"last"`
 	Spans     []savedSpan `json:"spans,omitempty"`
+	Rests     bool        `json:"rests,omitempty"`
+	Level     int64       `json:"level,omitempty"`
 }
 
 type savedSpan struct {
@@ -80,7 +84,11 @@ func (d *dockerProbe) loadOthers() {
 	var st savedState
 	err = json.Unmarshal(b, &st)
 	if err == nil && st.Version == 1 {
-		d.p.logf("metrics: not reading %s: an older kran wrote it, and its peaks counted page cache; each container's peak starts again", path)
+		for id, c := range st.Containers {
+			st.Containers[id] = savedCtr{Started: c.Started, CreatedBy: c.CreatedBy, Peak: c.Peak}
+		}
+		d.p.logf("metrics: %s is an older kran's: its peaks are kept (they counted page cache), its readings are not", path)
+		d.restored = st.Containers
 		return
 	}
 	if err != nil || st.Version != othersStateVer {
@@ -105,9 +113,12 @@ func (d *dockerProbe) adoptRestored(got map[string]otherCtr) {
 		if !ok || c.kran || c.createdBy == "" || s.Started != c.started || s.CreatedBy != c.createdBy || s.Peak <= 0 {
 			continue
 		}
-		o := &otherCtr{started: c.started, createdBy: c.createdBy, peak: s.Peak, used: s.Used, split: s.Split, since: s.Since, readAt: s.Last}
+		o := &otherCtr{started: c.started, createdBy: c.createdBy, peak: s.Peak, used: s.Used, split: s.Split, since: s.Since, readAt: s.Last, rests: s.Rests, level: s.Level}
 		for _, sp := range s.Spans {
 			o.spans = append(o.spans, span{at: sp.At, hi: sp.Hi})
+		}
+		if o.rests && o.level <= 0 {
+			o.forget()
 		}
 		d.others[id] = o
 	}
@@ -143,7 +154,7 @@ func (d *dockerProbe) snapshotOthers() savedState {
 		if o.kran || o.createdBy == "" || o.peak <= 0 || o.started == "" {
 			continue
 		}
-		s := savedCtr{Started: o.started, CreatedBy: o.createdBy, Peak: o.peak, Used: o.used, Split: o.split, Since: o.since, Last: o.readAt}
+		s := savedCtr{Started: o.started, CreatedBy: o.createdBy, Peak: o.peak, Used: o.used, Split: o.split, Since: o.since, Last: o.readAt, Rests: o.rests, Level: o.level}
 		for _, sp := range o.spans {
 			s.Spans = append(s.Spans, savedSpan{At: sp.at, Hi: sp.hi})
 		}
@@ -168,8 +179,8 @@ func (d *dockerProbe) snapshotOthers() savedState {
 	return st
 }
 
-// stateKey is what the count depends on: the peak, the start of the
-// stretch of readings and the most of each bucket of it; only a repeated
+// stateKey is what the count depends on: the peak, the rest, the start of
+// the stretch of readings and the most of each bucket of it; only a repeated
 // reading below its bucket's most, and the last reading and its time, are
 // left out, so a restart never finds less than the daemon knew (review).
 func stateKey(st savedState) string {
@@ -181,7 +192,7 @@ func stateKey(st savedState) string {
 	var b []byte
 	for _, id := range ids {
 		c := st.Containers[id]
-		k, _ := json.Marshal([]any{id, c.Started, c.Peak, c.Split, c.Since, c.Spans})
+		k, _ := json.Marshal([]any{id, c.Started, c.Peak, c.Split, c.Rests, c.Level, c.Since, c.Spans})
 		b = append(b, k...)
 	}
 	return string(b)

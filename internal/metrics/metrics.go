@@ -46,7 +46,7 @@ type Options struct {
 	ActiveJobs func() []string
 	// RunningJobs lists every job that runs on this node now, whatever its
 	// readings say: a container whose creator runs counts at its peak (SPEC
-	// §6.3, "counted by its recent use"). nil: none.
+	// §6.3, "a container at rest is booked by its use"). nil: none.
 	RunningJobs func() []string
 	// OthersWindow: how far back a container jobs left running is judged
 	// by what it held (0: DefaultOthersWindow).

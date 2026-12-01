@@ -55,7 +55,7 @@ func (f *restFeed) readFor(d time.Duration, mem int64) proto.OtherContainer {
 	return o
 }
 
-// SPEC §6.3, "counted by its recent use": a test database server whose
+// SPEC §6.3, "a container at rest is booked by its use": a test database server whose
 // creator has ended peaked at 3 GiB and holds 400 MiB since. While its peak
 // is among its last 10 minutes it counts at it; then it is booked at what it
 // held in them and the margin (400 MiB + 256 MiB), and says what of its
@@ -90,29 +90,49 @@ func TestAnEndedCreatorsContainerIsCountedByItsRecentUse(t *testing.T) {
 	}
 }
 
-// A wake is counted at the read that shows it, at what it then holds and the
-// margin, not at its peak since it started; the higher figure stays for the
-// window and then falls back.
+// A wake ends the rest at the reading that shows it: from it on the server
+// counts at its peak again and gives nothing back, for a window; then it is
+// booked at the most it held in that window, the wake, and once the wake has
+// left it, at the rest again.
 func TestAWakeIsCountedAtOnceAndForgottenAfterTheWindow(t *testing.T) {
 	f := newRestFeed(t)
 	f.read(3 << 30)
-	low := int64(400<<20 + othersMargin)
+	low := recentBooking(400 << 20)
 	if o := f.readFor(DefaultOthersWindow+othersBucket+dockerStatsEvery, 400<<20); o.Lends != 3<<30-low {
 		t.Fatalf("not settled: %+v", o)
 	}
-	woke := int64(1<<30 + othersMargin)
-	if o := f.read(1 << 30); o.Counted != 3<<30 || o.Lends != 3<<30-woke {
-		t.Fatalf("woke to 1 GiB: %+v, want it booked at 1.25 GiB at once", o)
+	if o := f.read(1 << 30); o.Counted != 3<<30 || o.Lends != 0 {
+		t.Fatalf("woke to 1 GiB: %+v, want it counted at its 3 GiB peak at once", o)
 	}
-	if o := f.readFor(DefaultOthersWindow-dockerStatsEvery, 400<<20); o.Lends != 3<<30-woke {
-		t.Fatalf("9 min 55 s after the wake: %+v, want the wake still booked", o)
+	if o := f.readFor(DefaultOthersWindow-dockerStatsEvery, 400<<20); o.Lends != 0 {
+		t.Fatalf("9 min 55 s after the wake: %+v, want its peak still", o)
 	}
-	if o := f.readFor(othersBucket+2*dockerStatsEvery, 400<<20); o.Lends != 3<<30-low {
-		t.Fatalf("10 minutes after the wake: %+v", o)
+	if o := f.read(400 << 20); o.Lends != 3<<30-recentBooking(1<<30) {
+		t.Fatalf("10 minutes after the wake: %+v, want it booked at the wake and its margin", o)
+	}
+	if o := f.readFor(othersBucket+dockerStatsEvery, 400<<20); o.Lends != 3<<30-low {
+		t.Fatalf("the wake out of the window: %+v", o)
 	}
 	// Growing past its old peak: a new peak, counted at once.
 	if o := f.read(3584 << 20); o.Counted != 3584<<20 || o.Lends != 0 {
 		t.Fatalf("a new peak: %+v", o)
+	}
+}
+
+// The level a server rests at only falls: a reading within its booking
+// leaves the booking where it was, so a server that climbs in steps smaller
+// than the margin ends its rest at the first reading above that booking, and
+// the booking never creeps up after it.
+func TestASlowClimbEndsTheRestAtTheFirstReadingAboveTheBooking(t *testing.T) {
+	f := newRestFeed(t)
+	f.read(3 << 30)
+	rest := int64(3<<30) - recentBooking(400<<20)
+	f.readFor(DefaultOthersWindow+othersBucket+dockerStatsEvery, 400<<20)
+	if o := f.read(600 << 20); o.Lends != rest {
+		t.Fatalf("600 MiB, within the 656 MiB booked: %+v, want the booking unchanged", o)
+	}
+	if o := f.read(800 << 20); o.Lends != 0 {
+		t.Fatalf("800 MiB, above the 656 MiB booked: %+v, want it counted at its peak", o)
 	}
 }
 
@@ -140,7 +160,7 @@ func TestARunningCreatorKeepsThePeakRule(t *testing.T) {
 		t.Fatalf("10 minutes after its creator ended: %+v, want it counted by its recent use", o)
 	}
 	// The creator runs again (a restarted attempt) between two reads.
-	countOthers(f.known, f.now, map[string]bool{"0hjobgone": true}, nil, DefaultOthersWindow)
+	countOthers(f.known, f.now, map[string]bool{"0hjobgone": true}, nil)
 	if o := f.read(400 << 20); o.Lends != 0 {
 		t.Fatalf("after its creator ran again: %+v, want its peak", o)
 	}
@@ -212,10 +232,11 @@ func TestTheLargestWakesAreKept(t *testing.T) {
 	}
 }
 
-// Without a fresh stats read the node keeps its last figures, marked with
-// their age, and takes what the containers hold off the runtime's available
-// memory, so the scheduler does not take it off twice; past the time they
-// are kept it reports none, and the peaks count whole.
+// Without a fresh stats read the node keeps what the containers hold, marked
+// with its age, and takes it off the runtime's available memory, so the
+// scheduler does not take it off twice; it gives nothing back from the first
+// stale moment on. Past the time the figures are kept it reports none, and
+// the peaks count whole.
 func TestStaleFiguresAreKeptForABoundedTime(t *testing.T) {
 	ids := []string{"aaaa1111", "bbbb2222", "cccc3333"}
 	fr := &fakeRunner{out: map[string]string{"info --format": "8 8305770496\n"}}
@@ -252,8 +273,10 @@ func TestStaleFiguresAreKeptForABoundedTime(t *testing.T) {
 		age              int64
 	}{
 		{"fresh", 0, given, held, total - held, 0},
-		{"stale", time.Minute, given, held, total - held, 60},
-		{"at the bound", othersStaleKeep, given, held, total - held, 180},
+		{"still fresh", dockerStatsFresh, given, held, total - held, 0},
+		{"just stale", dockerStatsFresh + time.Second, 0, held, total - held, 16},
+		{"a minute", time.Minute, 0, held, total - held, 60},
+		{"at the bound", othersStaleKeep, 0, held, total - held, 180},
 		{"past it", othersStaleKeep + time.Second, 0, 0, total, 181},
 	} {
 		rm, _ := d.runtimeMetrics(proto.NodeMetrics{Time: now.Add(tc.after)})
@@ -261,8 +284,16 @@ func TestStaleFiguresAreKeptForABoundedTime(t *testing.T) {
 			t.Fatalf("%s: booked %d MiB, lent %d, used %d MiB, available %d, age %d s; want 6144, %d, %d MiB, %d, %d s",
 				tc.name, rm.OthersBooked>>20, rm.OthersLent, rm.OthersUsed>>20, rm.MemAvailable, rm.OthersAgeS, tc.lent, tc.used>>20, tc.free, tc.age)
 		}
-		if got := rm.Others[0].Used; (got == 0) != (tc.used == 0) {
-			t.Fatalf("%s: db1 used %d", tc.name, got)
+		var lends int64
+		kept := 0
+		for _, o := range rm.Others {
+			lends += o.Lends
+			if o.Kept {
+				kept++
+			}
+		}
+		if got := rm.Others[0].Used; (got == 0) != (tc.used == 0) || (lends > 0) != (tc.lent > 0) || (kept > 0) != (tc.lent > 0) {
+			t.Fatalf("%s: db1 used %d, they lend %d with %d kept", tc.name, got, lends, kept)
 		}
 	}
 }

@@ -58,30 +58,35 @@ func (f *heldFeed) read(d time.Duration, stats ...dockerStat) []proto.OtherConta
 	return f.d.othersList
 }
 
-// A container counts what it holds, not what docker stats shows, which
-// keeps the file pages it read; one first seen by docker stats alone starts
-// again at its first reading of what it holds.
+// A container counts the most it held as the engine reads it, not what
+// docker stats shows, which keeps the file pages it read. One docker stats
+// alone showed first keeps that figure as its peak: it is never below what
+// the container held, and no peak is lowered.
 func TestAContainerCountsWhatItHolds(t *testing.T) {
-	f := newHeldFeed(t, Options{}, map[string]int64{"db": 4 << 30})
 	db := dockerStat{id: "db", name: "db", mem: 4 << 30}
-	if l := f.read(0, db); l[0].Counted != 4<<30 || l[0].Used != 4<<30 {
-		t.Fatalf("not read yet: %+v, want docker stats' figure", l[0])
-	}
-	f.held["db"] = 500 << 20
-	if l := f.read(dockerStatsEvery, db); l[0].Counted != 500<<20 || l[0].Used != 500<<20 || f.d.othersBooked != 500<<20 {
-		t.Fatalf("read: %+v, want the 500 MiB it holds", l[0])
-	}
+	f := newHeldFeed(t, Options{}, map[string]int64{"db": 4 << 30})
 	f.held["db"] = 900 << 20
-	f.read(dockerStatsEvery, db)
+	if l := f.read(0, db); l[0].Counted != 900<<20 || l[0].Used != 900<<20 || f.d.othersBooked != 900<<20 {
+		t.Fatalf("read: %+v, want the 900 MiB it holds", l[0])
+	}
 	f.held["db"] = 300 << 20
 	if l := f.read(dockerStatsEvery, db); l[0].Counted != 900<<20 || l[0].Used != 300<<20 {
 		t.Fatalf("after 900 MiB: %+v, want counted at the most it held", l[0])
 	}
+	g := newHeldFeed(t, Options{}, map[string]int64{"db": 4 << 30})
+	if l := g.read(0, db); l[0].Counted != 4<<30 || l[0].Used != 4<<30 {
+		t.Fatalf("not read yet: %+v, want docker stats' figure", l[0])
+	}
+	g.held["db"] = 500 << 20
+	if l := g.read(dockerStatsEvery, db); l[0].Counted != 4<<30 || l[0].Used != 500<<20 {
+		t.Fatalf("first held reading: %+v, want the 500 MiB it holds under its 4 GiB peak", l[0])
+	}
 }
 
 // A container whose reading fails keeps the last good one, marked with its
-// age, never 0 and never docker stats' larger figure; past the time it is
-// kept it counts at its peak and gives nothing back.
+// age, never 0 and never docker stats' larger figure, and gives nothing back
+// from the first reading it misses; past the time the figure is kept, a
+// lower one of docker stats stands for it.
 func TestAnUnreadContainerKeepsItsLastReading(t *testing.T) {
 	f := newHeldFeed(t, Options{}, map[string]int64{"db": 4 << 30})
 	db := dockerStat{id: "db", name: "db", mem: 2 << 30}
@@ -91,7 +96,9 @@ func TestAnUnreadContainerKeepsItsLastReading(t *testing.T) {
 	for i := 0; i < 160; i++ {
 		f.read(dockerStatsEvery, db)
 	}
-	low := int64(400<<20) + othersMargin
+	if l := f.read(dockerStatsEvery, db); l[0].Lends != 3<<30-recentBooking(400<<20) {
+		t.Fatalf("not at rest: %+v", l[0])
+	}
 	delete(f.held, "db")
 	gone := dockerStat{id: "db", name: "db"} // docker stats shows nothing of it either
 	for _, tc := range []struct {
@@ -100,8 +107,8 @@ func TestAnUnreadContainerKeepsItsLastReading(t *testing.T) {
 		stat dockerStat
 		want proto.OtherContainer
 	}{
-		{"one failed read", dockerStatsEvery, db, proto.OtherContainer{Counted: 3 << 30, Used: 400 << 20, Lends: 3<<30 - low}},
-		{"a minute", time.Minute - dockerStatsEvery, gone, proto.OtherContainer{Counted: 3 << 30, Used: 400 << 20, Lends: 3<<30 - low, AgeS: 60}},
+		{"one failed read", dockerStatsEvery, db, proto.OtherContainer{Counted: 3 << 30, Used: 400 << 20}},
+		{"a minute", time.Minute - dockerStatsEvery, gone, proto.OtherContainer{Counted: 3 << 30, Used: 400 << 20, AgeS: 60}},
 		{"past the bound", othersStaleKeep - time.Minute + time.Second, db, proto.OtherContainer{Counted: 3 << 30, Used: 400 << 20, AgeS: 181}},
 		{"past it, docker stats shows less", dockerStatsEvery, dockerStat{id: "db", name: "db", mem: 100 << 20}, proto.OtherContainer{Counted: 3 << 30, Used: 100 << 20, AgeS: 186}},
 		{"past it, docker stats shows nothing", dockerStatsEvery, gone, proto.OtherContainer{Counted: 3 << 30, Used: 400 << 20, AgeS: 191}},
@@ -110,6 +117,68 @@ func TestAnUnreadContainerKeepsItsLastReading(t *testing.T) {
 		got.Name, got.CreatedBy, got.Kept = "", "", false
 		if got != tc.want {
 			t.Fatalf("%s: %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A container whose own reads keep failing while docker stats lists it has
+// its peak raised by docker stats' figure, which holds at least what it
+// holds; within the time its last reading is kept nothing is raised, and
+// the next good reading does not lower it again.
+func TestReadsThatKeepFailingRaiseThePeakByDockerStats(t *testing.T) {
+	f := newHeldFeed(t, Options{}, map[string]int64{"db": 4 << 30})
+	f.held["db"] = 1 << 30
+	f.read(0, dockerStat{id: "db", name: "db", mem: 1 << 30})
+	delete(f.held, "db")
+	grown := dockerStat{id: "db", name: "db", mem: 3 << 30}
+	if l := f.read(othersStaleKeep, grown); l[0].Counted != 1<<30 {
+		t.Fatalf("at the bound: %+v, want its last peak", l[0])
+	}
+	if l := f.read(dockerStatsEvery, grown); l[0].Counted != 3<<30 || l[0].Used != 1<<30 || f.d.othersBooked != 3<<30 {
+		t.Fatalf("past it: %+v, want counted at docker stats' 3 GiB, holding what was last read", l[0])
+	}
+	f.held["db"] = 500 << 20
+	if l := f.read(dockerStatsEvery, grown); l[0].Counted != 3<<30 || l[0].Used != 500<<20 || l[0].Lends != 0 {
+		t.Fatalf("read again: %+v, want the 3 GiB peak kept", l[0])
+	}
+}
+
+// SPEC §6.3, "a container at rest is booked by its use": six test
+// database servers peaked at 3 GiB and rested at 400 MiB for an hour; four
+// wake together and grow by about 400 MiB a reading. From the first reading
+// that shows it, what the node counts above what they hold covers all the
+// four still have to rise.
+func TestFourServersWakingTogetherLeaveNoRiseUncovered(t *testing.T) {
+	ids := []string{"s1", "s2", "s3", "s4", "s5", "s6"}
+	limits := map[string]int64{}
+	var stats []dockerStat
+	for _, id := range ids {
+		limits[id] = 4 << 30
+		stats = append(stats, dockerStat{id: id, name: id, mem: 400 << 20})
+	}
+	f := newHeldFeed(t, Options{}, limits)
+	for _, id := range ids {
+		f.held[id] = 3 << 30
+	}
+	f.read(0, stats...)
+	for _, id := range ids {
+		f.held[id] = 400 << 20
+	}
+	for end := f.now.Add(time.Hour); f.now.Before(end); {
+		f.read(dockerStatsEvery, stats...)
+	}
+	if want := 4 * (3<<30 - recentBooking(400<<20)); f.d.othersLent != want {
+		t.Fatalf("at rest: %d given back, want %d", f.d.othersLent, want)
+	}
+	for _, g := range []int64{800 << 20, 1200 << 20, 1600 << 20, 2 << 30, 2400 << 20, 2800 << 20, 3 << 30} {
+		for _, id := range ids[:4] {
+			f.held[id] = g
+		}
+		f.read(dockerStatsEvery, stats...)
+		kept := f.d.othersBooked - f.d.othersLent - f.d.othersUsed
+		if rise := 4 * (3<<30 - g); kept < rise {
+			t.Fatalf("four at %d MiB each: %d MiB counted above what they hold, they still rise %d MiB (booked %d MiB, given back %d MiB)",
+				g>>20, kept>>20, rise>>20, f.d.othersBooked>>20, f.d.othersLent>>20)
 		}
 	}
 }

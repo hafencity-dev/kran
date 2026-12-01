@@ -36,8 +36,9 @@ func TestTheRoomBesideContainersCountedByWhatTheyHold(t *testing.T) {
 		n.Metrics.MemPressureLevel = proto.MemLevelNormal
 		return n
 	}
-	// this version reports the same figures on a fresh read and, for
-	// 3 minutes, on a stale one; MemAvailable holds what is taken off.
+	// this version reports on a fresh read what is given back, and on a
+	// stale one nothing, with the same use for 3 minutes; MemAvailable holds
+	// what is taken off.
 	now := func(booked, lent int64) proto.RuntimeMetrics {
 		return proto.RuntimeMetrics{OthersBooked: booked, OthersUsed: held, OthersLent: lent, MemAvailable: held}
 	}
@@ -55,6 +56,7 @@ func TestTheRoomBesideContainersCountedByWhatTheyHold(t *testing.T) {
 		{"peaks as counted before, one wake", now(peaks, 5933264009), 7033202337, 19254323545, machine},   // 6.55, 17.93
 		{"peaks as counted before, none kept", now(peaks, 9651042219), 3315424127, 22972101755, machine},  // 3.09, 21.39
 		{"peaks as counted before, the node books by asks", now(peaks, 0), peaks, 13321059536, machine},   // 12.08, 12.41
+		{"peaks as counted before, stale read", now(peaks, 0), peaks, 13321059536, machine},               // 12.08, 12.41
 	} {
 		for _, host := range []struct {
 			spare bool

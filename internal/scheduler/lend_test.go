@@ -968,7 +968,7 @@ func TestVMOthersAtRestAreBookedByUse(t *testing.T) {
 			tk := s.Submit(newJob("b", "x", 4, 16*gib, 600, append([]jobOpt{onNode("there"), noSock}, tc.opts...)...))
 			if !tc.fits {
 				pending(t, tk)
-				if r := reason(s, "b"); !strings.Contains(r, "there's Linux VM") || strings.Contains(r, "at rest") {
+				if r := reason(s, "b"); !strings.Contains(r, "there's Linux VM") || strings.Contains(r, "recent use") {
 					t.Fatalf("reason %q", r)
 				}
 				return
@@ -980,7 +980,7 @@ func TestVMOthersAtRestAreBookedByUse(t *testing.T) {
 			// at 6 GiB the live memory leaves 20 - 16 = 4 GiB, and the reason
 			// says how they are counted.
 			pending(t, s.Submit(newJob("c", "y", 4, 8*gib, 600, append([]jobOpt{onNode("there"), noSock}, tc.opts...)...)))
-			if r := reason(s, "c"); !strings.Contains(r, "containers jobs created, counted at their peak or, at rest, their use (db-dev, db-gate1)") {
+			if r := reason(s, "c"); !strings.Contains(r, "containers jobs created, counted at their peak or, where they give room back, at their recent use and a margin (db-dev, db-gate1)") {
 				t.Fatalf("reason %q", r)
 			}
 		})

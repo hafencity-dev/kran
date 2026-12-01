@@ -320,16 +320,17 @@ type RuntimeMetrics struct {
 	OthersBooked int64 `json:"others_booked,omitempty"`
 	OthersUsed   int64 `json:"others_used,omitempty"`
 	// OthersLent is the part of OthersBooked the containers give back by
-	// their recent use (SPEC §6.3, "counted by its recent use"): Σ
+	// their recent use (SPEC §6.3, "a container at rest is booked by its
+	// use"): Σ
 	// OtherContainer.Lends less those Kept, which stay counted for servers
 	// waking before a reading shows it. The scheduler books them at
 	// OthersBooked - OthersLent where the node books by use and its runtime
-	// is not short. 0 without a recent read, and from an older node.
+	// is not short. 0 on a stale read, and from an older node.
 	OthersLent int64 `json:"others_lent,omitempty"`
-	// OthersAgeS is the age in seconds of the read OthersUsed and OthersLent
-	// come from, set when it is stale (older than a fresh read). Past the
-	// time the node keeps it, they are 0: not read. 0: fresh, or an older
-	// node.
+	// OthersAgeS is the age in seconds of the read OthersUsed comes from,
+	// set when it is stale (older than a fresh read; nothing is given back
+	// then). Past the time the node keeps it, it is 0: not read. 0: fresh,
+	// or an older node.
 	OthersAgeS int64 `json:"others_age_s,omitempty"`
 	// Others are those containers one by one, the largest count first:
 	// what kran status shows, so a machine's owner sees why it lends less.
@@ -346,8 +347,9 @@ type OtherContainer struct {
 	Counted int64 `json:"counted"`
 	Used    int64 `json:"used,omitempty"` // what it holds now; 0: not read
 	// Lends is what of Counted lies above its booking by its recent use,
-	// Counted - Lends (its creator gone and its readings covering the
-	// node's window, SPEC §6.3). 0: counted at its peak.
+	// Counted - Lends, while it rests (its creator gone, its readings
+	// covering the node's window, none above its booking, SPEC §6.3).
+	// 0: counted at its peak, also on a stale reading.
 	Lends int64 `json:"lends,omitempty"`
 	// Kept: its Lends stays counted after all, room for it to wake.
 	Kept bool `json:"kept,omitempty"`

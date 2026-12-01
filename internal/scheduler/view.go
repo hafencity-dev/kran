@@ -1045,12 +1045,13 @@ func othersOf(m proto.NodeMetrics, kind proto.RuntimeKind, rest bool) (booked, p
 
 // othersWords names the containers kran jobs created and left running, for
 // a wait reason: "containers jobs created, counted at their peak (a, b, c
-// and 2 more)"; with rest where some of them rest, booked by their use
-// (SPEC §6.3).
+// and 2 more)"; with rest, where the node counts some of them below their
+// peak, it says that those count at their recent use and a margin (SPEC
+// §6.3).
 func othersWords(names []string, rest bool) string {
 	s := "containers jobs created, counted at their peak"
 	if rest {
-		s += " or, at rest, their use"
+		s += " or, where they give room back, at their recent use and a margin"
 	}
 	if len(names) == 0 {
 		return s

@@ -420,18 +420,22 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 	// The other containers' peaks do not get old: they are reported while
 	// the containers are known, also when the last stats read is stale (a
 	// stressed machine reads every 30 s, up to 2 min after a failed read;
-	// review O1). What they hold and give back stands for othersStaleKeep
-	// after the last read, marked with its age; past that it is not
-	// reported, and all of their peaks count as memory they may take.
+	// review O1). What they hold stands for othersStaleKeep after the last
+	// read, marked with its age; past that it is not reported, and all of
+	// their peaks count as memory they may take. What they give back is
+	// judged by readings: on a stale read, nothing.
 	if !d.othersAt.IsZero() {
 		age := host.Time.Sub(d.othersAt)
-		kept := age <= othersStaleKeep
+		fresh, held := age <= dockerStatsFresh, age <= othersStaleKeep
 		rm.OthersBooked = d.othersBooked
-		if age > dockerStatsFresh {
+		if !fresh {
 			rm.OthersAgeS = int64(age / time.Second)
 		}
-		if kept {
-			rm.OthersUsed, rm.OthersLent = d.othersUsed, d.othersLent
+		if fresh {
+			rm.OthersLent = d.othersLent
+		}
+		if held {
+			rm.OthersUsed = d.othersUsed
 			if d.statsAt.IsZero() || host.Time.Sub(d.statsAt) > dockerStatsFresh {
 				// The scheduler takes what they may still take, their
 				// count less what they hold, off this figure: what they
@@ -441,8 +445,11 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 			}
 		}
 		for _, o := range d.othersList {
-			if !kept {
-				o.Used, o.Lends, o.Kept = 0, 0, false
+			if !fresh {
+				o.Lends, o.Kept = 0, false
+			}
+			if !held {
+				o.Used = 0
 				o.AgeS = max(o.AgeS, 0) + rm.OthersAgeS
 			} else if o.AgeS > 0 {
 				o.AgeS += rm.OthersAgeS

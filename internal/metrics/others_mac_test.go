@@ -67,7 +67,9 @@ func macRead(t *testing.T, wakes int, peak func(i int) int64) (peaks, held, give
 // given back at rest (9.93 GiB counted), and nothing given back on a stale
 // read. What the servers had held at most, page cache left out, was never
 // measured: the two ends are that it was what they hold now, and that it was
-// all of the older figure (none of it cache). The scheduler's room beside
+// all of the older figure (none of it cache). An upgraded node carries the
+// older peaks over (persist.go), so it counts the "before" rows until its
+// containers start anew. The scheduler's room beside
 // these figures: TestTheRoomBesideContainersCountedByWhatTheyHold.
 func TestTheMacCase(t *testing.T) {
 	now := func(i int) int64 { return macServers[i].holds }

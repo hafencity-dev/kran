@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // daemonFor is a daemon's docker probe over dir, whose inspect answers
@@ -199,21 +201,109 @@ func TestAChangeOfTheRecentUseIsSavedAtOnce(t *testing.T) {
 	}
 }
 
-// An older kran's file holds peaks that counted page cache: they are not
-// read, and the log says why.
-func TestAnOlderKransPeaksAreNotRead(t *testing.T) {
-	dir := t.TempDir()
-	old := `{"version":1,"containers":{"db":{"started":"` + startedA + `","created_by":"0hjobgone","peak":4294967296}}}`
-	if err := os.WriteFile(filepath.Join(dir, othersStateFile), []byte(old), 0o600); err != nil {
+// olderState writes an older kran's state file (version 1) into dir: every
+// container peaked at 3 GiB and, by that file, rests at 400 MiB.
+func olderState(t *testing.T, dir string, ids ...string) {
+	t.Helper()
+	var ctrs []string
+	for _, id := range ids {
+		ctrs = append(ctrs, `"`+id+`":{"started":"`+startedA+`","created_by":"0hjobgone","peak":3221225472,`+
+			`"quiet":"2026-12-01T08:00:00Z","last":"2026-12-01T08:59:55Z","spans":[{"at":"2026-12-01T08:59:30Z","hi":419430400}],`+
+			`"rests":true,"level":419430400}`)
+	}
+	b := []byte(`{"version":1,"containers":{` + strings.Join(ctrs, ",") + `}}`)
+	if err := os.WriteFile(filepath.Join(dir, othersStateFile), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var logs []string
-	d := daemonFor(dir, &logs, map[string]string{"db": startedA})
-	readAt(d, time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC), "db", 300<<20)
-	if d.othersList[0].Counted != 300<<20 {
-		t.Fatalf("counts %d, want what it holds", d.othersList[0].Counted)
+}
+
+// An upgrade keeps the peaks of an older kran's file, which counted page
+// cache and so are never below what the containers held: they stand at the
+// first reading of what each holds, an hour later and after the next
+// restart. That file's readings and rests are not taken, so nothing is given
+// back until the new readings cover a window.
+func TestAnOlderKransPeaksAreCarriedOver(t *testing.T) {
+	dir := t.TempDir()
+	ids := []string{"s1", "s2", "s3", "s4", "s5", "s6"}
+	olderState(t, dir, ids...)
+	limits := map[string]int64{}
+	var stats []dockerStat
+	for _, id := range ids {
+		limits[id] = 4 << 30
+		stats = append(stats, dockerStat{id: id, name: id, mem: 500 << 20})
 	}
-	if len(logs) != 1 || !strings.Contains(logs[0], "counted page cache") {
+	var logs []string
+	opts := Options{StateDir: dir, Logf: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }}
+	newDaemon := func() *heldFeed {
+		f := newHeldFeed(t, opts, limits)
+		for _, id := range ids {
+			f.held[id] = 400 << 20
+		}
+		return f
+	}
+	f := newDaemon()
+	f.read(0, stats...)
+	if f.d.othersBooked != 18<<30 || f.d.othersUsed != 6*400<<20 || f.d.othersLent != 0 {
+		t.Fatalf("first held reading: booked %d MiB, held %d MiB, given back %d MiB; want 18432, 2400, 0",
+			f.d.othersBooked>>20, f.d.othersUsed>>20, f.d.othersLent>>20)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "its peaks are kept") {
 		t.Fatalf("logs %q", logs)
+	}
+	for end := f.now.Add(time.Hour); f.now.Before(end); {
+		f.read(dockerStatsEvery, stats...)
+	}
+	if want := 4 * (3<<30 - recentBooking(400<<20)); f.d.othersBooked != 18<<30 || f.d.othersLent != want {
+		t.Fatalf("an hour later: booked %d MiB, given back %d; want 18432 MiB, %d", f.d.othersBooked>>20, f.d.othersLent, want)
+	}
+	g := newDaemon()
+	g.now = f.now
+	g.read(dockerStatsEvery, stats...)
+	if g.d.othersBooked != 18<<30 {
+		t.Fatalf("after the next restart: booked %d MiB, want 18432", g.d.othersBooked>>20)
+	}
+}
+
+// A peak taken from the file counts whole before anything of the container
+// was read, its use not read; the rest that file names is not taken, so a
+// first reading within it gives nothing back.
+func TestACarriedPeakCountsBeforeItsFirstReading(t *testing.T) {
+	dir := t.TempDir()
+	olderState(t, dir, "db")
+	f := newHeldFeed(t, Options{StateDir: dir}, map[string]int64{"db": 4 << 30})
+	l := f.read(0, dockerStat{id: "db", name: "db"})
+	if len(l) != 1 || f.d.othersBooked != 3<<30 {
+		t.Fatalf("unread: %+v, booked %d MiB, want its 3 GiB peak", l, f.d.othersBooked>>20)
+	}
+	if want := (proto.OtherContainer{Name: "db", Counted: 3 << 30, CreatedBy: "0hjobgone"}); l[0] != want {
+		t.Fatalf("unread: %+v, want %+v", l[0], want)
+	}
+	l = f.read(dockerStatsEvery, dockerStat{id: "db", name: "db", mem: 400 << 20})
+	if want := (proto.OtherContainer{Name: "db", Counted: 3 << 30, Used: 400 << 20, CreatedBy: "0hjobgone"}); l[0] != want {
+		t.Fatalf("first read by docker stats: %+v, want %+v", l[0], want)
+	}
+}
+
+// A restart keeps the level a server rests at, so a wake after it is still
+// seen: not resting afresh at what the window then holds, the wake included.
+func TestARestartKeepsTheRestLevel(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC)
+	d := daemonFor(dir, nil, map[string]string{"db": startedA})
+	readAt(d, now, "db", 3<<30)
+	for i := 0; i < 160; i++ {
+		now = now.Add(dockerStatsEvery)
+		readAt(d, now, "db", 400<<20)
+	}
+	now = now.Add(dockerStatsEvery)
+	readAt(d, now, "db", 600<<20) // within its booking
+	if o := d.othersList[0]; o.Lends != 3<<30-recentBooking(400<<20) {
+		t.Fatalf("before the restart: %+v", o)
+	}
+	d2 := daemonFor(dir, nil, map[string]string{"db": startedA})
+	now = now.Add(5 * time.Second)
+	readAt(d2, now, "db", 800<<20)
+	if o := d2.othersList[0]; o.Counted != 3<<30 || o.Lends != 0 {
+		t.Fatalf("a wake right after the restart: %+v, want it counted at its peak", o)
 	}
 }
