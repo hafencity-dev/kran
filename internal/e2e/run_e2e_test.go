@@ -159,16 +159,19 @@ func TestE2ELocalRecordsMatchExit(t *testing.T) {
 	}
 }
 
-// A remote job whose output mentions a full disk keeps its exit code. kran
-// only says "disk short ... rerun it" on a measured ground (a node under its
-// free-space floor at the job's end); a test node with room gets a note.
+// A remote job whose output mentions a full disk keeps its exit code, and
+// kran's reason carries what it measured. Whether the job is marked depends on
+// the free space of the host running this test, so this pins only that the
+// reason has a measured figure; TestDiskShortVerdict and its neighbours in
+// execenv pin the decision with chosen readings.
 func TestE2EDiskShortReported(t *testing.T) {
 	_, a, _, repo := twoNodes(t, map[string]string{"f": "x"}, nil)
 	r := a.kran(runOpts{dir: repo}, "run", "--json-events", "-n", "b", "--", "sh", "-c", `echo "write /tmp/x: no space left on device" >&2; exit 1`)
 	// The host's own disk decides which; either way the reason names a
 	// measured figure, and the bare mark never says "rerun it" alone.
 	ex := event(r.events(), "exit")
-	if r.code != 1 || ex == nil || !strings.Contains(string(r.stderr), "no space left on device") || !strings.Contains(string(r.stderr), " free") {
+	reason, _ := ex["reason"].(string)
+	if r.code != 1 || ex == nil || !strings.Contains(reason, "no space left on device") || !strings.Contains(reason, " free") {
 		t.Fatalf("a text mark carries the measured free space: %s", r)
 	}
 	if ex["disk_short"] != true && strings.Contains(string(r.stderr), "rerun it") {

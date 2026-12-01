@@ -111,8 +111,8 @@ func TestTmpfsFullReason(t *testing.T) {
 	// The disk's own reason stays the old one (a rerun may pass).
 	s := mk(true, 1<<30, empty)
 	// (no disk to read here: the mark stands, and says so)
-	if r, _ := s.diskShortReason(); !strings.HasPrefix(r, "disk short: ") || !strings.Contains(r, "rerun it") {
-		t.Errorf("disk short with a roomy tmpfs: %q", r)
+	if r, short := s.diskShortReason(); !short || !strings.HasPrefix(r, "disk short: ") || !strings.Contains(r, "rerun it") {
+		t.Errorf("disk short with a roomy tmpfs: %q %v", r, short)
 	}
 }
 
