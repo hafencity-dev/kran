@@ -438,8 +438,16 @@ grep -c ' /tmp ' /proc/mounts`), ask(size))
 			if wantTmpfs && (exit.DiskShort || strings.Contains(exit.Reason, "rerun it")) {
 				t.Errorf("reason %q disk short %v", exit.Reason, exit.DiskShort)
 			}
-			if !wantTmpfs && !exit.DiskShort {
-				t.Errorf("not the tmpfs, but not disk short either: %+v", exit)
+			if !wantTmpfs {
+				// Another path: the disk's verdict, which rests on the free
+				// space of this machine's disks (diskshort_test.go pins it).
+				// Either way every probe of the real Docker answered and the
+				// reason carries a measured figure.
+				marked := strings.HasPrefix(exit.Reason, "disk short: ") && strings.Contains(exit.Reason, "rerun it")
+				if exit.DiskShort != marked || !strings.Contains(exit.Reason, "no space left on device") ||
+					!strings.Contains(exit.Reason, " free") || strings.Contains(exit.Reason, "could not be read") {
+					t.Errorf("not the tmpfs, so the disk's verdict: %+v", exit)
+				}
 			}
 		}
 		t.Run("path-named", func(t *testing.T) {
