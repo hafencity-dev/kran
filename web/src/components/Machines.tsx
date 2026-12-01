@@ -420,7 +420,11 @@ function Strip({ kind, node: n, self, jobs, onOpenJob }: { kind: 'cpu' | 'mem'; 
           ) : (
             <>
               <b>{fmt(free)}</b> of {fmt(cap)} {unit} free
-              {over && <span class="over">, overcommitted by {fmt(overBy)}</span>}
+              {over && (
+                <span class="over">
+                  , {cpu ? 'oversubscribed' : 'overcommitted'} by {fmt(overBy)}
+                </span>
+              )}
             </>
           )}
         </span>

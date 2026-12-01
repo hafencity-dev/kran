@@ -697,7 +697,8 @@ func memoryWaitLine(st proto.State) string {
 // many CPUs the machines' running jobs have booked and do not use, the
 // machines with the most first: "2 jobs wait for CPUs while 9.5 CPUs are
 // booked and not used (box 6.5, mac 3)" (SPEC §6.3); "" when no
-// job waits for CPUs.
+// job waits for CPUs. Every lending job keeps one CPU booked above its use
+// (lend.go), so the figure is about one CPU per running job at the least.
 func cpuWaitLine(st proto.State) string {
 	waiting := 0
 	for _, j := range st.Jobs {

@@ -1577,7 +1577,9 @@ the running jobs booked and do not use, the machines with the most
 first: `3 jobs wait for memory while 41.2 GiB are booked and not used
 (mac 18.0 GiB, box 12.0 GiB)`, and while jobs wait for CPUs the same
 of CPUs: `2 jobs wait for CPUs while 9.5 CPUs are booked and not used
-(box 6.5, mac 3)`. In `kran status --json` every job says
+(box 6.5, mac 3)` (every lending job keeps one CPU booked above its use,
+so this figure is about one CPU per running job even when none could
+give more back). In `kran status --json` every job says
 how long it waited (`waited_s`: so far while queued, until it was placed
 once it was) and a queued job what it waits for, as a closed word
 (`wait_for`: `memory`, `cpus`, `hold`, `slots`, `node`, `turn` (room is

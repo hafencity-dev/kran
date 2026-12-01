@@ -176,7 +176,9 @@ type allocation struct {
 	// liveSince is the first of the readings since which the job has been
 	// measured without a gap; memSpans the least and most memory it used
 	// per lendMemBucket of the last lendMemWindow; cpuPeaks the most CPUs
-	// per lendCPUBucket of the last lendCPUWindow (lend.go).
+	// per lendCPUBucket, kept for cpuPeakKeep (the longest cpu_lend_window
+	// a node may say), read over the node's window or lendCPUWindow
+	// (lend.go).
 	liveSince time.Time
 	memSpans  []memSpan
 	cpuPeaks  []cpuPeak
