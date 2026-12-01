@@ -41,8 +41,8 @@ type AcceptConfig struct {
 	// CPULendAfter and CPULendWindow: once a job here has been measured for
 	// CPULendAfter, its CPU booking follows the most it used within the
 	// last CPULendWindow (SPEC §6.3). Durations; "" = 45s and 90s.
-	CPULendAfter  string `toml:"cpu_lend_after"`
-	CPULendWindow string `toml:"cpu_lend_window"`
+	CPULendAfter  string `toml:"cpu_lend_after,omitempty"`
+	CPULendWindow string `toml:"cpu_lend_window,omitempty"`
 	// RealUseBooking: this machine books its jobs' memory by what they
 	// really use after their warm-up and lends the rest (SPEC §6.3),
 	// whatever Lend says of memory. nil: on (the default). false: memory is
@@ -217,7 +217,7 @@ type RuntimeConfig struct {
 		// OthersWindow: how far back the containers jobs left running in a
 		// runtime with memory of its own are judged by what they held, e.g.
 		// "10m" (between 1m and 1h); "" = 10 minutes.
-		OthersWindow string `toml:"others_window"`
+		OthersWindow string `toml:"others_window,omitempty"`
 		// OthersWakes: how many of those containers' largest steps back to
 		// their peaks stay counted (0-16); unset = 2.
 		OthersWakes *int `toml:"others_wakes"`
