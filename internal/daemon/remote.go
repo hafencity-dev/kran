@@ -56,15 +56,16 @@ type treeFailure struct{ err error }
 func (e *treeFailure) Error() string { return e.err.Error() }
 func (e *treeFailure) Unwrap() error { return e.err }
 
-// scanFailure is a start that failed because this origin could not scan the
-// job's tree. The scan comes before job.start, so the message says that
-// nothing of this start ran, for whoever reads it as the job's end: nothing
-// of the job, or, when it was started before (SPEC §6.1 step 8), nothing of
-// this attempt.
-func scanFailure(err error, attempt int) error {
-	ran := "nothing of the job ran"
+// scanFailure is a start on node that failed because this origin could not
+// scan the job's tree. Every scan comes before this start's job.start, so the
+// message says that, for whoever reads it as the job's end. It claims nothing
+// about the job as a whole: the node's answer that the job already runs there
+// comes only at admission, after the first scan; and a job kran started
+// before (SPEC §6.1 step 8) says so.
+func scanFailure(err error, node string, attempt int) error {
+	ran := fmt.Sprintf("this start never asked %s to run the command, so it ran nothing", node)
 	if attempt > 1 {
-		ran = fmt.Sprintf("nothing of attempt %d ran (an earlier attempt of the job had been started)", attempt)
+		ran += fmt.Sprintf(" (it is attempt %d: an earlier attempt of the job had been started)", attempt)
 	}
 	return &treeFailure{fmt.Errorf("scan workspace: %w; %s", err, ran)}
 }
@@ -144,7 +145,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	scanDone()
 	scanTick.Stop()
 	if err != nil {
-		return fail(scanFailure(err, job.Attempt))
+		return fail(scanFailure(err, node, job.Attempt))
 	}
 	d.deps.Sched.Scanned(e.id) // the next tree's turn
 	repoID := m.RepoID
@@ -221,7 +222,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		// The target holds room for the job now: this scan waits for no slot.
 		if m, err = d.deps.Scanner.Scan(workspace.Urgent(pctx), spec.Workspace, spec.SyncInclude, spec.SyncExclude); err != nil {
 			leave()
-			return fail(scanFailure(err, job.Attempt))
+			return fail(scanFailure(err, node, job.Attempt))
 		}
 	}
 	if err != nil {

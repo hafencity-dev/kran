@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +11,7 @@ import (
 )
 
 // A job that may run only elsewhere and whose tree cannot be listed ends
-// with kran's own code, and says that nothing of it ran, which workspace,
+// with kran's own code, and says that its start ran nothing, which workspace,
 // how long and how far the listing got.
 func TestAGivenUpListingSaysThatNothingRan(t *testing.T) {
 	_, a, _ := twoNodes(t)
@@ -27,7 +28,7 @@ func TestAGivenUpListingSaysThatNothingRan(t *testing.T) {
 	if err != nil || res.exit == nil || res.exit.Code != proto.ExitInfra {
 		t.Fatalf("%v %+v, want exit 125", err, res.exit)
 	}
-	for _, want := range []string{"nothing of the job ran", "workspace " + ws.Root, "gave up after 7m0s", "41 paths listed so far"} {
+	for _, want := range []string{"this start never asked b to run the command, so it ran nothing", "workspace " + ws.Root, "gave up after 7m0s", "41 paths listed so far"} {
 		if !strings.Contains(res.exit.Reason, want) {
 			t.Errorf("reason %q lacks %q", res.exit.Reason, want)
 		}
@@ -38,7 +39,7 @@ func TestAGivenUpListingSaysThatNothingRan(t *testing.T) {
 }
 
 // A job that kran starts again was started before: a scan that fails then
-// must not say that nothing of the job ran.
+// says so.
 func TestAFailedScanOfARestartSaysThatOnlyThisAttemptDidNotRun(t *testing.T) {
 	_, a, b := twoNodes(t)
 	b.sched.mu.Lock()
@@ -63,7 +64,7 @@ func TestAFailedScanOfARestartSaysThatOnlyThisAttemptDidNotRun(t *testing.T) {
 		t.Fatalf("output %q: attempt 1 ran", res.out())
 	}
 	r := res.exit.Reason
-	if !strings.Contains(r, "nothing of attempt 2 ran (an earlier attempt of the job had been started)") || strings.Contains(r, "nothing of the job ran") {
+	if !strings.Contains(r, "this start never asked b to run the command, so it ran nothing (it is attempt 2: an earlier attempt of the job had been started)") {
 		t.Fatalf("reason %q", r)
 	}
 }
@@ -109,5 +110,16 @@ func TestAGivenUpListingTriesNoOtherNode(t *testing.T) {
 	a.scanner.mu.Unlock()
 	if scans != 1 {
 		t.Fatalf("%d scans of a tree this machine could not list, want 1", scans)
+	}
+}
+
+// The message claims nothing about the job as a whole: a node may know the
+// job already runs there, which only admission, after the scan, would say.
+func TestAFailedScanClaimsNothingAboutTheJobAsAWhole(t *testing.T) {
+	for _, attempt := range []int{0, 1, 2} {
+		m := scanFailure(errors.New("broken"), "b", attempt).Error()
+		if !strings.Contains(m, "this start never asked b to run the command") || strings.Contains(m, "nothing of the job") {
+			t.Errorf("attempt %d: %q", attempt, m)
+		}
 	}
 }

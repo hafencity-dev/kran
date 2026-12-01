@@ -2322,9 +2322,11 @@ cache, as an older target does.
   has. The ceiling is twice the longest waits a job's start otherwise has
   (10 minutes, `HandoverTTL` and `SyncRetryWait`). The error names the
   workspace (and the submodule), the time waited and the paths listed so
-  far; as a job's failed start it adds that nothing of the job ran, because
-  the scan precedes `job.start` (for a job kran starts again, §6.1 step 8:
-  that nothing of this attempt ran and an earlier one had been started). **No other node is tried**: it would scan the
+  far; as a job's failed start it adds that this start never asked the node to
+  run the command, so it ran nothing: every scan precedes the start's
+  `job.start`. It claims nothing about the job as a whole (a node says that
+  the job already runs there only at admission, after the scan); a job kran
+  starts again (§6.1 step 8) adds that an earlier attempt had been started. **No other node is tried**: it would scan the
   same disk again, for up to these bounds. The job runs here (it waits for
   room like any job), or, where its flags forbid that (`--remote`,
   `--no-fallback`, a pin to another node, a need this machine never meets),

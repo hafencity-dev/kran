@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A failed scan says what this start did, not what the job did (SPEC §6.7)
+- The message now reads "this start never asked <node> to run the command, so it ran nothing": the node's answer that the job already runs there comes only after the scan, so "nothing of the job ran" claimed more than the origin knows. No wire change.
+
 ### `kran run`'s check of one path has 60 s again (SPEC §6.7)
 - With the listing's new bounds the check made before a job is submitted could hold the caller for 20 minutes. It now ends after 60 s in all, as before, and counts the path as synced.
 
