@@ -212,6 +212,7 @@ for = []                      # the class: the same terms as refuse/take
 prefer_elsewhere = false      # true: while a job of the class is booked here, jobs outside it go to another machine where they fit (here only when they fit nowhere else)
 [submit]
 prefer = "auto"               # auto | local | remote
+# scans_at_once = 2           # working trees scanned at once for jobs placed elsewhere (§6.7), read at daemon start; commented out because older builds refuse unknown keys (an older daemon does not start; an older `kran run` ignores the whole file, with a notice)
 rerun_evicted = false         # outer bound: with the repository's opt-in (.kran.toml rerun_evicted), start a job again when kran's memory lending ended it; only such a job runs on lent memory (§6.1 step 8, §6.3)
 [ui]
 listen = "127.0.0.1:7270"     # set "" to disable; "tailscale" binds tailscale IP
@@ -2339,9 +2340,9 @@ cache, as an older target does.
 * Scans at a time: every job placed on another machine scans its tree, and
   unbounded those scans read one disk at once (2026-12-01: the daemon was
   the largest reader of an origin's saturated disk). The origin runs **2
-  scans at a time**, oldest request first, and **one of a tree** (root,
-  repository ID, includes, excludes). A request joins only a scan that has
-  **not started**: requests made while a tree is being scanned wait together
+  scans at a time** (`submit.scans_at_once`, §5), oldest request first, and
+  **one of a tree** (root, repository ID, includes, excludes). A request joins
+  only a scan that has **not started**: requests made while a tree is being scanned wait together
   for one scan after it, so a manifest is never older than the request it
   answers, and a file changed before a job asked is in it. A job's rescan
   during sync (§6.1 step 6b) waits for no slot, because the target holds
@@ -2353,7 +2354,7 @@ cache, as an older target does.
   placement and precedes admission, so a placement that had to queue for the
   scanner would hold room in this origin's view of the node while it waited.
   The scheduler therefore places a job on another node only when its scan
-  may run: fewer than 2 trees are being scanned, or the job's tree's first
+  may run: fewer trees are being scanned than the origin scans at once, or the job's tree's first
   scan runs and it shares the next one (while only such sharers are left, no
   more join, so the slot passes on). Until then the job stays queued, books
   nothing, takes no other place instead (it does not run here for lack of a

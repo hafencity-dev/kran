@@ -22,7 +22,8 @@ import (
 // is in that job's manifest. Requests that arrive while a tree is being
 // scanned wait together for one scan after it.
 const (
-	// ScanSlots: how many scans run at once.
+	// ScanSlots: how many scans run at once unless submit.scans_at_once
+	// says otherwise.
 	ScanSlots = 2
 	// ScanSlotLease: a scan that has run this long stops counting against
 	// ScanSlots and no longer holds back the next scan of its tree, so a

@@ -31,8 +31,18 @@ type ReadSeekCloser interface {
 	Close() error
 }
 
-// NewScanner returns a Scanner whose cache lives in cacheDir.
-func NewScanner(cacheDir string) (Scanner, error) { return newScanner(cacheDir) }
+// NewScanner returns a Scanner whose cache lives in cacheDir. It runs
+// atOnce scans at a time (0: ScanSlots).
+func NewScanner(cacheDir string, atOnce ...int) (Scanner, error) {
+	s, err := newScanner(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(atOnce) > 0 && atOnce[0] > 0 {
+		s.(*scanner).queue.slots = atOnce[0]
+	}
+	return s, nil
+}
 
 // Toolchains detects pinned toolchain versions in the workspace
 // (go.mod go/toolchain, .nvmrc, .node-version, package.json engines and

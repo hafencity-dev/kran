@@ -12,6 +12,7 @@ import (
 
 	"github.com/hafencity-dev/kran/internal/config"
 	"github.com/hafencity-dev/kran/internal/proto"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 // NodeConfig is this node's config.toml with defaults applied.
@@ -20,6 +21,8 @@ type NodeConfig struct {
 	ID     string
 	Accept AcceptConfig
 	Prefer string // auto | local | remote
+	// ScansAtOnce is submit.scans_at_once (0: the default).
+	ScansAtOnce int
 	// UIListen is the UI listener address ("" = disabled, "tailscale" =
 	// the tailscale IP on port 7270).
 	UIListen         string
@@ -176,6 +179,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			RealUse:         c.RealUse(),
 		},
 		Prefer:           c.Submit.Prefer,
+		ScansAtOnce:      c.Submit.ScansAtOnce,
 		SlotsPerRepo:     c.Accept.SlotsPerRepo,
 		UIListen:         c.UI.Listen,
 		ContainerEnabled: c.Runtime.Container.Enabled,
@@ -289,4 +293,12 @@ func (f filePeerSource) savePreferred(name, addr string) error {
 		}
 		return nil
 	})
+}
+
+// scanSlots is how many working trees the machine scans at once.
+func (c NodeConfig) scanSlots() int {
+	if c.ScansAtOnce > 0 {
+		return c.ScansAtOnce
+	}
+	return workspace.ScanSlots
 }

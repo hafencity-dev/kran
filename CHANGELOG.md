@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### `submit.scans_at_once` (SPEC §6.7)
+- How many working trees the origin scans at once is a setting, 2 by default. Read at daemon start. Older builds refuse unknown keys: a config file that sets it makes an older `kran run` ignore the whole file with a notice, and an older daemon refuse to start, so set it only where every kran on the machine knows it.
+
 ### A failed scan says what this start did, not what the job did (SPEC §6.7)
 - The message now reads "this start never asked <node> to run the command, so it ran nothing": the node's answer that the job already runs there comes only after the scan, so "nothing of the job ran" claimed more than the origin knows. No wire change.
 

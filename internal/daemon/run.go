@@ -115,7 +115,7 @@ func run(ctx context.Context, opts Options) error {
 		return 0
 	}})
 	sched := scheduler.New(scheduler.Options{Origin: cfg.Name, Speed: est.Speed, Now: time.Now, Logf: logf,
-		ScanSlots: workspace.ScanSlots, ScanLease: workspace.ScanSlotLease})
+		ScanSlots: cfg.scanSlots(), ScanLease: workspace.ScanSlotLease})
 
 	// KRAN_NAMESPACE (development and test installs next to a real one)
 	// prefixes the systemd slice and scopes and the Docker resources so the
@@ -165,7 +165,7 @@ func run(ctx context.Context, opts Options) error {
 		exActive.Store(&m)
 	}
 	var scanner workspace.Scanner
-	if s, err := workspace.NewScanner(filepath.Join(dirs.State, "cache")); err != nil {
+	if s, err := workspace.NewScanner(filepath.Join(dirs.State, "cache"), cfg.scanSlots()); err != nil {
 		logf("workspace: %v; jobs will run locally only", err)
 	} else {
 		scanner = s

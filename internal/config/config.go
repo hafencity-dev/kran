@@ -166,6 +166,10 @@ type SubmitConfig struct {
 	// effects must not run twice unasked. kran run --rerun-evicted and
 	// --no-rerun-evicted override it per job.
 	RerunEvicted bool `toml:"rerun_evicted"`
+	// ScansAtOnce is how many working trees this machine scans at once for
+	// jobs it places elsewhere (SPEC §6.7); 0 = the default, 2. Never
+	// written when unset: an older build refuses the key.
+	ScansAtOnce int `toml:"scans_at_once,omitempty"`
 }
 
 type UIConfig struct {
@@ -422,6 +426,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := ParseSize(c.Accept.ReserveMem); err != nil {
 		errs = append(errs, fmt.Errorf("accept.reserve_mem: %w", err))
+	}
+	if c.Submit.ScansAtOnce < 0 {
+		errs = append(errs, fmt.Errorf("submit.scans_at_once = %d; use 1 or more (0: the default, 2)", c.Submit.ScansAtOnce))
 	}
 	switch c.Submit.Prefer {
 	case "auto", "local", "remote":
