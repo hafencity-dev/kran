@@ -12,6 +12,7 @@ import (
 
 	"github.com/hafencity-dev/kran/internal/config"
 	"github.com/hafencity-dev/kran/internal/proto"
+	"github.com/hafencity-dev/kran/internal/scheduler"
 )
 
 // NodeConfig is this node's config.toml with defaults applied.
@@ -133,14 +134,21 @@ func (a AcceptConfig) lends() []string {
 	return out
 }
 
-// askLimit is the most the jobs here may ask for together.
-func (a AcceptConfig) askLimit(capacity proto.Resources) *proto.Resources {
+// askLimit is the most the jobs here may ask for together now: while a job
+// of this node's hold class is booked here (classUse), the CPUs at most
+// scheduler.CPUAsksBesideClass × the CPUs kran may use (SPEC §6.3, §6.12),
+// as this node's own admission bounds them, so an origin that does not
+// know that rule places by it too.
+func (a AcceptConfig) askLimit(capacity proto.Resources, classUse *proto.Resources) *proto.Resources {
 	c, m := a.CPUAsks, a.MemAsks
 	if c <= 0 {
 		c = defaultCPUAsks
 	}
 	if m <= 0 {
 		m = defaultMemAsks
+	}
+	if a.Rule.Hold != nil && classUse != nil && (classUse.CPUs > 0 || classUse.Mem > 0) {
+		c = min(c, scheduler.CPUAsksBesideClass)
 	}
 	return &proto.Resources{CPUs: capacity.CPUs * c, Mem: int64(float64(capacity.Mem) * m)}
 }

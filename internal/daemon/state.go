@@ -161,7 +161,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Booked:          resourcesPtr(snap.Booked[d.self]),
 		BookedByAsk:     bookedByAsk(snap, d.self),
 	}
-	ns.AskLimit = d.cfg.Accept.askLimit(ns.Capacity)
+	ns.AskLimit = d.cfg.Accept.askLimit(ns.Capacity, ns.HoldInUse)
 	ns.CPULend = d.cfg.Accept.cpuLend()
 	ns.IOGate = d.ioGate.state(d.now())
 	ns.AcceptRule = d.acceptRule()

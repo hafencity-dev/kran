@@ -1197,6 +1197,20 @@ never has a booking lent, by any scheduler.
   against bookings (below), the I/O pressure gate stops new jobs on a
   stalled disk, `[accept.hold]` keeps its room, and the owner's reserve
   stays free; none of them changes.
+  Beside a running job of the node's hold class the bound stays 2 ×
+  (`scheduler.CPUAsksBesideClass`): a class job's CPU ask is booked, not a
+  share of the cores, so the jobs beside it that wake at once take from
+  it, and the class is the one whose timing matters (the land gate). On a
+  node with 13 usable cores holding 10, the others could ask for 29 CPUs
+  beside a running gate job under 3 ×, 16 under 2 ×. So while a job of
+  the class is booked there, the CPUs all jobs there asked for stay at
+  most 2 × the CPUs kran may use (or `cpu_asks` where lower); once it
+  ended, `cpu_asks` again. The node says the bound in force in its
+  `ask_limit`, so an origin that does not know this rule places by it
+  too, and its own admission applies it in any case (a wait reason names
+  it: "… they may ask for together (2 × its CPUs while a job of its hold
+  class runs there; mem_asks)"). Without a class job the held room
+  already bounds the others by asks (§6.12). `TestAsksBesideARunningClassJob`.
 * *I/O pressure gate.* Booking by CPUs and memory cannot see a disk that
   is the bottleneck: on 2026-11-23 mariuspc (WSL2, ext4 on a vhdx) was
   booked with 9 jobs (17.4 CPUs, 47 GiB) while its I/O pressure was
