@@ -112,6 +112,7 @@ func (d *Daemon) peerStates(snap scheduler.Snapshot) []proto.NodeState {
 			// placements the peer's own report does not show yet.
 			ns.FreeByRuntime = snap.FreeByRuntime[ns.Info.Name]
 			ns.RuntimeGuard = snap.Guard[ns.Info.Name]
+			ns.OthersCounted = snap.OthersCounted[ns.Info.Name]
 			if u := holdInUse(snap, ns.Info.Name); u != nil {
 				ns.HoldInUse = u
 			}
@@ -145,6 +146,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 		Free:            snap.Free[d.self],
 		FreeByRuntime:   snap.FreeByRuntime[d.self],
 		RuntimeGuard:    snap.Guard[d.self],
+		OthersCounted:   snap.OthersCounted[d.self],
 		Running:         snap.Running[d.self],
 		Guests:          d.target.guests(),
 		Slots:           d.slotState(),

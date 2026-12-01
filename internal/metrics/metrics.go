@@ -5,6 +5,7 @@ package metrics
 
 import (
 	"context"
+	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
 )
@@ -44,9 +45,15 @@ type Options struct {
 	// nil: none.
 	ActiveJobs func() []string
 	// RunningJobs lists every job that runs on this node now, whatever its
-	// readings say: a container whose creator runs is never at rest (SPEC
+	// readings say: a container whose creator runs counts at its peak (SPEC
 	// §6.3, "a container at rest is booked by its use"). nil: none.
 	RunningJobs func() []string
+	// OthersWindow: how far back a container jobs left running is judged
+	// by what it held (0: DefaultOthersWindow).
+	OthersWindow time.Duration
+	// OthersWakes: how many of those containers' largest steps back to
+	// their peaks stay counted (nil: DefaultOthersWakes).
+	OthersWakes *int
 }
 
 func New(opts Options) Prober { return newProber(opts) }

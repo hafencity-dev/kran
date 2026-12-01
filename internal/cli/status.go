@@ -740,25 +740,45 @@ func cpuWaitLine(st proto.State) string {
 	return l
 }
 
-// othersWords says which containers kran jobs created and left running a
-// machine counts in its runtime with memory of its own, at what (SPEC
-// §6.3): the largest three by name, with the job that created each, so its
-// owner sees why the machine lends less. "" when it counts none.
+// othersWords says what a machine counts for the containers kran jobs
+// created and left running in its runtime with memory of its own (SPEC
+// §6.3): what they hold now and what more it keeps for them to wake, then
+// the three it counts the most for, each with the job that created it, so
+// its owner sees why the machine lends less. An older node's figures are
+// taken as they come. A figure that is not read is said so, never shown as
+// 0. "" when it counts none.
 func othersWords(n proto.NodeState) string {
 	var all []proto.OtherContainer
-	var sum, lent int64
-	for _, rm := range n.Metrics.Runtimes {
-		all = append(all, rm.Others...)
-		sum += rm.OthersBooked
+	var booked, held, counted, lent, age int64
+	for kind, rm := range n.Metrics.Runtimes {
+		booked += rm.OthersBooked
+		held += rm.OthersUsed
 		lent += rm.OthersLent
+		age = max(age, rm.OthersAgeS)
+		c, ok := n.OthersCounted[kind]
+		if !ok {
+			c = rm.OthersBooked - rm.OthersLent // a daemon that does not say
+		}
+		counted += c
+		all = append(all, rm.Others...)
 	}
 	if len(all) == 0 {
 		return ""
 	}
-	// The two that give back the most stay counted at their peaks for
-	// servers waking before a reading shows it (SPEC §6.3).
+	// The ones that give back the most stay counted for a wake; an older
+	// node keeps two and does not say which.
 	kept := map[int]bool{}
-	for range 2 {
+	var lends int64
+	for i, o := range all {
+		lends += o.Lends
+		if o.Kept {
+			kept[i] = true
+		}
+	}
+	// Less given back than they lend together, and none named: an older
+	// node's two (a node that keeps none gives back all of it).
+	older := len(kept) == 0 && lends > lent
+	for k := 0; k < 2 && older; k++ {
 		best := -1
 		for i, o := range all {
 			if o.Lends > 0 && !kept[i] && (best < 0 || o.Lends > all[best].Lends) {
@@ -769,35 +789,61 @@ func othersWords(n proto.NodeState) string {
 			kept[best] = true
 		}
 	}
-	var parts []string
+	gives := counted < booked
+	type line struct {
+		mem  int64
+		text string
+	}
+	lines := make([]line, len(all))
 	for i, o := range all {
-		if i == 3 {
-			parts = append(parts, fmt.Sprintf("%d more", len(all)-3))
-			break
+		mem := o.Counted
+		if gives && !kept[i] {
+			mem -= o.Lends
 		}
-		p := o.Name + " " + humanBytes(o.Counted)
-		var about []string
+		about := []string{"use not read"}
+		if o.Used > 0 {
+			about[0] = "holds " + humanBytes(o.Used)
+		}
 		switch {
-		case kept[i]:
-			about = append(about, "at rest, kept at its peak for a wake")
-		case o.Lends > 0:
-			about = append(about, "at rest, booked at "+humanBytes(o.Counted-o.Lends))
+		case mem < o.Counted:
+			about = append(about, "peak "+humanBytes(o.Counted))
+		case gives && o.Lends > 0:
+			about = append(about, "its peak kept for a wake-up")
+		}
+		if o.AgeS > age {
+			about = append(about, "stale: read "+ageWords(o.AgeS)+" ago")
 		}
 		if o.CreatedBy != "" {
 			about = append(about, "made by job "+o.CreatedBy)
 		}
-		if len(about) > 0 {
-			p += " (" + strings.Join(about, ", ") + ")"
+		lines[i] = line{mem, o.Name + " " + humanBytes(mem) + " (" + strings.Join(about, ", ") + ")"}
+	}
+	sort.SliceStable(lines, func(i, j int) bool { return lines[i].mem > lines[j].mem })
+	var parts []string
+	for i, l := range lines {
+		if i == 3 {
+			parts = append(parts, fmt.Sprintf("%d more", len(lines)-3))
+			break
 		}
-		parts = append(parts, p)
+		parts = append(parts, l.text)
 	}
-	rest := ""
-	if lent > 0 {
-		// SPEC §6.3: those at rest are booked by their use, less two wakes.
-		rest = fmt.Sprintf(" (%s of it given back at rest)", humanBytes(lent))
+	var sums string
+	switch {
+	case held <= 0 && age > 0:
+		sums = fmt.Sprintf("%s counted, use not read for %s (stale)", humanBytes(counted), ageWords(age))
+	case held <= 0:
+		sums = fmt.Sprintf("%s counted, use not read", humanBytes(counted))
+	default:
+		sums = fmt.Sprintf("%s held now, %s kept for their wake-ups", humanBytes(held), humanBytes(max(0, counted-held)))
+		if age > 0 {
+			sums += fmt.Sprintf(" (stale: read %s ago)", ageWords(age))
+		}
 	}
-	return fmt.Sprintf("counts %s jobs created at their peak, %s%s: %s", plural(len(all), "1 container", fmt.Sprintf("%d containers", len(all))), humanBytes(sum), rest, strings.Join(parts, ", "))
+	return fmt.Sprintf("counts %s jobs created: %s: %s", plural(len(all), "1 container", fmt.Sprintf("%d containers", len(all))), sums, strings.Join(parts, ", "))
 }
+
+// ageWords is an age in whole seconds, as "45s" or "4m10s".
+func ageWords(s int64) string { return (time.Duration(s) * time.Second).String() }
 
 // vmDiskWords says when the host under a Mac's VM disk bounds the disk free
 // for jobs in that VM (SPEC §6.3), and what kran's last trim for it did

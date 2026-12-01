@@ -34,6 +34,10 @@ type NodeConfig struct {
 	CacheBudget int64 // runtime.container.cache_budget in bytes (0 = automatic)
 	// CacheTrimMargin: runtime.container.cache_trim_margin in bytes (0 = automatic)
 	CacheTrimMargin int64
+	// OthersWindow and OthersWakes: runtime.container.others_window and
+	// others_wakes (0 and nil = the defaults).
+	OthersWindow time.Duration
+	OthersWakes  *int
 	// JobSpoolBudget: runtime.job_spool_budget in bytes (0 = the default,
 	// below zero = no bound); BlobCap: runtime.blob_cap (0 = the default).
 	JobSpoolBudget, BlobCap int64
@@ -213,6 +217,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 		FreshHomeFor:     c.Runtime.Container.FreshHomeFor,
 		FsyncOff:         c.Runtime.Container.Fsync == "off",
 		VMReturnOff:      c.Runtime.Container.VMReturn == "off",
+		OthersWakes:      c.Runtime.Container.OthersWakes,
 		NativeOff:        c.Runtime.Native.Enabled == "false",
 	}
 	if h := c.Accept.Hold; h.Set() {
@@ -220,6 +225,9 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 	}
 	if v := c.Runtime.Container.HostTrimOffUntil; v != "" {
 		nc.HostTrimOffUntil, _ = time.Parse(time.RFC3339, v)
+	}
+	if v := c.Runtime.Container.OthersWindow; v != "" {
+		nc.OthersWindow, _ = time.ParseDuration(v)
 	}
 	if b := c.Runtime.Container.CacheBudget; b != "" {
 		nc.CacheBudget, _ = config.ParseSize(b)

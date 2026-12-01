@@ -214,6 +214,13 @@ type RuntimeConfig struct {
 		// run (what may go beside them), up to reserve plus margin, e.g.
 		// "10GiB"; "" = max(5 GiB, 5% of the Docker disk).
 		CacheTrimMargin string `toml:"cache_trim_margin"`
+		// OthersWindow: how far back the containers jobs left running in a
+		// runtime with memory of its own are judged by what they held, e.g.
+		// "10m" (between 1m and 1h); "" = 10 minutes.
+		OthersWindow string `toml:"others_window"`
+		// OthersWakes: how many of those containers' largest steps back to
+		// their peaks stay counted (0-16); unset = 2.
+		OthersWakes *int `toml:"others_wakes"`
 		// FreshHomeFor names the jobs (terms as accept.refuse) that run
 		// with a fresh, empty home of their own and a PATH without the
 		// shared volumes' bin directories: nothing an earlier job left in
@@ -508,6 +515,14 @@ func (c *Config) Validate() error {
 		if _, err := ParseSize(b); err != nil {
 			errs = append(errs, fmt.Errorf("runtime.container.cache_trim_margin: %w", err))
 		}
+	}
+	if v := c.Runtime.Container.OthersWindow; v != "" {
+		if d, err := time.ParseDuration(v); err != nil || d < time.Minute || d > time.Hour {
+			errs = append(errs, fmt.Errorf("runtime.container.others_window: %q is not a duration between 1m and 1h (e.g. \"10m\")", v))
+		}
+	}
+	if n := c.Runtime.Container.OthersWakes; n != nil && (*n < 0 || *n > 16) {
+		errs = append(errs, fmt.Errorf("runtime.container.others_wakes = %d; use 0 to 16", *n))
 	}
 	switch c.Runtime.Container.Enabled {
 	case "auto", "true", "false":

@@ -224,15 +224,19 @@ func TestHoldEndSurvivesARestart(t *testing.T) {
 // restarts is still a job of the class. While one runs the room it does not
 // book stays lent, less what one more side of the class would take (SPEC
 // §6.12), so b's lending is open and b counts the class's job (HoldInUse),
-// which keeps that side's room from loans; after the restart the restored
-// job is counted the same (on 3748a41 it was not, and b lent the class's
+// which keeps that side's room from loans; after the restart b's record of
+// the job keeps its labels, so b counts the same as before the restart and
+// the job is no loan (on 3748a41 it was not counted, and b lent the class's
 // room). Its scheduler twin: TestHoldLoanNoLendingWhileARestoredClassJobRuns.
+// (The rollout head after 306 joins the two branches' rewrites of the stale
+// TestHoldLendingStaysClosedOverARestartWhileTheClassRuns: a790119 and
+// fb08346.)
 func TestHoldLendingOverARestartWhileTheClassRuns(t *testing.T) {
 	_, a, b := holdLendPair(t)
 	ws := workspaceDir(t, map[string]string{"f": "x"})
 	ctx, cancel := testContext(60 * time.Second)
 	defer cancel()
-	class := shSpec(ws, "sleep 30")
+	class := shSpec(ws, "sleep 120") // outlives the restart; the cluster's cleanup ends it
 	class.Labels = map[string]string{"class": "ci"}
 	go runCLI(ctx, a.sock(), class, cliOpts{})
 	counted := proto.Resources{CPUs: 1, Mem: 1 << 30} // the class job's alloc (holdLendPair)
@@ -241,10 +245,13 @@ func TestHoldLendingOverARestartWhileTheClassRuns(t *testing.T) {
 		return n.HoldInUse != nil && *n.HoldInUse == counted && h != nil && h.Open && h.Why == ""
 	}
 	var id string
+	var before proto.Resources
 	waitFor(t, 20*time.Second, "the class's job runs on b and b counts it", func() bool {
-		if b.exec.startedCount() != 1 || !classRuns(viewOf(b, "b")) {
+		v := viewOf(b, "b")
+		if b.exec.startedCount() != 1 || !classRuns(v) {
 			return false
 		}
+		before = *v.HoldInUse
 		b.exec.mu.Lock()
 		id = b.exec.started[0]
 		b.exec.mu.Unlock()
@@ -252,7 +259,22 @@ func TestHoldLendingOverARestartWhileTheClassRuns(t *testing.T) {
 	})
 	b.stop()
 	b.start()
-	waitFor(t, 20*time.Second, "b restored the class's job", func() bool { return b.daemon().target.get(id) != nil })
+	// restore holds the job table's lock until the scheduler has each job, so
+	// a view read after the table lists the job counts it.
+	var own proto.NodeState
+	waitFor(t, 20*time.Second, "b restored the class's job", func() bool {
+		if b.daemon().target.get(id) == nil {
+			return false
+		}
+		own = viewOf(b, "b")
+		return own.HoldInUse != nil
+	})
+	if *own.HoldInUse != before {
+		t.Fatalf("b after its restart counts %+v as booked by the class, before it %+v", *own.HoldInUse, before)
+	}
+	if h := own.HoldLoans; h == nil || len(h.Jobs) != 0 {
+		t.Fatalf("b after its restart takes the class's job for a loan: %+v", h)
+	}
 	waitFor(t, 20*time.Second, "b counts the restored job as the class's", func() bool { return classRuns(viewOf(b, "b")) })
 }
 

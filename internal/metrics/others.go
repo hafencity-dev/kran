@@ -14,50 +14,58 @@ import (
 // §6.3): one a job created through kran's Docker proxy carries the
 // kran.created_by label (a test database server left running for later
 // jobs, a compose service), and it uses memory nobody books. kran counts
-// each at the most it used since it started, at most its memory limit, so
-// that admission and lending see it. Containers no kran job created (the
+// what each one holds, the memory its kernel cannot take back (usage less
+// the page cache on the file LRUs, dockercli.HeldMemory), so that
+// admission and lending see it. Containers no kran job created (the
 // machine's own services) are not counted so: their use is in the
-// runtime's live reading, as before. The peak is what kran read (every
-// docker stats, dockerStatsEvery) since the container started, kept across
-// a daemon restart (persist.go): Docker reports no peak of its own on
-// cgroup v2.
+// runtime's live reading, as before. The most each held is what kran read
+// (otherread.go, with every docker stats) since the container started,
+// kept across a daemon restart and an upgrade (persist.go); it is never
+// lowered within one life of a container.
 
 // othersInspectEvery is how often the start time of a known container is
 // read again (a restart of the container begins a new life: its peak
 // starts again; a restart of the daemon does not, persist.go).
 const othersInspectEvery = 30 * time.Second
 
-// A container at rest is booked by its use (SPEC §6.3): its creator has
-// not run for othersSettle, its readings came at most othersSettleGap
-// apart, and the most it used over othersSettle (its level) plus the
-// margin (restBooking) stays under its peak. It is then booked at that,
+// A container at rest is booked by its use (SPEC §6.3): its creator
+// has not run, and its readings came at most othersStaleKeep apart, for the
+// window (Options.OthersWindow), and the most it held in it (its level) plus
+// a margin (recentBooking) stays under its peak. It is then booked at that,
 // and says in Lends what of its peak lies above; together the resting
-// containers give back Σ Lends less the two largest (lentOf). The first
-// reading above its booking ends the rest.
+// containers give back Σ Lends less the largest few (Options.OthersWakes,
+// lentOf), kept for servers waking to their peaks before a reading shows it.
+// The level only falls while it rests, and the first reading above its
+// booking ends the rest: from that reading on it counts at its peak again,
+// for a window at least. Nothing is given back on a stale reading.
 const (
-	// othersSettle: twice the 5 minutes a job's booking and an idle
-	// reading are judged by; a server used again within it never rests
+	// DefaultOthersWindow: twice the 5 minutes a job's booking and an idle
+	// reading are judged by; a server used again within it never counts
 	// below that use.
-	othersSettle = 10 * time.Minute
-	// othersSettleGap: a longer gap between two readings (failed or
-	// skipped stats reads) is no evidence of rest; the 10 minutes start
-	// again.
-	othersSettleGap = time.Minute
-	// othersRestBucket: the readings of a quiet stretch are kept as the
-	// most of each such bucket, so a container keeps at most about 21.
-	othersRestBucket = 30 * time.Second
-	// othersRestMargin is the least margin over the level: an idle database
+	DefaultOthersWindow = 10 * time.Minute
+	// DefaultOthersWakes: the test servers come in pairs (one job leases
+	// two at once), so room for two wakes stays.
+	DefaultOthersWakes = 2
+	// othersStaleKeep: how long what a container holds stands after its last
+	// good reading (marked stale), and the longest gap between two readings
+	// that keeps a container's recent behaviour: more than the 2 minutes the
+	// stats reads back off to after a failure. Past it the figure is not
+	// read.
+	othersStaleKeep = 3 * time.Minute
+	// othersBucket: the readings are kept as the most of each such bucket,
+	// so a container keeps about window / othersBucket of them.
+	othersBucket = 30 * time.Second
+	// othersMargin is the least margin over the level: an idle database
 	// server drifts by tens of MiB without waking.
-	othersRestMargin = 256 << 20
+	othersMargin = 256 << 20
 )
 
-// restBooking is what a container resting at level is booked at: the level
-// and a quarter of it, at least othersRestMargin more.
-func restBooking(level int64) int64 { return level + max(level/4, othersRestMargin) }
+// recentBooking is what a container resting at level is booked at: the level
+// and a quarter of it, at least othersMargin more.
+func recentBooking(level int64) int64 { return level + max(level/4, othersMargin) }
 
-// restSpan is the most a container used in one othersRestBucket of a quiet
-// stretch.
-type restSpan struct {
+// span is the most a container held in one othersBucket.
+type span struct {
 	at time.Time // start of the bucket
 	hi int64
 }
@@ -68,26 +76,30 @@ type otherCtr struct {
 	kran      bool   // carries kran.ns: one of kran's own
 	started   string // State.StartedAt
 	limit     int64  // HostConfig.Memory; 0: none
-	peak      int64  // the most read since it started
-	used      int64  // what the last stats read showed
 	statLimit int64  // the limit the last stats read showed (0: none)
+	statMem   int64  // what the last stats read showed it use, file cache in part included (0: nothing)
 	inspected time.Time
 	seen      time.Time
 
-	// Its rest (SPEC §6.3): quiet is when its current quiet stretch began
-	// (zero: none), last its last reading, spans the most it used per
-	// bucket within the last othersSettle of the stretch, and, while it
+	peak   int64     // the most it held since it started
+	used   int64     // what it held at its last good reading
+	readAt time.Time // that reading; zero: never read
+	// split: the figures leave the page cache out. false: the engine gave
+	// no such reading, and they are docker stats', which count part of it.
+	split bool
+
+	// Its recent behaviour: since is when the unbroken stretch of readings
+	// without its creator running began (zero: none), spans the most it
+	// held per bucket within the last window of that stretch, and, while it
 	// rests, level the level it rests at (it only falls).
-	quiet time.Time
-	last  time.Time
-	spans []restSpan
+	since time.Time
+	spans []span
 	rests bool
 	level int64
 }
 
 // bound is its peak, at most its memory limit (the one inspect read, else
-// the one the last stats read showed): what it counts at when it does not
-// rest.
+// the one the last stats read showed): the most it counts at.
 func (o *otherCtr) bound() int64 {
 	b := o.peak
 	if lim := o.limit; lim > 0 && b > lim {
@@ -98,46 +110,46 @@ func (o *otherCtr) bound() int64 {
 	return b
 }
 
-// unrest ends its quiet stretch and its rest: from now on it counts at its
-// peak, and the 10 minutes start again at its next reading.
-func (o *otherCtr) unrest() {
-	o.quiet, o.spans, o.rests, o.level = time.Time{}, nil, false, 0
-}
+// forget ends its rest and drops its recent behaviour: it counts at its
+// peak, and the window starts again at its next reading.
+func (o *otherCtr) forget() { o.since, o.spans, o.rests, o.level = time.Time{}, nil, false, 0 }
 
-// observe folds one reading of mem at now into its rest: a gap, its
-// creator running, or a reading above its rest booking ends the stretch;
-// after othersSettle of quiet with room under its peak it rests at the
-// most it used in that time; while it rests the level follows that most
-// down, never up.
-func (o *otherCtr) observe(mem int64, now time.Time, creatorRuns bool) {
-	gap := !o.last.IsZero() && now.Sub(o.last) > othersSettleGap
-	o.last = now
-	if creatorRuns || gap || (o.rests && mem > restBooking(o.level)) {
-		o.unrest()
+// read folds one good reading of mem at now into the container: its peak,
+// what it holds, and its rest. A gap over othersStaleKeep, its creator
+// running, or a reading above its rest booking ends the stretch; after a
+// window of it with room under its peak it rests at the most it held in that
+// window; while it rests the level follows that most down, never up.
+func (o *otherCtr) read(mem int64, now time.Time, creatorRuns bool, window time.Duration) {
+	gap := !o.readAt.IsZero() && now.Sub(o.readAt) > othersStaleKeep
+	woke := o.rests && mem > recentBooking(o.level)
+	o.peak = max(o.peak, mem)
+	o.used, o.readAt = mem, now
+	if creatorRuns || gap || woke {
+		o.forget()
 	}
 	if creatorRuns {
 		return // in its creator's reading (countOthers)
 	}
-	if o.quiet.IsZero() {
-		o.quiet = now
+	if o.since.IsZero() {
+		o.since = now
 	}
-	if n := len(o.spans); n > 0 && now.Sub(o.spans[n-1].at) < othersRestBucket {
+	if n := len(o.spans); n > 0 && now.Sub(o.spans[n-1].at) < othersBucket {
 		o.spans[n-1].hi = max(o.spans[n-1].hi, mem)
 	} else {
-		o.spans = append(o.spans, restSpan{at: now, hi: mem})
+		o.spans = append(o.spans, span{at: now, hi: mem})
 	}
-	// A bucket counts while any part of it is within the last othersSettle.
-	for len(o.spans) > 0 && now.Sub(o.spans[0].at) > othersSettle+othersRestBucket {
+	// A bucket counts while any part of it is within the last window.
+	for len(o.spans) > 0 && now.Sub(o.spans[0].at) > window+othersBucket {
 		o.spans = o.spans[1:]
 	}
 	top := int64(0)
-	for _, b := range o.spans {
-		top = max(top, b.hi)
+	for _, s := range o.spans {
+		top = max(top, s.hi)
 	}
 	switch {
 	case o.rests:
 		o.level = min(o.level, top)
-	case now.Sub(o.quiet) >= othersSettle && restBooking(top) < o.bound():
+	case now.Sub(o.since) >= window && recentBooking(top) < o.bound():
 		o.rests, o.level = true, top
 	}
 }
@@ -170,11 +182,15 @@ func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []
 		_ = err
 		got = parseOthersInspect(string(out))
 	}
+	stats = d.readHeld(ctx, info, stats, got)
+	if ctx.Err() != nil {
+		return
+	}
 	active, running := d.activeJobs(), d.runningJobs()
 	d.mu.Lock()
 	d.adoptRestored(got)
-	d.othersBooked, d.othersUsed, d.othersList = sumOthers(d.others, got, stats, now, active, running)
-	d.othersLent = lentOf(d.othersList)
+	d.othersBooked, d.othersUsed, d.othersList = sumOthers(d.others, got, stats, now, active, running, d.window())
+	d.othersLent = lentOf(d.othersList, d.wakes())
 	d.othersAt = now
 	d.settleRestored(stats)
 	st := d.snapshotOthers()
@@ -182,29 +198,38 @@ func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []
 	d.saveOthers(st, now)
 }
 
-// lentOf is what the containers at rest of a count give back together
-// (RuntimeMetrics.OthersLent): Σ Lends less the two largest, the room kept
-// for servers waking before a reading shows it (SPEC §6.3). Wakes come
-// together: the jobs placed on that room are the ones whose tests wake the
-// servers, and a gate starts its lanes at once.
-func lentOf(list []proto.OtherContainer) int64 {
-	var sum, first, second int64
-	for _, o := range list {
-		sum += o.Lends
-		switch {
-		case o.Lends > first:
-			first, second = o.Lends, first
-		case o.Lends > second:
-			second = o.Lends
+// lentOf is what the containers of a count give back together
+// (RuntimeMetrics.OthersLent): Σ Lends less the wakes largest, the room
+// kept for servers waking before a reading shows it (SPEC §6.3), which it
+// marks Kept. Wakes come together: the jobs placed on that room are the
+// ones whose tests wake the servers, and a gate starts its lanes at once.
+func lentOf(list []proto.OtherContainer, wakes int) int64 {
+	var lenders []int
+	var sum int64
+	for i := range list {
+		list[i].Kept = false
+		if list[i].Lends > 0 {
+			lenders = append(lenders, i)
+			sum += list[i].Lends
 		}
 	}
-	return sum - first - second
+	sort.SliceStable(lenders, func(a, b int) bool { return list[lenders[a]].Lends > list[lenders[b]].Lends })
+	for _, i := range lenders[:min(max(0, wakes), len(lenders))] {
+		list[i].Kept = true
+		sum -= list[i].Lends
+	}
+	return sum
 }
 
 // sumOthers folds one stats read (and what inspect said, by ID) into the
 // known containers, forgets those no longer listed, and returns what
-// countOthers counts of them.
-func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats []dockerStat, now time.Time, active, running map[string]bool) (booked, used int64, list []proto.OtherContainer) {
+// countOthers counts of them. A reading that leaves the page cache out
+// (dockerStat.split) is folded in; docker stats' own figure only for a
+// container never read so; anything else keeps the last good one. A
+// container whose own reads have failed for longer than that one is kept
+// still has its peak raised by docker stats' figure, which holds at least
+// what it holds.
+func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats []dockerStat, now time.Time, active, running map[string]bool, window time.Duration) (booked, used int64, list []proto.OtherContainer) {
 	for id, c := range inspected {
 		o := known[id]
 		if o == nil || o.started != c.started {
@@ -219,10 +244,25 @@ func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats 
 			continue // not inspected yet: counted from the next read on
 		}
 		o.seen = now
-		o.peak = max(o.peak, s.mem)
-		o.name, o.used, o.statLimit = s.name, s.mem, s.limit
-		if !o.kran && o.createdBy != "" {
-			o.observe(s.mem, now, active[o.createdBy] || running[o.createdBy])
+		o.name, o.statLimit, o.statMem = s.name, s.limit, s.mem
+		if o.kran || o.createdBy == "" {
+			continue
+		}
+		creatorRuns := active[o.createdBy] || running[o.createdBy]
+		switch {
+		case s.split:
+			if !o.split {
+				// Its recent behaviour was read with page cache in it: that
+				// starts again. Its peak stays: such a figure is never below
+				// what it held.
+				o.forget()
+				o.split = true
+			}
+			o.read(s.held, now, creatorRuns, window)
+		case !o.split && s.mem > 0:
+			o.read(s.mem, now, creatorRuns, window)
+		case o.split && now.Sub(o.readAt) > othersStaleKeep:
+			o.peak = max(o.peak, s.mem)
 		}
 	}
 	booked, used, list = countOthers(known, now, active, running)
@@ -234,15 +274,19 @@ func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats 
 	return booked, used, list
 }
 
-// countOthers returns Σ min(peak, limit) and Σ use of the known containers
+// countOthers returns Σ min(peak, limit) and Σ held of the known containers
 // the stats read at at showed that are not kran's. A container whose
 // creator is among the active jobs keeps its peak but is not counted: it is
 // in its creator's reading and booked with it (SPEC §6.3), and from the
 // creator's end on it counts at its peak again. The probe counts again
 // between stats reads (recountOthers), so a creator's end is seen within a
 // probe tick, also while a stressed machine reads stats only every 30 s.
-// A container at rest (otherCtr.observe) says in Lends what of its count
-// lies above its booking; a creator seen running ends its rest.
+// A container at rest (otherCtr.read) says in Lends what of its count lies
+// above its booking, if this stats read read it: on an older reading it
+// gives nothing back. A creator seen running ends its rest. One whose last
+// good reading is stale says its age (AgeS). One never read and with no peak
+// from the state file is not listed: nothing is known of it, and 0 would be
+// a figure; one with such a peak counts at it, its use not read.
 func countOthers(known map[string]*otherCtr, at time.Time, active, running map[string]bool) (booked, used int64, list []proto.OtherContainer) {
 	for _, o := range known {
 		if !o.seen.Equal(at) {
@@ -257,22 +301,36 @@ func countOthers(known map[string]*otherCtr, at time.Time, active, running map[s
 			continue
 		}
 		if active[o.createdBy] {
-			o.unrest()
+			o.forget()
 			continue // its creator's reading, booked with it
 		}
 		if running[o.createdBy] {
 			// Its creator runs but does not read it (an older supervisor, or
-			// a lapsed reading): counted at its peak, and never at rest.
-			o.unrest()
+			// a lapsed reading): counted at its peak, never by its recent use.
+			o.forget()
+		}
+		if o.peak <= 0 {
+			continue
 		}
 		b := o.bound()
-		var lends int64
-		if o.rests {
-			lends = max(0, b-max(restBooking(o.level), o.used))
+		c := proto.OtherContainer{Name: o.name, Counted: b, Used: o.used, CreatedBy: o.createdBy}
+		if !o.readAt.IsZero() {
+			age := at.Sub(o.readAt)
+			if age > dockerStatsFresh {
+				c.AgeS = int64(age / time.Second)
+			}
+			// docker stats' figure holds all it may hold now and more:
+			// the lower of the two never overstates what is already taken.
+			if age > othersStaleKeep && o.statMem > 0 {
+				c.Used = min(c.Used, o.statMem)
+			}
+		}
+		if o.rests && o.readAt.Equal(at) {
+			c.Lends = max(0, b-max(recentBooking(o.level), o.used))
 		}
 		booked += b
-		used += o.used
-		list = append(list, proto.OtherContainer{Name: o.name, Counted: b, Used: o.used, CreatedBy: o.createdBy, Lends: lends})
+		used += c.Used
+		list = append(list, c)
 	}
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].Counted != list[j].Counted {
@@ -281,6 +339,22 @@ func countOthers(known map[string]*otherCtr, at time.Time, active, running map[s
 		return list[i].Name < list[j].Name
 	})
 	return booked, used, list
+}
+
+// window is Options.OthersWindow, or its default.
+func (d *dockerProbe) window() time.Duration {
+	if w := d.p.opts.OthersWindow; w > 0 {
+		return w
+	}
+	return DefaultOthersWindow
+}
+
+// wakes is Options.OthersWakes, or its default.
+func (d *dockerProbe) wakes() int {
+	if n := d.p.opts.OthersWakes; n != nil {
+		return *n
+	}
+	return DefaultOthersWakes
 }
 
 // recountOthers counts the containers of the last stats read again with
@@ -293,7 +367,7 @@ func (d *dockerProbe) recountOthers() {
 		return
 	}
 	d.othersBooked, d.othersUsed, d.othersList = countOthers(d.others, d.othersAt, active, running)
-	d.othersLent = lentOf(d.othersList)
+	d.othersLent = lentOf(d.othersList, d.wakes())
 }
 
 // activeJobs is the set Options.ActiveJobs lists (nil: none).
