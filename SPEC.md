@@ -1454,6 +1454,11 @@ never has a booking lent, by any scheduler.
   or another, whether or not it may be started again; the borrower, in
   Docker's cgroups, is no candidate. Lending an idle job's room there
   could end a job that was never allowed to be ended, so it is not lent.
+  And on a Linux node while a native kran job that may not be started
+  again is booked there, no container job borrows (its ask must fit beside
+  every job's ask): the same mechanism ends that native job when a
+  *working* lender grows back faster than its booking follows; a native
+  borrower is inside the slice, first there, and borrows as before.
   The same holds on a node whose container runtime gives borrowers no kill
   score (`no_kill_score` in its runtime, rootless Docker): an idle job
   there keeps its memory ask, since a lender waking into the machine's

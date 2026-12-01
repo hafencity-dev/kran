@@ -74,8 +74,9 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	// started again runs on lent memory: whatever its origin computed, this
 	// node refuses (busy) one that may not and would.
 	holdClass, noMemLend := inHoldClass(st, facts), noMemLendOn(st, kind)
-	ak := ask{cpu: res.CPUs, mem: res.Mem, held: held, noBorrow: !mayBorrowOn(st, job.Spec.MayBorrow(), holdClass, noMemLend),
-		holds: nodeHolds(st) && job.Spec.MayBorrow() && !holdClass}
+	besideFixed := job.Spec.MayBorrow() && kind == proto.RuntimeContainer && v.fixedNative
+	ak := ask{cpu: res.CPUs, mem: res.Mem, held: held, noBorrow: !mayBorrowOn(st, job.Spec.MayBorrow(), holdClass, noMemLend) || besideFixed,
+		holds: nodeHolds(st) && job.Spec.MayBorrow() && !holdClass, besideFixed: besideFixed}
 	book := proto.Resources{CPUs: res.CPUs, Mem: admissionMem(st, kind, rv.vm, res.Mem, admissionNeed(est), noMemLend)}
 	reason := "admitted"
 	// Held room lent to other jobs (SPEC §6.12): a job of the class is
@@ -179,7 +180,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		learnedMem: est.LearnedMem, memCurve: est.MemCurve, holdClass: holdClass, noMemLend: noMemLend, borrows: pl.Borrows, holdLoan: loan,
 		facts: facts, noDocker: job.Spec.Req.NoDocker,
 		end:     now.Add(time.Duration(est.Duration * float64(time.Second))),
-		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl,
+		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl, mayRerun: job.Spec.MayBorrow(),
 	}
 	e.allocs[id] = a
 	s.foreign[id] = a

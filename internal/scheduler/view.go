@@ -126,12 +126,18 @@ type ask struct {
 	// loanWhy says, at admission, why the held room was not lent to a job
 	// its origin placed there on loan (SPEC §6.12).
 	loanWhy string
+	// besideFixed: noBorrow because a native job that may not be started
+	// again is booked on the node (fixedNativeOn), not because of the job.
+	besideFixed bool
 }
 
 // borrowWords is why a job that may not borrow waits for lent room.
 func (ak ask) borrowWords() string {
 	if ak.holds {
 		return "and no job runs on lent memory on a machine that holds room for a class of jobs"
+	}
+	if ak.besideFixed {
+		return "and no container job runs on lent memory there while a native job that may not be started again runs there"
 	}
 	return "and only a job that may be started again runs on lent memory (kran run --rerun-evicted, [submit] rerun_evicted)"
 }
@@ -270,6 +276,10 @@ type nodeView struct {
 	vm      *pool
 	vmRT    rtView // the runtime behind vm
 	running int
+	// fixedNative: a native kran job that may not be started again is
+	// booked on this Linux node (fixedNativeOn): no container job borrows
+	// here.
+	fixedNative bool
 	// byAsk is what of its bookings jobs book at their ask (self only).
 	byAsk  proto.Resources
 	rts    []rtView
@@ -781,6 +791,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	// Each counts its booking (lend.go) in the ledger and the live bound,
 	// and its ask in the ask bounds.
 	keep := idleKeepsAskOn(st, e.allocs)
+	v.fixedNative = fixedNativeOn(st, e.allocs)
 	for _, a := range e.allocs {
 		a.idleKeepsAsk = keep
 		a.book = a.booking(st, now)

@@ -164,3 +164,61 @@ func TestLendIdleContainerBesideNativeLendsNothing(t *testing.T) {
 		t.Fatalf("reason %q", ae.Reason)
 	}
 }
+
+// No container job borrows on a Linux node while a native job that may not
+// be started again is booked there (SPEC §6.3, fixedNativeOn): a WORKING
+// container lender that grows back into what it lent would push the
+// machine below its reserve and kran.slice's limit with it, and the kernel
+// would end the native job, not the borrower outside the slice. A
+// container job that may be started again still starts where it fits by
+// every job's ask, a native one still borrows (it is first in kran.slice),
+// and once the native job may be started again, container jobs borrow.
+func TestLendNoContainerBorrowerBesideAFixedNativeJob(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rerunN   bool
+		borrowed bool
+	}{
+		{"native job may not be started again", false, false},
+		{"native job may be started again", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newIdleNode(t, 56*gib, 32*gib)
+			var nOpts []jobOpt
+			if tc.rerunN {
+				nOpts = append(nOpts, rerunnable())
+			}
+			if _, err := e.admit(newJob("N", "z", 1, 1*gib, 3600, nOpts...), proto.RuntimeNative); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.admit(newJob("L", "x", 4, idleAsk, 3600), proto.RuntimeContainer); err != nil {
+				t.Fatal(err)
+			}
+			e.use["L"] = proto.Resources{CPUs: 2, Mem: idleUse.Mem} // working, little memory
+			e.step(10 * time.Minute)
+			if b := e.booked("L"); b.Mem != idleUse.Mem {
+				t.Fatalf("L working books %s, want its use", fmtBytes(b.Mem))
+			}
+			// By bookings 24 − 1 − 0.4 − 4 = 18.6 GiB live; by asks 5.5.
+			pl, err := e.s.Admit(newJob("B", "y", 1, 7*gib, 3600, rerunnable()), proto.RuntimeContainer)
+			var ae *AdmitError
+			switch {
+			case tc.borrowed && (err != nil || !pl.Borrows):
+				t.Fatalf("B (container, may be started again) beside a restartable native job: %+v %v, want it on lent room", pl, err)
+			case !tc.borrowed && (err == nil || !asAdmit(err, &ae) || ae.Code != "busy"):
+				t.Fatalf("B (container) borrowed beside a native job that may not be started again: %+v %v", pl, err)
+			case !tc.borrowed && !strings.Contains(ae.Reason, "native job that may not be started again"):
+				t.Fatalf("B's reason %q does not say why", ae.Reason)
+			}
+			if tc.borrowed {
+				return
+			}
+			if pl, err := e.admit(newJob("C", "y", 1, 5*gib, 3600, rerunnable()), proto.RuntimeContainer); err != nil || pl.Borrows {
+				t.Fatalf("C fits by every ask: %+v %v, want it placed, not borrowing", pl, err)
+			}
+			if pl, err := e.admit(newJob("R", "w", 1, 2*gib, 600, rerunnable()), proto.RuntimeNative); err != nil || !pl.Borrows {
+				t.Fatalf("R (native, may be started again) on lent room: %+v %v, want a borrower", pl, err)
+			}
+		})
+	}
+}

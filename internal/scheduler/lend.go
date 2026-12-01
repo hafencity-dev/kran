@@ -272,6 +272,27 @@ func noMemLendOn(st proto.NodeState, rt proto.RuntimeKind) bool {
 	return rt != proto.RuntimeContainer && st.Info.OS == "darwin"
 }
 
+// fixedNativeOn reports a Linux node on which a native kran job that may
+// not be started again is booked (SPEC §6.3): there no container job
+// borrows. Native jobs run in kran.slice, whose MemoryMax follows the
+// machine's available memory less the reserve; a container borrower runs
+// outside it, so when a lender grows back into what it lent (an idle one
+// that wakes, or a working one faster than its booking follows) the
+// slice's limit falls and the kernel ends a job inside the slice, not the
+// borrower. A native borrower is inside the slice, first there (score
+// 1000), and may borrow as before.
+func fixedNativeOn(st proto.NodeState, allocs map[string]*allocation) bool {
+	if st.Info.OS != "linux" {
+		return false
+	}
+	for _, a := range allocs {
+		if a.rt != proto.RuntimeContainer && !a.mayRerun {
+			return true
+		}
+	}
+	return false
+}
+
 // mayBorrowOn reports whether a job may be placed on lent memory on the
 // node (SPEC §6.3): only a job that may be started again (JobSpec.MayBorrow,
 // which also keeps firm jobs out), and that kran can rank first in the
