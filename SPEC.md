@@ -2310,6 +2310,14 @@ cache, as an older target does.
   below a repository's root would ship files git ignores: until 2026-12-01
   every `rev-parse` failure, a 10 s time-out included, made a git
   subdirectory a plain workspace.
+* **The origin checks again.** Before it scans a job marked plain (the first
+  scan, a rescan during sync, a job stored before an upgrade, whatever `kran
+  run` submitted it) the daemon refuses one with a `.git` at or above its
+  root (resolved of links; a `.git` it cannot look at counts), before
+  anything is listed and in the client's words ("… says this is a git
+  repository … nothing was synced and nothing ran"). The job ends with 125:
+  no other node, and not here either. The daemon does not look at `GIT_DIR`,
+  which is the submitter's environment. A local job is never scanned.
 * Listing bounds: a scan that is slow is not a failed scan. A listing (`git
   ls-files`, per work tree and submodule), like the `rev-parse` that finds the
   work tree, is

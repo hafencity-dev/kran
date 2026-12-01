@@ -22,6 +22,7 @@ import (
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/scheduler"
 	"github.com/hafencity-dev/kran/internal/transport"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 func shortDir(t testing.TB) string {
@@ -100,23 +101,25 @@ func (m memDialer) Dial(ctx context.Context, p PeerConfig) (transport.Session, e
 }
 
 type testNode struct {
-	t       *testing.T
-	name    string
-	dirs    Dirs
-	store   *memStore
-	exec    *fakeExec
-	prober  *fakeProber
-	scanner *fakeScanner
-	est     *fakeEst
-	peers   *staticPeers
-	place   placeFunc
-	net     *transport.MemNetwork
-	timing  Timing
-	log     *safeLog
-	cfg     NodeConfig
-	dialer  PeerDialer // nil = in-memory network
-	real    bool       // C's scheduler and estimator instead of fakes
-	src     PeerSource // nil = peers
+	// realScan, when set, is the daemon's scanner instead of the fake one.
+	realScan workspace.Scanner
+	t        *testing.T
+	name     string
+	dirs     Dirs
+	store    *memStore
+	exec     *fakeExec
+	prober   *fakeProber
+	scanner  *fakeScanner
+	est      *fakeEst
+	peers    *staticPeers
+	place    placeFunc
+	net      *transport.MemNetwork
+	timing   Timing
+	log      *safeLog
+	cfg      NodeConfig
+	dialer   PeerDialer // nil = in-memory network
+	real     bool       // C's scheduler and estimator instead of fakes
+	src      PeerSource // nil = peers
 	// clientAlive overrides the liveness check of a dropped CLI's process
 	// (nil: CLIs in this test process count as gone).
 	clientAlive func(pid int) bool
@@ -227,7 +230,7 @@ func (n *testNode) start() *Daemon {
 		Est:     est,
 		Prober:  n.prober,
 		Exec:    n.exec,
-		Scanner: n.scanner,
+		Scanner: n.scans(),
 		Peers:   src,
 		Dialer:  dialer,
 		Session: testSessionConfig(),
@@ -702,3 +705,11 @@ var _ = io.EOF
 type netConn = net.Conn
 
 func jsonUnmarshal(b []byte, v any) { json.Unmarshal(b, v) }
+
+// scans is the scanner the node's daemon runs with.
+func (n *testNode) scans() workspace.Scanner {
+	if n.realScan != nil {
+		return n.realScan
+	}
+	return n.scanner
+}

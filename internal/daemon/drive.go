@@ -283,6 +283,15 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 		if ctx.Err() != nil {
 			return
 		}
+		var refused *workspace.GitError
+		if errors.As(pe.err, &refused) {
+			// The origin refuses the tree itself (a job marked plain inside
+			// a repository, SPEC §6.7): no node would change that, and kran
+			// does not run it here either, as `kran run` does not. It ends.
+			d.notable("warn", p.Node, e.id, "job %s: %v", e.id, pe.err)
+			e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Node: p.Node, Reason: pe.err.Error()})
+			return
+		}
 		code := peerCode(pe.err)
 		if reservationLost(pe.err) && w.reservationLosses < maxReservationLosses {
 			// Nothing of it ran there: place it again, there too, like a

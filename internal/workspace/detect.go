@@ -54,6 +54,11 @@ func gitMarker(dir string, lstat func(string) (os.FileInfo, error)) (string, err
 	if os.Getenv("GIT_DIR") != "" {
 		return "GIT_DIR", nil
 	}
+	return dotGit(dir, lstat)
+}
+
+// dotGit is gitMarker's walk: the first .git at or above dir.
+func dotGit(dir string, lstat func(string) (os.FileInfo, error)) (string, error) {
 	for {
 		p := filepath.Join(dir, ".git")
 		_, err := lstat(p)
@@ -69,6 +74,27 @@ func gitMarker(dir string, lstat func(string) (os.FileInfo, error)) (string, err
 		}
 		dir = up
 	}
+}
+
+// refusePlain is the origin's own check of a job that asks for root to be
+// synced as a plain directory, whatever kran run submitted it (an older one
+// fell back to that on any git failure): a *GitError where a .git is at or
+// above root. GIT_DIR is not looked at: it is the submitter's environment,
+// never this process's.
+func refusePlain(root string, lstat func(string) (os.FileInfo, error)) error {
+	dir := root
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	marker, merr := dotGit(dir, lstat)
+	if marker == "" {
+		return nil
+	}
+	err := errors.New("the kran run that submitted the job asked for it as a plain directory, whose walk skips the repository's ignore rules")
+	if merr != nil {
+		err = fmt.Errorf("%w (and %s cannot be looked at: %v)", err, marker, merr)
+	}
+	return &GitError{Dir: root, Marker: marker, Err: err}
 }
 
 // detector finds work trees. Its fields are the seams the tests drive it by.

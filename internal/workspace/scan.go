@@ -34,6 +34,10 @@ type scanner struct {
 	now      func() time.Time
 	list     *listRunner
 	queue    *scanQueue
+	// lstat and plain are what refusePlain looks with and what lists a
+	// plain directory (seams for tests).
+	lstat func(string) (os.FileInfo, error)
+	plain func(ctx context.Context, root string) ([]string, error)
 
 	mu    sync.Mutex
 	blobs map[string]map[string]blobRef // root → hash → file
@@ -58,7 +62,7 @@ func newScanner(cacheDir string) (Scanner, error) {
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, fmt.Errorf("hash cache dir %s: %w", cacheDir, err)
 	}
-	return &scanner{cacheDir: cacheDir, now: time.Now, list: newListRunner(), queue: newScanQueue(), blobs: map[string]map[string]blobRef{}, inUse: map[string]int{}}, nil
+	return &scanner{cacheDir: cacheDir, now: time.Now, list: newListRunner(), queue: newScanQueue(), lstat: os.Lstat, plain: plainWalk, blobs: map[string]map[string]blobRef{}, inUse: map[string]int{}}, nil
 }
 
 func (s *scanner) Close() error { return nil }
@@ -85,6 +89,12 @@ func (s *scanner) Scan(ctx context.Context, ws proto.Workspace, include, exclude
 // walk is one scan of ws.
 func (s *scanner) walk(ctx context.Context, ws proto.Workspace, include, exclude []string) (*proto.Manifest, error) {
 	root := ws.Root
+	if !ws.Git {
+		// Before anything of the tree is listed (SPEC §6.7).
+		if err := refusePlain(root, s.lstat); err != nil {
+			return nil, err
+		}
+	}
 	start := s.now()
 	defer s.useCache(cacheFile(s.cacheDir, root))()
 	excl := NewMatcher(exclude)
@@ -95,7 +105,7 @@ func (s *scanner) walk(ctx context.Context, ws proto.Workspace, include, exclude
 	if ws.Git {
 		names, err = gitList(ctx, s.list, root, "")
 	} else {
-		names, err = plainWalk(ctx, root)
+		names, err = s.plain(ctx, root)
 	}
 	if err != nil {
 		return nil, err
