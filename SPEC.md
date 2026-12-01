@@ -2320,6 +2320,9 @@ cache, as an older target does.
   bounds, so a stuck one cannot stop every job. A scan nobody waits for any
   more is canceled, or dropped before it starts. The job's waiting line
   ("scanning the working tree") covers the wait for a slot too.
+* `kran scan --explain [dir]` (hidden) times the listing, the includes and
+  the stats of one scan here and counts their paths; it asks no daemon and
+  writes no hash cache.
 * No listing is reused between scans: git's index and HEAD do not change
   when a file is edited or created, so without a change feed (a file system
   monitor, which kran does not require) every scan lists the tree and stats

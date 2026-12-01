@@ -189,6 +189,7 @@ machines has room, and never makes a job worse than running it locally.
 		a.serveCommand(),
 		a.internalCommand(),
 		a.hookCommand(),
+		a.scanCommand(),
 	)
 	for id, names := range map[string][]string{
 		"jobs":     {"run", "status", "jobs", "logs", "cancel", "top", "ui"},

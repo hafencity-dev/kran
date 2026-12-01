@@ -4,6 +4,9 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### `kran scan --explain <dir>` (hidden, SPEC §6.7)
+- Times the listing, the includes and the stats of a scan of a tree and counts the paths, without a daemon, a job or a hash cache write.
+
 ### The origin scans two trees at a time, and waiting jobs share one scan (SPEC §6.7)
 - Every job placed elsewhere scanned its tree at once; on 2026-12-01 those scans made kran the largest reader of an origin's saturated disk.
 - Now 2 scans run at a time, one per tree. Jobs that ask while a tree is being scanned share one scan after it, so a job's files are never older than its request. A job's rescan during sync waits for no slot; a scan running 5 minutes stops counting, so a stuck one holds nobody back. No wire change.
