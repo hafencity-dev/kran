@@ -2305,8 +2305,10 @@ cache, as an older target does.
   (10 minutes, `HandoverTTL` and `SyncRetryWait`). The error names the
   workspace (and the submodule), the time waited and the paths listed so
   far; as a job's failed start it adds that nothing of the job ran: the scan
-  precedes `job.start`. A job that may not run elsewhere ends with kran's
-  125 (§11), otherwise it falls back as after any failed start (§6.1 step 6).
+  precedes `job.start`. The job then goes on as after any failed start
+  (§6.1 step 6): another node, which scans again, or here; where
+  `--remote` or `--no-fallback` leaves it no place, it ends with kran's 125
+  (§11).
 * Scans at a time: every job placed on another machine scans its tree, and
   unbounded those scans read one disk at once (2026-12-01: the daemon was
   the largest reader of an origin's saturated disk). The origin runs **2
