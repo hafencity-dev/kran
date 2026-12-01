@@ -16,25 +16,31 @@ import (
 )
 
 // Bookings follow use (SPEC §6.3): a node says what it lends, the most its
-// jobs may ask for together, and what they book and use, in its own state
-// and across the link, so every scheduler lends on it (or not) by the
-// node's own setting.
+// jobs may ask for together, how it books a job's CPUs by use (cpu_lend),
+// and what they book and use, in its own state and across the link, so
+// every scheduler lends on it (or not) by the node's own setting and
+// figures.
 func TestLendsTravelInStatus(t *testing.T) {
 	none, both := []string{}, []string{proto.LendCPUs, proto.LendMem}
+	defaults := proto.CPULend{AfterSeconds: 45, WindowSeconds: 90}
 	for _, tc := range []struct {
-		name    string
-		cfg     *[]string
-		realUse bool
-		want    []string
-	}{{"default without real use", nil, false, []string{proto.LendCPUs}}, {"cpus and mem", &both, false, both}, {"nothing", &none, false, nil},
+		name          string
+		cfg           *[]string
+		realUse       bool
+		want          []string
+		after, window time.Duration // accept.cpu_lend_after and cpu_lend_window (0: unset)
+		wantCPULend   proto.CPULend
+	}{{"default without real use", nil, false, []string{proto.LendCPUs}, 0, 0, defaults}, {"cpus and mem", &both, false, both, 0, 0, defaults}, {"nothing", &none, false, nil, 0, 0, defaults},
 		// accept.real_use_booking (on in every loaded config unless turned
 		// off) lends memory whatever accept.lend says of it.
-		{"real use", nil, true, both}, {"real use, no CPUs", &none, true, []string{proto.LendMem}}} {
+		{"real use", nil, true, both, 0, 0, defaults}, {"real use, no CPUs", &none, true, []string{proto.LendMem}, 0, 0, defaults},
+		{"the old CPU figures set", nil, true, both, 2 * time.Minute, 5 * time.Minute, proto.CPULendOld}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, "a", "b")
 			a, b := c.nodes["a"], c.nodes["b"]
 			b.cfg.Accept.Lend = tc.cfg
 			b.cfg.Accept.RealUse = tc.realUse
+			b.cfg.Accept.CPULendAfter, b.cfg.Accept.CPULendWindow = tc.after, tc.window
 			b.start()
 			a.start()
 			var ns proto.NodeState
@@ -48,8 +54,11 @@ func TestLendsTravelInStatus(t *testing.T) {
 					t.Fatalf("%s: lends %q booked %v in_use %v ask_limit %v mem_by_use %v, want %q, the figures and mem_by_use (R4)", who, n.Lends, n.Booked, n.InUse, n.AskLimit, n.MemByUse, tc.want)
 				}
 				capacity := n.Capacity
-				if n.AskLimit.CPUs != 2*capacity.CPUs || n.AskLimit.Mem != int64(1.25*float64(capacity.Mem)) {
-					t.Fatalf("%s: ask limit %+v for capacity %+v, want 2 × CPUs and 1.25 × memory", who, *n.AskLimit, capacity)
+				if n.AskLimit.CPUs != 3*capacity.CPUs || n.AskLimit.Mem != int64(1.25*float64(capacity.Mem)) {
+					t.Fatalf("%s: ask limit %+v for capacity %+v, want 3 × CPUs and 1.25 × memory", who, *n.AskLimit, capacity)
+				}
+				if n.CPULend == nil || *n.CPULend != tc.wantCPULend {
+					t.Fatalf("%s: cpu_lend %+v, want %+v", who, n.CPULend, tc.wantCPULend)
 				}
 			}
 			check("b at a", ns)

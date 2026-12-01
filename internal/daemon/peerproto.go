@@ -294,6 +294,9 @@ type peerStatus struct {
 	Lends    []string         `json:"lends,omitempty"`
 	Booked   *proto.Resources `json:"booked,omitempty"`
 	AskLimit *proto.Resources `json:"ask_limit,omitempty"`
+	// CPULend: proto.NodeState.CPULend (SPEC §6.3); absent from an older
+	// node: the old figures.
+	CPULend *proto.CPULend `json:"cpu_lend,omitempty"`
 	// IOGate: proto.NodeState.IOGate (SPEC §6.3); absent from an older
 	// node or one with the gate off: no limit.
 	IOGate *proto.IOGate `json:"io_gate,omitempty"`

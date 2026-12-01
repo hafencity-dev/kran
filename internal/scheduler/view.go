@@ -32,6 +32,9 @@ type pool struct {
 	askMem    int64
 	askCapCPU float64
 	askCapMem int64
+	// askCapBesideClass: askCapCPU is the bound while a job of the node's
+	// hold class is booked there (CPUAsksBesideClass), not its ask_limit.
+	askCapBesideClass bool
 	// liveMem is what the live metrics say is free after the reserve and
 	// after memory that admitted jobs have not touched yet: liveAvail less
 	// liveReserve less livePending, kept apart so a wait reason can say
@@ -153,6 +156,33 @@ func (p *pool) asksFit(ak ask, backCPU float64, backMem int64) bool {
 
 // unboundedAsks is the ask limit of a node that does not say one.
 const unboundedAsks = float64(unlimited)
+
+// CPUAsksBesideClass bounds the CPUs the jobs on a node may ask for
+// together, as a multiple of the CPUs kran may use there, while a job of
+// the node's hold class is booked there (SPEC §6.3, §6.12): the bound
+// before accept.cpu_asks rose to 3. A class job's CPU ask is booked, not a
+// share of the cores, so every job beside it that wakes at once takes from
+// it: on a node with 13 usable cores holding 10, the others could ask for
+// 29 CPUs beside a running gate job under 3 ×, 16 under 2 ×.
+const CPUAsksBesideClass = 2.0
+
+// asksBoundCPU is the node's CPU ask limit (limit) as it binds now: at most
+// CPUAsksBesideClass × the CPUs kran may use while a job of its hold class
+// is booked there; beside says that bound is the one that binds (a node of
+// this version already says it lowered in its ask_limit).
+func (v *nodeView) asksBoundCPU(limit float64) (bound float64, beside bool) {
+	if limit >= unboundedAsks || !nodeHolds(v.e.st) || (v.classUse.CPUs <= 0 && v.classUse.Mem <= 0) || v.host.capCPU <= 0 {
+		return limit, false // an older node (no ask_limit) lends nothing
+	}
+	c := CPUAsksBesideClass * v.host.capCPU
+	return math.Min(limit, c), limit >= c-1e-9
+}
+
+// boundAsksBesideClass applies asksBoundCPU to the host pool's CPU ask
+// bound, once classUse is known.
+func (v *nodeView) boundAsksBesideClass() {
+	v.host.askCapCPU, v.host.askCapBesideClass = v.asksBoundCPU(v.host.askCapCPU)
+}
 
 type rtView struct {
 	rt proto.Runtime
@@ -681,8 +711,12 @@ func askNote(p *pool, ak ask) string {
 			fmtBytes(p.askMem), fmtBytes(p.capMem), ak.borrowWords())
 	}
 	if p.askCPU+ak.cpu > p.askCapCPU+1e-9 || p.askMem+ak.mem > p.askCapMem {
-		return fmt.Sprintf(" by its bookings, but the jobs there asked for %s CPUs and %s of the %s CPUs and %s they may ask for together (its accept.cpu_asks, mem_asks)",
-			fmtNum(p.askCPU), fmtBytes(p.askMem), fmtNum(p.askCapCPU), fmtBytes(p.askCapMem))
+		why := "its accept.cpu_asks, mem_asks"
+		if p.askCapBesideClass && p.askCPU+ak.cpu > p.askCapCPU+1e-9 {
+			why = fmt.Sprintf("%g × its CPUs while a job of its hold class runs there; mem_asks", CPUAsksBesideClass)
+		}
+		return fmt.Sprintf(" by its bookings, but the jobs there asked for %s CPUs and %s of the %s CPUs and %s they may ask for together (%s)",
+			fmtNum(p.askCPU), fmtBytes(p.askMem), fmtNum(p.askCapCPU), fmtBytes(p.askCapMem), why)
 	}
 	return fmt.Sprintf(" by its bookings, but the jobs there asked for %s, so the room it holds back would be lent", fmtBytes(p.askMem))
 }
@@ -851,6 +885,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		// Without job IDs the report and our placements may overlap.
 		v.classUse = proto.Resources{CPUs: math.Max(u.CPUs, ownClass.CPUs), Mem: max(u.Mem, ownClass.Mem)}
 	}
+	v.boundAsksBesideClass()
 
 	// Runtimes this node offers to this origin.
 	if v.self {
@@ -900,8 +935,10 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			askCapCPU: unboundedAsks, askCapMem: unlimited, press: vmPressure(v.host.press, 0),
 			othersBooked: others, othersPending: othersPending, othersNames: othersNames, othersRest: rested, othersGiven: given}
 		if l := st.AskLimit; l != nil && v.host.capCPU > 0 && v.host.capMem > 0 {
-			// The node's ask bounds, as the same multiples of the VM's room.
-			vp.askCapCPU = vp.capCPU * l.CPUs / v.host.capCPU
+			// The node's ask bounds, as the same multiples of the VM's room
+			// (the CPUs' bound as the host's is now: boundAsksBesideClass).
+			b, beside := v.asksBoundCPU(l.CPUs)
+			vp.askCapCPU, vp.askCapBesideClass = vp.capCPU*b/v.host.capCPU, beside
 			vp.askCapMem = int64(float64(vp.capMem) * float64(l.Mem) / float64(v.host.capMem))
 			// What the containers at rest give back counts as their asks
 			// (their peaks), as a lender's ask counts beside its booking: a

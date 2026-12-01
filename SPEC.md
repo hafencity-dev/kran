@@ -189,7 +189,9 @@ disk_reserve = ""             # free space kran keeps on the disks it fills (cac
 slots_per_repo = 0            # workspace slots one repository may have here per location; 0 = one per two CPUs, at least 4 (§6.7)
 lend = ["cpus"]               # what running jobs book and do not use, lent to other jobs: [] nothing, ["cpus"], ["cpus", "mem"] (§6.3)
 real_use_booking = true       # book memory by real use after the warm-up and lend the rest, whatever `lend` says of memory; false: memory as `lend` says (§6.3)
-cpu_asks = 2.0                # the CPUs jobs here asked for stay at most this × the CPUs kran may use
+cpu_asks = 3.0                # the CPUs jobs here asked for stay at most this × the CPUs kran may use (§6.3)
+cpu_lend_after = "45s"        # a job's CPU booking follows its use once measured this long (10s to 10m; §6.3); unknown to older kran
+cpu_lend_window = "90s"       # ... by the most CPUs it used within this window (30s to 30m; §6.3); unknown to older kran
 mem_asks = 1.25               # the memory jobs here asked for stays at most this × kran's memory (matters with "mem")
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
 io_pressure_max = 50          # no new job while I/O pressure (PSI some avg10, %) stays above this for the window; 0 = off (§6.3)
@@ -1154,13 +1156,76 @@ what it lends (`NodeState.lends`); a node that does not say (older)
 never has a booking lent, by any scheduler.
 
 * *CPUs* (lent by default: an overcommitted CPU slows jobs, it kills
-  none). After a job has been measured for 2 minutes, with its last
-  reading at most 20 s old, its CPU booking is `min(ask, max(p × 1.5,
-  p + 1))`, `p` the most CPUs it used in the last 5 minutes. The CPUs the
-  jobs there *asked* for stay at most `accept.cpu_asks` (default 2) ×
-  the CPUs kran may use there: when every lender wakes at once, the
-  machine runs at most twice loaded, which slows jobs by at most what the
-  score already expects of a busy machine, instead of without limit.
+  none; kran never ends, pauses or throttles a job for CPUs). After a job
+  has been measured for `accept.cpu_lend_after` (default 45 s), with its
+  last reading at most 20 s old, its CPU booking is `min(ask, max(p ×
+  1.5, p + 1))`, `p` the most CPUs it used within the last
+  `accept.cpu_lend_window` (default 90 s; peaks are kept per 30 s, so one
+  counts for 90 to 120 s). It grows back at the next reading (below). A
+  firm job and one of the node's hold class keep their CPU ask. The node
+  says its two figures (`NodeState.cpu_lend`) and every scheduler books
+  its own jobs there by them; a node that does not say (older) books by
+  the figures before them, 2 and 5 minutes (`proto.CPULendOld`), and so
+  does every scheduler for its jobs there. A figure received is held
+  within the bounds the config enforces (10 s to 10 min, 30 s to 30 min),
+  and one that is zero, negative or not a number counts as the old one,
+  never as no first measurement (`proto.CPULend.Durations`). The idle reading that keeps a
+  job's memory ask (`unmeasuredUse`, below) still reads 5 minutes of CPU
+  peaks: it is a rule of memory.
+  Why sooner: the figures before held a job's whole ask for its first 2
+  minutes and, after a compile's peak, for 5 minutes more. On 2026-12-01 a
+  node with 22 usable cores had 21 of them booked by five jobs that used
+  3.6, one CPU free: a `go test -run` of two tests that asked 8 (its
+  family's default, no history) used none after 79 s, a package test that
+  asked 8 used 0.8 after 3 minutes, two web jobs that asked 4 used 0 to
+  1.8. Readings arrive every few seconds: 45 s are ten or more, enough to
+  see a start-up compile, and in a 20-minute sample of every running job
+  a compile or vet peak lasted 30 to 60 s, which 90 s covers. In one
+  origin's 6,794 finished jobs of 4.5 days (firm jobs aside, use taken as
+  flat over each run) the first measurement alone held 172 CPU-hours
+  booked and unused at 2 minutes and holds 78 at 45 s; replayed through
+  both rules, the 25 sampled jobs seen from their start held 249
+  CPU-minutes booked and unused under the figures before and 202 under
+  these (most of the rest is the one CPU of margin every job keeps above
+  its use), while their use above their last booking, the wakes into
+  room given away, stayed the same (54 and 55 CPU-minutes). The replayed mix of
+  `TestCPULendSimulatedMix` starts 6 jobs in its first five minutes
+  instead of 4, and 7 with the ask bound below. The cost, accepted: a job
+  quiet for its first 45 s, or between bursts more than about two minutes
+  apart, is booked low and may wake into CPUs given to another job; the
+  node then runs above its cores until the phases pass, slower, never
+  ending a job.
+  The bound: the CPUs the jobs there *asked* for stay at most
+  `accept.cpu_asks` (default 3) × the CPUs kran may use there. A booking
+  never lies below what its job uses now (plus one CPU), so a node never
+  admits a job onto CPUs that are busy at that moment; it overloads only
+  when jobs wake after others were admitted, and when every lender wakes
+  at once it runs at most three times loaded, which slows jobs, instead
+  of without limit. Why 3 (it was 2): in the four days before, the ask
+  bound held back no job for CPUs (where it was named, memory's was the
+  one reached), while 577 jobs of one origin waited for CPUs alone, 80
+  hours in all (210 of them, 31 hours, with no machine's held room named
+  in the reason); jobs used on average 62 % of the CPUs they asked
+  for (48 % on the node above), so asks at the bound want about 1.9 × the
+  cores at that average, and 3 × only if every job peaks at once. What
+  bounds harm is not the CPUs asked for: memory is never overcommitted
+  against bookings (below), the I/O pressure gate stops new jobs on a
+  stalled disk, `[accept.hold]` keeps its room, and the owner's reserve
+  stays free; none of them changes.
+  Beside a running job of the node's hold class the bound stays 2 ×
+  (`scheduler.CPUAsksBesideClass`): a class job's CPU ask is booked, not a
+  share of the cores, so the jobs beside it that wake at once take from
+  it, and the class is the one whose timing matters (the land gate). On a
+  node with 13 usable cores holding 10, the others could ask for 29 CPUs
+  beside a running gate job under 3 ×, 16 under 2 ×. So while a job of
+  the class is booked there, the CPUs all jobs there asked for stay at
+  most 2 × the CPUs kran may use (or `cpu_asks` where lower); once it
+  ended, `cpu_asks` again. The node says the bound in force in its
+  `ask_limit`, so an origin that does not know this rule places by it
+  too, and its own admission applies it in any case (a wait reason names
+  it: "… they may ask for together (2 × its CPUs while a job of its hold
+  class runs there; mem_asks)"). Without a class job the held room
+  already bounds the others by asks (§6.12). `TestAsksBesideARunningClassJob`.
 * *I/O pressure gate.* Booking by CPUs and memory cannot see a disk that
   is the bottleneck: on 2026-11-23 mariuspc (WSL2, ext4 on a vhdx) was
   booked with 9 jobs (17.4 CPUs, 47 GiB) while its I/O pressure was
@@ -1502,10 +1567,14 @@ it starts, never from a booking or from `free` (which counts lent room).
 
 A node reports `allocated` (what its kran jobs were admitted with, as
 before), `booked` (their bookings now: less where it lends), `in_use`
-(what they use, measured), `lends` and `ask_limit` (the ask bounds as
-CPUs and bytes). `kran status`, `kran top` and the dashboard show
+(what they use, measured), `lends`, `ask_limit` (the ask bounds as
+CPUs and bytes) and `cpu_lend` (its CPU figures). `kran status`, `kran top` and the dashboard show
 per machine `asked 12 cpus, 48.0 GiB · booked 6 cpus, 12.0 GiB · using
-1.2 cpus, 3.4 GiB` (without "asked" where nothing is lent; where memory is lent, also how
+1.2 cpus, 3.4 GiB` (the dashboard: "Jobs here asked for …, are booked
+at …, use …"; until 2026-12-01 it called the asks "booked"), and where
+the jobs asked for more CPUs than kran may use there, `oversubscribed:
+jobs asked for 30, use 4.2 of 22 cores` (`NodeState.OversubscribedWords`;
+nothing is ended or slowed for it) (without "asked" where nothing is lent; where memory is lent, also how
 much of the booked memory follows use and how much jobs book at their
 ask: `booked 6 cpus, 12.0 GiB (memory by use 4.0 GiB, by ask 8.0 GiB)`,
 from `booked_by_ask`, the bookings of jobs at their full ask: in a
@@ -1518,7 +1587,11 @@ status` showed a job's admission there, "booked 6 cpus, 14.0 GiB" for an
 e2e job booked at 5.3 GiB, because its state view left `booked` out). While jobs wait for memory, `kran status` says how much
 the running jobs booked and do not use, the machines with the most
 first: `3 jobs wait for memory while 41.2 GiB are booked and not used
-(mac 18.0 GiB, box 12.0 GiB)`. In `kran status --json` every job says
+(mac 18.0 GiB, box 12.0 GiB)`, and while jobs wait for CPUs the same
+of CPUs: `2 jobs wait for CPUs while 9.5 CPUs are booked and not used
+(box 6.5, mac 3)` (every lending job keeps one CPU booked above its use,
+so this figure is about one CPU per running job even when none could
+give more back). In `kran status --json` every job says
 how long it waited (`waited_s`: so far while queued, until it was placed
 once it was) and a queued job what it waits for, as a closed word
 (`wait_for`: `memory`, `cpus`, `hold`, `slots`, `node`, `turn` (room is
@@ -1539,6 +1612,22 @@ Mixed versions (`TestE2EBookingsAcrossVersions`):
 | new | old | the node says no `lends`: nothing is lent there; as before |
 | old | new | the old origin counts the node's `allocated` (asks) and its own jobs there at their asks: it sees less room than there is, never more; the node admits by its own rule (bookings, ask bounds) and refuses `busy` what does not fit |
 | old | old | unchanged |
+
+CPU figures (`cpu_lend`, 2026-12-01; `TestCPULendFollowsTheNodesFigures`,
+`TestCPULendOldFiguresNeverBookLess`, `TestLendsTravelInStatus`):
+
+| origin | node | what happens |
+|---|---|---|
+| new | new | the node says its figures (default 45 s, 90 s); the origin books its jobs there by them, as the node does |
+| new | older (lends CPUs, says no figures) | both book by 2 and 5 minutes, as before |
+| older (lends CPUs) | new | the origin books its jobs there by 2 and 5 minutes, at least as high as the node's defaults at every reading: it sees less room than the node, never more; the node admits by its own figures (a node set to figures longer than those may refuse `busy` what such an origin placed: it waits) |
+
+The gain comes from the node and the origin together: a node of this
+version books and admits by its figures (its own jobs, `Admit`, and what
+it reports as `booked` to every origin), and an origin of this version
+counts its own jobs there by the same figures. An older origin keeps
+placing its own jobs by the old figures until it is upgraded; other
+origins' jobs on the node count at the node's report.
 
 Memory booked by use (`mem_by_use`) and restarts (`rerun`), between this
 version and the one before it (which lends memory only for jobs with a

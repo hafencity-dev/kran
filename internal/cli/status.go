@@ -167,6 +167,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 	if l := memoryWaitLine(*st); l != "" {
 		fmt.Fprintln(a.Out, l)
 	}
+	if l := cpuWaitLine(*st); l != "" {
+		fmt.Fprintln(a.Out, l)
+	}
 
 	var active []proto.MeshJob
 	for _, j := range st.Jobs {
@@ -684,6 +687,53 @@ func memoryWaitLine(st proto.State) string {
 		parts[i] = p.name + " " + humanBytes(p.mem)
 	}
 	l := fmt.Sprintf("%d %s for memory while %s are booked and not used", waiting, plural(waiting, "job waits", "jobs wait"), humanBytes(total))
+	if len(parts) > 0 {
+		l += " (" + strings.Join(parts, ", ") + ")"
+	}
+	return l
+}
+
+// cpuWaitLine is memoryWaitLine for CPUs: while jobs wait for CPUs, how
+// many CPUs the machines' running jobs have booked and do not use, the
+// machines with the most first: "2 jobs wait for CPUs while 9.5 CPUs are
+// booked and not used (box 6.5, mac 3)" (SPEC §6.3); "" when no
+// job waits for CPUs. Every lending job keeps one CPU booked above its use
+// (lend.go), so the figure is about one CPU per running job at the least.
+func cpuWaitLine(st proto.State) string {
+	waiting := 0
+	for _, j := range st.Jobs {
+		if j.State == proto.JobQueued && j.WaitFor == proto.WaitCPUs {
+			waiting++
+		}
+	}
+	if waiting == 0 {
+		return ""
+	}
+	type idle struct {
+		name string
+		cpus float64
+	}
+	var per []idle
+	var total float64
+	for _, n := range st.Nodes {
+		if n.InUse == nil {
+			continue
+		}
+		booked := n.Allocated.CPUs
+		if n.Booked != nil {
+			booked = n.Booked.CPUs
+		}
+		if u := booked - n.InUse.CPUs; u >= 0.1 {
+			per = append(per, idle{n.Info.Name, u})
+			total += u
+		}
+	}
+	sort.SliceStable(per, func(i, k int) bool { return per[i].cpus > per[k].cpus })
+	parts := make([]string, len(per))
+	for i, p := range per {
+		parts[i] = p.name + " " + fmtCPUs(p.cpus)
+	}
+	l := fmt.Sprintf("%d %s for CPUs while %s CPUs are booked and not used", waiting, plural(waiting, "job waits", "jobs wait"), fmtCPUs(total))
 	if len(parts) > 0 {
 		l += " (" + strings.Join(parts, ", ") + ")"
 	}

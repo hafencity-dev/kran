@@ -171,6 +171,31 @@ func TestStatusSaysMemoryBookedAndNotUsed(t *testing.T) {
 	}
 }
 
+// kran status says, while jobs wait for CPUs, how many CPUs the running jobs
+// booked and do not use, per machine, the most first (SPEC §6.3).
+func TestStatusSaysCPUsBookedAndNotUsed(t *testing.T) {
+	st := proto.State{
+		Nodes: []proto.NodeState{
+			{Info: proto.NodeInfo{Name: "mac"}, Allocated: proto.Resources{CPUs: 6}, InUse: &proto.Resources{CPUs: 3}},
+			{Info: proto.NodeInfo{Name: "box"}, Allocated: proto.Resources{CPUs: 21}, Booked: &proto.Resources{CPUs: 10.1}, InUse: &proto.Resources{CPUs: 3.6}},
+			{Info: proto.NodeInfo{Name: "busy"}, Allocated: proto.Resources{CPUs: 4}, InUse: &proto.Resources{CPUs: 4}},
+			{Info: proto.NodeInfo{Name: "old"}, Allocated: proto.Resources{CPUs: 8}},
+		},
+		Jobs: []proto.Job{
+			{State: proto.JobQueued, WaitFor: proto.WaitCPUs},
+			{State: proto.JobQueued, WaitFor: proto.WaitMemory},
+			{State: proto.JobQueued, WaitFor: proto.WaitCPUs},
+		},
+	}
+	if got, want := cpuWaitLine(st), "2 jobs wait for CPUs while 9.5 CPUs are booked and not used (box 6.5, mac 3)"; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	st.Jobs = st.Jobs[1:2]
+	if got := cpuWaitLine(st); got != "" {
+		t.Fatalf("no job waits for CPUs: %q", got)
+	}
+}
+
 // kran status shows per machine how many jobs kran's memory lending ended
 // there today, and --json carries the count (review A, N6).
 func TestStatusCountsEvictionsPerMachine(t *testing.T) {

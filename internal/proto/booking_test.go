@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -26,6 +27,35 @@ func TestBookingSummary(t *testing.T) {
 	n.Allocated = Resources{}
 	if s := n.BookingSummary(); s != "" {
 		t.Errorf("nothing booked: %q", s)
+	}
+}
+
+// A node whose jobs asked for more CPUs than kran may use there says so in
+// one line, with what they use of its cores (SPEC §6.3); at or below its
+// cores, or from a node that does not say what its jobs use, nothing.
+func TestOversubscribedWords(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		asked float64
+		inUse *Resources
+		want  string
+	}{
+		{"above its cores", 30, &Resources{CPUs: 4.25}, "oversubscribed: jobs asked for 30, use 4.2 of 22 cores"},
+		{"busy above its cores", 44.5, &Resources{CPUs: 25}, "oversubscribed: jobs asked for 44.5, use 25 of 22 cores"},
+		{"at its cores", 22, &Resources{CPUs: 4}, ""},
+		{"below", 21, &Resources{CPUs: 3.6}, ""},
+		{"older node", 30, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := NodeState{Capacity: Resources{CPUs: 22, Mem: 60 << 30}, Allocated: Resources{CPUs: tc.asked, Mem: 40 << 30}, InUse: tc.inUse,
+				Booked: &Resources{CPUs: 9, Mem: 12 << 30}}
+			if got := n.OversubscribedWords(); got != tc.want {
+				t.Fatalf("%q, want %q", got, tc.want)
+			}
+			if sum := n.BookingSummary(); tc.want != "" && !strings.HasSuffix(sum, " · "+tc.want) {
+				t.Fatalf("the booking line does not end with it: %q", sum)
+			}
+		})
 	}
 }
 
