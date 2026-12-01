@@ -146,6 +146,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	if err != nil {
 		return fail(scanFailure(err, job.Attempt))
 	}
+	d.deps.Sched.Scanned(e.id) // the next tree's turn
 	repoID := m.RepoID
 	if repoID == "" {
 		repoID = spec.Workspace.RepoID

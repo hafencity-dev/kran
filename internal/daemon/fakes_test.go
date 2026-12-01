@@ -33,6 +33,7 @@ import (
 type placeFunc func(job *proto.Job, nodes map[string]proto.NodeState, rejected map[string]bool) (scheduler.Placement, string, bool)
 
 type fakeSched struct {
+	scanned  []string
 	mu       sync.Mutex
 	origin   string
 	nodes    map[string]proto.NodeState
@@ -188,6 +189,19 @@ func (s *fakeSched) Snapshot() scheduler.Snapshot {
 		}
 	}
 	return snap
+}
+
+// Scanned records the jobs whose scan the daemon reported done.
+func (s *fakeSched) Scanned(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scanned = append(s.scanned, id)
+}
+
+func (s *fakeSched) scannedJobs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.scanned...)
 }
 
 // EndHoldLoans: the fake scheduler lends no held room.

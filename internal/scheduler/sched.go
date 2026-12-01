@@ -84,6 +84,8 @@ type sjob struct {
 	rejects      int
 	// originOnlyNow: a start failed on the origin's own machine
 	// (OriginError): no other node is tried for this job.
+	// tree names what a scan of the job's working tree depends on.
+	tree          string
 	originOnlyNow bool
 	originFailure string
 	requeued      bool
@@ -165,6 +167,12 @@ type allocation struct {
 	// endWhy is why it is ended; endTold: EndHoldLoans returned it.
 	endWhy  string
 	endTold bool
+	// scanning: placed on another node and not yet reported Scanned; tree
+	// is what is scanned, joined says it shares the scan after one that
+	// ran when it was placed (scanslots.go).
+	scanning bool
+	joined   bool
+	tree     string
 	// rid is the job's ID on its node where it differs (a restarted
 	// attempt, proto.AttemptJobID): what the node's report lists.
 	rid string
@@ -293,6 +301,9 @@ func newScheduler(opts Options) Scheduler {
 	if opts.MaxRemoteAttempts <= 0 {
 		opts.MaxRemoteAttempts = defaultMaxRemote
 	}
+	if opts.ScanLease <= 0 {
+		opts.ScanLease = defaultScanLease
+	}
 	return &sched{
 		opts:     opts,
 		nodes:    map[string]*nodeEntry{},
@@ -337,6 +348,7 @@ func (s *sched) Submit(job *proto.Job) Ticket {
 		fp:          job.Fingerprint,
 		repo:        job.Spec.Workspace.RepoID,
 		root:        job.Spec.Workspace.Root,
+		tree:        fmt.Sprintf("%q %q %q", job.Spec.Workspace.Root, job.Spec.SyncInclude, job.Spec.SyncExclude),
 		req:         job.Spec.Req,
 		accept:      proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner},
 		noFallback:  job.Spec.NoFallback,

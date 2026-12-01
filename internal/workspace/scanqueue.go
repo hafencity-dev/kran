@@ -22,12 +22,12 @@ import (
 // is in that job's manifest. Requests that arrive while a tree is being
 // scanned wait together for one scan after it.
 const (
-	// scanSlots: how many scans run at once.
-	scanSlots = 2
-	// scanSlotLease: a scan that has run this long stops counting against
-	// scanSlots and no longer holds back the next scan of its tree, so a
+	// ScanSlots: how many scans run at once.
+	ScanSlots = 2
+	// ScanSlotLease: a scan that has run this long stops counting against
+	// ScanSlots and no longer holds back the next scan of its tree, so a
 	// stuck one (a hung network file system) cannot stop every job.
-	scanSlotLease = listIdle
+	ScanSlotLease = listIdle
 )
 
 type urgentKey struct{}
@@ -71,9 +71,9 @@ type scanQueue struct {
 }
 
 func newScanQueue() *scanQueue {
-	return &scanQueue{slots: scanSlots, next: map[string]*flight{}, running: map[string]int{},
+	return &scanQueue{slots: ScanSlots, next: map[string]*flight{}, running: map[string]int{},
 		lease: func() (<-chan time.Time, func()) {
-			t := time.NewTimer(scanSlotLease)
+			t := time.NewTimer(ScanSlotLease)
 			return t.C, func() { t.Stop() }
 		}}
 }
