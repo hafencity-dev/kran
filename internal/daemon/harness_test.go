@@ -223,7 +223,7 @@ func (n *testNode) start() *Daemon {
 	var est estimate.Estimator = n.est
 	if n.real {
 		est = estimate.NewWithOptions(n.store, estimate.Options{Self: n.name})
-		sch = scheduler.New(scheduler.Options{Origin: n.name, Speed: est.Speed, Logf: n.log.logf(n.name + " sched")})
+		sch = scheduler.New(schedulerOptions(n.cfg, est.Speed, n.log.logf(n.name+" sched")))
 	}
 	d, err := New(Deps{
 		Config:  n.cfg,
