@@ -211,7 +211,8 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 			break
 		}
 		e.phase(proto.Phase{State: proto.JobSyncing, Message: "files changed while sending; scanning again"})
-		if m, err = d.deps.Scanner.Scan(pctx, spec.Workspace, spec.SyncInclude, spec.SyncExclude); err != nil {
+		// The target holds room for the job now: this scan waits for no slot.
+		if m, err = d.deps.Scanner.Scan(workspace.Urgent(pctx), spec.Workspace, spec.SyncInclude, spec.SyncExclude); err != nil {
 			leave()
 			return fail(scanFailure(err))
 		}

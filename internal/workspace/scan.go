@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ type scanner struct {
 	cacheDir string
 	now      func() time.Time
 	list     *listRunner
+	queue    *scanQueue
 
 	mu    sync.Mutex
 	blobs map[string]map[string]blobRef // root → hash → file
@@ -56,7 +58,7 @@ func newScanner(cacheDir string) (Scanner, error) {
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, fmt.Errorf("hash cache dir %s: %w", cacheDir, err)
 	}
-	return &scanner{cacheDir: cacheDir, now: time.Now, list: newListRunner(), blobs: map[string]map[string]blobRef{}, inUse: map[string]int{}}, nil
+	return &scanner{cacheDir: cacheDir, now: time.Now, list: newListRunner(), queue: newScanQueue(), blobs: map[string]map[string]blobRef{}, inUse: map[string]int{}}, nil
 }
 
 func (s *scanner) Close() error { return nil }
@@ -67,11 +69,22 @@ type candidate struct {
 	fi  os.FileInfo
 }
 
+// Scan returns the manifest of a scan of ws that started after the call:
+// scans run a few at a time, and callers waiting for the same tree share one
+// (scanqueue.go).
 func (s *scanner) Scan(ctx context.Context, ws proto.Workspace, include, exclude []string) (*proto.Manifest, error) {
-	root := ws.Root
-	if root == "" || !filepath.IsAbs(root) {
-		return nil, fmt.Errorf("scan: workspace root %q is not absolute", root)
+	if ws.Root == "" || !filepath.IsAbs(ws.Root) {
+		return nil, fmt.Errorf("scan: workspace root %q is not absolute", ws.Root)
 	}
+	include, exclude = slices.Clone(include), slices.Clone(exclude)
+	return s.queue.scan(ctx, scanKey(ws, include, exclude), func(ctx context.Context) (*proto.Manifest, error) {
+		return s.walk(ctx, ws, include, exclude)
+	})
+}
+
+// walk is one scan of ws.
+func (s *scanner) walk(ctx context.Context, ws proto.Workspace, include, exclude []string) (*proto.Manifest, error) {
+	root := ws.Root
 	start := s.now()
 	defer s.useCache(cacheFile(s.cacheDir, root))()
 	excl := NewMatcher(exclude)

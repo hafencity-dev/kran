@@ -4,6 +4,10 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### The origin scans two trees at a time, and waiting jobs share one scan (SPEC §6.7)
+- Every job placed elsewhere scanned its tree at once; on 2026-12-01 those scans made kran the largest reader of an origin's saturated disk.
+- Now 2 scans run at a time, one per tree. Jobs that ask while a tree is being scanned share one scan after it, so a job's files are never older than its request. A job's rescan during sync waits for no slot; a scan running 5 minutes stops counting, so a stuck one holds nobody back. No wire change.
+
 ### A slow listing of the work tree no longer fails the job (SPEC §6.7)
 - On 2026-12-01 `git ls-files` passed its fixed 60 s on an origin whose disk was saturated, and jobs that had waited up to 51 minutes for room ended with 125 before they started.
 - The listing is now given up only after 5 minutes without any progress (output; on Linux also CPU time or context switches of git, whose walk for untracked files prints nothing) or after 20 minutes in all. The error names the workspace, the time waited and the paths listed so far, and a job's failed start says that nothing of the job ran. No wire change.

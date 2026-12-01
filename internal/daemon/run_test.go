@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,10 +87,15 @@ func TestRemoteSyncRescansChangedFile(t *testing.T) {
 		t.Fatalf("exit %+v out %q", res.exit, res.out())
 	}
 	a.scanner.mu.Lock()
-	scans := a.scanner.scans
+	scans, urgent := a.scanner.scans, a.scanner.urgent
 	a.scanner.mu.Unlock()
 	if scans != 2 {
 		t.Fatalf("%d scans, want 2 (one again after the change)", scans)
+	}
+	// The first scan holds nothing on the target and takes its turn; the
+	// rescan runs while the target holds room for the job.
+	if !slices.Equal(urgent, []bool{false, true}) {
+		t.Fatalf("urgent scans %v, want only the rescan", urgent)
 	}
 }
 

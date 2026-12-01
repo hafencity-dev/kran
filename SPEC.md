@@ -2307,6 +2307,23 @@ cache, as an older target does.
   far; as a job's failed start it adds that nothing of the job ran: the scan
   precedes `job.start`. A job that may not run elsewhere ends with kran's
   125 (§11), otherwise it falls back as after any failed start (§6.1 step 6).
+* Scans at a time: every job placed on another machine scans its tree, and
+  unbounded those scans read one disk at once (2026-12-01: the daemon was
+  the largest reader of an origin's saturated disk). The origin runs **2
+  scans at a time**, oldest request first, and **one of a tree** (root,
+  repository ID, includes, excludes). A request joins only a scan that has
+  **not started**: requests made while a tree is being scanned wait together
+  for one scan after it, so a manifest is never older than the request it
+  answers, and a file changed before a job asked is in it. A job's rescan
+  during sync (§6.1 step 6b) waits for no slot, because the target holds
+  room for it. A scan that has run 5 minutes stops counting against both
+  bounds, so a stuck one cannot stop every job. A scan nobody waits for any
+  more is canceled, or dropped before it starts. The job's waiting line
+  ("scanning the working tree") covers the wait for a slot too.
+* No listing is reused between scans: git's index and HEAD do not change
+  when a file is edited or created, so without a change feed (a file system
+  monitor, which kran does not require) every scan lists the tree and stats
+  every file; what an unchanged file saves is its hash.
 * Manifest entry: path, mode, size, mtime (ns), sha256 (hash cache keyed by
   dev+inode+size+mtime+ctime in a per-worktree cache file, so a re-scan of an unchanged 30k-file
   repo is < 300 ms).

@@ -401,6 +401,8 @@ type fakeScanner struct {
 	mu    sync.Mutex
 	paths map[string]string
 	scans int
+	// urgent: of each scan, whether it was marked to wait for no slot.
+	urgent []bool
 	// changeOpens: the next Opens report the file changed since the scan.
 	changeOpens int
 	// failRoot: a scan of this workspace root fails (a broken tree).
@@ -419,6 +421,7 @@ func (s *fakeScanner) Scan(ctx context.Context, ws proto.Workspace, include, exc
 	m := &proto.Manifest{RepoID: ws.RepoID, Root: ws.Root}
 	s.mu.Lock()
 	s.scans++
+	s.urgent = append(s.urgent, workspace.IsUrgent(ctx))
 	broken, failErr := s.failRoot != "" && s.failRoot == ws.Root, s.failErr
 	gate, scanned := s.scanGate, s.scanned
 	s.mu.Unlock()
