@@ -90,7 +90,9 @@ func refusePlain(root string, lstat func(string) (os.FileInfo, error)) error {
 	if marker == "" {
 		return nil
 	}
-	err := errors.New("the kran run that submitted the job asked for it as a plain directory, whose walk skips the repository's ignore rules")
+	// The job does not say which kran submitted it, so whether that one is
+	// older than this daemon is said as a condition.
+	err := errors.New("the kran run that submitted the job asked for it as a plain directory, whose walk skips the repository's ignore rules (if that kran run is older than this daemon, upgrade it: kran upgrade)")
 	if merr != nil {
 		err = fmt.Errorf("%w (and %s cannot be looked at: %v)", err, marker, merr)
 	}

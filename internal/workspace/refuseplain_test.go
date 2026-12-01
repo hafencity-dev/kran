@@ -67,7 +67,11 @@ func TestScanRefusesAPlainDirectoryInsideARepository(t *testing.T) {
 			if !errors.As(err, &ge) || m != nil {
 				t.Fatalf("manifest %+v, err = %v, want a *GitError and nothing", m, err)
 			}
-			for _, want := range []string{"workspace " + root + ": " + marker + " says this is a git repository", "nothing was synced and nothing ran", "as a plain directory"} {
+			// The client's refusal, word for word around the cause, and what
+			// to do about an older client.
+			for _, want := range []string{"workspace " + root + ": " + marker + " says this is a git repository, but git could not read it: ",
+				"; nothing was synced and nothing ran (make `git -C " + root + " rev-parse --show-toplevel` work, then run it again)",
+				"as a plain directory", "if that kran run is older than this daemon, upgrade it: kran upgrade"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("message %q lacks %q", err, want)
 				}

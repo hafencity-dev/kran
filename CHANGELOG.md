@@ -8,7 +8,7 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 - The same format as `*.p12`, which already was on the list of files that never leave the origin.
 
 ### The origin refuses a job marked plain inside a repository (SPEC §6.7)
-- An older `kran run` still makes a git subdirectory a plain workspace when git fails, and a job stored before the upgrade may carry that mark. The daemon now refuses such a job before it lists anything, at the first scan and at a rescan during sync: it ends with 125, "nothing was synced and nothing ran". No wire change.
+- An older `kran run` still makes a git subdirectory a plain workspace when git fails, and a job stored before the upgrade may carry that mark. The daemon now refuses such a job before it lists anything, at the first scan and at a rescan during sync: it ends with 125, "nothing was synced and nothing ran", and says to upgrade the `kran run` if it is older than the daemon (the daemon cannot tell). No wire change.
 
 ### `submit.scans_at_once` (SPEC §6.7)
 - How many working trees the origin scans at once is a setting, 2 by default, read only when present and at daemon start.

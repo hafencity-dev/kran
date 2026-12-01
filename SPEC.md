@@ -2323,7 +2323,9 @@ cache, as an older target does.
   run` submitted it) the daemon refuses one with a `.git` at or above its
   root (resolved of links; a `.git` it cannot look at counts), before
   anything is listed and in the client's words ("… says this is a git
-  repository … nothing was synced and nothing ran"). The job ends with 125:
+  repository, but git could not read it: … nothing was synced and nothing
+  ran"), adding that an older `kran run` than the daemon should be upgraded
+  (a job does not say which kran submitted it). The job ends with 125:
   no other node, and not here either. The daemon does not look at `GIT_DIR`,
   which is the submitter's environment. A local job is never scanned.
 * Listing bounds: a scan that is slow is not a failed scan. A listing (`git

@@ -44,7 +44,8 @@ func wantRefused(t *testing.T, res *cliResult, err error, b *testNode, marker st
 	if err != nil || res.exit == nil || res.exit.Code != proto.ExitInfra || res.exit.State != proto.JobInfraErr || res.exit.Fallback {
 		t.Fatalf("%v %+v, want the job ended with 125", err, res.exit)
 	}
-	for _, want := range []string{marker + " says this is a git repository", "nothing was synced and nothing ran", "this start never asked b to run the command"} {
+	for _, want := range []string{marker + " says this is a git repository, but git could not read it: ", "nothing was synced and nothing ran",
+		"if that kran run is older than this daemon, upgrade it", "this start never asked b to run the command"} {
 		if !strings.Contains(res.exit.Reason, want) {
 			t.Errorf("reason %q lacks %q", res.exit.Reason, want)
 		}
