@@ -27,6 +27,13 @@ func TestCPULendFollowsTheNodesFigures(t *testing.T) {
 	figures := func(after, window float64) func(n *proto.NodeState) {
 		return func(n *proto.NodeState) { n.CPULend = &proto.CPULend{AfterSeconds: after, WindowSeconds: window} }
 	}
+	// holdsFor2: the node also holds 2 CPUs and 1 GiB for class=ci.
+	holdsFor2 := func(f func(n *proto.NodeState)) func(n *proto.NodeState) {
+		return func(n *proto.NodeState) {
+			f(n)
+			n.AcceptRule = &proto.AcceptRule{Hold: &proto.AcceptHold{CPUs: 2, Mem: gib, For: []string{"class=ci"}}}
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		mut    func(n *proto.NodeState)
@@ -57,6 +64,14 @@ func TestCPULendFollowsTheNodesFigures(t *testing.T) {
 		}},
 		{"a firm job keeps its CPU ask", figures(45, 90), []jobOpt{firmJob()}, []check{
 			{46, 12}, {122, 12}, {334, 12},
+		}},
+		// A job of the node's hold class keeps its CPU ask under the new
+		// figures too; beside the same hold a job outside the class lends.
+		{"a job of the hold class keeps its CPU ask", holdsFor2(figures(45, 90)), []jobOpt{classJob()}, []check{
+			{44, 12}, {46, 12}, {122, 12}, {332, 12}, {334, 12},
+		}},
+		{"a job outside the class on the holding node lends", holdsFor2(figures(45, 90)), nil, []check{
+			{44, 12}, {46, 9}, {122, 1.5}, {334, 10.5},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
