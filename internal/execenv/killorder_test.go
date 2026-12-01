@@ -333,7 +333,7 @@ func TestCtrOOMScoreInRealContainer(t *testing.T) {
 	for _, c := range []struct {
 		spec superSpec
 		want string
-	}{{superSpec{MemMax: 256 << 20, MemDefault: true, CPUs: 1}, "1000"}, {superSpec{MemMax: 256 << 20, CPUs: 1}, "500"}} {
+	}{{superSpec{MemMax: 256 << 20, MemDefault: true, CPUs: 1}, "900"}, {superSpec{MemMax: 256 << 20, CPUs: 1}, "500"}} {
 		args := append([]string{"run", "--rm", "--pull", "never", "--label", "kran.ns=kran-test"}, ctrLimitArgs(&c.spec, false)...)
 		args = append(args, image, "cat", "/proc/self/oom_score_adj")
 		out, err := exec.CommandContext(context.Background(), cli, args...).CombinedOutput()

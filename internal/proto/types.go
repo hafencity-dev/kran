@@ -142,10 +142,11 @@ type Runtime struct {
 	// Toolchains found on this runtime, e.g. {"go":"1.25.10","node":"24.8.0","mise":"2026.10.1"}.
 	Toolchains map[string]string `json:"toolchains,omitempty"`
 	Docker     bool              `json:"docker"` // jobs can reach a Docker daemon
-	// NoKillScore: kran sets no oom_score_adj on this runtime's job
-	// containers (rootless Docker): a borrower there is not first in the
-	// kernel's kill order, so no idle job lends its memory there (SPEC
-	// §6.3). false from an older node.
+	// NoKillScore: kran cannot give a borrower's container on this runtime
+	// its oom_score_adj, so a borrower there is not first in the kernel's
+	// kill order and no idle job lends its memory there (SPEC §6.3). No
+	// runtime of this version says so: rootless Docker takes the borrower's
+	// raise too. false from an older node, which cannot be told apart.
 	NoKillScore bool `json:"no_kill_score,omitempty"`
 	// the container runtime's image is not built yet. On a node that ran
 	// container jobs before, the daemon builds it at start and the runtime
