@@ -23,15 +23,24 @@ import (
 // same ID and the same StartedAt and creator; any other is dropped, and so is
 // one whose container the first stats read does not list. A file that cannot
 // be read or parsed is ignored (and logged); the containers then count from
-// what they hold, as new ones. Of the file of an older kran (version 1) only
-// the peaks are taken: they counted page cache, so they are never below what
-// the containers held, while its readings and rests are of that other
-// measure.
+// what they hold, as new ones.
+//
+// The file stays readable by older builds, so a node that goes back to one
+// keeps its peaks: they ignore a file of any other version and write their
+// own low peaks over it. So the version stays othersStateVer, what is new is
+// added beside the old fields (which an older build skips), and no field
+// changes its name or type. The file says what its figures count
+// (savedState.Measure): of one without that mark, an older build's, only the
+// peaks are taken: they counted page cache, so they are never below what the
+// containers held, while its readings and rests are of that other measure.
 const (
 	othersStateFile  = "others-peaks.json"
 	othersStateCap   = 256
 	othersStateEvery = time.Minute
-	othersStateVer   = 2
+	othersStateVer   = 1
+	// othersMeasure marks this build's file: its figures are of what the
+	// containers hold (savedCtr.Split says where the engine told it apart).
+	othersMeasure = "held"
 )
 
 type savedCtr struct {
@@ -54,6 +63,7 @@ type savedSpan struct {
 
 type savedState struct {
 	Version    int                 `json:"version"`
+	Measure    string              `json:"measure,omitempty"` // othersMeasure; absent: an older build wrote it
 	Containers map[string]savedCtr `json:"containers"`
 }
 
@@ -82,20 +92,19 @@ func (d *dockerProbe) loadOthers() {
 		return
 	}
 	var st savedState
-	err = json.Unmarshal(b, &st)
-	if err == nil && st.Version == 1 {
+	if err := json.Unmarshal(b, &st); err != nil || st.Version != othersStateVer {
+		if err == nil {
+			err = os.ErrInvalid
+		}
+		d.p.logf("metrics: ignoring %s: unreadable (%v)", path, err)
+		return
+	}
+	if st.Measure != othersMeasure {
 		for id, c := range st.Containers {
 			st.Containers[id] = savedCtr{Started: c.Started, CreatedBy: c.CreatedBy, Peak: c.Peak}
 		}
 		d.p.logf("metrics: %s is an older kran's: its peaks are kept (they counted page cache), its readings are not", path)
 		d.restored = st.Containers
-		return
-	}
-	if err != nil || st.Version != othersStateVer {
-		if err == nil {
-			err = os.ErrInvalid
-		}
-		d.p.logf("metrics: ignoring %s: unreadable (%v)", path, err)
 		return
 	}
 	d.restored = st.Containers
@@ -146,7 +155,7 @@ func (d *dockerProbe) settleRestored(stats []dockerStat) {
 // jobs created, and the restored ones still waiting for an inspect. d.mu
 // held.
 func (d *dockerProbe) snapshotOthers() savedState {
-	st := savedState{Version: othersStateVer, Containers: map[string]savedCtr{}}
+	st := savedState{Version: othersStateVer, Measure: othersMeasure, Containers: map[string]savedCtr{}}
 	for id, s := range d.restored {
 		st.Containers[id] = s
 	}

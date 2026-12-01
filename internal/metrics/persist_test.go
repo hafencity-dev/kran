@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -136,7 +137,7 @@ func TestAChangedContainerStartsFresh(t *testing.T) {
 
 func TestACorruptStateFileIsIgnoredWithALogLine(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, othersStateFile), []byte(`{"version":2,"containers":{"db":`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, othersStateFile), []byte(`{"version":1,"measure":"held","containers":{"db":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var logs []string
@@ -305,5 +306,173 @@ func TestARestartKeepsTheRestLevel(t *testing.T) {
 	readAt(d2, now, "db", 800<<20)
 	if o := d2.othersList[0]; o.Counted != 3<<30 || o.Lends != 0 {
 		t.Fatalf("a wake right after the restart: %+v, want it counted at its peak", o)
+	}
+}
+
+// parentSavedCtr, parentSavedSpan and parentSavedState are the state file as
+// the build before held memory was counted declares it, copied from it: what
+// a node that goes back to that build reads, and writes back.
+type parentSavedCtr struct {
+	Started   string            `json:"started"`
+	CreatedBy string            `json:"created_by"`
+	Peak      int64             `json:"peak"`
+	Quiet     time.Time         `json:"quiet"`
+	Last      time.Time         `json:"last"`
+	Spans     []parentSavedSpan `json:"spans,omitempty"`
+	Rests     bool              `json:"rests,omitempty"`
+	Level     int64             `json:"level,omitempty"`
+}
+
+type parentSavedSpan struct {
+	At time.Time `json:"at"`
+	Hi int64     `json:"hi"`
+}
+
+type parentSavedState struct {
+	Version    int                       `json:"version"`
+	Containers map[string]parentSavedCtr `json:"containers"`
+}
+
+// parentRead is that build's read of the state file in dir: it takes a file
+// of version 1 and no other.
+func parentRead(t *testing.T, dir string) (parentSavedState, bool) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, othersStateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st parentSavedState
+	err = json.Unmarshal(b, &st)
+	return st, err == nil && st.Version == 1
+}
+
+// parentRewrite is a node gone back to that build: it keeps the peaks of a
+// file it reads, or, of one it does not, knows only what it sees now (seen),
+// and writes its own file over it, with its own fields alone.
+func parentRewrite(t *testing.T, dir string, seen int64, ids ...string) {
+	t.Helper()
+	st, ok := parentRead(t, dir)
+	if !ok {
+		st = parentSavedState{Version: 1, Containers: map[string]parentSavedCtr{}}
+	}
+	for _, id := range ids {
+		c := st.Containers[id]
+		if !ok {
+			c = parentSavedCtr{Started: startedA, CreatedBy: "0hjobgone"}
+		}
+		c.Peak = max(c.Peak, seen)
+		st.Containers[id] = c
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, othersStateFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// restedServers runs six servers that peaked at 3 GiB and have rested at
+// 400 MiB for an hour, their state saved in dir, and returns what a daemon
+// started over dir at a given time counts at its first read.
+func restedServers(t *testing.T, dir string) (ids []string, last time.Time, restart func(now time.Time) *heldFeed) {
+	t.Helper()
+	ids = []string{"s1", "s2", "s3", "s4", "s5", "s6"}
+	limits := map[string]int64{}
+	var stats []dockerStat
+	for _, id := range ids {
+		limits[id] = 4 << 30
+		stats = append(stats, dockerStat{id: id, name: id, mem: 500 << 20})
+	}
+	daemon := func(held int64) *heldFeed {
+		f := newHeldFeed(t, Options{StateDir: dir}, limits)
+		for _, id := range ids {
+			f.held[id] = held
+		}
+		return f
+	}
+	f := daemon(3 << 30)
+	f.read(0, stats...)
+	for _, id := range ids {
+		f.held[id] = 400 << 20
+	}
+	for end := f.now.Add(time.Hour); f.now.Before(end); {
+		f.read(dockerStatsEvery, stats...)
+	}
+	if want := 4 * (3<<30 - recentBooking(400<<20)); f.d.othersBooked != 18<<30 || f.d.othersLent != want {
+		t.Fatalf("rested: booked %d MiB, given back %d; want 18432 MiB, %d", f.d.othersBooked>>20, f.d.othersLent, want)
+	}
+	return ids, f.now, func(now time.Time) *heldFeed {
+		g := daemon(400 << 20)
+		g.now = now
+		g.read(dockerStatsEvery, stats...)
+		return g
+	}
+}
+
+// A node that goes back to the build before keeps every peak: the file is of
+// the version that build reads, and its fields mean there what they meant,
+// the peaks and the rests.
+func TestAnOlderKranReadsTheStateFile(t *testing.T) {
+	dir := t.TempDir()
+	ids, _, _ := restedServers(t, dir)
+	st, ok := parentRead(t, dir)
+	if !ok || len(st.Containers) != len(ids) {
+		t.Fatalf("an older kran reads %v: version %d, %d containers; want version 1 with %d", ok, st.Version, len(st.Containers), len(ids))
+	}
+	for _, id := range ids {
+		c := st.Containers[id]
+		if c.Started != startedA || c.CreatedBy != "0hjobgone" || c.Peak != 3<<30 || !c.Rests || c.Level != 400<<20 || c.Last.IsZero() || len(c.Spans) == 0 {
+			t.Fatalf("%s as an older kran reads it: %+v", id, c)
+		}
+	}
+}
+
+// A node that goes back and forward again keeps every peak: the older build
+// writes the file back with its own fields alone, and from that file the
+// peaks are taken and nothing is given back until new readings cover a
+// window.
+func TestPeaksSurviveGoingBackToAnOlderKranAndForwardAgain(t *testing.T) {
+	dir := t.TempDir()
+	ids, last, restart := restedServers(t, dir)
+	parentRewrite(t, dir, 500<<20, ids...)
+	g := restart(last.Add(time.Minute))
+	if g.d.othersBooked != 18<<30 || g.d.othersLent != 0 {
+		t.Fatalf("forward again: booked %d MiB, given back %d MiB; want 18432, 0", g.d.othersBooked>>20, g.d.othersLent>>20)
+	}
+}
+
+// The mark says what the file's figures count: with it a restart takes the
+// rests too and gives back at once; the same file without it is an older
+// build's, of which only the peaks are taken.
+func TestAStateFileWithoutTheMarkGivesOnlyItsPeaks(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		dir := t.TempDir()
+		_, last, restart := restedServers(t, dir)
+		path := filepath.Join(dir, othersStateFile)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file map[string]any
+		if err := json.Unmarshal(b, &file); err != nil {
+			t.Fatal(err)
+		}
+		if file["measure"] != "held" {
+			t.Fatalf("the file is marked %v, want held", file["measure"])
+		}
+		if !marked {
+			delete(file, "measure")
+		}
+		if b, err = json.Marshal(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g := restart(last.Add(5 * time.Second))
+		if g.d.othersBooked != 18<<30 || (g.d.othersLent > 0) != marked {
+			t.Fatalf("marked %v: booked %d MiB, given back %d MiB", marked, g.d.othersBooked>>20, g.d.othersLent>>20)
+		}
 	}
 }

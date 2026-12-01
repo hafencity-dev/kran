@@ -1607,15 +1607,19 @@ applies to it. A runtime with memory of its own has a pool of its own:
   is not counted at what it holds until it peaks again. An entry serves only
   the container it was written for (same ID, `StartedAt` and creator); the
   others, and those the first `docker stats` read does not list, are
-  dropped. A file that cannot be read is ignored and logged. Of the file of
-  an older kran only the peaks are taken: they counted page cache, so they
-  are never below what the containers held, and they stand until the
-  containers start anew; its readings and rests, of that other measure, are
-  not read. A peak taken from the file counts before anything of its
-  container was read, its use not read. On 2026-11-20 five test database
-  servers on a 7.7 GiB VM, peaking at about 2.4 GiB together, sat outside
-  every booking while lending handed out the jobs' unused caps, and the VM
-  ran out at least nine times.
+  dropped. A file that cannot be read is ignored and logged. The file stays
+  readable by older builds (its version stays 1 and what is new is added
+  beside the old fields), so that a node going back to one keeps its peaks
+  instead of counting every resting container at what it holds and handing
+  out the room it wakes into; a mark in it (`measure`) tells this build's
+  file from an older one's. Of a file without that mark only the peaks are
+  taken: they counted page cache, so they are never below what the
+  containers held, and they stand until the containers start anew; its
+  readings and rests, of that other measure, are not read. A peak taken from
+  the file counts before anything of its container was read, its use not
+  read. On 2026-11-20 five test database servers on a 7.7 GiB VM, peaking at
+  about 2.4 GiB together, sat outside every booking while lending handed out
+  the jobs' unused caps, and the VM ran out at least nine times.
 * *A container at rest is booked by its use.* A container counted at its
   peak (above) is *at rest* once, for the *window*
   (`runtime.container.others_window`, 10 minutes), the job that created it
