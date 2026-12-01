@@ -39,6 +39,7 @@ func holdLendPair(t *testing.T) (*cluster, *testNode, *testNode) {
 	c := newCluster(t, "a", "b")
 	a, b := c.nodes["a"], c.nodes["b"]
 	b.real = true
+	a.logs, b.logs = &logCapture{}, &logCapture{}
 	b.prober.mu.Lock()
 	b.prober.info.CPUs = 3 // 1 CPU after its reserve of 2
 	b.prober.mu.Unlock()
@@ -168,6 +169,83 @@ func TestHoldLoanKillIsRetriedUntilTheLoanIsGone(t *testing.T) {
 	}
 	if kills < 3 {
 		t.Fatalf("KILLs sent to the loan: %d, want 3 (two failed)", kills)
+	}
+}
+
+// TestHoldLoanHungKillKeepsTheClassFromStarting (review of 2026-12-01,
+// finding 1): the loan ignores every KILL. The class's job, admitted with
+// the loan's memory counted as given back, never starts beside it: after
+// Timing.HoldVictimWait its start fails as busy naming the loan, b lets
+// its reservation go, and a places it again (and again) instead of running
+// it. Once a KILL works the loan is gone and the class's job runs, with
+// the loan gone when it started.
+func TestHoldLoanHungKillKeepsTheClassFromStarting(t *testing.T) {
+	_, a, b := holdLendPair(t)
+	b.exec.failKill.Store(1 << 20)
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(90 * time.Second)
+	defer cancel()
+	done := startLoan(t, ctx, a, ws)
+	var loanID string
+	waitFor(t, 20*time.Second, "b runs the loan", func() bool {
+		h := viewOf(b, "b").HoldLoans
+		if h == nil || len(h.Jobs) != 1 || b.exec.startedCount() != 1 {
+			return false
+		}
+		loanID = h.Jobs[0].Job
+		return true
+	})
+	class := shSpec(ws, "echo class-ran")
+	class.Labels = map[string]string{"class": "ci"}
+	classDone := make(chan *cliResult, 1)
+	go func() {
+		res, err := runCLI(ctx, a.sock(), class, cliOpts{})
+		if err != nil {
+			t.Errorf("the class's job: %v", err)
+		}
+		classDone <- res
+	}()
+	refusal := "1 loan it ended for this job on its held room still runs after"
+	waitFor(t, 40*time.Second, "b fails the class's start twice and a places it again", func() bool {
+		return b.logs.count("of the held class does not start: b: "+refusal) >= 2
+	})
+	if n := b.exec.startedCount(); n != 1 {
+		t.Fatalf("b started %d commands, want only the loan's: the class's job started beside the hung loan", n)
+	}
+	if b.logs.count("released reservation of job") < 1 || !strings.Contains(b.logs.all(), "("+loanID+")") {
+		t.Fatalf("b's log does not name the loan or let the reservation go:\n%s", b.logs.all())
+	}
+	// The KILL works again: the loan goes, the class's job runs.
+	b.exec.failKill.Store(0)
+	var res *cliResult
+	select {
+	case res = <-classDone:
+	case <-ctx.Done():
+		t.Fatal("the class's job did not finish")
+	}
+	if res == nil || res.exit == nil || res.exit.Code != 0 || res.exit.Node != "b" {
+		t.Fatalf("the class's job: %+v", res)
+	}
+	if alive := b.exec.aliveWhenStarted(res.jobID); slices.Contains(alive, loanID) {
+		t.Fatalf("the class's job started on b while the loan still ran: %v", alive)
+	}
+	// a placed it again after each busy start: three decisions at least.
+	if len(res.decisions) < 3 {
+		t.Fatalf("the class's job had %d decisions, want ≥ 3: %+v", len(res.decisions), res.decisions)
+	}
+	named := 0
+	for _, n := range res.notices {
+		if strings.Contains(n.Message, refusal) && strings.Contains(n.Message, "("+loanID+")") {
+			named++
+		}
+	}
+	if named < 2 {
+		t.Fatalf("the class's job was not told twice which loan keeps it from starting: %+v", res.notices)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("the loan did not finish")
 	}
 }
 

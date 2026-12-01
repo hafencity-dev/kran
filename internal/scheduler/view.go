@@ -1352,9 +1352,9 @@ type liveInputs struct {
 	pendingAsk, pendingVMAsk int64 // the same at their asks
 	grow                     int64 // the VM's growth before the bookings claim their part of it
 	// reuse is what loans a job of the hold class is judged without used
-	// in the VM, where the VM keeps what its guest frees (holdloan.go,
-	// without): pages the VM holds already, which its jobs take first,
-	// so that much of them is not new to the host (SPEC §6.12).
+	// in the VM (holdloan.go, without): pages the VM holds already, which
+	// its jobs take first, so that much of them is not new to the host
+	// (SPEC §6.12). A job on the host gets nothing from them.
 	reuse    int64
 	guard    string
 	measured bool

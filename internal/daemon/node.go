@@ -76,7 +76,10 @@ type Timing struct {
 	PrestartTimeout  time.Duration // one remote prestart RPC (2 min)
 	SyncRetryWait    time.Duration // how long a job that may run only on one node is started there again after its sync steps ran out their deadline (10 min)
 	KillGrace        time.Duration // TERM→KILL (5 s)
-	ShutdownTimeout  time.Duration // graceful shutdown bound (5 s)
+	// HoldVictimWait: how long a job of the held class waits for the loans
+	// it ended before its start fails as busy (30 s; SPEC §6.12).
+	HoldVictimWait  time.Duration
+	ShutdownTimeout time.Duration // graceful shutdown bound (5 s)
 	// MeshEvery: how often each linked peer is asked for the machines it
 	// links (the one-hop mesh view, 5 s); MeshAsk bounds one such ask
 	// (3 s). A peer's answer older than 3 MeshEvery is not shown as live.
@@ -111,6 +114,7 @@ func DefaultTiming() Timing {
 		PrestartTimeout:  2 * time.Minute,
 		SyncRetryWait:    10 * time.Minute,
 		KillGrace:        5 * time.Second,
+		HoldVictimWait:   30 * time.Second,
 		ShutdownTimeout:  5 * time.Second,
 		MeshEvery:        5 * time.Second,
 		MeshAsk:          3 * time.Second,

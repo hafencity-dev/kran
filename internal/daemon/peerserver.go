@@ -658,16 +658,33 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 	if len(envDropped) > 0 {
 		t.d.logf("accept: job %s of %s runs without %d forwarded variable(s) not in accept.env_allow: %s", j.ID, ps.name(), len(envDropped), strings.Join(envDropped, ", "))
 	}
-	// A job of the class starts once the loans it ended are gone; what
-	// those still alive hold is not available to its memory cap (review
-	// R4, R5).
-	stillHeld, freed, gone := t.waitVictims(j)
+	// A job of the class starts only once the loans it ended are gone
+	// (review R4, R5): its admission counted the memory they use as given
+	// back (SPEC §6.12). One that outlives the bound (a hung KILL) keeps it
+	// from starting: its reservation goes and its start fails as busy, so
+	// its origin places it again, here or elsewhere.
+	alive, freed, gone := t.waitVictims(j)
+	if len(alive) > 0 {
+		what := "1 loan it ended for this job on its held room still runs"
+		if len(alive) > 1 {
+			what = fmt.Sprintf("%d loans it ended for this job on its held room still run", len(alive))
+		}
+		why := fmt.Sprintf("%s: %s after %s (%s); a job of the class never starts beside them, so it is placed again",
+			t.d.self, what, t.d.t.HoldVictimWait, strings.Join(alive, ", "))
+		t.d.logf("target: job %s from %s of the held class does not start: %s", j.ID, ps.name(), why)
+		t.end(j, true)
+		t.mu.Lock()
+		if t.jobs[j.ID] == j && !j.started {
+			t.releaseLocked(j, "loans it ended still run")
+		}
+		t.mu.Unlock()
+		t.d.publishSelf()
+		pc.fail(codeBusy, "%s", why)
+		return
+	}
 	sample := t.d.deps.Prober.Sample()
 	memAvail := runtimeMemAvailable(t.d.nodeInfo(), j.Runtime, sample)
 	memAvail = capMemAfterVictims(t.d.nodeInfo(), j.Runtime, sample, memAvail, freed, gone)
-	if stillHeld > 0 && memAvail > 0 {
-		memAvail = max(0, memAvail-stillHeld)
-	}
 	ctx, cancel := context.WithTimeout(t.d.lifetime(), t.d.t.PrestartTimeout)
 	leaseTTL, oldOrigin := t.d.peers.originLease(ps.name())
 	proc, err := t.d.deps.Exec.Start(ctx, execenv.StartRequest{

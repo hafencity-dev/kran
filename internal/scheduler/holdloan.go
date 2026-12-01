@@ -123,11 +123,14 @@ func (v *nodeView) collectLoans() {
 // their memory to the live figure of the pool that holds it. What a loan
 // uses comes back too (SPEC §6.12): a loan on the host gives the host's
 // live figure what it uses, also beyond its booking; a loan in the node's
-// VM gives the VM its booking or its use, whichever is more, and the host
-// what it uses: as available memory where the VM hands what its guest
-// frees back to the host (vm_returns_free), else as pages the VM keeps
-// and hands to its next jobs first, which take that much less from the
-// host (liveInputs.reuse). Callers hold s.mu.
+// VM gives the VM its booking or its use, whichever is more, and jobs in
+// the VM what it uses, as pages the VM holds and hands to its next jobs
+// first, which take that much less from the host (liveInputs.reuse); a
+// job on the host gets nothing from them, also where the VM hands freed
+// memory back (it does so only after the guest freed it). Use counts only
+// for a loan placed before the host's sample: the sample did not see a
+// later one's use, and its whole booking is still counted as pending
+// (pendingMem). Callers hold s.mu.
 func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 	w := *v
 	if v.vm != nil {
@@ -139,7 +142,6 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 	if w.slotsGiven == nil {
 		w.slotsGiven = map[string]int{}
 	}
-	returns := v.vmReturnsFree()
 	gone := map[*allocation]bool{}
 	for _, l := range v.loans {
 		if !pick(l) {
@@ -159,16 +161,22 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 				w.slotsGiven[l.repo+"\x00"+loc]++
 			}
 		}
+		// Its use is in the host's sample only if it was placed before it
+		// (another origin's loan comes with the sample it was read in).
+		used := l.used
+		if l.a != nil && w.liveIn.ok && !l.a.at.Before(w.liveIn.mt) {
+			used = 0
+		}
 		if l.vm && w.vm != nil {
 			giveBack(w.vm, l, true)
 			// Inside the VM it gives back its booking, or what it uses
 			// where that is more (its pages are in the VM's available
 			// memory).
 			vmLive := w.vm.liveMem < unlimited
-			if over := l.used - l.booked.Mem; over > 0 && vmLive {
+			if over := used - l.booked.Mem; over > 0 && vmLive {
 				w.vm.liveMem += over
 			}
-			if over := l.used - l.asked.Mem; over > 0 && w.vm.liveAsk < unlimited {
+			if over := used - l.asked.Mem; over > 0 && w.vm.liveAsk < unlimited {
 				w.vm.liveAsk += over
 			}
 			// The host gets back what it uses, beyond what is given back
@@ -198,12 +206,8 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 			if vmLive {
 				w.vm.liveAvail = w.vm.liveMem + w.vm.livePending
 			}
-			if back := l.used - already; back > 0 && w.liveIn.ok {
-				if returns {
-					w.liveIn.avail += back
-				} else {
-					w.liveIn.reuse += back
-				}
+			if back := used - already; back > 0 && w.liveIn.ok {
+				w.liveIn.reuse += back
 			}
 		} else {
 			if l.a != nil && w.liveIn.ok {
@@ -218,10 +222,10 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 				giveBack(&w.host, l, true)
 			}
 			// What it uses beyond its booking (its ask) comes back as well.
-			if over := l.used - l.booked.Mem; over > 0 && w.host.liveMem < unlimited {
+			if over := used - l.booked.Mem; over > 0 && w.host.liveMem < unlimited {
 				w.host.liveMem += over
 			}
-			if over := l.used - l.asked.Mem; over > 0 && w.host.liveAsk < unlimited {
+			if over := used - l.asked.Mem; over > 0 && w.host.liveAsk < unlimited {
 				w.host.liveAsk += over
 			}
 		}
@@ -242,7 +246,6 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 			w.host.liveAsk += after.liveAsk - before.liveAsk
 		}
 		w.host.livePending += after.pending - before.pending
-		w.host.liveAvail += w.liveIn.avail - v.liveIn.avail
 	}
 	w.allocs = nil
 	for _, a := range v.allocs {
@@ -252,17 +255,6 @@ func (v *nodeView) without(pick func(loanRec) bool) *nodeView {
 	}
 	w.running = max(0, w.running)
 	return &w
-}
-
-// vmReturnsFree reports whether the node's VM hands what its guest frees
-// back to the host (proto.RuntimeInside.VMReturnsFree), by a good reading.
-func (v *nodeView) vmReturnsFree() bool {
-	if v.vm == nil {
-		return false
-	}
-	m := v.e.st.Metrics
-	in := m.Runtimes[v.vmRT.rt.Kind].Inside
-	return in.Good(m.Time) && in.VMReturnsFree
 }
 
 func giveBack(p *pool, l loanRec, live bool) {

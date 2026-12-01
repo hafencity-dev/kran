@@ -26,6 +26,9 @@ type useMac struct {
 	untouched          int64
 	returns            bool // the VM hands what its guest frees back (vm_returns_free)
 	noMemLend          bool // the node books memory at the asks (no memory lending)
+	// startHost, startVM: the figures while the loans are admitted
+	// (0: 20 and 18 GiB, so that a loan does not fit beside the hold).
+	startHost, startVM int64
 	hold               proto.Resources
 }
 
@@ -78,6 +81,9 @@ func useNode(t *testing.T, u useMac, loans ...useLoan) (*sched, *fakeClock) {
 	clk := &fakeClock{t0}
 	start := u
 	start.hostAvail, start.vmAvail = 20*gib, 18*gib
+	if u.startHost > 0 {
+		start.hostAvail, start.vmAvail = u.startHost, u.startVM
+	}
 	s := New(Options{Origin: "there", Now: clk.Now, Logf: t.Logf}).(*sched)
 	s.UpdateNode(self(start.state(t0)))
 	clk.Advance(2 * time.Minute) // past the quiet time after the start
@@ -340,5 +346,92 @@ func TestHoldLoanWaitNamesTheDimension(t *testing.T) {
 		if ae := admitErr(t, n, newJob("w", "x", c.cpus, c.mem, 300, withReq(func(r *proto.Requirements) { r.RerunEvicted, r.HoldLoan = true, true }))); !strings.Contains(ae.Reason, c.want) {
 			t.Fatalf("%v CPUs, %s: the node's refusal %q", c.cpus, fmtBytes(c.mem), ae.Reason)
 		}
+	}
+}
+
+// TestHoldLoanUsePlacedAfterTheSampleCountsNot (review of 2026-12-01, R1):
+// the host's last sample (12.5 GiB available) was taken before an 11 GiB
+// loan was placed; the loan then uses 10.6 GiB. The sample never saw that
+// use and the loan's whole booking still counts as pending, so the class's
+// job is judged with 11.5 GiB beside the reserve once the loan is gone:
+// too little for 13 GiB. Counting the use as well admitted it.
+func TestHoldLoanUsePlacedAfterTheSampleCountsNot(t *testing.T) {
+	for _, returns := range []bool{false, true} {
+		clk := &fakeClock{t0}
+		s := New(Options{Origin: "there", Now: clk.Now, Logf: t.Logf}).(*sched)
+		s.UpdateNode(self(useMac{hostAvail: 20 * gib, vmAvail: 18 * gib, returns: returns}.state(t0)))
+		clk.Advance(2 * time.Minute)
+		s.UpdateNode(self(useMac{hostAvail: fgib(12.5), vmAvail: 24 * gib, returns: returns}.state(clk.Now())))
+		clk.Advance(time.Second)
+		j := newJob("loan", "x", 4, 11*gib, 2000, withReq(func(r *proto.Requirements) { r.RerunEvicted, r.HoldLoan = true, true }))
+		if pl, err := s.Admit(j, proto.RuntimeContainer); err != nil || !pl.HoldLoan {
+			t.Fatalf("returns=%v: the loan: %+v %v", returns, pl, err)
+		}
+		for i := 0; i < 3; i++ {
+			clk.Advance(time.Second)
+			s.UpdateJobUsage("loan", proto.Resources{CPUs: 3, Mem: fgib(10.6)})
+		}
+		if ae := admitErr(t, s, gateJob(13*gib)); ae.Code != "busy" {
+			t.Fatalf("returns=%v: %+v", returns, ae)
+		}
+		if ev := s.EndHoldLoans(); len(ev) != 0 {
+			t.Fatalf("returns=%v: evictions %+v, want none", returns, ev)
+		}
+	}
+}
+
+// TestHoldLoanVMUseNotForANativeJob (review of 2026-12-01, R2): the host
+// has 2.4 GiB beside its reserve and a loan in the VM uses 10.6 GiB. A
+// native job of the class (9 GiB) gets nothing from the loan's pages,
+// which the VM holds (where it hands freed memory back, only after the
+// guest freed them): refused, whether the VM returns freed memory or not.
+// A job of the class in the VM takes them: admitted (the gate's jobs are
+// container jobs).
+func TestHoldLoanVMUseNotForANativeJob(t *testing.T) {
+	for _, returns := range []bool{false, true} {
+		u := useMac{hostAvail: fgib(3.4), vmAvail: 24*gib - fgib(10.6), returns: returns}
+		s, _ := useNode(t, u, useLoan{id: "loan", cpus: 4, ask: 11 * gib, used: fgib(10.6)})
+		native := newJob("native", "z", 4, 9*gib, 1596, classJob())
+		if _, err := s.Admit(native, proto.RuntimeNative); err == nil {
+			t.Fatalf("returns=%v: a native job of the class admitted on the VM loan's pages", returns)
+		}
+		if ev := s.EndHoldLoans(); len(ev) != 0 {
+			t.Fatalf("returns=%v: evictions %+v for a refused job", returns, ev)
+		}
+		if _, err := s.Admit(newJob("gate", "z", 4, 9*gib, 1596, classJob()), proto.RuntimeContainer); err != nil {
+			t.Fatalf("returns=%v: the class's job in the VM: %v", returns, err)
+		}
+	}
+}
+
+// TestHoldLoanThreeLoansOnlyTheNeededOneEnds (review of 2026-12-01, R3):
+// three loans, the oldest using 10 GiB and two newer ones 0.5 each. With
+// 10.5 GiB beside the reserve only the oldest is needed, and only it ends,
+// although the newer ones are picked first; with 1.5 GiB the job does not
+// fit even with all three gone: refused, and none ends.
+func TestHoldLoanThreeLoansOnlyTheNeededOneEnds(t *testing.T) {
+	loans := []useLoan{{id: "a-old", cpus: 2, ask: 11 * gib, used: 10 * gib}, {id: "b-mid", cpus: 2, ask: 4 * gib, used: gib / 2},
+		{id: "c-new", cpus: 2, ask: 4 * gib, used: gib / 2}}
+	base := useMac{vmAvail: 16 * gib, hold: proto.Resources{CPUs: 6, Mem: 24 * gib}, startHost: 24 * gib, startVM: 22 * gib}
+	for run := 0; run < 3; run++ {
+		u := base
+		u.hostAvail = fgib(11.5)
+		s, _ := useNode(t, u, loans...)
+		if _, err := s.Admit(newJob("gate", "z", 4, 13*gib, 1596, classJob()), proto.RuntimeContainer); err != nil {
+			t.Fatalf("run %d: the class's job: %v", run, err)
+		}
+		if got := endedIDs(s.EndHoldLoans()); len(got) != 1 || got[0] != "a-old" {
+			t.Fatalf("run %d: ended %v, want only a-old", run, got)
+		}
+	}
+	u := base
+	u.hostAvail = fgib(2.5)
+	s, _ := useNode(t, u, loans...)
+	ae := admitErr(t, s, newJob("gate", "z", 4, 13*gib, 1596, classJob()))
+	if ae.Code != "busy" || !strings.Contains(ae.Reason, "counted with the 3 jobs on its held room (a-old, b-mid, c-new) ended") {
+		t.Fatalf("%+v", ae)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 0 {
+		t.Fatalf("evictions %+v, want none", ev)
 	}
 }

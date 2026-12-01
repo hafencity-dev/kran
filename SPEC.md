@@ -3802,26 +3802,30 @@ held room to jobs outside the class while no job of the class needs it
   for another origin's loan), not capped at its booking, since it gives
   back the pages it holds, also beyond its booking. A loan on the host gives
   the host's live figure what it uses. A loan in the node's VM gives the VM
-  its booking or its use, whichever is more, and the host what it uses: as
-  available memory where the VM hands what its guest frees back to the host
-  (`vm_returns_free`), else as pages the VM keeps, which the next jobs in
-  the VM take first and so take that much less from the host (a job on the
-  host gets nothing from them there). The host's live figure, the "its
-  Linux VM would take N more of it" charge, the reserve guard (`placed`)
-  and the guards that charge a job in the VM in full (VM not measured from
-  inside, host short, pressure not reported) all count it; the host's own
-  pressure verdict is a reading and changes only with the next one. Why
-  (2026-12-01, macbook-main): a VM whose holdings are not measured, a loan
-  using 10.6 GiB of its 11, and a 13 GiB job of the class 0.3–0.9 GiB short
-  of the Mac's live memory for five minutes; the loan was never ended,
-  because a loan ends only when the class's job is admitted. The limit:
-  the job is admitted before those pages are free. Its command starts once
-  the loans it ended are gone (at most 15 s, below); until the guest frees
-  their pages, and on a VM that hands them back until the host has them,
-  the host may hold up to their size more than kran counts, for seconds,
-  within the owner's reserve. A reading of the use older than the node's
-  last sample can count memory a loan already let go of; the reserve takes
-  that too.
+  its booking or its use, whichever is more, and jobs in the VM what it
+  uses, as pages the VM holds, which the next jobs in the VM take first and
+  so take that much less from the host. A job on the host gets nothing from
+  them, also where the VM hands what its guest frees back to the host
+  (`vm_returns_free`): the host has them only after the guest freed them
+  and the VM handed them over. The use counts only for a loan placed before
+  the host's last sample: the sample did not see a later loan's use, and its
+  whole booking still counts there as not used yet. The host's live figure,
+  the "its Linux VM would take N more of it" charge, the reserve guard
+  (`placed`) and the guards that charge a job in the VM in full (VM not
+  measured from inside, host short, pressure not reported) all count it;
+  the host's own pressure verdict is a reading and changes only with the
+  next one. Why (2026-12-01, macbook-main): a VM whose holdings are not
+  measured, a loan using 10.6 GiB of its 11, and a 13 GiB job of the class
+  0.3–0.9 GiB short of the Mac's live memory for five minutes; the loan was
+  never ended, because a loan ends only when the class's job is admitted.
+  What this costs: the job is admitted before those pages are free, but its
+  command starts only once every loan it ended is gone (below), so nothing
+  runs on their memory while they hold it; a loan whose KILL works is gone
+  in seconds (median 1.05 s, at most 5.5 s measured), and then the job takes
+  the pages it freed: no memory beyond what kran counts. A reading of the
+  use taken after the host's sample can count up to the loan's growth
+  between them (one 2 s interval) more than it gives back; the owner's
+  reserve takes that.
 * When the class comes: the admission of a job of the class that does not
   fit beside the loans (the loans that stay judged at their ask for CPUs:
   one booked low may grow back) picks loans one at a time until it fits:
@@ -3838,8 +3842,16 @@ held room to jobs outside the class while no job of the class needs it
   lives, and the machine names one that outlives 30 s. Loans already being
   ended count as gone for later jobs of the class (their room went to the
   job that ended them), but the class's command starts only once every
-  loan being ended is gone, at most 15 s (then it starts, and the memory
-  those still hold is taken off its memory cap's basis), with its cap read
+  loan being ended is gone. One that still runs 30 s after the class's job
+  asked to start (a hung KILL: a `docker kill` that does not return, a
+  process stuck in the kernel) keeps it from starting: the machine lets its
+  reservation go and its start fails as busy, naming the loans, and its
+  origin places it again, here (where the loans still being ended count as
+  gone, so it waits again) or elsewhere. A job of the class never starts
+  beside a loan it ended, so what it was admitted on is never held twice.
+  The cost of a hung KILL to such a job pinned to the machine: it waits
+  until a KILL works (each try 30 s, then the origin's pause before it asks
+  again), or until its caller gives up. Its cap is read
   from a sample taken after they were gone; in a runtime with memory of its
   own, from a reading inside the runtime taken after they went, or else the
   runtime's figure with what they held added back (never more than the
