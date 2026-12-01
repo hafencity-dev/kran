@@ -2533,8 +2533,11 @@ cache, as an older target does.
   for a pin alone `kran run` runs it itself. Nothing is counted against the
   node or the tree.
   The CLI's one-path check (is the program this command runs synced at
-  all?) has 60 s in all: it only decides whether a job must stay here, and a
-  check given up counts the path as synced.
+  all?) has 60 s for each path it checks: it only decides whether a job must
+  stay here, and a check given up counts the path as synced. It checks
+  each command's program and, for a shell or Python, the script it runs, so
+  a `kran run` (a `--sh` string has many commands) may wait that long once
+  for each such path in the workspace.
 * Scans at a time: every job placed on another machine scans its tree, and
   unbounded those scans read one disk at once (2026-12-01: the daemon was
   the largest reader of an origin's saturated disk). The origin runs **2

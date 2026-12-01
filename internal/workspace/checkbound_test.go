@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// The check before a job is submitted gives up after 60 s in all, however
+// One path's check before a job is submitted gives up after 60 s, however
 // busy git is, and then counts the path as synced; a scan of the same tree
 // would go on.
 func TestThePathCheckBeforeSubmittingIsBoundAtAMinute(t *testing.T) {

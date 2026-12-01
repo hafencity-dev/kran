@@ -7,9 +7,12 @@ import (
 	"time"
 )
 
-// checkBound bounds the one-path check `kran run` makes before it submits
-// a job, in all: it only decides whether the job must stay here, so it never
-// holds the caller as long as a scan may.
+// checkBound bounds each one-path check `kran run` makes before it submits
+// a job, from git's start to its end: it only decides whether the job must
+// stay here, so it never holds the caller as long as a scan may. It is per
+// checked path, not per `kran run`: unsyncedProgram checks each command's
+// program and a script a shell or Python runs, and a --sh string has many
+// commands, each path with a bound of its own.
 const checkBound = 60 * time.Second
 
 // checkRunner is the check's git (a variable: tests drive it).

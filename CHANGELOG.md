@@ -18,7 +18,7 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 - The message now reads "this start never asked <node> to run the command, so it ran nothing": the node's answer that the job already runs there comes only after the scan, so "nothing of the job ran" claimed more than the origin knows. No wire change.
 
 ### `kran run`'s check of one path has 60 s again (SPEC §6.7)
-- With the listing's new bounds the check made before a job is submitted could hold the caller for 20 minutes. It now ends after 60 s in all, as before, and counts the path as synced.
+- With the listing's new bounds the check made before a job is submitted could hold the caller for 20 minutes. It now ends after 60 s for each path it checks, as before, and counts the path as synced; it checks each command's program and, for a shell or Python, the script it runs, so a `kran run` (a `--sh` string has many commands) may wait that long once for each such path.
 
 ### A listing that was given up is not tried again on another node (SPEC §6.7)
 - The scan reads the origin's own disk, so the next node scanned the same disk again, up to 20 minutes per try, before the job ran here or ended with 125.
