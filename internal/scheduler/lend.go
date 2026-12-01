@@ -90,7 +90,17 @@ func (a *allocation) unmeasuredUse(now time.Time) bool {
 // reserve, the slice's limit falls to what it holds, and the kernel ends a
 // native job there, not the borrower, which runs outside the slice. A job
 // in a runtime with memory of its own (vm) grows inside its VM.
+//
+// And on a node whose container runtime gives borrowers no kill score
+// (proto.Runtime.NoKillScore, rootless Docker): there a borrower is not
+// first in the kernel's kill order, and a lender that wakes into the
+// machine's out-of-memory may be the job the kernel ends.
 func idleKeepsAskOn(st proto.NodeState, allocs map[string]*allocation) bool {
+	for _, rt := range st.Info.Runtimes {
+		if rt.Kind == proto.RuntimeContainer && rt.NoKillScore {
+			return true
+		}
+	}
 	if st.Info.OS != "linux" {
 		return false
 	}

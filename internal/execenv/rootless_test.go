@@ -104,3 +104,17 @@ func TestAccessCheckNamesAWorkspaceTheJobCannotWrite(t *testing.T) {
 		t.Fatalf("the runtime after the fix: %+v", rts)
 	}
 }
+
+// A rootless daemon's job containers get no kill score from kran, and the
+// runtime says so (proto.Runtime.NoKillScore), so no idle job lends its
+// memory there (SPEC §6.3); a rootful one's do.
+func TestNoKillScoreOnRootlessDocker(t *testing.T) {
+	rootless := dockerInfo{SecurityOptions: []string{"name=seccomp,profile=builtin", "name=rootless", "name=cgroupns"}}
+	rootful := dockerInfo{SecurityOptions: []string{"name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"}}
+	if !noKillScore(rootless) {
+		t.Error("rootless Docker: borrowers get a kill score, want none")
+	}
+	if noKillScore(rootful) {
+		t.Error("rootful Docker: borrowers get no kill score, want 1000")
+	}
+}

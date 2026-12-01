@@ -220,6 +220,7 @@ func (m *manager) containerRuntime(ctx context.Context, dk *dockerEnv, reason st
 	rt.CPUs, rt.Mem = dk.info.NCPU, dk.info.MemTotal
 	rt.Arch = normArch(dk.info.Architecture)
 	rt.Docker = true
+	rt.NoKillScore = noKillScore(dk.info)
 	rt.FsyncOff = m.opts.FsyncOff
 	rt.Toolchains = map[string]string{"mise": "auto"}
 	switch {
@@ -1119,6 +1120,14 @@ func ctrCPUArgs(spec *superSpec) []string {
 		a = append(a, "--cpus", strconv.FormatFloat(spec.CPUPoolMax, 'f', 2, 64))
 	}
 	return a
+}
+
+// noKillScore reports a daemon whose job containers get no oom_score_adj
+// from kran (ctrOOMScore: rootless Docker), so a borrower there is not
+// first in the kernel's kill order (proto.Runtime.NoKillScore).
+func noKillScore(info dockerInfo) bool {
+	_, scored := ctrOOMScore(&superSpec{Borrower: true}, info.rootless())
+	return !scored
 }
 
 // ctrOOMScore is a job container's oom_score_adj (none on rootless Docker).

@@ -1438,7 +1438,9 @@ never has a booking lent, by any scheduler.
   measurement already holds. When that work or the job itself grows, its
   booking follows at the next reading (its use plus what it grew),
   admission stops while the node is short (then every job counts its ask),
-  and within one kernel's kill order a borrower goes before a lender.
+  and within one kernel's kill order a borrower goes before a lender
+  where kran sets the scores (native jobs, rootful Docker; not rootless
+  Docker, where its containers keep the daemon's score).
   A job inside its warm-up books as before.
   *The exception:* on a Linux node while a native kran job is booked
   there, an idle job keeps its memory ask, as before 2026-12-01 (native or
@@ -1447,10 +1449,15 @@ never has a booking lent, by any scheduler.
   less the reserve (§6.13); container jobs run in Docker's own cgroups,
   outside it. A lender that wakes on room a borrower took pushes the
   machine below its reserve, the slice's limit falls to what the slice
-  holds, and the kernel ends a native job there, the waking lender itself
+  holds or below it (`memory.current + available − reserve`, at least
+  1 GiB), and the kernel ends a native job there, the waking lender itself
   or another, whether or not it may be started again; the borrower, in
   Docker's cgroups, is no candidate. Lending an idle job's room there
   could end a job that was never allowed to be ended, so it is not lent.
+  The same holds on a node whose container runtime gives borrowers no kill
+  score (`no_kill_score` in its runtime, rootless Docker): an idle job
+  there keeps its memory ask, since a lender waking into the machine's
+  out-of-memory could be the job the kernel ends.
   The scheduler of the node itself knows every job booked there and
   decides admission by this rule; an origin that does not know the node's
   native jobs may see more room there and is refused (`busy`).
