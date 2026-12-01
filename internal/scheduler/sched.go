@@ -844,6 +844,12 @@ func (s *sched) Snapshot() Snapshot {
 			if w != "" {
 				snap.Guard[name] = map[proto.RuntimeKind]string{v.vmRT.rt.Kind: w}
 			}
+			if n := v.vm.othersBooked; n > 0 {
+				if snap.OthersCounted == nil {
+					snap.OthersCounted = map[string]map[proto.RuntimeKind]int64{}
+				}
+				snap.OthersCounted[name] = map[proto.RuntimeKind]int64{v.vmRT.rt.Kind: n}
+			}
 		}
 		snap.Running[name] = v.running
 		if r := v.e.st.AcceptRule; r != nil && r.Hold != nil {

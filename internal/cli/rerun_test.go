@@ -247,19 +247,20 @@ func TestStatusShowsMachineOOMEndsAndCountedContainers(t *testing.T) {
 		"1 job ended for lent memory today",
 		"3 jobs ended as the machine ran out of memory today",
 		"2 jobs hit their own memory cap today",
-		"counts 4 containers jobs created at their peak, 2.5 GiB: db-dev-twin 1.8 GiB (made by job 0hpzz1), db-dev 512.0 MiB (made by job 0hpzz1), db-gate1 128.0 MiB, 1 more",
+		"counts 4 containers jobs created: 2.5 GiB counted, use not read: db-dev-twin 1.8 GiB (use not read, made by job 0hpzz1), db-dev 512.0 MiB (use not read, made by job 0hpzz1), db-gate1 128.0 MiB (use not read), 1 more",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("status lacks %q:\n%s", want, got)
 		}
 	}
-	// A container at rest (SPEC §6.3) shows its booking beside its peak.
+	// An older node's containers at rest show their booking beside their
+	// peak, the two it keeps for a wake at theirs.
 	rm := st.Nodes[1].Metrics.Runtimes[proto.RuntimeContainer]
 	rm.OthersLent, rm.Others[0].Lends, rm.Others[1].Lends, rm.Others[2].Lends = 64<<20, 1280<<20, 256<<20, 64<<20
 	st.Nodes[1].Metrics.Runtimes[proto.RuntimeContainer] = rm
 	out.Reset()
 	a.printStatus(st, time.Now())
-	if want := "counts 4 containers jobs created at their peak, 2.5 GiB (64.0 MiB of it given back at rest): db-dev-twin 1.8 GiB (at rest, kept at its peak for a wake, made by job 0hpzz1), db-dev 512.0 MiB (at rest, kept at its peak for a wake, made by job 0hpzz1), db-gate1 128.0 MiB (at rest, booked at 64.0 MiB)"; !strings.Contains(out.String(), want) {
+	if want := "counts 4 containers jobs created: 2.4 GiB counted, use not read: db-dev-twin 1.8 GiB (use not read, its peak kept for a wake-up, made by job 0hpzz1), db-dev 512.0 MiB (use not read, its peak kept for a wake-up, made by job 0hpzz1), db-gate2 128.0 MiB (use not read), 1 more"; !strings.Contains(out.String(), want) {
 		t.Fatalf("status lacks %q:\n%s", want, out.String())
 	}
 	b, _ := json.Marshal(st.Nodes[1])
@@ -286,5 +287,53 @@ func TestStatusCountsLinkDropsPerMachine(t *testing.T) {
 	b, _ := json.Marshal(st.Nodes[1].Link)
 	if !strings.Contains(string(b), `"drops_today":4`) {
 		t.Fatalf("json %s", b)
+	}
+}
+
+// kran status says what a machine counts for the containers jobs left
+// running (SPEC §6.3): what they hold now and what more it keeps for them
+// to wake, with the three it counts the most for; a stale read says so,
+// and one past keeping says the use is not read instead of 0.
+func TestStatusSaysWhatContainersHoldAndWhatIsKept(t *testing.T) {
+	node := func(counted int64, mut func(rm *proto.RuntimeMetrics)) proto.NodeState {
+		rm := proto.RuntimeMetrics{OthersBooked: 8 << 30, OthersUsed: 1 << 30, OthersLent: 2 << 30, Others: []proto.OtherContainer{
+			{Name: "db-a", Counted: 4 << 30, Used: 512 << 20, Lends: 3 << 30, Kept: true, CreatedBy: "0hpzz1"},
+			{Name: "db-b", Counted: 3 << 30, Used: 256 << 20, Lends: 2 << 30},
+			{Name: "db-c", Counted: 1 << 30, Used: 256 << 20},
+		}}
+		if mut != nil {
+			mut(&rm)
+		}
+		n := proto.NodeState{Info: proto.NodeInfo{Name: "box"}, Status: proto.NodeOnline,
+			Metrics: proto.NodeMetrics{Runtimes: map[proto.RuntimeKind]proto.RuntimeMetrics{proto.RuntimeContainer: rm}}}
+		if counted > 0 {
+			n.OthersCounted = map[proto.RuntimeKind]int64{proto.RuntimeContainer: counted}
+		}
+		return n
+	}
+	for _, tc := range []struct {
+		name string
+		node proto.NodeState
+		want string
+	}{
+		{"fresh", node(6<<30, nil),
+			"counts 3 containers jobs created: 1.0 GiB held now, 5.0 GiB kept for their wake-ups: db-a 4.0 GiB (holds 512.0 MiB, its peak kept for a wake-up, made by job 0hpzz1), db-b 1.0 GiB (holds 256.0 MiB, peak 3.0 GiB), db-c 1.0 GiB (holds 256.0 MiB)"},
+		{"the node counts their peaks whole (its VM is short)", node(8<<30, nil),
+			"counts 3 containers jobs created: 1.0 GiB held now, 7.0 GiB kept for their wake-ups: db-a 4.0 GiB (holds 512.0 MiB, made by job 0hpzz1), db-b 3.0 GiB (holds 256.0 MiB), db-c 1.0 GiB (holds 256.0 MiB)"},
+		{"a node that keeps no wake", node(3<<30, func(rm *proto.RuntimeMetrics) { rm.OthersLent, rm.Others[0].Kept = 5<<30, false }),
+			"counts 3 containers jobs created: 1.0 GiB held now, 2.0 GiB kept for their wake-ups: db-a 1.0 GiB (holds 512.0 MiB, peak 4.0 GiB, made by job 0hpzz1), db-b 1.0 GiB (holds 256.0 MiB, peak 3.0 GiB), db-c 1.0 GiB (holds 256.0 MiB)"},
+		{"a stale read, one container's staler", node(6<<30, func(rm *proto.RuntimeMetrics) { rm.OthersAgeS, rm.Others[2].AgeS = 45, 100 }),
+			"counts 3 containers jobs created: 1.0 GiB held now, 5.0 GiB kept for their wake-ups (stale: read 45s ago): db-a 4.0 GiB (holds 512.0 MiB, its peak kept for a wake-up, made by job 0hpzz1), db-b 1.0 GiB (holds 256.0 MiB, peak 3.0 GiB), db-c 1.0 GiB (holds 256.0 MiB, stale: read 1m40s ago)"},
+		{"past keeping", node(8<<30, func(rm *proto.RuntimeMetrics) {
+			rm.OthersAgeS, rm.OthersUsed, rm.OthersLent = 250, 0, 0
+			for i := range rm.Others {
+				rm.Others[i].Used, rm.Others[i].Lends, rm.Others[i].Kept, rm.Others[i].AgeS = 0, 0, false, 250
+			}
+		}),
+			"counts 3 containers jobs created: 8.0 GiB counted, use not read for 4m10s (stale): db-a 4.0 GiB (use not read, made by job 0hpzz1), db-b 3.0 GiB (use not read), db-c 1.0 GiB (use not read)"},
+	} {
+		if got := othersWords(tc.node); got != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", tc.name, got, tc.want)
+		}
 	}
 }

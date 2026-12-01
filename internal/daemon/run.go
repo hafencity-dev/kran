@@ -127,6 +127,7 @@ func run(ctx context.Context, opts Options) error {
 	// runtime's other containers (SPEC §6.3). The executor is made below.
 	var exActive atomic.Pointer[execenv.Manager]
 	prober := metrics.New(metrics.Options{StateDir: dirs.State, Logf: logf, RuntimeHelper: execenv.SyncHelperName(ns),
+		OthersWindow: cfg.OthersWindow, OthersWakes: cfg.OthersWakes,
 		ActiveJobs: func() []string {
 			if m := exActive.Load(); m != nil {
 				return (*m).MeasuringCreated()

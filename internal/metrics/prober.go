@@ -90,6 +90,7 @@ type prober struct {
 func newProber(opts Options) Prober {
 	p := newProberWith(opts, execRunner)
 	p.docker.api = dockerAPIInfo
+	p.docker.held = dockerAPIHeld
 	p.docker.hostMem = p.hostMem.Load
 	return p
 }

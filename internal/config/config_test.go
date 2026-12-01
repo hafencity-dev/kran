@@ -468,3 +468,31 @@ func TestCacheTrimMarginSetting(t *testing.T) {
 		t.Fatalf("a bad margin: %v", err)
 	}
 }
+
+// runtime.container.others_window loads as a duration between 1m and 1h
+// and others_wakes as 0 to 16; unset leaves both to the daemon.
+func TestOthersSettings(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(p, []byte("[runtime.container]\nothers_window = \"5m\"\nothers_wakes = 0\n"), 0o600)
+	c, err := Load(p)
+	if err != nil || c.Runtime.Container.OthersWindow != "5m" || c.Runtime.Container.OthersWakes == nil || *c.Runtime.Container.OthersWakes != 0 {
+		t.Fatalf("%v %+v", err, c.Runtime.Container)
+	}
+	if d := Defaults(); d.Runtime.Container.OthersWindow != "" || d.Runtime.Container.OthersWakes != nil {
+		t.Fatalf("defaults: %+v", d.Runtime.Container)
+	}
+	for _, bad := range []string{"30s", "2h", "soon"} {
+		d := Defaults()
+		d.Runtime.Container.OthersWindow = bad
+		if err := d.Validate(); err == nil || !strings.Contains(err.Error(), "others_window") {
+			t.Fatalf("%q: %v", bad, err)
+		}
+	}
+	for _, bad := range []int{-1, 17} {
+		d := Defaults()
+		d.Runtime.Container.OthersWakes = &bad
+		if err := d.Validate(); err == nil || !strings.Contains(err.Error(), "others_wakes") {
+			t.Fatalf("%d: %v", bad, err)
+		}
+	}
+}

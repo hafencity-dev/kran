@@ -593,6 +593,10 @@ type dockerStat struct {
 	mem   int64
 	limit int64  // its memory limit (the runtime's memory without one); 0: not shown
 	id    string // "" from a row without it
+	// held is what the container holds, page cache left out, where split:
+	// read for the containers jobs left running (otherread.go).
+	held  int64
+	split bool
 }
 
 func parseDockerStats(s string) []dockerStat {

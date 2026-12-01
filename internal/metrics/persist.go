@@ -8,36 +8,39 @@ import (
 	"time"
 )
 
-// What survives a daemon restart (SPEC §6.3): the peak and the rest of
-// each container a kran job created. Docker reports no peak of its own, so
-// without this a restart (an upgrade) would count every such container at
-// its use until it peaked again, and a node could be booked over.
+// What survives a daemon restart (SPEC §6.3): the peak and the recent
+// behaviour of each container a kran job created. Docker reports no peak of
+// its own, so without this a restart (an upgrade) would count every such
+// container at what it holds until it peaked again, and a node could be
+// booked over.
 //
 // The state is a small file in the daemon's state directory, written
-// atomically when what a container counts at changes (its peak, its rest,
-// its level) and otherwise at most once a minute (its readings of the last
-// 10 minutes), for the containers the last stats read showed, at most
+// atomically when what a container counts at changes (its peak, the start
+// of its stretch of readings, the most of a bucket) and otherwise at most
+// once a minute, for the containers the last stats read showed, at most
 // othersStateCap of them (the largest peaks). It is read once at start. An
 // entry is used only for the container it was written for: the same ID and
 // the same StartedAt and creator; any other is dropped, and so is one whose
 // container the first stats read does not list. A file that cannot be read
-// or parsed is ignored (and logged); the containers then count from their
-// use, as before.
+// or parsed is ignored (and logged); the containers then count from what
+// they hold, as new ones. So is the file of an older kran (version 1): its
+// peaks counted page cache.
 const (
 	othersStateFile  = "others-peaks.json"
 	othersStateCap   = 256
 	othersStateEvery = time.Minute
+	othersStateVer   = 2
 )
 
 type savedCtr struct {
 	Started   string      `json:"started"`
 	CreatedBy string      `json:"created_by"`
 	Peak      int64       `json:"peak"`
-	Quiet     time.Time   `json:"quiet"`
+	Used      int64       `json:"used"`
+	Split     bool        `json:"split,omitempty"`
+	Since     time.Time   `json:"since"`
 	Last      time.Time   `json:"last"`
 	Spans     []savedSpan `json:"spans,omitempty"`
-	Rests     bool        `json:"rests,omitempty"`
-	Level     int64       `json:"level,omitempty"`
 }
 
 type savedSpan struct {
@@ -75,7 +78,12 @@ func (d *dockerProbe) loadOthers() {
 		return
 	}
 	var st savedState
-	if err := json.Unmarshal(b, &st); err != nil || st.Version != 1 {
+	err = json.Unmarshal(b, &st)
+	if err == nil && st.Version == 1 {
+		d.p.logf("metrics: not reading %s: an older kran wrote it, and its peaks counted page cache; each container's peak starts again", path)
+		return
+	}
+	if err != nil || st.Version != othersStateVer {
 		if err == nil {
 			err = os.ErrInvalid
 		}
@@ -97,12 +105,9 @@ func (d *dockerProbe) adoptRestored(got map[string]otherCtr) {
 		if !ok || c.kran || c.createdBy == "" || s.Started != c.started || s.CreatedBy != c.createdBy || s.Peak <= 0 {
 			continue
 		}
-		o := &otherCtr{started: c.started, createdBy: c.createdBy, peak: s.Peak, quiet: s.Quiet, last: s.Last, rests: s.Rests, level: s.Level}
+		o := &otherCtr{started: c.started, createdBy: c.createdBy, peak: s.Peak, used: s.Used, split: s.Split, since: s.Since, readAt: s.Last}
 		for _, sp := range s.Spans {
-			o.spans = append(o.spans, restSpan{at: sp.At, hi: sp.Hi})
-		}
-		if s.Rests && s.Level <= 0 {
-			o.unrest()
+			o.spans = append(o.spans, span{at: sp.At, hi: sp.Hi})
 		}
 		d.others[id] = o
 	}
@@ -130,7 +135,7 @@ func (d *dockerProbe) settleRestored(stats []dockerStat) {
 // jobs created, and the restored ones still waiting for an inspect. d.mu
 // held.
 func (d *dockerProbe) snapshotOthers() savedState {
-	st := savedState{Version: 1, Containers: map[string]savedCtr{}}
+	st := savedState{Version: othersStateVer, Containers: map[string]savedCtr{}}
 	for id, s := range d.restored {
 		st.Containers[id] = s
 	}
@@ -138,7 +143,7 @@ func (d *dockerProbe) snapshotOthers() savedState {
 		if o.kran || o.createdBy == "" || o.peak <= 0 || o.started == "" {
 			continue
 		}
-		s := savedCtr{Started: o.started, CreatedBy: o.createdBy, Peak: o.peak, Quiet: o.quiet, Last: o.last, Rests: o.rests, Level: o.level}
+		s := savedCtr{Started: o.started, CreatedBy: o.createdBy, Peak: o.peak, Used: o.used, Split: o.split, Since: o.since, Last: o.readAt}
 		for _, sp := range o.spans {
 			s.Spans = append(s.Spans, savedSpan{At: sp.at, Hi: sp.hi})
 		}
@@ -163,10 +168,10 @@ func (d *dockerProbe) snapshotOthers() savedState {
 	return st
 }
 
-// stateKey is what the count depends on: the peak, the rest, the start of
-// the quiet stretch and the most of each bucket of it; only a repeated
-// reading below its bucket's most, and the last reading's time, are left
-// out, so a restart never finds less than the daemon knew (review).
+// stateKey is what the count depends on: the peak, the start of the
+// stretch of readings and the most of each bucket of it; only a repeated
+// reading below its bucket's most, and the last reading and its time, are
+// left out, so a restart never finds less than the daemon knew (review).
 func stateKey(st savedState) string {
 	ids := make([]string, 0, len(st.Containers))
 	for id := range st.Containers {
@@ -176,7 +181,7 @@ func stateKey(st savedState) string {
 	var b []byte
 	for _, id := range ids {
 		c := st.Containers[id]
-		k, _ := json.Marshal([]any{id, c.Started, c.Peak, c.Rests, c.Level, c.Quiet, c.Spans})
+		k, _ := json.Marshal([]any{id, c.Started, c.Peak, c.Split, c.Since, c.Spans})
 		b = append(b, k...)
 	}
 	return string(b)

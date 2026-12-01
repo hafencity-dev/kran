@@ -526,6 +526,7 @@ func (d *Daemon) viaNodes() []proto.NodeState {
 				}
 				v.Status = proto.NodeOffline
 				v.Free, v.FreeByRuntime, v.RuntimeGuard, v.Running = proto.Resources{}, nil, nil, 0
+				v.OthersCounted = nil
 				v.LastSeen = r.e.at
 			} else if n.Reason != "" {
 				v.Reason = "seen through " + r.name + ": " + n.Reason

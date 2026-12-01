@@ -115,6 +115,10 @@ type dockerProbe struct {
 	// api asks the Engine API on a unix socket for (NCPU, MemTotal); nil:
 	// always use the CLI (tests).
 	api func(ctx context.Context, endpoint string) (int, int64, error)
+	// held reads what one container holds (otherread.go); nil: only docker
+	// stats' figures (tests).
+	held     heldReader
+	heldNext int // where the next round of reads starts
 	// exists reports whether a socket exists (nil: the real filesystem).
 	exists    func(string) bool
 	statsGate *probeGate
@@ -142,7 +146,7 @@ type dockerProbe struct {
 	others                   map[string]*otherCtr
 	othersAt                 time.Time // the last stats read the sums below come from
 	othersBooked, othersUsed int64
-	othersLent               int64 // what of othersBooked the containers at rest give back (lentOf)
+	othersLent               int64 // what of othersBooked the containers give back by their recent use (lentOf)
 	othersList               []proto.OtherContainer
 	// What a restart keeps of them (persist.go): read from the state file
 	// at the first stats read, until each entry is used or found gone.
@@ -315,6 +319,23 @@ func (d *dockerProbe) resolve(ctx context.Context, bin string, now time.Time) (o
 
 // dockerAPIInfo asks the Engine API on a unix socket for NCPU and MemTotal.
 func dockerAPIInfo(ctx context.Context, endpoint string) (int, int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var v struct {
+		NCPU     int
+		MemTotal int64
+	}
+	if err := dockerAPIGet(ctx, endpoint, "/info", &v); err != nil {
+		return 0, 0, err
+	}
+	if v.NCPU <= 0 || v.MemTotal <= 0 {
+		return 0, 0, fmt.Errorf("%s: info without NCPU/MemTotal", strings.TrimPrefix(endpoint, "unix://"))
+	}
+	return v.NCPU, v.MemTotal, nil
+}
+
+// dockerAPIGet reads one JSON answer of the Engine API on a unix socket.
+func dockerAPIGet(ctx context.Context, endpoint, path string, v any) error {
 	sock := strings.TrimPrefix(endpoint, "unix://")
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -324,31 +345,22 @@ func dockerAPIInfo(ctx context.Context, endpoint string) (int, int64, error) {
 		DisableKeepAlives: true,
 	}
 	defer tr.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/info", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
-		return 0, 0, fmt.Errorf("%s: %w", sock, err)
+		return fmt.Errorf("%s: %w", sock, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return 0, 0, fmt.Errorf("%s: HTTP %d", sock, resp.StatusCode)
+		return fmt.Errorf("%s: HTTP %d", sock, resp.StatusCode)
 	}
-	var v struct {
-		NCPU     int
-		MemTotal int64
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(v); err != nil {
+		return fmt.Errorf("%s: %w", sock, err)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&v); err != nil {
-		return 0, 0, fmt.Errorf("%s: %w", sock, err)
-	}
-	if v.NCPU <= 0 || v.MemTotal <= 0 {
-		return 0, 0, fmt.Errorf("%s: info without NCPU/MemTotal", sock)
-	}
-	return v.NCPU, v.MemTotal, nil
+	return nil
 }
 
 func (d *dockerProbe) stats(ctx context.Context, bin, host string, names ...string) ([]dockerStat, error) {
@@ -408,19 +420,32 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 	// The other containers' peaks do not get old: they are reported while
 	// the containers are known, also when the last stats read is stale (a
 	// stressed machine reads every 30 s, up to 2 min after a failed read;
-	// review O1). What they use now does get old: without a fresh read it
-	// is not reported, so all of their peaks count as memory they may take.
+	// review O1). What they hold and give back stands for othersStaleKeep
+	// after the last read, marked with its age; past that it is not
+	// reported, and all of their peaks count as memory they may take.
 	if !d.othersAt.IsZero() {
-		fresh := host.Time.Sub(d.othersAt) <= dockerStatsFresh
+		age := host.Time.Sub(d.othersAt)
+		kept := age <= othersStaleKeep
 		rm.OthersBooked = d.othersBooked
-		if fresh {
-			// A rest is judged by readings: without a fresh one nothing is
-			// given back (SPEC §6.3, "a container at rest is booked by its use").
+		if age > dockerStatsFresh {
+			rm.OthersAgeS = int64(age / time.Second)
+		}
+		if kept {
 			rm.OthersUsed, rm.OthersLent = d.othersUsed, d.othersLent
+			if d.statsAt.IsZero() || host.Time.Sub(d.statsAt) > dockerStatsFresh {
+				// The scheduler takes what they may still take, their
+				// count less what they hold, off this figure: what they
+				// hold must be off it too, or a stale read would promise
+				// it again (SPEC §6.3).
+				rm.MemAvailable = max(0, rm.MemAvailable-d.othersUsed)
+			}
 		}
 		for _, o := range d.othersList {
-			if !fresh {
-				o.Used, o.Lends = 0, 0
+			if !kept {
+				o.Used, o.Lends, o.Kept = 0, 0, false
+				o.AgeS = max(o.AgeS, 0) + rm.OthersAgeS
+			} else if o.AgeS > 0 {
+				o.AgeS += rm.OthersAgeS
 			}
 			rm.Others = append(rm.Others, o)
 		}

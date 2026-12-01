@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/hafencity-dev/kran/internal/dockercli"
 )
 
 // dockerAPI is a minimal Docker Engine API client over the daemon's unix
@@ -141,24 +143,10 @@ type statsSample struct {
 }
 
 // statsNeed is what of a container's memory the kernel cannot take back
-// (statsSample.need), from Docker's memory_stats: cgroup v2 names the file
-// LRUs active_file and inactive_file, v1 total_active_file and
-// total_inactive_file.
+// (statsSample.need; dockercli.HeldMemory, which the node counts the
+// containers jobs left running by too).
 func statsNeed(usage int64, st map[string]int64) (int64, bool) {
-	act, okA := st["active_file"]
-	inact, okI := st["inactive_file"]
-	if !okA && !okI {
-		act, okA = st["total_active_file"]
-		inact, okI = st["total_inactive_file"]
-	}
-	if !okA && !okI {
-		return 0, false
-	}
-	n := usage - act - inact
-	if n < 0 {
-		return 0, true
-	}
-	return n, true
+	return dockercli.HeldMemory(usage, st)
 }
 
 // stats returns one stats sample of a running container.

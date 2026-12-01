@@ -41,7 +41,7 @@ func readAt(d *dockerProbe, now time.Time, id string, mem int64) {
 
 const startedA = "2026-11-29T20:00:00Z"
 
-func TestARestartKeepsALiveContainersPeakAndRest(t *testing.T) {
+func TestARestartKeepsALiveContainersPeakAndRecentUse(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC)
 	d := daemonFor(dir, nil, map[string]string{"db": startedA})
@@ -51,8 +51,8 @@ func TestARestartKeepsALiveContainersPeakAndRest(t *testing.T) {
 		readAt(d, now, "db", 400<<20)
 	}
 	before := d.othersList
-	if len(before) != 1 || before[0].Counted != restBooking(400<<20) && before[0].Counted != 3<<30 || before[0].Lends == 0 {
-		t.Fatalf("before the restart: %+v, want db at rest with a lend", before)
+	if len(before) != 1 || before[0].Counted != 3<<30 || before[0].Lends != 3<<30-recentBooking(400<<20) {
+		t.Fatalf("before the restart: %+v, want db counted by its recent use", before)
 	}
 	// The daemon restarts: a new probe over the same directory, its first read 5 s later.
 	d2 := daemonFor(dir, nil, map[string]string{"db": startedA})
@@ -62,9 +62,9 @@ func TestARestartKeepsALiveContainersPeakAndRest(t *testing.T) {
 		t.Fatalf("after the restart: %+v, want the 3 GiB peak kept (not its 400 MiB use)", d2.othersList)
 	}
 	if d2.othersList[0].Lends != before[0].Lends {
-		t.Fatalf("after the restart it lends %d, before %d: the rest is kept", d2.othersList[0].Lends, before[0].Lends)
+		t.Fatalf("after the restart it lends %d, before %d: its recent use is kept", d2.othersList[0].Lends, before[0].Lends)
 	}
-	// A higher reading brings the peak back as before.
+	// A reading above its old peak is its peak, counted whole.
 	now = now.Add(dockerStatsEvery)
 	readAt(d2, now, "db", 3500<<20)
 	if d2.othersList[0].Lends != 0 || d2.othersList[0].Counted != 3500<<20 {
@@ -72,7 +72,7 @@ func TestARestartKeepsALiveContainersPeakAndRest(t *testing.T) {
 	}
 }
 
-func TestARestartAfterALongGapKeepsThePeakButNotTheRest(t *testing.T) {
+func TestARestartAfterALongGapKeepsThePeakButNotTheRecentUse(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC)
 	d := daemonFor(dir, nil, map[string]string{"db": startedA})
@@ -134,7 +134,7 @@ func TestAChangedContainerStartsFresh(t *testing.T) {
 
 func TestACorruptStateFileIsIgnoredWithALogLine(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, othersStateFile), []byte(`{"version":1,"containers":{"db":`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, othersStateFile), []byte(`{"version":2,"containers":{"db":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var logs []string
@@ -173,15 +173,14 @@ func TestTheStateIsBoundedAndKranOwnAreLeftOut(t *testing.T) {
 	}
 }
 
-// A reading that ends or changes the quiet stretch is saved at once, not
-// within the minute: a restart then never finds a rest earlier than the
-// daemon's own.
-func TestAChangeOfTheQuietStretchIsSavedAtOnce(t *testing.T) {
+// A reading that changes what a container counts at is saved at once, not
+// within the minute: a restart then never finds less than the daemon knew.
+func TestAChangeOfTheRecentUseIsSavedAtOnce(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC)
 	d := daemonFor(dir, nil, map[string]string{"db": startedA})
 	readAt(d, now, "db", 3<<30)
-	for i := 0; i < 12; i++ { // a minute of rest-less quiet
+	for i := 0; i < 12; i++ { // a minute of quiet
 		now = now.Add(dockerStatsEvery)
 		readAt(d, now, "db", 400<<20)
 	}
@@ -197,5 +196,24 @@ func TestAChangeOfTheQuietStretchIsSavedAtOnce(t *testing.T) {
 	}
 	if !kept {
 		t.Fatalf("restored buckets %+v, want the 2 GiB reading kept", d2.others["db"].spans)
+	}
+}
+
+// An older kran's file holds peaks that counted page cache: they are not
+// read, and the log says why.
+func TestAnOlderKransPeaksAreNotRead(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"version":1,"containers":{"db":{"started":"` + startedA + `","created_by":"0hjobgone","peak":4294967296}}}`
+	if err := os.WriteFile(filepath.Join(dir, othersStateFile), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	d := daemonFor(dir, &logs, map[string]string{"db": startedA})
+	readAt(d, time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC), "db", 300<<20)
+	if d.othersList[0].Counted != 300<<20 {
+		t.Fatalf("counts %d, want what it holds", d.othersList[0].Counted)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "counted page cache") {
+		t.Fatalf("logs %q", logs)
 	}
 }

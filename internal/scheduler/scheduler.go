@@ -135,8 +135,11 @@ type Snapshot struct {
 	// Guard says, node → runtime → a few words, why a job in such a runtime
 	// must also fit the host's live memory in full just now (SPEC §6.3,
 	// guard). No entry while the runtime's own room decides.
-	Guard   map[string]map[proto.RuntimeKind]string
-	Running map[string]int // node → jobs
+	Guard map[string]map[proto.RuntimeKind]string
+	// OthersCounted is node → runtime → what this scheduler counts now for
+	// the containers jobs left running there (SPEC §6.3).
+	OthersCounted map[string]map[proto.RuntimeKind]int64
+	Running       map[string]int // node → jobs
 	// HoldInUse is node → what the jobs of its hold class booked there
 	// (SPEC §6.12), for nodes that hold room back.
 	HoldInUse map[string]proto.Resources
