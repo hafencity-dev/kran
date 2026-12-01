@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -11,16 +12,23 @@ import (
 
 // Setting submit.scans_at_once pins a machine to this version or newer (an
 // older daemon does not start on a key it does not know, SPEC §5), so only
-// its owner writes it: nothing kran ships may. The key is named in the
-// code that declares, checks and reads it, and nowhere else: no installer,
-// no setup step, no doctor fix line.
+// its owner writes it: nothing kran ships may. The key, and the Go field
+// ScansAtOnce that holds it (a setup step, a doctor fix or an installer
+// helper could set the field and Save would write the key without naming
+// it), are named in the code that declares, checks and reads them, and
+// nowhere else; and no code kran ships assigns the field, also there.
 func TestNothingKranShipsWritesOrAdvisesTheScansSetting(t *testing.T) {
-	const key = "scans_at_once"
+	const key, field = "scans_at_once", "ScansAtOnce"
+	// An assignment to the field (`x.ScansAtOnce = 2`, `+=`, `++`), or a
+	// composite literal that sets it, other than the daemon's own copy of
+	// what it read (internal/daemon/config.go, NodeConfig).
+	assign := regexp.MustCompile(`\.` + field + `\s*(=[^=]|\+=|-=|\+\+)`)
+	literal := regexp.MustCompile(`\b` + field + `\s*:`)
 	root := filepath.Join("..", "..")
 	if _, err := os.Stat(filepath.Join(root, "install.sh")); err != nil {
 		t.Fatalf("not the repository root: %v", err)
 	}
-	var named []string
+	var named, fieldNamed, writes []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -44,12 +52,19 @@ func TestNothingKranShipsWritesOrAdvisesTheScansSetting(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
 		if strings.Contains(string(b), key) {
-			rel, err := filepath.Rel(root, p)
-			if err != nil {
-				return err
-			}
-			named = append(named, filepath.ToSlash(rel))
+			named = append(named, rel)
+		}
+		if strings.Contains(string(b), field) {
+			fieldNamed = append(fieldNamed, rel)
+		}
+		if assign.Match(b) || (literal.Match(b) && rel != "internal/daemon/config.go") {
+			writes = append(writes, rel)
 		}
 		return nil
 	})
@@ -60,6 +75,14 @@ func TestNothingKranShipsWritesOrAdvisesTheScansSetting(t *testing.T) {
 	slices.Sort(named)
 	if !slices.Equal(named, want) {
 		t.Errorf("%s is named in %v, want only %v: setting it pins a machine to this version, so no installer, setup step or doctor fix line may write or advise it", key, named, want)
+	}
+	wantField := []string{"internal/config/config.go", "internal/daemon/config.go"}
+	slices.Sort(fieldNamed)
+	if !slices.Equal(fieldNamed, wantField) {
+		t.Errorf("the field %s is named in %v, want only %v: a setup step, doctor fix or installer that sets it makes Save write %s", field, fieldNamed, wantField, key)
+	}
+	if len(writes) > 0 {
+		t.Errorf("%v set the field %s: only the machine's owner may set %s", writes, field, key)
 	}
 }
 
