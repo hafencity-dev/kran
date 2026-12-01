@@ -110,6 +110,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		JobID: e.id, Mode: "remote", Node: node, Runtime: p.Runtime, Reason: p.Reason, Estimate: job.Estimate,
 		StdinLimit: e.stdinLimit(),
 	})
+	d.sayLoopback(e, node)
 
 	// The workspace is scanned before the target is asked for room: a
 	// scan holds nothing there, so a slow one (a loaded origin, a large

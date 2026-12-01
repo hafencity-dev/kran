@@ -711,6 +711,10 @@ type NodeState struct {
 	// submitted, as its last spool pass counted it (SPEC §6.2); nil until
 	// one ran, or from an older node. kran doctor reads it.
 	OriginSpool *OriginSpoolStatus `json:"origin_spool,omitempty"`
+	// LoopbackRefusal: how a closed port on the node's own loopback
+	// answered its daemon's last probe (SPEC §6.14); nil until one ran, or
+	// from an older node: unknown.
+	LoopbackRefusal *LoopbackRefusal `json:"loopback_refusal,omitempty"`
 }
 
 // The host OS's memory pressure levels (NodeMetrics.MemPressureLevel).

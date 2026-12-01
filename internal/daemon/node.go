@@ -14,6 +14,7 @@ import (
 
 	"github.com/hafencity-dev/kran/internal/estimate"
 	"github.com/hafencity-dev/kran/internal/execenv"
+	"github.com/hafencity-dev/kran/internal/loopback"
 	"github.com/hafencity-dev/kran/internal/metrics"
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/scheduler"
@@ -82,6 +83,9 @@ type Timing struct {
 	// (3 s). A peer's answer older than 3 MeshEvery is not shown as live.
 	MeshEvery time.Duration
 	MeshAsk   time.Duration
+	// LoopbackEvery: how often the closed-loopback-port probe runs again
+	// after the one at start (30 min, SPEC §6.14).
+	LoopbackEvery time.Duration
 }
 
 // DefaultTiming are the production values.
@@ -114,6 +118,7 @@ func DefaultTiming() Timing {
 		ShutdownTimeout:  5 * time.Second,
 		MeshEvery:        5 * time.Second,
 		MeshAsk:          3 * time.Second,
+		LoopbackEvery:    30 * time.Minute,
 	}
 }
 
@@ -155,9 +160,12 @@ type Deps struct {
 	// NetSignature summarizes this machine's network addresses; a change
 	// makes disconnected peers retry at once (nil: the real interfaces).
 	NetSignature func() string
-	Now          func() time.Time
-	Logf         func(format string, args ...any)
-	Timing       Timing
+	// LoopbackProbe reads how a closed loopback port answers here (SPEC
+	// §6.14; nil: this machine's network).
+	LoopbackProbe func(context.Context) proto.LoopbackRefusal
+	Now           func() time.Time
+	Logf          func(format string, args ...any)
+	Timing        Timing
 }
 
 // Daemon is one node's daemon.
@@ -167,6 +175,8 @@ type Daemon struct {
 	originOver atomic.Bool
 	// originSpool: the last pass's count, for the node's state (doctor).
 	originSpool atomic.Pointer[proto.OriginSpoolStatus]
+	// loopback: the last closed-port reading (nil until one ran).
+	loopback atomic.Pointer[proto.LoopbackRefusal]
 	// strayAsks counts reattach requests that were unreadable or for a job
 	// this daemon does not hold (restored jobs' wait-end log).
 	strayAsks atomic.Int64
@@ -254,6 +264,12 @@ func New(deps Deps) (*Daemon, error) {
 	}
 	if deps.NetSignature == nil {
 		deps.NetSignature = netSignature
+	}
+	if deps.LoopbackProbe == nil {
+		deps.LoopbackProbe = loopback.Prober{}.Probe
+	}
+	if deps.Timing.LoopbackEvery <= 0 {
+		deps.Timing.LoopbackEvery = DefaultTiming().LoopbackEvery
 	}
 	if deps.Config.Name == "" {
 		deps.Config.Name = defaultNodeName()
@@ -347,6 +363,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.goLoop(d.peers.run)
 	d.goLoop(d.meshLoop)
 	d.goLoop(d.janitorLoop)
+	d.goLoop(d.loopbackLoop)
 	if d.deps.Slice != nil {
 		d.goLoop(d.sliceLoop)
 	}

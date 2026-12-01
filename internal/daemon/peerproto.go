@@ -306,6 +306,8 @@ type peerStatus struct {
 	EvictedToday    int `json:"evicted_today,omitempty"`
 	RuntimeOOMToday int `json:"runtime_oom_today,omitempty"`
 	OwnCapToday     int `json:"own_cap_today,omitempty"`
+	// LoopbackRefusal: proto.NodeState's (SPEC §6.14).
+	LoopbackRefusal *proto.LoopbackRefusal `json:"loopback_refusal,omitempty"`
 	// HoldLoans, KnowsHoldLoans: proto.NodeState's (SPEC §6.12).
 	HoldLoans      *proto.HoldLoans `json:"hold_loans,omitempty"`
 	KnowsHoldLoans bool             `json:"knows_hold_loans,omitempty"`

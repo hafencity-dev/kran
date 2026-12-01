@@ -772,6 +772,8 @@ func (d *Daemon) localEnvelope(e *jobEntry, p scheduler.Placement) *proto.LocalE
 func (d *Daemon) runLocal(ctx context.Context, e *jobEntry, p scheduler.Placement) *proto.Exit {
 	job := e.snapshot()
 	env := d.localEnvelope(e, p)
+	// Before the decision, which starts the command: the line comes first.
+	d.sayLoopback(e, d.self)
 	e.sendFrame(proto.FrameDecision, proto.Decision{
 		JobID: e.id, Mode: "local", Node: d.self, Runtime: proto.RuntimeNative,
 		Reason: p.Reason, Envelope: env, Estimate: job.Estimate,

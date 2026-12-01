@@ -55,6 +55,9 @@ type jobEntry struct {
 	// exitReported: the CLI sent the exit of a local job (its disconnect
 	// right after is not a cancel).
 	exitReported bool
+	// loopbackSaid: the nodes whose closed-port reading this job's output
+	// was already told (sayLoopback).
+	loopbackSaid map[string]bool
 
 	cancelOnce   sync.Once
 	cancelCh     chan struct{}

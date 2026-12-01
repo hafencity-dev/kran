@@ -1,0 +1,66 @@
+package cli
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
+)
+
+// kran status says on a machine's line that its closed 127.0.0.1 ports do
+// not refuse, and says nothing of any other reading, nor of an offline
+// machine (SPEC §6.14).
+func TestStatusSaysClosedPortsThatDoNotRefuse(t *testing.T) {
+	hangs := &proto.LoopbackRefusal{State: proto.LoopbackHangs, WSL: true, IPv6: proto.LoopbackReading{State: proto.LoopbackOK}}
+	st := &proto.State{Self: "here", Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "here"}, Self: true, Status: proto.NodeOnline,
+			LoopbackRefusal: &proto.LoopbackRefusal{State: proto.LoopbackOK}},
+		{Info: proto.NodeInfo{Name: "pc"}, Status: proto.NodeDraining, LoopbackRefusal: hangs},
+		{Info: proto.NodeInfo{Name: "gone"}, Status: proto.NodeOffline, LoopbackRefusal: hangs},
+		{Info: proto.NodeInfo{Name: "old"}, Status: proto.NodeOnline},
+		{Info: proto.NodeInfo{Name: "odd"}, Status: proto.NodeOnline, LoopbackRefusal: &proto.LoopbackRefusal{State: proto.LoopbackUnknown}},
+	}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, time.Now())
+	const want = " · closed 127.0.0.1 ports do not refuse here (WSL mirrored networking): tests that expect a refusal wait about two minutes; ::1 refuses"
+	var said []string
+	for _, l := range strings.Split(out.String(), "\n") {
+		if strings.Contains(l, "do not refuse") {
+			said = append(said, l)
+		}
+	}
+	if len(said) != 1 || !strings.HasPrefix(said[0], "pc ") || !strings.Contains(said[0], want) {
+		t.Fatalf("status:\n%s", out.String())
+	}
+}
+
+// The daemon's line about closed ports is an ordinary notice: kran run
+// prints it once with its prefix, -q hides it, --json-events carries it.
+func TestClosedPortNoticeFollowsQuiet(t *testing.T) {
+	const msg = "closed 127.0.0.1 ports do not refuse on pc: tests that expect a refusal wait about two minutes"
+	for _, mode := range []string{"plain", "quiet", "json"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newFakeSession()
+			h := newHarness(t, &fakeClient{sessions: []*fakeSession{s}}, "true")
+			h.r.flags.Quiet = mode == "quiet"
+			h.r.flags.JSONEvents = mode == "json"
+			go func() {
+				s.push(proto.FrameDecision, proto.Decision{JobID: "j", Mode: "remote", Node: "pc"})
+				s.push(proto.FrameNotice, proto.Notice{Kind: "info", Message: msg, JobID: "j"})
+				s.push(proto.FramePhase, proto.Phase{State: proto.JobRunning})
+				s.push(proto.FrameExit, proto.Exit{JobID: "j", Code: 0, State: proto.JobSucceeded})
+			}()
+			if code := h.run(t); code != 0 {
+				t.Fatal(code, h.stderr.String())
+			}
+			errs := h.stderr.String()
+			want := map[string]int{"plain": 1, "quiet": 0, "json": 1}[mode]
+			if strings.Count(errs, msg) != want || mode == "plain" && !strings.Contains(errs, "kran: "+msg+"\n") {
+				t.Fatalf("stderr:\n%s", errs)
+			}
+		})
+	}
+}

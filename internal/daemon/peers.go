@@ -884,6 +884,7 @@ func (p *peer) nodeState() proto.NodeState {
 	ns.EvictedToday, ns.RuntimeOOMToday, ns.OwnCapToday = st.EvictedToday, st.RuntimeOOMToday, st.OwnCapToday
 	ns.HoldLoans, ns.KnowsHoldLoans = st.HoldLoans, st.KnowsHoldLoans
 	ns.ReserveBy, ns.ReserveAt = st.ReserveBy, st.ReserveAt
+	ns.LoopbackRefusal = st.LoopbackRefusal
 	for _, g := range st.Guests {
 		if g.Origin != d.self {
 			ns.Guests = append(ns.Guests, g)

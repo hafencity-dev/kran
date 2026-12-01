@@ -270,3 +270,26 @@ func (c *checker) checkOriginSpool() {
 	c.add(Result{ID: "origin.spool", Title: "job output kept here", Level: Warn, Detail: detail + "; over it: " + why,
 		Fix: "raise runtime.origin_spool_budget, or stream large artifacts another way than through stdout"})
 }
+
+// checkLoopback warns about every machine whose closed 127.0.0.1 ports do
+// not refuse, by its own daemon's reading (SPEC §6.14); it says nothing of
+// any other reading, nor of an offline machine or an older kran.
+func (c *checker) checkLoopback() {
+	if c.state == nil {
+		return
+	}
+	for _, n := range c.state.Nodes {
+		if c.o.Node != "" && n.Info.Name != c.o.Node || n.Status == proto.NodeOffline {
+			continue
+		}
+		detail := n.LoopbackRefusal.Words("here")
+		if detail == "" {
+			continue
+		}
+		if n.LoopbackRefusal.WSL {
+			detail += " (upstream bug microsoft/WSL#10855)"
+		}
+		c.add(Result{ID: "loopback.refusal", Title: "closed loopback ports on " + n.Info.Name, Level: Warn, Node: n.Info.Name, Detail: detail,
+			Fix: "kran changes no routing or network setting; the machine's owner chooses a cure (kran's SPEC §6.14 names three)"})
+	}
+}
