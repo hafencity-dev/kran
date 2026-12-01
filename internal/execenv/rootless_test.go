@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -105,16 +106,47 @@ func TestAccessCheckNamesAWorkspaceTheJobCannotWrite(t *testing.T) {
 	}
 }
 
-// A rootless daemon's job containers get no kill score from kran, and the
-// runtime says so (proto.Runtime.NoKillScore), so no idle job lends its
-// memory there (SPEC §6.3); a rootful one's do.
-func TestNoKillScoreOnRootlessDocker(t *testing.T) {
+// kran gives a borrower's container its kill score on rootless Docker too
+// (a raise needs no privilege; measured 2026-12-01: 1000 read back over an
+// inherited 200), so the runtime says no_kill_score=false there as on
+// rootful Docker, and an idle job's room is lent there (SPEC §6.3).
+func TestBorrowerKillScoreOnRootlessDocker(t *testing.T) {
 	rootless := dockerInfo{SecurityOptions: []string{"name=seccomp,profile=builtin", "name=rootless", "name=cgroupns"}}
 	rootful := dockerInfo{SecurityOptions: []string{"name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"}}
-	if !noKillScore(rootless) {
-		t.Error("rootless Docker: borrowers get a kill score, want none")
+	if noKillScore(rootless) || noKillScore(rootful) {
+		t.Errorf("no_kill_score rootless %v, rootful %v; want false for both", noKillScore(rootless), noKillScore(rootful))
 	}
-	if noKillScore(rootful) {
-		t.Error("rootful Docker: borrowers get no kill score, want 1000")
+	if score, ok := ctrOOMScore(&superSpec{Borrower: true}, true); !ok || score != 1000 {
+		t.Errorf("a borrower on rootless Docker gets %d %v, want 1000", score, ok)
+	}
+	for _, spec := range []superSpec{{LendsMem: true}, {Kept: true, NodeLendsMem: true}, {MemMax: gib}, {}} {
+		if score, ok := ctrOOMScore(&spec, true); ok && score >= ctrOOMScoreBorrower {
+			t.Errorf("%+v on rootless Docker gets %d, not below a borrower's 1000", spec, score)
+		}
+	}
+}
+
+// TestBorrowerKillScoreInRealRootlessContainer (KRAN_TEST_DOCKER=1, a
+// rootless daemon): the borrower's score reaches the container's
+// processes, as the kernel reads it.
+func TestBorrowerKillScoreInRealRootlessContainer(t *testing.T) {
+	dockerTests(t)
+	cli := dockerCLIForTests()
+	out, err := exec.Command(cli, "info", "--format", "{{json .SecurityOptions}}").Output()
+	if err != nil || !strings.Contains(string(out), "name=rootless") {
+		t.Skip("needs a rootless Docker daemon; this one is not (or not reachable)")
+	}
+	const image = "alpine:3.24.3"
+	if exec.Command(cli, "image", "inspect", image).Run() != nil {
+		t.Skipf("image %s not present (no pull in tests)", image)
+	}
+	args := append([]string{"run", "--rm", "--pull", "never", "--label", "kran.ns=kran-test"}, ctrLimitArgs(&superSpec{MemMax: 256 << 20, CPUs: 1, CPUAskCap: true, Borrower: true}, true)...)
+	args = append(args, image, "cat", "/proc/self/oom_score_adj")
+	got, err := exec.Command(cli, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("docker %q: %v: %s", args, err, got)
+	}
+	if s := strings.TrimSpace(string(got)); s != "1000" {
+		t.Errorf("oom_score_adj of a borrower on rootless Docker %q, want 1000", s)
 	}
 }

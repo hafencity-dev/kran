@@ -344,9 +344,10 @@ func TestLendIdleJobKeepsItsAskBesideNativeJobsOnLinux(t *testing.T) {
 }
 
 // A node whose container runtime gives borrowers no kill score (SPEC §6.3,
-// rootless Docker: proto.Runtime.NoKillScore): an idle container job keeps
-// its memory ask there, and a borrower waits; on a node whose runtime sets
-// the score (rootful) the same job is booked by its use.
+// proto.Runtime.NoKillScore; none in this version, where rootless Docker
+// takes the borrower's raise too): an idle container job keeps its memory
+// ask there, and a borrower waits; on a node whose runtime sets the score
+// the same job is booked by its use.
 func TestLendIdleJobKeepsItsAskWhereBorrowersHaveNoKillScore(t *testing.T) {
 	idle := proto.Resources{CPUs: 0.01, Mem: 40 << 20}
 	for _, tc := range []struct {
@@ -354,8 +355,8 @@ func TestLendIdleJobKeepsItsAskWhereBorrowersHaveNoKillScore(t *testing.T) {
 		noScore bool
 		want    int64
 	}{
-		{"rootless", true, askA.Mem},
-		{"rootful", false, idle.Mem},
+		{"no kill score", true, askA.Mem},
+		{"scored", false, idle.Mem},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := lendSetupUse(t, func(n *proto.NodeState) {
@@ -364,7 +365,7 @@ func TestLendIdleJobKeepsItsAskWhereBorrowersHaveNoKillScore(t *testing.T) {
 			}, idle)
 			e.step(10*time.Minute, idle)
 			if b := e.booked(); b.Mem != tc.want {
-				t.Fatalf("an idle container job on a %s node books %s, want %s", tc.name, fmtBytes(b.Mem), fmtBytes(tc.want))
+				t.Fatalf("an idle container job on a node whose borrowers get %s books %s, want %s", tc.name, fmtBytes(b.Mem), fmtBytes(tc.want))
 			}
 			if tc.noScore {
 				pending(t, e.s.Submit(bJob(rerunnable())))

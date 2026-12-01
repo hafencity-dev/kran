@@ -1438,9 +1438,11 @@ never has a booking lent, by any scheduler.
   measurement already holds. When that work or the job itself grows, its
   booking follows at the next reading (its use plus what it grew),
   admission stops while the node is short (then every job counts its ask),
-  and within one kernel's kill order a borrower goes before a lender
-  where kran sets the scores (native jobs, rootful Docker; not rootless
-  Docker, where its containers keep the daemon's score).
+  and within one kernel's kill order a borrower goes before a lender:
+  kran gives a borrower 1000 on native jobs and on rootful and rootless
+  Docker alike (on rootless Docker only the borrower's score is set, a
+  raise above the daemon's inherited one, measured 2026-12-01: 200
+  inherited, 1000 read back; every other job keeps the inherited score).
   A job inside its warm-up books as before.
   *The exception:* on a Linux node while a native kran job is booked
   there, an idle job keeps its memory ask, as before 2026-12-01 (native or
@@ -1459,10 +1461,12 @@ never has a booking lent, by any scheduler.
   every job's ask): the same mechanism ends that native job when a
   *working* lender grows back faster than its booking follows; a native
   borrower is inside the slice, first there, and borrows as before.
-  The same holds on a node whose container runtime gives borrowers no kill
-  score (`no_kill_score` in its runtime, rootless Docker): an idle job
+  The same holds on a node whose container runtime says it gives
+  borrowers no kill score (`no_kill_score` in its runtime): an idle job
   there keeps its memory ask, since a lender waking into the machine's
-  out-of-memory could be the job the kernel ends.
+  out-of-memory could be the job the kernel ends. No runtime of this
+  version says so (rootless Docker takes the borrower's raise); the field
+  stays for a runtime that cannot.
   The scheduler of the node itself knows every job booked there and
   decides admission by this rule; an origin that does not know the node's
   native jobs may see more room there and is refused (`busy`).
@@ -3396,7 +3400,12 @@ cache, as an older target does.
   `labels` Docker would take instead loses the label). It sends every request with `Connection:
   close`, one request per connection, so nothing follows a request unread.
   Updates, execs and every other request pass unchanged. On rootless Docker
-  kran sets no score. The score is given only at create time (the `docker
+  kran sets only a borrower's 1000 (and the proxy raises what a borrower
+  creates to it): a raise above the daemon's own score needs no privilege
+  (measured 2026-12-01 on a rootless node: a container inherits 200, and
+  `--oom-score-adj 1000` reads back 1000), while 900, 500, 100 or 50 may
+  lie below the inherited score and be refused, so the others keep it and
+  a borrower still goes first. The score is given only at create time (the `docker
   run` of a job container kran creates, a job's create request through the
   proxy): never with `docker update`, never through `/proc`, never to a
   container kran finds or did not start.

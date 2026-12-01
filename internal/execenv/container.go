@@ -1062,8 +1062,12 @@ func (m *manager) dockerMaps(ctx context.Context, dk *dockerEnv, s *slot, root, 
 // kran's helpers (sync helper, cache trim) stay at 0: they are small, so
 // they come after every job, and a negative score would rank them above
 // the machine's own containers and fail on rootless Docker. Raising a
-// score needs no privilege; on rootless Docker kran leaves it to the
-// daemon's own (inherited) score, as it does the nofile limit. The score
+// score needs no privilege, lowering one does: on rootless Docker a
+// container starts at the daemon's own score (200 on a node measured
+// 2026-12-01, where `--oom-score-adj 1000` read back 1000), so kran sets
+// only the borrower's 1000 there, a raise, and leaves every other job at
+// the inherited score: a borrower still goes before every other job, and
+// 100, 50 or 500 might sit below the daemon's and be refused. The score
 // is set only here, when kran creates its own job container: never with
 // `docker update`, never through /proc, never on a container kran finds.
 const (
@@ -1122,17 +1126,22 @@ func ctrCPUArgs(spec *superSpec) []string {
 	return a
 }
 
-// noKillScore reports a daemon whose job containers get no oom_score_adj
-// from kran (ctrOOMScore: rootless Docker), so a borrower there is not
-// first in the kernel's kill order (proto.Runtime.NoKillScore).
+// noKillScore reports a daemon on which kran cannot give a borrower's
+// container its kill score (ctrOOMScore), so a borrower there is not first
+// in the kernel's kill order (proto.Runtime.NoKillScore). None is left in
+// this version: rootless Docker takes the borrower's raise too.
 func noKillScore(info dockerInfo) bool {
 	_, scored := ctrOOMScore(&superSpec{Borrower: true}, info.rootless())
 	return !scored
 }
 
-// ctrOOMScore is a job container's oom_score_adj (none on rootless Docker).
+// ctrOOMScore is a job container's oom_score_adj; on rootless Docker only a
+// borrower's (a raise above the daemon's inherited score).
 func ctrOOMScore(spec *superSpec, rootless bool) (int, bool) {
 	if rootless {
+		if spec.Borrower {
+			return ctrOOMScoreBorrower, true
+		}
 		return 0, false
 	}
 	switch {
