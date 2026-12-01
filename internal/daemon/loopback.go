@@ -33,10 +33,12 @@ func (d *Daemon) loopbackLoop(ctx context.Context) {
 	}
 }
 
-// sayLoopback adds one notice to a job's output when it is placed on a node
-// whose closed 127.0.0.1 ports do not refuse (SPEC §6.14), once per job and
-// node, so that whoever reads a slow or red test sees why where it ran. It
-// is a notice like any other: kran run --quiet hides it.
+// sayLoopback adds one notice to a job's output once its command runs on a
+// node whose closed 127.0.0.1 ports do not refuse (SPEC §6.14), once per job
+// and node, so that whoever reads a slow or red test sees why where it ran.
+// Never earlier: a job that waits or fails to start does not end on this
+// line, which a caller would read as kran's reason. It is a notice like any
+// other: kran run --quiet hides it.
 func (d *Daemon) sayLoopback(e *jobEntry, node string) {
 	var r *proto.LoopbackRefusal
 	if node == d.self {

@@ -22,6 +22,16 @@ type LoopbackRefusal struct {
 	At  time.Time `json:"at"` // when it was read, by the node's clock
 }
 
+// LoopbackWords is the node's reading in words, as the answering machine
+// shows it: "here" on its own line, the node's name on any other.
+func (n NodeState) LoopbackWords() string {
+	where := "on " + n.Info.Name
+	if n.Self {
+		where = "here"
+	}
+	return n.LoopbackRefusal.Words(where)
+}
+
 // LoopbackReading is one address's answer.
 type LoopbackReading struct {
 	State string  `json:"state"`
@@ -38,15 +48,16 @@ func (r *LoopbackRefusal) Reading() string {
 
 // Words is the one clause kran says about a node whose closed 127.0.0.1
 // ports do not refuse, with where naming the node ("here", "on pc"); ""
-// for every other reading. It names WSL's mirrored networking only on a
-// WSL kernel, and says of ::1 only what was read.
+// for every other reading. On a WSL kernel it says so and that mirrored
+// networking does this: an inference, the networking mode is not read. It
+// says of ::1 only what was read.
 func (r *LoopbackRefusal) Words(where string) string {
 	if r.Reading() != LoopbackHangs {
 		return ""
 	}
 	s := "closed 127.0.0.1 ports do not refuse " + where
 	if r.WSL {
-		s += " (WSL mirrored networking)"
+		s += " (a WSL kernel; this is what mirrored networking does)"
 	}
 	s += ": tests that expect a refusal wait about two minutes"
 	switch r.IPv6.State {

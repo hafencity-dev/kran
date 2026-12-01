@@ -16,7 +16,8 @@ func TestStatusSaysClosedPortsThatDoNotRefuse(t *testing.T) {
 	hangs := &proto.LoopbackRefusal{State: proto.LoopbackHangs, WSL: true, IPv6: proto.LoopbackReading{State: proto.LoopbackOK}}
 	st := &proto.State{Self: "here", Nodes: []proto.NodeState{
 		{Info: proto.NodeInfo{Name: "here"}, Self: true, Status: proto.NodeOnline,
-			LoopbackRefusal: &proto.LoopbackRefusal{State: proto.LoopbackOK}},
+			LoopbackRefusal: hangs},
+		{Info: proto.NodeInfo{Name: "fine"}, Status: proto.NodeOnline, LoopbackRefusal: &proto.LoopbackRefusal{State: proto.LoopbackOK}},
 		{Info: proto.NodeInfo{Name: "pc"}, Status: proto.NodeDraining, LoopbackRefusal: hangs},
 		{Info: proto.NodeInfo{Name: "gone"}, Status: proto.NodeOffline, LoopbackRefusal: hangs},
 		{Info: proto.NodeInfo{Name: "old"}, Status: proto.NodeOnline},
@@ -25,14 +26,16 @@ func TestStatusSaysClosedPortsThatDoNotRefuse(t *testing.T) {
 	var out bytes.Buffer
 	a := &App{Out: &out, Err: &out}
 	a.printStatus(st, time.Now())
-	const want = " · closed 127.0.0.1 ports do not refuse here (WSL mirrored networking): tests that expect a refusal wait about two minutes; ::1 refuses"
+	const tail = " (a WSL kernel; this is what mirrored networking does): tests that expect a refusal wait about two minutes; ::1 refuses"
 	var said []string
 	for _, l := range strings.Split(out.String(), "\n") {
 		if strings.Contains(l, "do not refuse") {
 			said = append(said, l)
 		}
 	}
-	if len(said) != 1 || !strings.HasPrefix(said[0], "pc ") || !strings.Contains(said[0], want) {
+	if len(said) != 2 ||
+		!strings.HasPrefix(said[0], "here (this machine) ") || !strings.Contains(said[0], " · closed 127.0.0.1 ports do not refuse here"+tail) ||
+		!strings.HasPrefix(said[1], "pc ") || !strings.Contains(said[1], " · closed 127.0.0.1 ports do not refuse on pc"+tail) {
 		t.Fatalf("status:\n%s", out.String())
 	}
 }

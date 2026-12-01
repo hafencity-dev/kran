@@ -563,7 +563,8 @@ func TestDoctorWarnsOverClosedPortsThatDoNotRefuse(t *testing.T) {
 		return &proto.LoopbackRefusal{State: proto.LoopbackHangs, WSL: wsl, IPv6: proto.LoopbackReading{State: proto.LoopbackOK}}
 	}
 	st := &proto.State{Nodes: []proto.NodeState{
-		{Info: proto.NodeInfo{Name: "me"}, Self: true, Status: proto.NodeOnline, LoopbackRefusal: &proto.LoopbackRefusal{State: proto.LoopbackOK}},
+		{Info: proto.NodeInfo{Name: "me"}, Self: true, Status: proto.NodeOnline, LoopbackRefusal: hangs(false)},
+		{Info: proto.NodeInfo{Name: "fine"}, Status: proto.NodeOnline, LoopbackRefusal: &proto.LoopbackRefusal{State: proto.LoopbackOK}},
 		{Info: proto.NodeInfo{Name: "pc"}, Status: proto.NodeOnline, LoopbackRefusal: hangs(true)},
 		{Info: proto.NodeInfo{Name: "box"}, Status: proto.NodeOnline, LoopbackRefusal: hangs(false)},
 		{Info: proto.NodeInfo{Name: "gone"}, Status: proto.NodeOffline, LoopbackRefusal: hangs(true)},
@@ -579,20 +580,20 @@ func TestDoctorWarnsOverClosedPortsThatDoNotRefuse(t *testing.T) {
 			got = append(got, r)
 		}
 	}
-	const words = "closed 127.0.0.1 ports do not refuse here"
-	if len(got) != 2 || got[0].Node != "pc" || got[1].Node != "box" {
-		t.Fatalf("%+v, want pc and box", got)
+	if len(got) != 3 || got[0].Node != "me" || got[1].Node != "pc" || got[2].Node != "box" {
+		t.Fatalf("%+v, want me, pc and box", got)
 	}
-	for _, r := range got {
-		if r.Level != Warn || !strings.HasPrefix(r.Detail, words) || !strings.Contains(r.Detail, "; ::1 refuses") || r.Fix == "" {
-			t.Errorf("%+v", r)
+	for i, where := range []string{"here", "on pc", "on box"} {
+		r := got[i]
+		if r.Level != Warn || !strings.HasPrefix(r.Detail, "closed 127.0.0.1 ports do not refuse "+where) || !strings.Contains(r.Detail, "; ::1 refuses") || r.Fix == "" {
+			t.Errorf("%+v, want %q", r, where)
 		}
 	}
-	if want := words + " (WSL mirrored networking): tests that expect a refusal wait about two minutes; ::1 refuses (upstream bug microsoft/WSL#10855)"; got[0].Detail != want {
-		t.Errorf("pc: %q, want %q", got[0].Detail, want)
+	if want := "closed 127.0.0.1 ports do not refuse on pc (a WSL kernel; this is what mirrored networking does): tests that expect a refusal wait about two minutes; ::1 refuses (upstream bug microsoft/WSL#10855)"; got[1].Detail != want {
+		t.Errorf("pc: %q, want %q", got[1].Detail, want)
 	}
-	if strings.Contains(got[1].Detail, "WSL") {
-		t.Errorf("box is no WSL machine: %q", got[1].Detail)
+	if strings.Contains(got[2].Detail, "WSL") {
+		t.Errorf("box is no WSL machine: %q", got[2].Detail)
 	}
 	o.Node = "box"
 	n := 0

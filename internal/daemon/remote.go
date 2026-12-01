@@ -110,7 +110,6 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		JobID: e.id, Mode: "remote", Node: node, Runtime: p.Runtime, Reason: p.Reason, Estimate: job.Estimate,
 		StdinLimit: e.stdinLimit(),
 	})
-	d.sayLoopback(e, node)
 
 	// The workspace is scanned before the target is asked for room: a
 	// scan holds nothing there, so a slow one (a loaded origin, a large
@@ -657,8 +656,14 @@ func (d *Daemon) pumpJob(ctx context.Context, e *jobEntry, node string, pc *peer
 				if json.Unmarshal(p, &ph) != nil {
 					continue
 				}
+				starts := ph.State == proto.JobRunning && !e.runs()
 				d.onRemotePhase(e, node, ph)
 				e.phase(ph)
+				if starts {
+					// Behind the running phase and before the command's
+					// first byte (SPEC §6.14).
+					d.sayLoopback(e, node)
+				}
 			case pfStdinCredit:
 				var r stdinReport
 				if json.Unmarshal(p, &r) != nil {
@@ -675,6 +680,9 @@ func (d *Daemon) pumpJob(ctx context.Context, e *jobEntry, node string, pc *peer
 				if err := json.Unmarshal(p, &x); err != nil {
 					results <- pumpResult{err: fmt.Errorf("bad exit frame: %w", err)}
 					return
+				}
+				if ranUnannounced(x) && !e.runs() {
+					d.sayLoopback(e, node)
 				}
 				results <- pumpResult{exit: &x}
 				return
@@ -756,6 +764,12 @@ func (d *Daemon) pumpJob(ctx context.Context, e *jobEntry, node string, pc *peer
 	default:
 	}
 	return res
+}
+
+// ranUnannounced reports an exit that says the command ran: a short one that
+// printed nothing may end before its running phase went out.
+func ranUnannounced(x proto.Exit) bool {
+	return !x.BeforeStart && (x.State == proto.JobSucceeded || x.State == proto.JobFailed)
 }
 
 func (d *Daemon) onRemotePhase(e *jobEntry, node string, ph proto.Phase) {

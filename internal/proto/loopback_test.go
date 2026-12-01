@@ -47,12 +47,29 @@ func TestLoopbackWords(t *testing.T) {
 		{nil, ""},
 		{&LoopbackRefusal{State: LoopbackOK, WSL: true, IPv6: LoopbackReading{State: LoopbackHangs}}, ""},
 		{&LoopbackRefusal{State: LoopbackUnknown}, ""},
-		{&LoopbackRefusal{State: LoopbackHangs, WSL: true, IPv6: LoopbackReading{State: LoopbackOK}}, base + " (WSL mirrored networking)" + wait + "; ::1 refuses"},
+		{&LoopbackRefusal{State: LoopbackHangs, WSL: true, IPv6: LoopbackReading{State: LoopbackOK}}, base + " (a WSL kernel; this is what mirrored networking does)" + wait + "; ::1 refuses"},
 		{&LoopbackRefusal{State: LoopbackHangs, IPv6: LoopbackReading{State: LoopbackHangs}}, base + wait + "; ::1 does not refuse either"},
 		{&LoopbackRefusal{State: LoopbackHangs, IPv6: LoopbackReading{State: LoopbackUnknown}}, base + wait},
 	} {
 		if got := c.r.Words("here"); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.r, got, c.want)
 		}
+	}
+}
+
+// A node's words say "here" on the answering machine's own line and name the
+// machine on any other.
+func TestNodeLoopbackWordsNameTheMachine(t *testing.T) {
+	r := &LoopbackRefusal{State: LoopbackHangs}
+	for n, want := range map[*NodeState]string{
+		{Info: NodeInfo{Name: "me"}, Self: true, LoopbackRefusal: r}: "closed 127.0.0.1 ports do not refuse here:",
+		{Info: NodeInfo{Name: "pc"}, LoopbackRefusal: r}:             "closed 127.0.0.1 ports do not refuse on pc:",
+	} {
+		if got := n.LoopbackWords(); !strings.HasPrefix(got, want) {
+			t.Errorf("%s: %q, want %q…", n.Info.Name, got, want)
+		}
+	}
+	if got := (NodeState{Info: NodeInfo{Name: "old"}}).LoopbackWords(); got != "" {
+		t.Errorf("no reading: %q", got)
 	}
 }

@@ -159,7 +159,7 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			}
 		}
 		if n.Status != proto.NodeOffline {
-			if w := n.LoopbackRefusal.Words("here"); w != "" {
+			if w := n.LoopbackWords(); w != "" {
 				detail += " · " + w
 			}
 		}

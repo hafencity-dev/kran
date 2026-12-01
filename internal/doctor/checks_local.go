@@ -282,7 +282,7 @@ func (c *checker) checkLoopback() {
 		if c.o.Node != "" && n.Info.Name != c.o.Node || n.Status == proto.NodeOffline {
 			continue
 		}
-		detail := n.LoopbackRefusal.Words("here")
+		detail := n.LoopbackWords()
 		if detail == "" {
 			continue
 		}

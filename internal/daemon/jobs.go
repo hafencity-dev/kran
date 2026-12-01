@@ -346,6 +346,14 @@ func (e *jobEntry) markPlaced(p scheduler.Placement) {
 	})
 }
 
+// runs reports whether the job's record says its command runs: also after a
+// daemon restart or a reattach, when it started in an earlier look.
+func (e *jobEntry) runs() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.job.State == proto.JobRunning
+}
+
 func (e *jobEntry) isPlaced() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

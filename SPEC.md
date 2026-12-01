@@ -3835,15 +3835,29 @@ older origin ignores it. Only a `state` of `hangs` is announced (a hang of
 `::1` alone is recorded and nothing more):
 
 * `kran status`, on the machine's line unless it is offline: `closed
-  127.0.0.1 ports do not refuse here (WSL mirrored networking): tests that
-  expect a refusal wait about two minutes; ::1 refuses`. The parenthesis
-  is said only on a WSL kernel, and the end only of what `::1` read.
+  127.0.0.1 ports do not refuse here (a WSL kernel; this is what mirrored
+  networking does): tests that expect a refusal wait about two minutes;
+  ::1 refuses`. "here" stands on the answering machine's own line; on any
+  other it names the machine (`… do not refuse on <machine> …`). The end is
+  said only of what `::1` read.
 * `kran doctor`: a warning per such machine with the same words and, on a
   WSL kernel, the upstream bug's number.
-* A job placed there, on this machine or another, gets one notice in its
-  output (`kran: closed 127.0.0.1 ports do not refuse on <machine> …`),
-  once per job and machine. It is an ordinary notice: `kran run --quiet`
-  hides it.
+* A job whose command runs there, on this machine or another, gets one
+  notice in its output (`kran: closed 127.0.0.1 ports do not refuse on
+  <machine> …`), once per job and machine (a daemon restart between two
+  starts of one job forgets that it was told): for a job on another machine
+  behind its running phase and before its first output (or before its exit,
+  where a short command ended before that phase arrived), for a local one
+  when `kran run` reports the start, which may follow the command's first
+  output. A job that waits or never starts there gets none, so that no
+  caller reads the line as kran's reason for that; a job that started may
+  still end with it as kran's last notice. It is an ordinary notice: `kran
+  run --quiet` hides it.
+
+The parenthesis is said only on a WSL kernel and is an inference: kran reads
+the kernel's release and that nothing answered, not the networking mode.
+Mirrored networking is the known cause; a rule of another kind that swallows
+the connect there would be described the same way.
 
 The probe reads the daemon's own network. On a Mac that is the host's, not
 the Linux VM its container jobs run in.
