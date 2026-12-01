@@ -273,8 +273,10 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
 `--rerun-evicted` / `--no-rerun-evicted` (override `[submit] rerun_evicted`
 for this job, step 8).
 
-1. CLI resolves cwd, workspace (git toplevel; else cwd), owner (§6.4),
-   env (§6.5), tty info, flags + `.kran.toml` rules → `proto.JobSpec`.
+1. CLI resolves cwd, workspace (git toplevel; else, where no repository is
+   claimed, cwd: §6.7), owner (§6.4), env (§6.5), tty info, flags +
+   `.kran.toml` rules → `proto.JobSpec`. A repository git cannot read ends
+   the run here with 125: nothing is synced and nothing runs.
 
 **What a job runs (`kran run --print-spec [--dir DIR] [flags] -- <cmd…>`).**
 Step 1 alone, printed as JSON (`cli.PrintedSpec`, `format` 1) instead of
@@ -2291,9 +2293,25 @@ cache, as an older target does.
   `.env`, `.env.*` except `.example/.sample/.template`, `*.pem`, `*.key`,
   `*.p12`, `id_*` keys, `.kran/`). Submodules: their files included.
   Symlinks preserved as symlinks (never followed out of the workspace).
-  Without git: walk with the same hard excludes + `.gitignore` parsing.
+  Without git: walk with the same hard excludes + `.gitignore` parsing
+  (the files from the workspace root down; never `.git/info/exclude` or the
+  global excludes).
+* **When a directory is a plain one.** `git rev-parse` finds the work tree,
+  under the listing's bounds below (on no progress, not on total time). When
+  it fails, the directory is a plain workspace **only if no repository is
+  claimed there**: no `.git` (directory, file or link, valid or not) at or
+  above it, and no `GIT_DIR`; a `.git` that cannot be looked at counts as
+  there. Otherwise, whatever git said (too slow, "dubious ownership", no
+  git binary, "not a git repository" for a `.git` file whose repository is
+  gone, an answer that names no work tree), there is no workspace: `kran
+  run` ends with 125, naming the directory, the claim and git's message,
+  "nothing was synced and nothing ran", also with `--local`. A plain walk
+  below a repository's root would ship files git ignores: until 2026-12-01
+  every `rev-parse` failure, a 10 s time-out included, made a git
+  subdirectory a plain workspace.
 * Listing bounds: a scan that is slow is not a failed scan. A listing (`git
-  ls-files`, per work tree and submodule, and the CLI's one-path check) is
+  ls-files`, per work tree and submodule, and the CLI's one-path check), like
+  the `rev-parse` that finds the work tree, is
   given up only when git showed **no sign of progress for 5 minutes** or
   **was not done after 20 minutes** (until 2026-12-01 a fixed 60 s: on an
   origin whose disk answered small reads at 18 to 46 ms, jobs that had
@@ -3999,7 +4017,7 @@ unset, every error says what to do next. `--json` everywhere it makes sense.
 | Code | Meaning |
 |---|---|
 | the command's | normal |
-| 125 | kran infrastructure failure after the job started, or `--no-fallback` failure |
+| 125 | kran infrastructure failure after the job started, `--no-fallback` failure, or a git repository kran cannot read (§6.7; nothing ran) |
 | 126/127 | command not executable / not found (as a shell would) |
 | 128+n | killed by signal n (as a shell would) |
 | 2 | kran usage error |

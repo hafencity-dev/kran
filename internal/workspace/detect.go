@@ -7,21 +7,81 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/paths"
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
-// gitTimeout bounds every git call made while detecting a workspace; a hung
-// git (network filesystem, lock contention) must not hang `kran run`.
+// gitTimeout bounds the git calls that describe a work tree once it is
+// found (its branch, its repository ID); a hung git (network filesystem,
+// lock contention) must not hang `kran run`. Finding the work tree has the
+// listing's bounds instead (listing.go).
 const gitTimeout = 10 * time.Second
 
+// GitError: a git repository is claimed where kran was asked to run, and
+// git could not say which work tree that is. kran then has no workspace: it
+// syncs nothing and runs nothing. A plain directory in its place would send
+// another machine files git ignores: the root .gitignore, .git/info/exclude
+// and the global excludes are never read by a walk below them (SPEC §6.7).
+type GitError struct {
+	Dir    string // the directory kran was asked about
+	Marker string // what claims a repository: a .git, or GIT_DIR
+	Err    error
+}
+
+func (e *GitError) Error() string {
+	return fmt.Sprintf("workspace %s: %s says this is a git repository, but git could not read it: %s; nothing was synced and nothing ran (make `git -C %s rev-parse --show-toplevel` work, then run it again)",
+		e.Dir, e.Marker, oneLine(e.Err.Error()), e.Dir)
+}
+
+func (e *GitError) Unwrap() error { return e.Err }
+
+// oneLine joins the lines of a message (git's hints span several).
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// gitMarker names what claims a git repository for dir: GIT_DIR, or the
+// first .git (a directory, a file or a link, valid or not) at or above it;
+// "" when there is provably none. A .git that cannot be looked at counts as
+// one: only a plain "does not exist" rules it out.
+func gitMarker(dir string, lstat func(string) (os.FileInfo, error)) (string, error) {
+	if os.Getenv("GIT_DIR") != "" {
+		return "GIT_DIR", nil
+	}
+	for {
+		p := filepath.Join(dir, ".git")
+		_, err := lstat(p)
+		switch {
+		case err == nil:
+			return p, nil
+		case !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
+			return p, err
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return "", nil
+		}
+		dir = up
+	}
+}
+
+// detector finds work trees. Its fields are the seams the tests drive it by.
+type detector struct {
+	git   *listRunner
+	lstat func(string) (os.FileInfo, error)
+}
+
 func detect(ctx context.Context, cwd string) (proto.Workspace, error) {
+	return (&detector{git: newListRunner(), lstat: os.Lstat}).detect(ctx, cwd)
+}
+
+func (d *detector) detect(ctx context.Context, cwd string) (proto.Workspace, error) {
 	abs, err := filepath.Abs(cwd)
 	if err != nil {
 		return proto.Workspace{}, fmt.Errorf("resolve %s: %w", cwd, err)
@@ -37,13 +97,30 @@ func detect(ctx context.Context, cwd string) (proto.Workspace, error) {
 		return proto.Workspace{}, fmt.Errorf("workspace %s: not a directory", abs)
 	}
 
-	out, err := git(ctx, abs, "rev-parse", "--show-toplevel", "--git-common-dir")
-	if err != nil {
-		return plainWorkspace(abs), nil
-	}
+	// Bound on no progress like the listing, not on total time: on an
+	// overloaded disk git is slow, not broken.
+	out, err := d.git.run(ctx, abs, abs, "rev-parse", "--show-toplevel", "--git-common-dir")
 	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-	if len(lines) < 2 || lines[0] == "" {
-		return plainWorkspace(abs), nil
+	if err == nil && (len(lines) < 2 || lines[0] == "") {
+		err = fmt.Errorf("git rev-parse answered %q instead of a work tree and its git directory", out)
+	}
+	if err != nil {
+		// A plain directory only where no repository is claimed at all.
+		// Whatever git says otherwise (too slow, "dubious ownership", no
+		// git, a .git file whose repository is gone: "not a git
+		// repository"), there is no workspace.
+		marker, merr := gitMarker(abs, d.lstat)
+		if marker == "" {
+			return plainWorkspace(abs), nil
+		}
+		var le *ListError
+		if errors.As(err, &le) {
+			le.Doing = "git rev-parse in"
+		}
+		if merr != nil {
+			err = fmt.Errorf("%w (and %s cannot be looked at: %v)", err, marker, merr)
+		}
+		return proto.Workspace{}, &GitError{Dir: abs, Marker: marker, Err: err}
 	}
 	root := filepath.Clean(lines[0])
 	commonDir := lines[1]

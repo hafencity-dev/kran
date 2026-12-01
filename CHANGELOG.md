@@ -4,6 +4,11 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A repository git cannot read no longer becomes a plain directory (SPEC §6.7)
+- Any failure of `git rev-parse` (its 10 s time-out on a loaded disk, "dubious ownership", no git binary) silently made the directory a plain workspace. Run from a subdirectory, its walk never read the repository's root `.gitignore`, `.git/info/exclude` or the global excludes, so files git ignores, credentials among them, could be sent to another machine.
+- Now a directory is plain only when no `.git` is at or above it (and no `GIT_DIR` is set). Otherwise `kran run` ends with 125, "nothing was synced and nothing ran", also with `--local`. This is stricter than git's own answer: a `.git` file whose repository is gone, or a stray invalid `.git` above a plain directory, now stops the run and is named in the message.
+- `rev-parse` has the listing's bounds (on no progress) instead of 10 s. The change is in the `kran run` client; no wire change.
+
 ### `kran scan --explain <dir>` (hidden, SPEC §6.7)
 - Times the listing, the includes and the stats of a scan of a tree and counts the paths, without a daemon, a job or a hash cache write.
 

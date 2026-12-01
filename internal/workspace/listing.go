@@ -36,9 +36,11 @@ const (
 	listReap = 5 * time.Second
 )
 
-// ListError: git did not finish listing a work tree within kran's bounds.
-// The listing comes before anything of a job starts.
+// ListError: git did not finish within kran's bounds, while listing a work
+// tree or finding it. Both come before anything of a job starts.
 type ListError struct {
+	// Doing is what git was asked for, "" for the listing of the files.
+	Doing  string
 	Root   string        // the workspace
 	Dir    string        // where git listed: Root, or a submodule below it
 	Waited time.Duration // since git was started
@@ -59,8 +61,12 @@ func (e *ListError) Error() string {
 	if e.Ceiling {
 		why = fmt.Sprintf("git was not done within the ceiling of %s", e.Limit)
 	}
-	return fmt.Sprintf("listing the files of workspace %s: gave up after %s with %d paths listed so far: %s (this machine's disk is likely overloaded)",
-		where, e.Waited.Round(time.Second), e.Paths, why)
+	doing, listed := "listing the files of workspace", fmt.Sprintf(" with %d paths listed so far", e.Paths)
+	if e.Doing != "" {
+		doing, listed = e.Doing, ""
+	}
+	return fmt.Sprintf("%s %s: gave up after %s%s: %s (this machine's disk is likely overloaded)",
+		doing, where, e.Waited.Round(time.Second), listed, why)
 }
 
 // listRunner runs the git calls that list a work tree. Its fields are the

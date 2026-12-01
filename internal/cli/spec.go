@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -100,6 +101,12 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 		detect = workspace.Detect
 	}
 	ws, wsErr := detect(ctx, in.Cwd)
+	var gitErr *workspace.GitError
+	if errors.As(wsErr, &gitErr) {
+		// A repository git cannot read is no workspace: kran syncs nothing
+		// and runs nothing (exit 125), here either.
+		return spec, wsErr
+	}
 	if wsErr != nil {
 		ws = proto.Workspace{Root: in.Cwd, Name: filepath.Base(in.Cwd)}
 	}
