@@ -212,7 +212,7 @@ for = []                      # the class: the same terms as refuse/take
 prefer_elsewhere = false      # true: while a job of the class is booked here, jobs outside it go to another machine where they fit (here only when they fit nowhere else)
 [submit]
 prefer = "auto"               # auto | local | remote
-# scans_at_once = 2           # working trees scanned at once for jobs placed elsewhere (§6.7), read at daemon start; commented out because older builds refuse unknown keys (an older daemon does not start; an older `kran run` ignores the whole file, with a notice)
+# scans_at_once = 2           # working trees scanned at once for jobs placed elsewhere (§6.7), read at daemon start; setting it pins this machine to this version or newer (see below), so it stays commented out and kran never writes it
 rerun_evicted = false         # outer bound: with the repository's opt-in (.kran.toml rerun_evicted), start a job again when kran's memory lending ended it; only such a job runs on lent memory (§6.1 step 8, §6.3)
 [ui]
 listen = "127.0.0.1:7270"     # set "" to disable; "tailscale" binds tailscale IP
@@ -228,6 +228,14 @@ cache_budget = ""             # container jobs' shared caches; "" = min(20GiB, 1
 cache_trim_margin = ""        # below disk_reserve + this free on the Docker disk, caches and idle workspaces are trimmed while jobs run; "" = max(5GiB, 5% of the Docker disk) (§6.2)
 host_trim_off_until = ""      # RFC 3339: no trim for the host under a Mac's VM disk until then (a measurement window); "" = on; the placement bound holds regardless (§6.2)
 ```
+
+**`submit.scans_at_once` pins a machine to this version or newer.** Older
+builds refuse unknown keys, which no change here can alter: with the key set,
+an older daemon does not start and an older `kran run` ignores the whole file,
+with a notice. So the key is read only when present (the default is 2), and no
+installer, `kran setup` step or `kran doctor` fix line writes or advises it; a
+file kran rewrites gains it only if the owner had set it. Remove the line
+before going back to an older version.
 
 ### `peers.toml` (written by `kran link`, never edited by hand)
 ```toml
