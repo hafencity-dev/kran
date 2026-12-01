@@ -55,6 +55,10 @@ type supervisor struct {
 	spec superSpec
 	// enospc: the job's output said a disk was full (diskshort.go).
 	enospc atomic.Bool
+	// The disks as read while the step's files may still have been there:
+	// at its first ENOSPC message and before its container was removed.
+	diskMu           sync.Mutex
+	atMark, atRemove *diskLook
 	// lostAfter: the lease in force when it expired (LeaseTTL, or
 	// HandoverTTL after a hand-over mark), for the reason.
 	lostAfter atomic.Int64
@@ -389,6 +393,7 @@ func (s *supervisor) runStep(setup bool) stepResult {
 	if s.reason() != "" {
 		return stepResult{code: proto.ExitInfra, err: errors.New("job was stopped before it started")}
 	}
+	s.forgetDiskLooks()
 	cmd, name, err := s.buildCmd(setup)
 	if err != nil {
 		return startFailure(err)
@@ -596,11 +601,15 @@ func (s *supervisor) pump(wg *sync.WaitGroup, r *os.File, t proto.FrameType, clo
 	defer wg.Done()
 	buf := make([]byte, spoolChunk)
 	var sc enospcScan
+	marked := false // this stream had its first mark
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			if s.spec.Tmpfs > 0 || !s.enospc.Load() {
+			if s.spec.Tmpfs > 0 || !marked {
 				if lines, found := sc.lines(buf[:n]); found {
+					marked = true
+					// Before the flag: who sees it finds the reading.
+					s.lookAtMark()
 					s.enospc.Store(true)
 					s.noteEnospc(lines)
 				}
@@ -1186,7 +1195,7 @@ func (s *supervisor) mainExit(res stepResult) proto.Exit {
 			// the node killed the job (SPEC §6.8).
 			exit.Reason = fmt.Sprintf("job ended by signal %s on %s", res.signal, s.spec.Node)
 		} else if r != "" {
-			// A text mark on a disk with room: a quiet note, no DiskShort.
+			// A text mark with every disk read with room: a note, no DiskShort.
 			exit.Reason = r
 		}
 	}
@@ -1289,6 +1298,10 @@ func (s *supervisor) dockerFinish(name string, res *stepResult) {
 				res.signal = ""
 			}
 		}
+	}
+	if res.code != 0 && !res.notStarted && s.reason() == "" {
+		// The container's /tmp goes with it (SPEC §6.8).
+		s.lookBeforeRemove()
 	}
 	s.docker("rm", "--force", "--volumes", name)
 	if ids, err := s.docker("ps", "--all", "--quiet", "--filter", "label=kran.job="+s.spec.JobID); err == nil {

@@ -5,7 +5,7 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 ## Unreleased
 
 ### "disk short ... rerun it" rests on the measured disk, not on the words (SPEC §6.8)
-- A failed job whose output only contained `ENOSPC` or `No space left on device` (a test that injects it on purpose, a program that handled it) was told to rerun on a false ground. Now the warning needs the disk too: under the 10 GiB floor or out of inodes at the job's end (free space in the reason), or unreadable. With room left the reason is a quiet note with the measured free space and `disk_short` stays false; an exit 0 gets nothing. No message and under 1 GiB free is as before. No wire change.
+- A failed job whose output only contained `ENOSPC` or `No space left on device` (a test that injects it on purpose, a program that handled it) was told to rerun on a false ground. Now the warning needs the disk too: under the floor or out of inodes in a reading taken when the output first says it, before a failed job's container is removed, or at the job's end (free space and the time in the reason), or any of these readings failed. With room in every reading the reason is a quiet note with the least free space read and `disk_short` stays false; an exit 0 gets nothing. No message and under 1 GiB free is as before. No wire change.
 
 ### The origin keeps its job output within a budget and prunes its sync hash cache (SPEC §6.2)
 - On 2026-11-30 gx10, the origin of nearly every job, kept 30 GiB of job output in `~/.local/state/kran/spool` and 11 GiB of hash cache, growing about 1 GiB an hour; `kran trim` found nothing, because its budget covers only the dirs of jobs other machines ran here. 22 GiB of the spool were 33 jobs that streamed artifacts through stdout.

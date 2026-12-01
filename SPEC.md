@@ -3359,18 +3359,24 @@ cache, as an older target does.
   was full keeps its exit code, but the supervisor marks it
   (`Exit.DiskShort`, `disk_short` in the job and the `exit` event) and the
   reason says so (`kran: disk short: the Docker disk on mac had 300 MiB
-  free when the job failed; rerun it`). Full is a measured ground: at the
-  job's end, less than 10 GiB (`proto.DiskFloor`, the floor under which kran
-  starts no job) or fewer than 1024 inodes free on a disk the job wrote to
-  (its slot's or job dir's, the Docker disk through the sync helper in the
-  volume layout), when the output also contained an ENOSPC message (`No space
-  left on device`, `ENOSPC`); or, with no message, less than 1 GiB free. The
-  message alone never says "rerun it": with room left the reason is a note
-  (`the job's output mentions no space left on device; <node> had X free at
-  its end: not a disk-short eviction`, `disk_short` false), a job that exits 0
-  gets nothing, and a disk that cannot be read keeps the warning and says so.
-  Nothing reruns a disk-short job by itself (`--rerun-evicted` covers kran's
-  memory lending only).
+  free when the job failed; rerun it`). The disks kran reads are the job
+  dir's, and the slot's or, in the volume layout, the Docker disk through the
+  sync helper. With an ENOSPC message in the output (`No
+  space left on device`, `ENOSPC`) the job is disk short when any reading
+  found less than the floor (`proto.DiskFloor`, under which kran starts no
+  job) or fewer than 1024 inodes free; with no message, only when less than
+  1 GiB was free at the job's end. A job gives its space back as it ends (its
+  cleanup, a container's `/tmp`), so kran reads the disks when the output
+  first says it (per step: a setup's reading does not count for the command),
+  before it removes the container of a failed job, and at the end. Any of
+  these readings that fails or times out keeps the warning and names the disk.
+  Only when every reading found room is the reason a note with the least free
+  space read and when (`the job's output mentions no space left on device;
+  the least kran read was ...`, `disk_short` false): space freed before a
+  reading is not seen, so the note does not claim the disk never ran full. A
+  job that exits 0 gets nothing. The earlier readings never mark a job
+  without the message. Nothing reruns a disk-short job by itself
+  (`--rerun-evicted` covers kran's memory lending only).
 
 ### 6.9 Draining (pausing) a machine
 
