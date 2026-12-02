@@ -54,8 +54,14 @@ type leftState struct {
 	asked       map[string]bool
 	healthRetry map[string]time.Time
 	learnQ      chan string
-	onLearned   func(id string)      // tests: after a lookup
-	listEnded   map[string]time.Time // when the creator of each listed container ended, by its short ID
+	onLearned   func(id string) // tests: after a lookup
+	// subscribed: a stream is open (the engine answered 200) since
+	// followAt; only its first event makes the node listening.
+	subscribed bool
+	followAt   time.Time
+	onFollow   func()               // tests: after the engine answered a follow
+	onSave     func()               // tests: at the record's write
+	listEnded  map[string]time.Time // when the creator of each listed container ended, by its short ID
 	// listening: the node follows the engine's events now and the span
 	// before was either heard whole or kept as a gap (leftheard.go); while
 	// false, deafFrom is when it stopped (zero: not known). gaps are the
@@ -242,7 +248,7 @@ func (m *manager) readLeftContainers(ctx context.Context) {
 	}
 	m.setLeft(got, now)
 	m.lc.mu.Lock()
-	m.pruneTouches(listed)
+	m.pruneTouches(listed, now)
 	m.lc.mu.Unlock()
 }
 

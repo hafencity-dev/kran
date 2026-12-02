@@ -31,8 +31,10 @@ const leftTouchSaveEvery = time.Minute
 const leftTouchFile = "left-touched.json"
 
 // leftTouchVersion marks the file's form; an older kran (before this file)
-// never reads it.
-const leftTouchVersion = 1
+// never reads it. 2 since the file carries since_id, since_action and
+// pending (review N8): a build that wrote version 1 had none of them, and a
+// file of any other version reads as "never followed".
+const leftTouchVersion = 2
 
 type savedTouches struct {
 	Version int       `json:"version"`
@@ -125,7 +127,11 @@ func (m *manager) saveTouches(force bool) {
 		s.DeafFrom = &from
 	}
 	m.lc.touchDirty, m.lc.touchSaved = false, time.Now()
+	hook := m.lc.onSave
 	m.lc.mu.Unlock()
+	if hook != nil {
+		hook() // tests: at the write, with nothing held
+	}
 	if err := writeJSONAtomic(filepath.Join(m.opts.StateDir, leftTouchFile), s); err != nil {
 		m.logf("cannot save %s: %v", leftTouchFile, err)
 	}
@@ -207,6 +213,20 @@ func (m *manager) followEvents(ctx context.Context, api *dockerAPI) error {
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("docker api /events: HTTP %d", resp.StatusCode)
 	}
+	// Subscribed as far as the engine says; only the first event proves it
+	// (below). The time is for the words while no event came (review N5).
+	m.lc.mu.Lock()
+	m.lc.subscribed, m.lc.followAt = true, m.now()
+	follow := m.lc.onFollow
+	m.lc.mu.Unlock()
+	if follow != nil {
+		follow()
+	}
+	defer func() {
+		m.lc.mu.Lock()
+		m.lc.subscribed = false
+		m.lc.mu.Unlock()
+	}()
 	defer func() { m.deaf(m.now()) }() // no-op while it never heard
 	dec := json.NewDecoder(bufio.NewReader(resp.Body))
 	first := true
@@ -331,10 +351,12 @@ func healthExecWords(test, shell []string) string {
 }
 
 // pruneTouches forgets the containers that no longer exist (exists: the
-// IDs a full list of job-created containers just showed).
-func (m *manager) pruneTouches(exists map[string]bool) {
-	for id := range m.lc.touched {
-		if !exists[id] {
+// IDs a full list of job-created containers just showed, listed from since
+// on). A touch or pending exec stamped at or after since stays: its
+// container may have been made after the list was read (review G2).
+func (m *manager) pruneTouches(exists map[string]bool, since time.Time) {
+	for id, t := range m.lc.touched {
+		if !exists[id] && t.Before(since) {
 			delete(m.lc.touched, id)
 			m.lc.touchDirty = true
 		}
@@ -349,10 +371,20 @@ func (m *manager) pruneTouches(exists map[string]bool) {
 			delete(m.lc.healthRetry, id)
 		}
 	}
-	for id := range m.lc.pending {
-		if !exists[id] {
+	for id, execs := range m.lc.pending {
+		if !exists[id] && !stampedSince(execs, since) {
 			delete(m.lc.pending, id)
 			m.lc.touchDirty = true
 		}
 	}
+}
+
+// stampedSince reports whether any of the stamps is at or after since.
+func stampedSince(stamps map[string]time.Time, since time.Time) bool {
+	for _, t := range stamps {
+		if !t.Before(since) {
+			return true
+		}
+	}
+	return false
 }

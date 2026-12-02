@@ -90,7 +90,11 @@ func (m *manager) unheardWhyLocked(ended, now time.Time, olderThan time.Duration
 	if !ok || !open && now.Sub(g.To) > olderThan {
 		return ""
 	}
-	return proto.UnheardWords(g.From, g.To, open, olderThan)
+	var followAt time.Time
+	if open && m.lc.subscribed {
+		followAt = m.lc.followAt
+	}
+	return proto.UnheardWords(g.From, g.To, open, followAt, olderThan)
 }
 
 func (m *manager) unheardWhy(ended, now time.Time, olderThan time.Duration) string {

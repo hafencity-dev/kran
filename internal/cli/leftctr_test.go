@@ -41,7 +41,7 @@ func TestStatusCountsTheContainersKeptForASpanNotHeard(t *testing.T) {
 	var out bytes.Buffer
 	a := &App{Out: &out, Err: &out}
 	a.printStatus(st, time.Now())
-	if want := "2 containers jobs left over a day ago (2 left behind, 0 kept on purpose, 1 not removable yet: kran may have missed the engine's events; kran doctor names them)"; !strings.Contains(out.String(), want) {
+	if want := "2 containers jobs left over a day ago (2 left behind, 0 kept on purpose, 1 not removable yet: kran may have missed the engine's events, or has heard none since it (re)followed them; kran doctor names them)"; !strings.Contains(out.String(), want) {
 		t.Fatalf("status:\n%s\nwant %q", out.String(), want)
 	}
 	if w := st.Nodes[0].Info.Runtimes[0].LeftContainers[0].LeftWords(func(int64) string { return "" }); !strings.HasSuffix(w, ": left behind; "+unheard) {

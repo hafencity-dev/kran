@@ -3747,9 +3747,10 @@ cache, as an older target does.
   by a native job. A span in which the node did not follow the events is
   never taken for no use: the trim removes a container only when the node
   KNOWS nothing used it since its creator ended. The node keeps every such
-  span as a gap in `left-touched.json` (file `version` 1; a file of any
-  other version, or one that cannot be read, is "never followed"; an older
-  kran never reads the file): its daemon not running (from the cut it saved
+  span as a gap in `left-touched.json` (file `version` 2, since it carries
+  the last event's ID and action and the pending execs; a file of any other
+  version, or one that cannot be read, is "never followed"; an older kran
+  never reads the file): its daemon not running (from the cut it saved
   at its stop, else from the last event it saved: a daemon killed while it
   listened), the stream cut (from the cut), a node that never followed them
   (from a time not known). Whether a re-follow heard everything is decided
@@ -3769,7 +3770,11 @@ cache, as an older target does.
   trim's reason and the node's status (`left_containers[].unheard`, said as
   of the moment the status is read, `kran doctor`, the count on the node's
   line) say "kept: kran may have missed the engine's events before B (a
-  span it noticed from A)" and from when it can go. The engine drops events
+  span it noticed from A)" and from when it can go; while a span is open
+  they say which it is: "kran is not following the engine's events now",
+  or, subscribed but no event yet (a quiet engine), "no event heard yet
+  since the last (re)follow at T: nothing is removable until the first
+  one". The engine drops events
   without a word for a subscriber with 1024 queued that has not read for
   100 ms, so the node's reader never waits: per event it decodes and
   records, nothing else. An `exec_create` whose container's health command
@@ -3784,7 +3789,9 @@ cache, as an older target does.
   so an event read late (replayed after a cut, or read again after a
   restart) counts from when it was read, and a container started shortly
   before its creator ended whose start is read after that end is kept as
-  used; and no container of
+  used. The 10-minute scan forgets the uses of containers its list did not
+  show, except a use stamped at or after the list's start: that container
+  may have been made after the list was read; and no container of
   a job that runs on the node (its own, or one it created) is on one of
   its user-defined networks, shares its network namespace either way, or
   mounts one of its named volumes. Where the node cannot read what the

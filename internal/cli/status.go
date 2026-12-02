@@ -963,7 +963,7 @@ func leftCountWords(n proto.NodeState) string {
 	}
 	unheard := ""
 	if u := proto.LeftUnheard(n.Info.Runtimes); u > 0 {
-		unheard = fmt.Sprintf(", %d not removable yet: kran may have missed the engine's events", u)
+		unheard = fmt.Sprintf(", %d not removable yet: kran may have missed the engine's events, or has heard none since it (re)followed them", u)
 	}
 	return fmt.Sprintf("%s jobs left over a day ago (%d left behind, %d kept on purpose%s; kran doctor names them)",
 		plural(behind+kept, "1 container", fmt.Sprintf("%d containers", behind+kept)), behind, kept, unheard)
