@@ -233,6 +233,9 @@ type Daemon struct {
 	// omitLeaseInfo: tests: publish no lease, as a kran older than it.
 	omitLeaseInfo bool
 	stopReq       chan struct{} // closed when asked to stop (handover to a managed daemon)
+	// testBeforeAccept and testAfterAccept: tests: run around the moment a
+	// job's placement is taken (acceptPlacement), to hold a job there.
+	testBeforeAccept, testAfterAccept atomic.Pointer[func(id string)]
 
 	ctx      context.Context // daemon lifetime
 	cancel   context.CancelFunc

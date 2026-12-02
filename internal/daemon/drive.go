@@ -674,8 +674,10 @@ func (d *Daemon) awaitPlacement(ctx context.Context, e *jobEntry, t scheduler.Ti
 				}
 				return r.p, r.err
 			}
-			// A cancel that raced the placement wins.
-			if c, _, _ := e.canceled(); c {
+			// A cancel that raced the placement wins; taking the placement
+			// is also what ends the window of a cancel that only succeeds
+			// while the job is queued.
+			if !e.acceptPlacement() {
 				d.deps.Sched.Release(e.id, nil)
 				return r.p, context.Canceled
 			}

@@ -47,6 +47,9 @@ type App struct {
 type ExitError struct {
 	Code int
 	Msg  string
+	// NoJob: the command found no job by that name (kran cancel --if-queued
+	// gives that its own exit code).
+	NoJob bool
 }
 
 func (e *ExitError) Error() string { return e.Msg }

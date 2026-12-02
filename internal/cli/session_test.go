@@ -158,6 +158,9 @@ func (c *fakeClient) Jobs(context.Context, int) ([]proto.Job, error)     { retur
 func (c *fakeClient) Job(context.Context, string) (*proto.Job, error)    { return nil, nil }
 func (c *fakeClient) Log(context.Context, string, bool, io.Writer) error { return nil }
 func (c *fakeClient) Cancel(context.Context, string) error               { return nil }
+func (c *fakeClient) CancelIfQueued(context.Context, string) (proto.CancelResult, error) {
+	return proto.CancelResult{}, nil
+}
 func (c *fakeClient) SetPriority(context.Context, string, proto.Priority) error {
 	return nil
 }

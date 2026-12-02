@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -19,6 +20,13 @@ type Client interface {
 	Job(ctx context.Context, id string) (*proto.Job, error)
 	Log(ctx context.Context, id string, follow bool, w io.Writer) error
 	Cancel(ctx context.Context, id string) error
+	// CancelIfQueued cancels the job only while it has not been placed
+	// (the daemon decides, atomically with the placement). The result says
+	// whether it did and, if not, what state the job is in. A daemon that
+	// does not list proto.CapCancelIfQueued would ignore the condition and
+	// cancel a running job: this returns ErrCancelIfQueuedUnsupported
+	// without sending a cancel, never a plain cancel instead.
+	CancelIfQueued(ctx context.Context, id string) (proto.CancelResult, error)
 	SetPriority(ctx context.Context, id string, p proto.Priority) error
 	// SetDrain drains (on) or resumes the named machine, SPEC §6.9: the
 	// machine itself, for every machine linked with it; here keeps the
@@ -45,6 +53,10 @@ type RunSession interface {
 	Recv() (proto.FrameType, []byte, error)
 	Close() error
 }
+
+// ErrCancelIfQueuedUnsupported is returned by CancelIfQueued for a daemon that
+// does not list proto.CapCancelIfQueued (an older kran): nothing was sent.
+var ErrCancelIfQueuedUnsupported = errors.New("the daemon on this machine is older than kran cancel --if-queued and would cancel a running job; nothing was canceled (restart it to the installed version: kran service restart)")
 
 // ErrNoDaemon is returned by Dial when no daemon is listening.
 var ErrNoDaemon = errNoDaemon

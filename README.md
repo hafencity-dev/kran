@@ -35,7 +35,7 @@ kran run --local -- ./build.sh          # stay here, e.g. when you need the outp
 kran status                             # machines, free CPU and memory, queue
 kran top                                # live terminal view        kran ui   # web dashboard
 kran jobs [--why]                       # history; --why shows where each job ran and why
-kran logs [-f] [job]   kran cancel <job>
+kran logs [-f] [job]   kran cancel [--if-queued] <job>   # --if-queued: only while it has not been placed (exit 4: it had)
 kran drain laptop / kran resume laptop  # pause / resume a machine, from any linked machine
 kran reserve laptop --cpus 4 --mem 12G  # keep that much free on it for its owner (--clear: back to its config)
 kran trim [--node N] [--dry-run]        # free kran's own idle workspaces, old job output and surplus blobs now

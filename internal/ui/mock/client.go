@@ -84,6 +84,21 @@ func (c Client) Log(ctx context.Context, id string, follow bool, w io.Writer) er
 
 func (c Client) Cancel(_ context.Context, id string) error { return c.S.Cancel(id) }
 
+// CancelIfQueued cancels a queued job and leaves one that started alone.
+func (c Client) CancelIfQueued(_ context.Context, id string) (proto.CancelResult, error) {
+	j, err := c.S.Job(id)
+	if err != nil {
+		return proto.CancelResult{}, err
+	}
+	if j.State != proto.JobQueued {
+		return proto.CancelResult{State: string(j.State)}, nil
+	}
+	if err := c.S.Cancel(id); err != nil {
+		return proto.CancelResult{}, err
+	}
+	return proto.CancelResult{Canceled: true, State: string(proto.JobQueued)}, nil
+}
+
 func (c Client) SetPriority(_ context.Context, id string, p proto.Priority) error {
 	return c.S.SetPriority(id, p)
 }

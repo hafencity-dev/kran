@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -396,7 +399,7 @@ func (a *App) resolveJob(cmd *cobra.Command, cl client.Client, prefix string) (s
 	}
 	if prefix == "" {
 		if len(jobs) == 0 {
-			return "", &ExitError{Code: 1, Msg: "no jobs yet; try `kran run -- <command>`"}
+			return "", &ExitError{Code: 1, NoJob: true, Msg: "no jobs yet; try `kran run -- <command>`"}
 		}
 		sort.SliceStable(jobs, func(i, j int) bool { return jobs[i].QueuedAt.After(jobs[j].QueuedAt) })
 		return jobs[0].Spec.ID, nil
@@ -421,7 +424,7 @@ func (a *App) resolveJob(cmd *cobra.Command, cl client.Client, prefix string) (s
 				}
 			}
 		}
-		return "", &ExitError{Code: 1, Msg: fmt.Sprintf("no job matches %q; list jobs with `kran jobs -a`", prefix)}
+		return "", &ExitError{Code: 1, NoJob: true, Msg: fmt.Sprintf("no job matches %q; list jobs with `kran jobs -a`", prefix)}
 	case 1:
 		return match[0], nil
 	}
@@ -506,17 +509,42 @@ func (a *App) explainEmptyLog(cmd *cobra.Command, cl client.Client, id string) {
 	}
 }
 
+// Exit codes of `kran cancel --if-queued` (0: canceled while queued). None is
+// a code kran uses elsewhere; 1 stays "kran could not do it" and 125 "kran
+// itself failed". The job's own exit codes never pass through a cancel.
+const (
+	exitCancelNotQueued = 4 // the job was placed, is syncing, in setup or running, or has ended: nothing changed
+	exitCancelNoJob     = 5 // no such job
+	exitCancelOldDaemon = 6 // the daemon here is older than --if-queued: nothing was sent
+)
+
 func (a *App) cancelCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:     "cancel <job>",
-		Short:   "Cancel a queued or running job",
-		Example: "  kran cancel 01hx2",
+	var ifQueued bool
+	cmd := &cobra.Command{
+		Use:   "cancel [--if-queued] <job>",
+		Short: "Cancel a queued or running job",
+		Long: "Cancels a job of this machine, queued or running.\n\n" +
+			"With --if-queued the job is canceled only if it has not been placed yet: the daemon decides at the\n" +
+			"moment it handles the request, and a job it has placed (or is syncing, in setup or running) is\n" +
+			"never touched. One line on stdout says which: `canceled <id>` (exit 0), or\n" +
+			"`not canceled <id>: <state>` (exit 4: placed, syncing, setup, running or ended; exit 5: no such job).\n" +
+			"A daemon older than the option would ignore it and cancel a running job, so kran refuses\n" +
+			"with exit 6 and sends nothing (restart the daemon: kran service restart).",
+		Example: "  kran cancel 01hx2\n  kran cancel --if-queued 01hx2",
 		Args:    oneArg("job", "list jobs with `kran jobs`"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.withClient(cmd.Context(), func(cl client.Client) error {
 				id, err := a.resolveJob(cmd, cl, args[0])
 				if err != nil {
+					var ee *ExitError
+					if ifQueued && errors.As(err, &ee) && ee.NoJob {
+						fmt.Fprintf(a.Out, "not canceled %s: no such job\n", args[0])
+						return &ExitError{Code: exitCancelNoJob, Msg: ee.Msg}
+					}
 					return err
+				}
+				if ifQueued {
+					return a.cancelIfQueued(cmd.Context(), cl, id)
 				}
 				if err := cl.Cancel(cmd.Context(), id); err != nil {
 					return &ExitError{Code: 1, Msg: "cannot cancel " + id + ": " + err.Error()}
@@ -526,6 +554,28 @@ func (a *App) cancelCommand() *cobra.Command {
 			})
 		},
 	}
+	cmd.Flags().BoolVar(&ifQueued, "if-queued", false, "cancel only if the job has not been placed yet; never touches one that started (exit 4 says so)")
+	return cmd
+}
+
+// cancelIfQueued is `kran cancel --if-queued` for a resolved job.
+func (a *App) cancelIfQueued(ctx context.Context, cl client.Client, id string) error {
+	res, err := cl.CancelIfQueued(ctx, id)
+	var ae *client.APIError
+	switch {
+	case errors.Is(err, client.ErrCancelIfQueuedUnsupported):
+		return &ExitError{Code: exitCancelOldDaemon, Msg: "cannot cancel " + id + " if queued: " + err.Error()}
+	case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+		fmt.Fprintf(a.Out, "not canceled %s: no such job\n", id)
+		return &ExitError{Code: exitCancelNoJob, Msg: ae.Message}
+	case err != nil:
+		return &ExitError{Code: 1, Msg: "cannot cancel " + id + ": " + err.Error()}
+	case res.Canceled:
+		fmt.Fprintf(a.Out, "canceled %s\n", id)
+		return nil
+	}
+	fmt.Fprintf(a.Out, "not canceled %s: %s\n", id, res.State)
+	return &ExitError{Code: exitCancelNotQueued}
 }
 
 func (a *App) drainCommand(verb string) *cobra.Command {

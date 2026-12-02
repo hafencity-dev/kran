@@ -4364,7 +4364,7 @@ lowercase base32 (job IDs: 10 chars, sortable by time).
 | GET | `/api/v1/jobs?limit=&owner=&node=` | job history |
 | GET | `/api/v1/jobs/{id}` | one job |
 | GET | `/api/v1/jobs/{id}/log?follow=1&offset=` | output (SSE when follow) |
-| POST | `/api/v1/jobs/{id}/cancel` | cancel |
+| POST | `/api/v1/jobs/{id}/cancel` | cancel (204); with `{"if_queued": true}` only a job not yet placed, answered 200 with `{"canceled", "state"}` |
 | POST | `/api/v1/jobs/{id}/priority` | `{priority}` |
 | POST | `/api/v1/nodes/{name}/drain` / `resume` `?here=1` | drain or resume the named machine (§6.9): 200 `proto.DrainResult`; 409 `APIError` when the outcome is not the state asked for; an older daemon answers 204 and holds the drain here |
 | POST | `/api/v1/run` | upgrade to run session (unix socket only) |
@@ -4484,7 +4484,7 @@ kran run [flags] -- cmd    run a job where it fits (alias: kran r)
 kran status [--json]       mesh at a glance
 kran top                   live terminal view
 kran ui [--print-url]      open the web dashboard
-kran jobs [--json] [-a] [--why]   recent jobs (--why: the scheduler's reason); a job that has not ended is always listed, whatever the limit, and the limit cuts only the finished history (`GET /api/v1/jobs` the same; the filters owner, node, state still apply); kran logs <id> [-f]; kran cancel <id>
+kran jobs [--json] [-a] [--why]   recent jobs (--why: the scheduler's reason); a job that has not ended is always listed, whatever the limit, and the limit cuts only the finished history (`GET /api/v1/jobs` the same; the filters owner, node, state still apply); kran logs <id> [-f]; kran cancel [--if-queued] <id> (`--if-queued` cancels the job only if it has not been placed: the origin decides under the lock that takes the scheduler's placement, so a job is never both started and reported canceled; a started or ended job is left alone, the line `not canceled <id>: <state>` names its state and the exit code is 4; no such job is 5; a daemon that does not list the `cancel.if_queued` capability in `GET /api/v1/version` is refused by the client with 6 and nothing is sent)
 kran drain [--here] <node> / kran resume [--here] <node>   pause / resume a machine for every linked machine (§6.9)
 kran reserve <node> --cpus N --mem SIZE | --clear   room a machine keeps free from kran's jobs (§6.13)
 kran trim [--node N] [--dry-run]   run the trim pass now: idle workspaces, finished jobs' output over the spool budget, blobs over their cap (§6.2)
@@ -4506,6 +4506,7 @@ unset, every error says what to do next. `--json` everywhere it makes sense.
 | 126/127 | command not executable / not found (as a shell would) |
 | 128+n | killed by signal n (as a shell would) |
 | 2 | kran usage error |
+| 4 / 5 / 6 | `kran cancel --if-queued` only: the job had started or ended (nothing changed) / no such job / the daemon is older than the option (nothing sent) |
 
 ## 12. Testing
 
