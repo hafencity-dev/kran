@@ -350,8 +350,18 @@ another directory and goes only with `--print-spec`.
    b. asks the target to acquire a slot and diff the manifest → missing blob
       hashes; uploads missing blobs (zstd); target commits the slot
       (writes/deletes files, restores modes + mtimes) — phase `syncing`; a
-      file that changed since the scan (a log being written) makes it scan
-      and diff again, at most 3 scans in all;
+      file that changed or went since the scan (a log being written, an
+      output removed) makes it scan and diff again, at most 3 scans in all
+      (the rescan says whether a file is gone: one it no longer lists is
+      not sent). The origin keeps the blobs of the last 8 scans of a tree,
+      so several jobs from one tree, scanned one after the other, never
+      take each other's blobs (2026-12-02: four jobs from one tree, three
+      ended "open blob …: file does not exist"). A tree that still moves
+      at the third scan ends this start as the tree's failure, never the
+      node's: "the job's working tree kept changing while it was sent to
+      X (3 scans; the last: …); nothing ran there and X is fine: run the
+      job again once the tree holds still", and no node is counted
+      against or advised away from;
    c. target runs project setup if its key changed — phase `setup`;
    d. target starts the job under a supervisor — phase `running`;
    e. output frames stream target → origin daemon → CLI; stdin/resize/signal

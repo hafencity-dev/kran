@@ -41,6 +41,7 @@ type fakeSched struct {
 	place    placeFunc
 	released []string
 	rejects  []string
+	rejErrs  []error // each Reject's error, in order
 	jobs     map[string]proto.Job
 	rej      map[string]map[string]bool
 	foreign  map[string]scheduler.Placement
@@ -119,6 +120,7 @@ func (s *fakeSched) Reject(id, node string, err error) scheduler.Ticket {
 	s.mu.Lock()
 	delete(s.alloc, id)
 	s.rejects = append(s.rejects, node)
+	s.rejErrs = append(s.rejErrs, err)
 	if s.rej[id] == nil {
 		s.rej[id] = map[string]bool{}
 	}
@@ -411,8 +413,10 @@ type fakeScanner struct {
 	scans int
 	// urgent: of each scan, whether it was marked to wait for no slot.
 	urgent []bool
-	// changeOpens: the next Opens report the file changed since the scan.
+	// changeOpens: the next Opens report the file changed since the scan;
+	// goneOpens: the next Opens report the file gone since the scan.
 	changeOpens int
+	goneOpens   int
 	// failRoot: a scan of this workspace root fails (a broken tree).
 	failRoot string
 	// failErr is that scan's error (nil: a git that exits 128).
@@ -486,9 +490,16 @@ func (s *fakeScanner) Open(hash string) (workspace.ReadSeekCloser, int64, error)
 	if changed {
 		s.changeOpens--
 	}
+	gone := !changed && s.goneOpens > 0
+	if gone {
+		s.goneOpens--
+	}
 	s.mu.Unlock()
 	if !ok {
 		return nil, 0, os.ErrNotExist
+	}
+	if gone {
+		return nil, 0, fmt.Errorf("blob %s: %w", hash, workspace.ErrBlobGone)
 	}
 	if changed {
 		return nil, 0, fmt.Errorf("blob %s: %s: %w", hash, p, workspace.ErrBlobChanged)

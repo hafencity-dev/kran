@@ -214,7 +214,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 			n, err = d.uploadBlobs(pctx, sess, e, node, m, plan)
 			sent += n
 		}
-		if err == nil || attempt == syncAttempts || !errors.Is(err, workspace.ErrBlobChanged) || pctx.Err() != nil {
+		if err == nil || attempt == syncAttempts || !workspace.BlobMoved(err) || pctx.Err() != nil {
 			break
 		}
 		e.phase(proto.Phase{State: proto.JobSyncing, Message: "files changed while sending; scanning again"})
@@ -226,6 +226,11 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	}
 	if err != nil {
 		leave()
+		if workspace.BlobMoved(err) && pctx.Err() == nil {
+			// The working tree kept moving under the sync, scan after
+			// scan: the tree's, never the node's (it is fine, nothing ran).
+			return fail(&treeFailure{&treeMovedError{node: node, scans: syncAttempts, err: err}})
+		}
 		return fail(fmt.Errorf("sync: %w", syncStepErr(pctx, err)))
 	}
 	if !plan.Committed { // a 1.1 target that had every blob already committed
@@ -505,9 +510,24 @@ func linkDropLine(node string, gap time.Duration) string {
 	return fmt.Sprintf("link to %s dropped for %d s, reattached", node, int(gap.Round(time.Second)/time.Second))
 }
 
-// syncAttempts bounds the scans of one sync when files change while they
-// are sent.
+// syncAttempts bounds the scans of one sync when files change or go while
+// they are sent: the first scan and at most two scans again.
 const syncAttempts = 3
+
+// treeMovedError: files of the job's working tree changed or went while
+// they were sent, in every one of the sync's scans. Nothing ran on node and
+// nothing is wrong with it; a run once the tree holds still will do.
+type treeMovedError struct {
+	node  string
+	scans int
+	err   error
+}
+
+func (e *treeMovedError) Error() string {
+	return fmt.Sprintf("the job's working tree kept changing while it was sent to %s (%d scans; the last: %v); nothing ran there and %s is fine: run the job again once the tree holds still",
+		e.node, e.scans, e.err, e.node)
+}
+func (e *treeMovedError) Unwrap() error { return e.err }
 
 type settleResult int
 

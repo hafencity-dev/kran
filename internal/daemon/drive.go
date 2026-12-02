@@ -438,7 +438,8 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 		} else if errors.As(pe.err, &tf) {
 			// Its working tree's failure, not the node's: that tree backs
 			// off there; the node stays for every other job.
-			rejectErr = &scheduler.TreeError{Root: spec.Workspace.Root, Err: pe.err}
+			var tm *treeMovedError
+			rejectErr = &scheduler.TreeError{Root: spec.Workspace.Root, Err: pe.err, Moved: errors.As(pe.err, &tm)}
 		} else {
 			d.peers.recordFailure(p.Node, pe.err)
 		}
