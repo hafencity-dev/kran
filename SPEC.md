@@ -1511,6 +1511,21 @@ never has a booking lent, by any scheduler.
   growing back is what answers every job: its booking follows at the next
   reading, admission stops while the node is short, and the kernel ends
   borrowers and lenders before it.
+* *The first reading:* a node takes no job before its daemon has read its
+  memory once since it started: before the prober's first host sample no
+  job, and before the first reading inside a runtime with memory of its own
+  (a Mac's Linux VM) no job in that runtime. Without a reading the node's
+  view has no live figure, and a job would be admitted on the ledger alone
+  (2026-12-01: macbook-main, right after a restart, booked 14.9 GiB with
+  1.3 GiB free; the room it held for a class was kept, the live memory was
+  not). It answers **busy**, so an origin places the job elsewhere or asks
+  again, as for any busy answer. The node's state names what it has not
+  read (`unread`: `host`, `inside:<runtime>`; absent: all read, or an older
+  node). A reading inside a VM that fails after the first is not *unread*:
+  the host stays the gate (guard, below), as before. Past 2 minutes
+  (`proto.FirstReadingBound`) without the reading, its status line, its
+  problems and `kran doctor` (`metrics.first_reading`, a failure) say so, and
+  it still takes nothing: it never admits on memory it has not read.
 * *Never lent:* anything
   while the host is short of memory (guard (c) below: pressure, under a
   tenth available, available below the owner's reserve); a job in a VM

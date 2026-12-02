@@ -3,6 +3,7 @@ package scheduler
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,6 +56,11 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	}
 	if b := runtimeDisk(st, kind); b.short {
 		return Placement{}, &AdmitError{Code: "disk_floor", Reason: fmt.Sprintf("%s: %s", self, runtimeDiskReason(st, rv.rt, b))}
+	}
+	if why := firstReadingBusy(st, rv, now); why != "" {
+		// Busy, not a failure: the origin places the job elsewhere or asks
+		// again, as for any busy answer (SPEC §6.3, "the first reading").
+		return Placement{}, &AdmitError{Code: "busy", Reason: self + ": " + why}
 	}
 	if h, ok := s.holds[self]; ok && prioRank[h.prio] >= prioRank[foreignPrio(job.Spec)] {
 		// A hold of a lower priority than the job's does not count against
@@ -214,4 +220,35 @@ func (s *sched) selfRuntime(v *nodeView, kind proto.RuntimeKind) (rtView, bool) 
 		return v.rts[0], true
 	}
 	return rtView{}, false
+}
+
+// firstReadingBusy says why the node takes no job in rv yet: it has not read
+// its host's memory once since its daemon started, or, for a job in its VM,
+// the memory inside the VM (proto.NodeState.Unread, SPEC §6.3). Without a
+// reading the view has no live figure, and a job would be admitted on the
+// ledger alone (2026-12-01, macbook-main after a restart: 14.9 GiB booked
+// with 1.3 GiB free). "" when the node has read what the job is judged by.
+// Past proto.FirstReadingBound the words say how long it has been; the node
+// still takes nothing.
+func firstReadingBusy(st proto.NodeState, rv rtView, now time.Time) string {
+	host := slices.Contains(st.Unread, proto.UnreadHost)
+	inside := rv.vm && slices.Contains(st.Unread, proto.UnreadInside(rv.rt.Kind))
+	var what string
+	switch {
+	case host && inside:
+		what = "its memory or the memory inside its Linux VM"
+	case host:
+		what = "its memory"
+	case inside:
+		what = "the memory inside its Linux VM"
+	default:
+		return ""
+	}
+	s := "has not read " + what + " since its daemon started, and takes no job before it has"
+	if !st.Info.StartedAt.IsZero() {
+		if up := now.Sub(st.Info.StartedAt); up >= proto.FirstReadingBound {
+			s += fmt.Sprintf(" (%s so far; kran doctor there says more)", up.Truncate(time.Second))
+		}
+	}
+	return s
 }

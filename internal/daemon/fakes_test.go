@@ -359,6 +359,9 @@ type fakeProber struct {
 	mu   sync.Mutex
 	info proto.NodeInfo
 	m    proto.NodeMetrics
+	// unsampled: no sample taken yet, as before the prober's first one
+	// (Sample's Time is zero).
+	unsampled bool
 }
 
 func newFakeProber(name string) *fakeProber {
@@ -378,6 +381,9 @@ func (p *fakeProber) Sample() proto.NodeMetrics {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	m := p.m
+	if p.unsampled {
+		return proto.NodeMetrics{}
+	}
 	m.Time = time.Now()
 	// A reading taken inside a runtime is as fresh as the sample.
 	if m.Runtimes != nil {

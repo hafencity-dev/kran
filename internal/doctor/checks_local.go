@@ -293,3 +293,26 @@ func (c *checker) checkLoopback() {
 			Fix: "kran changes no routing or network setting; the machine's owner chooses a cure (kran's SPEC §6.14 names three)"})
 	}
 }
+
+// checkFirstReading fails for every machine that has gone
+// proto.FirstReadingBound since its daemon started without reading its
+// memory, or the memory inside its Linux VM (SPEC §6.3, "the first
+// reading"): it answers busy to every job until it has, so it takes none.
+// It says nothing of an offline machine or an older kran.
+func (c *checker) checkFirstReading() {
+	if c.state == nil {
+		return
+	}
+	now := c.o.Now()
+	for _, n := range c.state.Nodes {
+		if c.o.Node != "" && n.Info.Name != c.o.Node || n.Status == proto.NodeOffline {
+			continue
+		}
+		detail := n.FirstReadingWords(now)
+		if detail == "" {
+			continue
+		}
+		c.add(Result{ID: "metrics.first_reading", Title: "memory not read on " + n.Info.Name, Level: Fail, Node: n.Info.Name, Detail: n.Info.Name + " " + detail,
+			Fix: "on " + n.Info.Name + ": read the daemon's log for its metrics lines (a Mac: is the Linux VM running, does `docker stats` answer?); `kran service restart` there takes a new first reading"})
+	}
+}

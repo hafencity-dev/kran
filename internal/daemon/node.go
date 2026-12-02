@@ -181,6 +181,9 @@ type Daemon struct {
 	originSpool atomic.Pointer[proto.OriginSpoolStatus]
 	// loopback: the last closed-port reading (nil until one ran).
 	loopback atomic.Pointer[proto.LoopbackRefusal]
+	// insideSeen: the runtimes with memory of their own whose kernel this
+	// daemon has read from inside at least once (proto.NodeState.Unread).
+	insideSeen sync.Map // proto.RuntimeKind → true
 	// strayAsks counts reattach requests that were unreadable or for a job
 	// this daemon does not hold (restored jobs' wait-end log).
 	strayAsks atomic.Int64

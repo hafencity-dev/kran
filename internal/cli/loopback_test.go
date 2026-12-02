@@ -67,3 +67,25 @@ func TestClosedPortNoticeFollowsQuiet(t *testing.T) {
 		})
 	}
 }
+
+// kran status says on a machine's line, and among its problems, that it has
+// gone FirstReadingBound since its daemon started without its first
+// reading (SPEC §6.3); before the bound it says nothing.
+func TestStatusSaysAMachineHasNotReadItsMemory(t *testing.T) {
+	now := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	st := &proto.State{Self: "here", Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "here", StartedAt: now.Add(-time.Minute)}, Self: true, Status: proto.NodeOnline, Unread: []string{proto.UnreadHost}},
+		{Info: proto.NodeInfo{Name: "mac", StartedAt: now.Add(-3 * time.Minute)}, Status: proto.NodeOnline, Unread: []string{proto.UnreadHost, proto.UnreadInside(proto.RuntimeContainer)}},
+	}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, now)
+	words := "has not read its memory or the memory inside its Linux VM in the 3m0s since its daemon started, so it takes no job (each is told busy)"
+	got := out.String()
+	if strings.Count(got, words) != 2 || !strings.Contains(got, "! mac "+words+": its daemon's metrics are not being read (kran doctor on mac)") {
+		t.Fatalf("status:\n%s\nwant mac's line and problem: %q", got, words)
+	}
+	if strings.Contains(got, "here has not read") || strings.Contains(got, "1m0s since") {
+		t.Errorf("before the bound nothing is said:\n%s", got)
+	}
+}

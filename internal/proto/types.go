@@ -743,6 +743,12 @@ type NodeState struct {
 	// answered its daemon's last probe (SPEC §6.14); nil until one ran, or
 	// from an older node: unknown.
 	LoopbackRefusal *LoopbackRefusal `json:"loopback_refusal,omitempty"`
+	// Unread names what the node has not read once since its daemon started
+	// (SPEC §6.3, "the first reading"): UnreadHost, its host's memory, or
+	// UnreadInside(kind), the kernel of a runtime with memory of its own
+	// read from inside. Until each is read, the node answers busy to every
+	// job it would judge by it. Absent: all read, or an older node.
+	Unread []string `json:"unread,omitempty"`
 }
 
 // The host OS's memory pressure levels (NodeMetrics.MemPressureLevel).

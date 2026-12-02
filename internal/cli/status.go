@@ -162,6 +162,10 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			if w := n.LoopbackWords(); w != "" {
 				detail += " · " + w
 			}
+			if w := n.FirstReadingWords(now); w != "" {
+				detail += " · " + w
+				problems = append(problems, n.Info.Name+" "+w+": its daemon's metrics are not being read (kran doctor on "+n.Info.Name+")")
+			}
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\n", s.Bold(name), status, detail)
 	}

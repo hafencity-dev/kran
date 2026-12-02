@@ -170,6 +170,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 	ns.ReserveBy, ns.ReserveAt = d.reserveSetBy()
 	ns.OriginSpool = d.originSpool.Load()
 	ns.LoopbackRefusal = d.loopback.Load()
+	ns.Unread = d.unread(ns.Metrics, info)
 	withHoldFree(&ns)
 	if on, by, at := d.peers.selfDrain(); on {
 		ns.Status, ns.Reason = proto.NodeDraining, drainReason(d.self, by, at)
@@ -395,4 +396,31 @@ func bookedByAsk(snap scheduler.Snapshot, self string) *proto.Resources {
 		return nil
 	}
 	return &b
+}
+
+// unread is what this daemon has not read once since it started (SPEC
+// §6.3, "the first reading"; proto.NodeState.Unread): its host's memory
+// before the prober's first sample, and the kernel of each runtime with
+// memory of its own (a Mac's Linux VM) before its first reading from inside.
+// The node's own scheduler answers busy to a job it would judge by what is
+// missing, so a daemon that has just started never admits on a ledger
+// alone. A reading inside a VM that fails later is not "unread": the
+// scheduler then keeps the host as the gate (guard), as before.
+func (d *Daemon) unread(m proto.NodeMetrics, info proto.NodeInfo) []string {
+	var out []string
+	if m.Time.IsZero() {
+		out = append(out, proto.UnreadHost)
+	}
+	for _, rt := range info.Runtimes {
+		if !rt.Available || !rt.OwnMemory(info) {
+			continue
+		}
+		if rm, ok := m.Runtimes[rt.Kind]; ok && rm.Inside != nil && !rm.Inside.Time.IsZero() {
+			d.insideSeen.Store(rt.Kind, true)
+		}
+		if _, seen := d.insideSeen.Load(rt.Kind); !seen {
+			out = append(out, proto.UnreadInside(rt.Kind))
+		}
+	}
+	return out
 }
