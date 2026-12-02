@@ -259,6 +259,8 @@ func TestARunningContainerOfAJobThatJustEndedIsNamedAtOnce(t *testing.T) {
 	os.WriteFile(status, []byte(`{"state":"canceled"}`), 0o600)
 	os.Chtimes(status, end, end)
 	os.WriteFile(filepath.Join(e.m.l.job("j-cancel"), attachFile), []byte("attach srv0000000000001\nattach measure-6\n"), 0o600)
+	// testpg was j-ok's foreground work too, but it is kept on purpose.
+	os.WriteFile(filepath.Join(e.m.l.job("j-ok"), attachFile), []byte("attach testpg\n"), 0o600)
 	by := func(job string) map[string]string { return map[string]string{createdByLabel: job} }
 	e.eng.add(&fakeCtr{id: "srv0000000000001", name: "measure-7", labels: by("j-cancel"), running: true, created: end.Add(-time.Hour), held: 40 << 20})
 	e.eng.add(&fakeCtr{id: "dn00000000000001", name: "measure-6", labels: by("j-cancel"), created: end.Add(-time.Hour)})

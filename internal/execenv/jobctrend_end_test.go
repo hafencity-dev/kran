@@ -14,18 +14,20 @@ import (
 	"fmt"
 )
 
-// A job that loses its lease (no heartbeat from its origin) ends through
-// the same last step as any other: the supervisor stops its foreground
-// containers before it writes the job's end (review F-4, mutation c). The
-// whole supervisor runs here, a container job against a fake docker CLI and
-// the fake engine; nothing renews the lease.
-func TestALostLeaseEndsTheJobsForegroundContainers(t *testing.T) {
+// fakeCtrJob runs a whole supervisor of a container job against a fake
+// docker CLI and the fake engine: `run` blocks until a `docker kill`,
+// `setup` exits 3. Its job, j, created and attached to measure-1 and only
+// started testpg. The supervisor's own dir is named by the job, as
+// jobs/<id> is, outside the manager's jobs dir: the in-process run holds
+// the job's lock until the test binary exits.
+func fakeCtrJob(t *testing.T, j string, spec func(*superSpec)) (*leftEnv, *supervisor, []string) {
+	t.Helper()
 	e := newLeftEnv(t)
-	by := map[string]string{createdByLabel: "j-lost"}
+	by := map[string]string{createdByLabel: j}
 	e.eng.add(&fakeCtr{id: "fg00000000000001", name: "measure-1", labels: by, running: true})
 	e.eng.add(&fakeCtr{id: "det0000000000001", name: "testpg", labels: by, running: true})
 	e.eng.mu.Lock()
-	e.eng.archive = map[string]map[string]string{"kran-job-j-lost": {ctrAttachFile: "attach measure-1\n"}}
+	e.eng.archive = map[string]map[string]string{"kran-job-" + j: {ctrAttachFile: "attach measure-1\n"}, "kran-setup-" + j: {ctrAttachFile: "attach measure-1\n"}}
 	e.eng.mu.Unlock()
 
 	bin := t.TempDir()
@@ -34,6 +36,7 @@ func TestALostLeaseEndsTheJobsForegroundContainers(t *testing.T) {
 	script := `#!/bin/sh
 case "$1" in
 run) echo $$ > "` + pidFile + `"; exec sleep 300 ;;
+setup) exit 3 ;;
 kill) [ -f "` + pidFile + `" ] && kill -9 "$(cat "` + pidFile + `")" 2>/dev/null ;;
 inspect) echo '{"ExitCode":137,"OOMKilled":false,"Running":false,"Status":"exited"}' ;;
 esac
@@ -49,41 +52,70 @@ exit 0
 			}
 		}
 	})
-	defer signal.Reset(syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP) // run() takes them for its process
+	t.Cleanup(func() { signal.Reset(syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP) }) // run() takes them for its process
 
-	// Its own dir: the in-process run holds the job's lock until the test
-	// binary exits, which the manager's jobs dir would read as a live job.
-	// Named by the job, as jobs/<id> is: the supervisor knows its own
-	// record from the other jobs' by that name.
-	dir := filepath.Join(t.TempDir(), "j-lost")
+	dir := filepath.Join(t.TempDir(), j)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	var logged []string
 	s := &supervisor{dir: dir, logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }, spec: superSpec{
-		JobID: "j-lost", Node: "box", LeaseTTL: 500 * time.Millisecond, KillGrace: 200 * time.Millisecond,
+		JobID: j, Node: "box", LeaseTTL: 500 * time.Millisecond, KillGrace: 200 * time.Millisecond,
 		NoHandover: true, SampleEvery: time.Hour,
-		Docker: &dockerStep{CLI: cli, Name: "kran-job-j-lost", RunArgs: []string{"run"}, API: e.m.dk.api.sock},
+		Docker: &dockerStep{CLI: cli, Name: "kran-job-" + j, RunArgs: []string{"run"}, API: e.m.dk.api.sock},
 	}}
+	if spec != nil {
+		spec(&s.spec)
+	}
 	done := make(chan int, 1)
 	go func() { done <- s.run() }()
 	select {
 	case <-done:
 	case <-time.After(60 * time.Second):
-		t.Fatal("the supervisor did not end after its lease was lost")
+		t.Fatal("the supervisor did not end")
 	}
-	if s.reason() != killLost {
-		t.Fatalf("ended by %q, not a lost lease", s.reason())
-	}
+	return e, s, logged
+}
+
+// endedRight: measure-1 stopped, testpg running, the job's end written.
+func endedRight(t *testing.T, e *leftEnv, s *supervisor, logged []string) {
+	t.Helper()
 	e.eng.mu.Lock()
 	defer e.eng.mu.Unlock()
 	if e.eng.ctrs["fg00000000000001"].running || !e.eng.ctrs["det0000000000001"].running {
-		t.Fatalf("after a lost lease: measure-1 running %v, testpg running %v; stops %v; log %q",
+		t.Fatalf("measure-1 running %v, testpg running %v; stops %v; log %q",
 			e.eng.ctrs["fg00000000000001"].running, e.eng.ctrs["det0000000000001"].running, e.eng.stops, logged)
 	}
-	if _, err := os.Stat(filepath.Join(dir, fileStatus)); err != nil {
+	if _, err := os.Stat(filepath.Join(s.dir, fileStatus)); err != nil {
 		t.Fatalf("no end written: %v", err)
 	}
+}
+
+// A job that loses its lease (no heartbeat from its origin) ends through
+// the same last step as any other: the supervisor stops its foreground
+// containers before it writes the job's end (review F-4, mutation c).
+// Nothing renews the lease.
+func TestALostLeaseEndsTheJobsForegroundContainers(t *testing.T) {
+	e, s, logged := fakeCtrJob(t, "j-lost", nil)
+	if s.reason() != killLost {
+		t.Fatalf("ended by %q, not a lost lease", s.reason())
+	}
+	endedRight(t, e, s, logged)
+}
+
+// A setup that fails ends the job: its foreground containers end then,
+// though the main command never ran (review F-3: the stop runs once, at
+// the job's end, which a failed setup is).
+func TestAFailedSetupEndsTheJobsForegroundContainers(t *testing.T) {
+	e, s, logged := fakeCtrJob(t, "j-setup", func(sp *superSpec) {
+		sp.LeaseTTL = time.Hour
+		sp.Setup = &setupStep{Run: "make deps"}
+		sp.Docker.SetupName, sp.Docker.SetupArgs = "kran-setup-j-setup", []string{"setup"}
+	})
+	if s.reason() != "" {
+		t.Fatalf("ended by %q, not by its setup", s.reason())
+	}
+	endedRight(t, e, s, logged)
 }
 
 // However the engine hangs, the end stays within its budget (review F-4,
