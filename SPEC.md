@@ -3727,8 +3727,10 @@ cache, as an older target does.
   a job that runs on the node (its own, or one it created) is on one of
   its user-defined networks, shares its network namespace either way, or
   mounts one of its named volumes. Where the node cannot read what the
-  running jobs' containers use, it says so and only the StartedAt and exec
-  rule decides. Removal is the engine's stop (10 s grace) and then its
+  running jobs' containers use (a read is bounded, 2 s for one, 20 s for
+  all, and fails on a loaded engine), it removes nothing, says which it
+  would have removed and why it did not, and `kran trim` exits 1
+  (`incomplete`). Removal is the engine's stop (10 s grace) and then its
   remove, without `v`: the container's volumes stay, and so do its images.
   kran sends no signal of its own: where the engine cannot stop or remove
   one, the result says so for that container with the engine's words, the

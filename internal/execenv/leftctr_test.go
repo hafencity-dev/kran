@@ -28,6 +28,8 @@ type leftEngine struct {
 	// refuse: stop answers 500 with this for these IDs and the container
 	// stays running (the AppArmor shape of 2026-12-02).
 	refuse map[string]string
+	// slow: inspect answers 500 for these IDs (an engine under load).
+	slow map[string]bool
 }
 
 type fakeCtr struct {
@@ -118,6 +120,10 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 		c := e.ctrs[parts[1]]
 		if c == nil {
 			fail(404, "No such container: "+parts[1])
+			return
+		}
+		if e.slow[c.id] {
+			fail(500, "context deadline exceeded")
 			return
 		}
 		nets := map[string]any{}

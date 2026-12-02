@@ -201,3 +201,23 @@ func TestTrimLeftKeepsToTheBound(t *testing.T) {
 		t.Fatalf("an hour: %+v", res.Containers)
 	}
 }
+
+// Where the node cannot read what a running job's containers use (the read
+// fails under load), it removes nothing, says what it would have removed
+// and why it did not, and the result says it is incomplete (review F1).
+func TestTrimLeftRemovesNothingWhenItCannotReadWhatRunningJobsUse(t *testing.T) {
+	e := leftCase(t)
+	e.eng.slow = map[string]bool{"liveside0000001": true}
+	res := e.m.TrimLeft(context.Background(), 0, false)
+	for _, c := range e.eng.seen() {
+		if !strings.HasPrefix(c, "GET ") {
+			t.Fatalf("it changed something: %s", c)
+		}
+	}
+	if !res.Incomplete || len(res.Notes) != 1 || !strings.HasPrefix(res.Notes[0], "nothing was removed: what the running jobs' containers use could not be read") {
+		t.Fatalf("%+v", res)
+	}
+	if c := byName(res)["ooha-api-test-db-test-1"]; c.Removed || c.Why != "would be removed, but what the running jobs' containers use could not be read" {
+		t.Fatalf("%+v", c)
+	}
+}

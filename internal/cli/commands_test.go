@@ -21,8 +21,10 @@ type stateClient struct {
 	fakeClient
 	st   *proto.State
 	jobs []proto.Job
-	log  string
-	got  []string
+	// trimLeftIncomplete: TrimLeft answers that it removed nothing.
+	trimLeftIncomplete bool
+	log                string
+	got                []string
 	// drainErr / drainRes: what SetDrain answers (nil: success as asked).
 	drainErr error
 	drainRes *proto.DrainResult
@@ -562,6 +564,10 @@ func (c *stateClient) TrimLeft(_ context.Context, node string, req proto.TrimLef
 		{LeftContainer: proto.LeftContainer{Name: "ooha-api-test-db-test-1", CreatedBy: "0hx8s641dj", EndedS: 388800, Held: 80 << 20}, Removed: true},
 		{LeftContainer: proto.LeftContainer{Name: "testpg-dev", CreatedBy: "0hsvwmcsbe", EndedS: 172800}, Why: "kept on purpose (restart policy unless-stopped)"},
 	}}
+	if c.trimLeftIncomplete {
+		r.Incomplete, r.Notes = true, []string{"nothing was removed: what the running jobs' containers use could not be read (deadline)"}
+		return r, nil
+	}
 	if !req.DryRun {
 		r.Containers = append(r.Containers, proto.TrimLeftCtr{LeftContainer: proto.LeftContainer{Name: "ooha-net", CreatedBy: "0hxfnb0x7x", EndedS: 371520},
 			Refused: true, Why: "the engine could not stop it: permission denied", Manual: "as the account that runs the engine (not root): kill -KILL 61965"})
@@ -590,6 +596,12 @@ func TestTrimLeftContainersCommand(t *testing.T) {
 		!strings.Contains(errb.String(), "could not remove 1 container") {
 		t.Fatal(code, cl.got, out.String(), errb.String())
 	}
+	errb.Reset()
+	cl.trimLeftIncomplete = true
+	if code := a.Execute(context.Background(), []string{"trim", "--left-containers"}); code != 1 || !strings.Contains(errb.String(), "removed nothing: it could not read") {
+		t.Fatalf("incomplete: exit %d, %s", code, errb.String())
+	}
+	cl.trimLeftIncomplete = false
 	cl.got = nil
 	if code := a.Execute(context.Background(), []string{"trim", "--older-than", "72h"}); code != 2 || len(cl.got) != 0 {
 		t.Fatalf("--older-than alone: exit %d, sent %v", code, cl.got)

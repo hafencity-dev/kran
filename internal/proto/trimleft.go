@@ -25,6 +25,9 @@ type TrimLeftResult struct {
 	Containers []TrimLeftCtr `json:"containers,omitempty"`
 	// Notes: what could not be done or known, and why.
 	Notes []string `json:"notes,omitempty"`
+	// Incomplete: the node could not read what the running jobs'
+	// containers use, so it removed nothing (Notes says why).
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // TrimLeftCtr is one container of a TrimLeftResult.

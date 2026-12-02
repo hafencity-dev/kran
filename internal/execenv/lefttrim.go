@@ -161,10 +161,12 @@ func (m *manager) TrimLeft(ctx context.Context, olderThan time.Duration, dry boo
 	att, aerr := m.attachments(actx, dk.api)
 	cancel()
 	if aerr != nil {
-		// It cannot know what running jobs use: a container started or
-		// exec'd into since its creator ended still stays (below).
-		res.Notes = append(res.Notes, fmt.Sprintf("what the running jobs' containers use could not be read (%v): only a container not started or exec'd into since its creator ended was taken", aerr))
-		att = attached{}
+		// It cannot know what running jobs use: it removes nothing, and
+		// says what it would have removed (review F1: the read has a 2 s
+		// cap per container and fails under load, when a job's network
+		// could be pulled from under it).
+		res.Incomplete = true
+		res.Notes = append(res.Notes, fmt.Sprintf("nothing was removed: what the running jobs' containers use could not be read (%v); run it again when the engine answers", aerr))
 	}
 	for _, c := range got {
 		if now.Sub(c.ended) <= olderThan {
@@ -185,7 +187,9 @@ func (m *manager) TrimLeft(ctx context.Context, olderThan time.Duration, dry boo
 				o.Why = w
 			}
 		}
-		if o.Why == "" {
+		if o.Why == "" && aerr != nil {
+			o.Why = "would be removed, but what the running jobs' containers use could not be read"
+		} else if o.Why == "" {
 			if dry {
 				o.Removed = true
 			} else {

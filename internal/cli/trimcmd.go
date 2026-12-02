@@ -152,6 +152,9 @@ func (a *App) trimLeft(ctx context.Context, cl client.Client, node string, older
 		return &ExitError{Code: 1, Msg: fmt.Sprintf("cannot remove the containers jobs left on %s: %v", who, err)}
 	}
 	writeTrimLeft(a.Out, res)
+	if res.Incomplete {
+		return &ExitError{Code: 1, Msg: fmt.Sprintf("%s removed nothing: it could not read what its running jobs' containers use; run it again", res.Node)}
+	}
 	if refused := countRefused(res); refused > 0 {
 		return &ExitError{Code: 1, Msg: fmt.Sprintf("the engine on %s could not remove %s; the way by hand is above", res.Node, plural(refused, "1 container", fmt.Sprintf("%d containers", refused)))}
 	}
