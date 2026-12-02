@@ -28,9 +28,20 @@ const cacheTrimEvery = time.Hour
 // queue or go elsewhere) until the running ones end and the trim ran: at
 // most cachePauseMax in all, waiting and trimming together (SPEC §6.2).
 // Any end of the trim ends the pause.
+//
+// The same pause holds the caches to their budget (SPEC §6.2): while jobs
+// run only the live pass deletes, and it deletes Go's build cache alone, so
+// a node that always runs a container job would stay over its budget with
+// every other kind of cache. When the last measure shows the caches over
+// the budget by a quarter or more, and what a full pass may delete would
+// bring them under it, and no full pass was started for cacheOverBudgetAfter,
+// the same pause makes room for one.
 const (
 	cacheStarveAfter = 15 * time.Minute
 	cachePauseMax    = 15 * time.Minute
+	// cacheOverBudgetAfter spaces the full passes that only the budget asks
+	// for (a pause costs new container jobs up to cachePauseMax).
+	cacheOverBudgetAfter = 6 * time.Hour
 )
 
 // cachePausePrefix starts the container runtime's reason while it pauses.
@@ -47,6 +58,12 @@ type cacheTrim struct {
 	liveIdle bool
 	trimAt   time.Time // when the running trim started
 	pause    time.Time // new container jobs wait for a starved trim since then (zero: none)
+	// pauseUsed and pauseBudget: the pause is for the caches' budget, not
+	// for the disk (0: for the disk); what the caches held and the budget.
+	pauseUsed, pauseBudget int64
+	// born is when this manager started: a node that has not started a full
+	// pass since counts from then (starveRefLocked).
+	born     time.Time
 	done     chan struct{}
 	last     time.Time
 	report   *cacheReport
@@ -169,10 +186,16 @@ func (m *manager) pauseStepLocked(now time.Time, active bool) bool {
 		return false
 	}
 	if active {
-		if m.ct.pause.IsZero() && m.trimStarvedLocked(now) {
-			m.ct.pause = now
-			m.logf("container caches: the Docker disk has %s free, less than kran's reserve, and the caches could not be trimmed for %s (container jobs kept running): new container jobs wait until the running ones end, at most %s",
-				fmtGiB(m.ct.diskFree), now.Sub(m.ct.last).Round(time.Minute), cachePauseMax)
+		if m.ct.pause.IsZero() {
+			if m.trimStarvedLocked(now) {
+				m.ct.pause, m.ct.pauseUsed, m.ct.pauseBudget = now, 0, 0
+				m.logf("container caches: the Docker disk has %s free, less than kran's reserve, and the caches could not be trimmed for %s (container jobs kept running): new container jobs wait until the running ones end, at most %s",
+					fmtGiB(m.ct.diskFree), now.Sub(m.starveRefLocked()).Round(time.Minute), cachePauseMax)
+			} else if used, budget, ok := m.budgetStarvedLocked(now); ok {
+				m.ct.pause, m.ct.pauseUsed, m.ct.pauseBudget = now, used, budget
+				m.logf("container caches: they hold %s against a budget of %s and no full trim ran for %s (container jobs kept running, and a trim while they run deletes Go's build cache only): new container jobs wait until the running ones end, at most %s",
+					fmtGiB(used), fmtGiB(budget), now.Sub(m.starveRefLocked()).Round(time.Minute), cachePauseMax)
+			}
 		}
 		return false
 	}
@@ -197,6 +220,11 @@ func (m *manager) trimEndedLocked(rep cacheReport, err error) {
 		}
 	}
 	if err == nil && rep.Total > 0 { // measured (a trim skipped for a running job was not)
+		if prev := m.ct.report; !rep.Scanned && prev != nil && prev.Scanned {
+			// A resumed plan does not scan: what a full pass may delete is
+			// what the last scan found less what this one removed.
+			rep.Deletable, rep.Scanned = max(0, prev.Deletable-rep.Reclaimed), true
+		}
 		m.ct.report, m.ct.reportAt = &rep, m.now()
 		m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = rep.Free, rep.Total, m.now()
 	}
@@ -226,6 +254,12 @@ func (m *manager) cachePause() (string, *proto.RuntimeHold) {
 	r := cachePausePrefix
 	if m.ct.diskTotal > 0 {
 		h.Free, h.Reserve = m.ct.diskFree, m.reserveFor(m.ct.diskTotal)
+	}
+	switch {
+	case m.ct.pauseBudget > 0:
+		h.Used, h.Budget = m.ct.pauseUsed, m.ct.pauseBudget
+		r += fmt.Sprintf(" (they hold %s, over their budget of %s)", fmtGiB(h.Used), fmtGiB(h.Budget))
+	case m.ct.diskTotal > 0:
 		r += fmt.Sprintf(" (%s free, it keeps %s)", fmtGiB(h.Free), fmtGiB(h.Reserve))
 	}
 	if m.ct.running != nil {
@@ -329,10 +363,24 @@ func (m *manager) maybeTrimCaches(ctx context.Context) {
 	}()
 }
 
+// starveRefLocked is the time a trim counts as overdue from (m.ct.mu held):
+// when the last full pass started, or, for a daemon that has not started
+// one since it came up, when it came up. Without that, a node that always
+// runs a container job never started a pass, its last time stayed zero and
+// the pause below could never come (2026-12-02, macbook-main: caches of
+// 24.7 GB against a budget of 15 GiB).
+func (m *manager) starveRefLocked() time.Time {
+	if !m.ct.last.IsZero() {
+		return m.ct.last
+	}
+	return m.ct.born
+}
+
 // trimStarvedLocked: a trim is overdue by cacheStarveAfter and the Docker
 // disk, as last measured, keeps less free than the reserve (m.ct.mu held).
 func (m *manager) trimStarvedLocked(now time.Time) bool {
-	if m.ct.last.IsZero() || now.Sub(m.ct.last) < m.tun.cacheTrimEvery+cacheStarveAfter {
+	ref := m.starveRefLocked()
+	if ref.IsZero() || now.Sub(ref) < m.tun.cacheTrimEvery+cacheStarveAfter {
 		return false
 	}
 	free, total := m.ct.diskFree, m.ct.diskTotal
@@ -348,6 +396,28 @@ func (m *manager) trimStarvedLocked(now time.Time) bool {
 		return false
 	}
 	return free < m.reserveFor(total)
+}
+
+// budgetStarvedLocked: the caches stand over their budget by a quarter or
+// more as the last pass measured them (not older than two trim periods),
+// what a full pass may delete would bring them under it (the rest, the
+// persistent home and installed binaries, stays whatever it does: a pause
+// for that would stop jobs for nothing), and no full pass was started for
+// cacheOverBudgetAfter. It returns what the caches hold and the budget
+// (m.ct.mu held).
+func (m *manager) budgetStarvedLocked(now time.Time) (used, budget int64, ok bool) {
+	r := m.ct.report
+	ref := m.starveRefLocked()
+	if r == nil || r.Budget <= 0 || ref.IsZero() || now.Sub(ref) < cacheOverBudgetAfter || now.Sub(m.ct.reportAt) > 2*m.tun.cacheTrimEvery {
+		return 0, 0, false
+	}
+	if r.After <= r.Budget+r.Budget/4 {
+		return 0, 0, false
+	}
+	if r.Scanned && r.After-r.Deletable >= r.Budget*8/10 {
+		return 0, 0, false
+	}
+	return r.After, r.Budget, true
 }
 
 func (m *manager) volumeExists(ctx context.Context, dk *dockerEnv, name string) bool {
@@ -473,10 +543,7 @@ func (m *manager) checkDockerDiskFloor() error {
 	if total <= 0 || m.now().Sub(m.ct.diskAt) > 2*cacheTrimEvery {
 		return nil // unknown or stale: do not block jobs on it
 	}
-	floor := m.opts.DiskFloor
-	if floor <= 0 {
-		floor = diskFloor(total)
-	}
+	floor := m.floorFor(total)
 	if free >= floor {
 		return nil
 	}
@@ -495,7 +562,11 @@ func (m *manager) cacheStatus() *proto.CacheStatus {
 		return nil
 	}
 	cs := &proto.CacheStatus{Used: r.After, Budget: r.Budget, DiskFree: r.Free, DiskTotal: r.Total,
-		Reserve: r.Reserve, Reclaimed: r.Reclaimed, At: m.ct.reportAt.UTC()}
+		Reserve: r.Reserve, Reclaimed: r.Reclaimed, At: m.ct.reportAt.UTC(),
+		Deletable: r.Deletable, Scanned: r.Scanned}
+	if r.Total > 0 {
+		cs.Floor, cs.Margin = m.floorFor(r.Total), m.trimMargin(r.Total)
+	}
 	if m.ct.diskAt.After(m.ct.reportAt) {
 		cs.DiskFree, cs.DiskTotal = m.ct.diskFree, m.ct.diskTotal
 	}

@@ -68,10 +68,37 @@ func cacheResult(node string, cs *proto.CacheStatus) Result {
 	if cs.Reclaimed > 0 {
 		r.Detail += fmt.Sprintf("; the last trim reclaimed %s", gib(cs.Reclaimed))
 	}
-	if floor := proto.DiskFloor(cs.DiskTotal); cs.DiskFree < floor {
+	floor := proto.DiskFloor(cs.DiskTotal)
+	if cs.Floor > 0 {
+		floor = cs.Floor
+	}
+	switch {
+	case cs.DiskFree < floor:
 		r.Level = Warn
 		r.Detail += fmt.Sprintf("; below the floor of %s", gib(floor))
 		r.Fix = "free space in the Docker VM (`docker system prune`), give it a bigger disk, or lower runtime.container.cache_budget on " + node + "; kran already removes idle slots there"
+	case cs.Margin > 0 && cs.DiskFree < floor+cs.Margin:
+		// Within the margin the node trims on its own, once, and says what
+		// holds the disk in kran status (SPEC §6.2).
+		r.Level = Warn
+		r.Detail += fmt.Sprintf("; within %s of the floor of %s", gib(cs.Margin), gib(floor))
+		r.Fix = "kran trims its caches, idle workspaces and Docker's build cache unused for a day on " + node + " by itself; what jobs left in Docker (images, volumes) is theirs to remove: `kran status` names the largest holders"
+	}
+	if cs.Budget > 0 && cs.Used > cs.Budget {
+		over := fmt.Sprintf("the caches hold %s, over their budget of %s", gib(cs.Used), gib(cs.Budget))
+		var fix string
+		if cs.Scanned && cs.Used-cs.Deletable >= cs.Budget*8/10 {
+			// Nothing a trim may delete brings them under it.
+			fix = fmt.Sprintf("%s of them are not cache entries kran may delete (the persistent home, installed binaries): raise runtime.container.cache_budget on %s above that, or empty the home's files", gib(cs.Used-cs.Deletable), node)
+		} else {
+			fix = "a full trim deletes the rest while no container job runs; on a node that always runs one, kran pauses new container jobs for it once the caches stand a quarter over their budget (at most every 6 hours, 15 minutes at most), or lower the load / raise runtime.container.cache_budget on " + node
+		}
+		r.Level = Warn
+		r.Detail += "; " + over
+		if r.Fix != "" {
+			r.Fix += "; "
+		}
+		r.Fix += fix
 	}
 	return r
 }

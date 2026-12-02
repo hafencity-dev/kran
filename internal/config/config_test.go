@@ -495,6 +495,24 @@ func TestCacheTrimMarginSetting(t *testing.T) {
 	}
 }
 
+// runtime.container.build_cache_trim is "on" (default) or "off" (SPEC §6.2).
+func TestBuildCacheTrimSetting(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(p, []byte("[runtime.container]\nbuild_cache_trim = \"off\"\n"), 0o600)
+	c, err := Load(p)
+	if err != nil || c.Runtime.Container.BuildCacheTrim != "off" {
+		t.Fatalf("%v %q", err, c.Runtime.Container.BuildCacheTrim)
+	}
+	if d := Defaults(); d.Runtime.Container.BuildCacheTrim != "" || d.Validate() != nil {
+		t.Fatalf("the default is unset (on): %q %v", d.Runtime.Container.BuildCacheTrim, d.Validate())
+	}
+	d := Defaults()
+	d.Runtime.Container.BuildCacheTrim = "sometimes"
+	if err := d.Validate(); err == nil || !strings.Contains(err.Error(), "build_cache_trim") {
+		t.Fatalf("a bad value: %v", err)
+	}
+}
+
 // runtime.container.others_window loads as a duration between 1m and 1h
 // and others_wakes as 0 to 16; unset leaves both to the daemon.
 func TestOthersSettings(t *testing.T) {

@@ -44,3 +44,37 @@ func TestStatusSaysTheDiskIsBoundByTheHost(t *testing.T) {
 		t.Errorf("guest binds: %q", w)
 	}
 }
+
+// kran status says what holds a Docker disk near its floor and what the
+// node's own pass did to Docker's build cache (SPEC §6.2); nothing when
+// neither is there, and not a pass of more than a day ago.
+func TestStatusSaysWhatHoldsTheDiskAndWhatTheNodeFreed(t *testing.T) {
+	const gib = int64(1) << 30
+	now := time.Date(2026, 12, 2, 5, 0, 0, 0, time.UTC)
+	node := func(bc *proto.BuildCacheTrim, hs []proto.DiskHolder) proto.NodeState {
+		return proto.NodeState{Info: proto.NodeInfo{Name: "macbook-main", OS: "darwin", Runtimes: []proto.Runtime{
+			{Kind: proto.RuntimeContainer, OS: "linux", BuildCacheTrim: bc, DiskHolders: hs}}}}
+	}
+	hs := []proto.DiskHolder{{Name: "Docker images", Bytes: 38 * gib, Items: 10}, {Name: "kran-cache", Bytes: 24 * gib}}
+	bc := &proto.BuildCacheTrim{At: now.Add(-time.Minute), Entries: 179, Freed: 16 * gib, FreeBefore: 9 * gib, FreeAfter: 26 * gib}
+	w := diskTrimWords(node(bc, hs), now)
+	for _, want := range []string{"disk held by Docker images 38.0 GiB (10), kran-cache 24.0 GiB",
+		"build cache trimmed at ", ": 179 entries, 16.0 GiB freed (9.0 GiB -> 26.0 GiB free)"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("%q lacks %q", w, want)
+		}
+	}
+	failed := &proto.BuildCacheTrim{At: now.Add(-time.Minute), Error: "docker: no such route (HTTP 404)"}
+	if w := diskTrimWords(node(failed, nil), now); !strings.Contains(w, "failed: docker: no such route") {
+		t.Errorf("failed: %q", w)
+	}
+	for name, n := range map[string]proto.NodeState{
+		"nothing": node(nil, nil),
+		"off":     node(&proto.BuildCacheTrim{Off: true}, nil),
+		"a day":   node(&proto.BuildCacheTrim{At: now.Add(-25 * time.Hour), Entries: 3}, nil),
+	} {
+		if w := diskTrimWords(n, now); w != "" {
+			t.Errorf("%s: %q", name, w)
+		}
+	}
+}

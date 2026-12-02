@@ -147,7 +147,7 @@ func run(ctx context.Context, opts Options) error {
 	var ex execenv.Manager
 	if m, err := execenv.New(execenv.Options{
 		StateDir: dirs.State, NodeName: cfg.Name, Self: self, Logf: logf, Namespace: ns,
-		Container: cfg.ContainerEnabled, CacheBudget: cfg.CacheBudget, CacheTrimMargin: cfg.CacheTrimMargin, DiskReserve: cfg.DiskReserve, SlotsPerRepo: cfg.SlotsPerRepo,
+		Container: cfg.ContainerEnabled, CacheBudget: cfg.CacheBudget, CacheTrimMargin: cfg.CacheTrimMargin, BuildCacheOff: cfg.BuildCacheOff, DiskReserve: cfg.DiskReserve, SlotsPerRepo: cfg.SlotsPerRepo,
 		FreshHomeFor: cfg.FreshHomeFor, FsyncOff: cfg.FsyncOff,
 		JobSpoolBudget: cfg.JobSpoolBudget, BlobCap: cfg.BlobCap,
 		// Placed there by `kran link`/`kran upgrade`; the Docker VM runs the

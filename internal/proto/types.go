@@ -4,6 +4,7 @@
 package proto
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"time"
@@ -159,6 +160,15 @@ type Runtime struct {
 	// HostTrim: the last reaper pass for a host short under the runtime's
 	// VM disk (SPEC §6.2); nil until one ran.
 	HostTrim *VMHostTrim `json:"host_trim,omitempty"`
+	// BuildCacheTrim: the last time the node trimmed Docker's build cache
+	// for a disk near its floor (SPEC §6.2); nil until one ran, and unless
+	// it is switched off.
+	BuildCacheTrim *BuildCacheTrim `json:"build_cache_trim,omitempty"`
+	// DiskHolders are the largest holders of the runtime's disk as the node
+	// last read them, largest first (at most DiskHoldersMax), while the
+	// disk is within the margin of the floor; the scheduler names them in
+	// the reason a job waits for disk (SPEC §6.2). Nil when not read.
+	DiskHolders []DiskHolder `json:"disk_holders,omitempty"`
 	// Problem: a defect of the node itself (not of Docker) that keeps this
 	// runtime unavailable and that an operator fixes by hand. Reason carries
 	// the same thing as one sentence.
@@ -207,6 +217,11 @@ type RuntimeHold struct {
 	// jobs to end before it starts.
 	Trimming bool `json:"trimming"`
 	Waiting  int  `json:"waiting"`
+	// Used and Budget are set when the hold is for the caches' budget, not
+	// for the disk: the bytes the caches held at the last measure and the
+	// budget they are over by a quarter or more (SPEC §6.2).
+	Used   int64 `json:"used,omitempty"`
+	Budget int64 `json:"budget,omitempty"`
 }
 
 // RuntimeHoldCacheTrim: new container jobs wait for a starved cache trim
@@ -258,6 +273,62 @@ type CacheStatus struct {
 	Reserve   int64     `json:"reserve,omitempty"`
 	Reclaimed int64     `json:"reclaimed"` // bytes the last trim freed
 	At        time.Time `json:"at"`        // when it ran
+	// Deletable is the part of the caches a full trim may delete (cache
+	// entries of kinds kran knows; not the persistent home's other files or
+	// installed binaries), as the last scan found it; Scanned says it was
+	// measured (0 is then "nothing", not "unknown"). The caches that stay
+	// whatever a trim does are Used less Deletable.
+	Deletable int64 `json:"deletable,omitempty"`
+	Scanned   bool  `json:"scanned,omitempty"`
+	// Floor is kran's disk floor on that disk and Margin how far above it
+	// the node starts its own trim of what jobs leave in Docker (SPEC §6.2,
+	// "the floor margin"); 0 from an older node.
+	Floor  int64 `json:"floor,omitempty"`
+	Margin int64 `json:"margin,omitempty"`
+}
+
+// DiskHoldersMax is how many holders a runtime names.
+const DiskHoldersMax = 3
+
+// DiskHolder is one thing that holds room on the runtime's disk: kran's
+// own volume or a kind of what jobs left in Docker, by name and size, never
+// by content (SPEC §6.2, "what holds the disk").
+type DiskHolder struct {
+	Name  string `json:"name"`            // "kran-cache", "Docker build cache", "Docker images", a volume's name
+	Bytes int64  `json:"bytes"`           // what it holds on the disk
+	Items int    `json:"items,omitempty"` // how many (images, build cache entries); 0 for one volume
+}
+
+// DiskHoldersWords lists holders as "Docker images 38.4 GiB (10), kran-cache
+// 24.7 GiB", sizes by size ("" for none).
+func DiskHoldersWords(hs []DiskHolder, size func(int64) string) string {
+	var out string
+	for i, h := range hs {
+		if i > 0 {
+			out += ", "
+		}
+		out += h.Name + " " + size(h.Bytes)
+		if h.Items > 1 {
+			out += fmt.Sprintf(" (%d)", h.Items)
+		}
+	}
+	return out
+}
+
+// BuildCacheTrim is what the node's own pass over Docker's build cache did
+// when its disk came within the margin of the floor (SPEC §6.2): the build
+// cache nothing used for a day (BuildKit's records, never an image, a
+// volume or a container) and what that freed.
+type BuildCacheTrim struct {
+	At         time.Time `json:"at"`
+	Entries    int       `json:"entries"`               // build cache records removed
+	Freed      int64     `json:"freed"`                 // bytes BuildKit says they held
+	FreeBefore int64     `json:"free_before,omitempty"` // free on the Docker disk before and after (0: not read)
+	FreeAfter  int64     `json:"free_after,omitempty"`
+	Error      string    `json:"error,omitempty"` // the call failed: what Docker said
+	// Off: runtime.container.build_cache_trim = "off", so the step does
+	// not run; nothing else is set then.
+	Off bool `json:"off,omitempty"`
 }
 
 // NodeMetrics are live measurements (sampled every 2 s, published every 2 s).

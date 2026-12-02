@@ -111,6 +111,23 @@ type cacheReport struct {
 	Futile    bool   `json:"futile,omitempty"`
 	Reclaimed int64  `json:"reclaimed"` // bytes freed
 	Skipped   string `json:"skipped,omitempty"`
+	// Deletable is what a full pass may delete of the caches (the sum of
+	// the entries of kinds kran knows) after this one; Scanned: it was
+	// measured by a scan (a resumed plan does not scan). What stays
+	// whatever a pass does is After less Deletable.
+	Deletable int64 `json:"deletable,omitempty"`
+	Scanned   bool  `json:"scanned,omitempty"`
+}
+
+// unitsSize is the bytes of all the entries a pass may delete.
+func unitsSize(units map[string]*cacheUnit) int64 {
+	var n int64
+	for _, u := range units {
+		if !u.gone {
+			n += u.size
+		}
+	}
+	return n
 }
 
 // cacheUnit is one deletable cache entry.
@@ -528,6 +545,9 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 	if err != nil {
 		return rep, err
 	}
+	// Before a live pass drops what it may not delete: the figure is what a
+	// full pass could take, which the daemon weighs a pause for the budget by.
+	rep.Deletable, rep.Scanned = unitsSize(units), true
 	if o.Live {
 		for k, u := range units {
 			if !liveKind(o, u) {
@@ -558,6 +578,7 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 		if used, units, err = scanCaches(o); err != nil {
 			return rep, err
 		}
+		rep.Deletable = unitsSize(units)
 		if free, _, err = o.DiskSpace(o.Cache); err == nil {
 			short, tight = free < rep.Floor && !o.Live, free < aim
 		}
@@ -603,6 +624,7 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 	}
 	rep.After = max(cur, 0)
 	rep.Reclaimed = used - rep.After
+	rep.Deletable = max(0, rep.Deletable-rep.Reclaimed)
 	if f, _, err := o.DiskSpace(o.Cache); err == nil {
 		rep.Free = f
 	}

@@ -354,6 +354,32 @@ func TestCacheResult(t *testing.T) {
 	}
 }
 
+// kran doctor warns when the caches stand over their budget, and when the
+// Docker disk is within the margin of the floor, and says what to do about
+// each (SPEC §6.2). The 2026-12-02 reading of macbook-main: 24.7 GB of
+// caches against a budget of 15 GiB.
+func TestCacheResultWarnsOverBudgetAndNearTheFloor(t *testing.T) {
+	const gib = int64(1) << 30
+	over := cacheResult("macbook-main", &proto.CacheStatus{Used: 23 * gib, Budget: 15 * gib, DiskFree: 60 * gib, DiskTotal: 200 * gib,
+		Floor: 10 * gib, Margin: 10 * gib, Deletable: 20 * gib, Scanned: true})
+	if over.Level != Warn || !strings.Contains(over.Detail, "the caches hold 23.0 GiB, over their budget of 15.0 GiB") || !strings.Contains(over.Fix, "a full trim deletes the rest") {
+		t.Errorf("over budget: %+v", over)
+	}
+	home := cacheResult("macbook-main", &proto.CacheStatus{Used: 23 * gib, Budget: 15 * gib, DiskFree: 60 * gib, DiskTotal: 200 * gib,
+		Floor: 10 * gib, Margin: 10 * gib, Deletable: 5 * gib, Scanned: true})
+	if home.Level != Warn || !strings.Contains(home.Fix, "18.0 GiB of them are not cache entries kran may delete") || !strings.Contains(home.Fix, "raise runtime.container.cache_budget") {
+		t.Errorf("held by what a trim may not delete: %+v", home)
+	}
+	near := cacheResult("macbook-main", &proto.CacheStatus{Used: 8 * gib, Budget: 15 * gib, DiskFree: 14 * gib, DiskTotal: 200 * gib, Floor: 10 * gib, Margin: 10 * gib})
+	if near.Level != Warn || !strings.Contains(near.Detail, "within 10.0 GiB of the floor of 10.0 GiB") || !strings.Contains(near.Fix, "largest holders") {
+		t.Errorf("near the floor: %+v", near)
+	}
+	fine := cacheResult("macbook-main", &proto.CacheStatus{Used: 8 * gib, Budget: 15 * gib, DiskFree: 40 * gib, DiskTotal: 200 * gib, Floor: 10 * gib, Margin: 10 * gib})
+	if fine.Level != OK || fine.Fix != "" {
+		t.Errorf("fine: %+v", fine)
+	}
+}
+
 // A max_jobs below what a machine's CPUs and memory would take of typical
 // jobs (2 CPUs, 4 GiB) is pointed out, with the machine and the setting:
 // jobs wait for it while the machine has room. One at or above it, or none,

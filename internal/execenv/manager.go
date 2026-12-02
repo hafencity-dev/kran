@@ -158,6 +158,7 @@ type manager struct {
 	img runnerImage
 	ct  cacheTrim
 	ht  hostTrimState // the host under the VM's disk (hostbound.go)
+	dt  diskTrimState // what jobs left in Docker, when its disk nears the floor (dockerdisk.go)
 
 	binMu  sync.Mutex // guards binKey, binSum
 	binKey struct {
@@ -202,6 +203,7 @@ func newManagerWith(opts Options, tun tunables) (*manager, error) {
 		jobs: map[string]*jobState{},
 	}
 	m.share.kick = make(chan struct{}, 1)
+	m.ct.born = m.now()
 	var err error
 	if m.blobs, err = newBlobStore(l, opts.Logf); err != nil {
 		return nil, err
@@ -332,6 +334,8 @@ func (m *manager) Runtimes(ctx context.Context) []proto.Runtime {
 		if rts[i].Kind == proto.RuntimeContainer {
 			rts[i].Caches = m.cacheStatus()
 			rts[i].HostTrim = m.hostTrimStatus()
+			rts[i].BuildCacheTrim = m.buildCacheTrimStatus()
+			rts[i].DiskHolders = m.diskHoldersStatus()
 			if paused != "" && rts[i].Available {
 				rts[i].Available, rts[i].Reason, rts[i].Hold = false, paused, hold
 			}

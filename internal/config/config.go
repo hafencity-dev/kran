@@ -214,6 +214,12 @@ type RuntimeConfig struct {
 		// run (what may go beside them), up to reserve plus margin, e.g.
 		// "10GiB"; "" = max(5 GiB, 5% of the Docker disk).
 		CacheTrimMargin string `toml:"cache_trim_margin,omitempty"`
+		// BuildCacheTrim is "on" (default) or "off": on, a node whose
+		// Docker disk comes within the trim margin of kran's floor removes
+		// Docker's build cache that nothing used for a day, once, as a step
+		// of its own trim pass (SPEC §6.2). Never an image, a volume or a
+		// container.
+		BuildCacheTrim string `toml:"build_cache_trim,omitempty"`
 		// OthersWindow: how far back the containers jobs left running in a
 		// runtime with memory of its own are judged by what they held, e.g.
 		// "10m" (between 1m and 1h); "" = 10 minutes.
@@ -417,6 +423,11 @@ func (c *Config) Validate() error {
 	case "", "on", "off":
 	default:
 		errs = append(errs, fmt.Errorf("runtime.container.fsync: %q is not \"on\" or \"off\"", c.Runtime.Container.Fsync))
+	}
+	switch c.Runtime.Container.BuildCacheTrim {
+	case "", "on", "off":
+	default:
+		errs = append(errs, fmt.Errorf("runtime.container.build_cache_trim: %q is not \"on\" or \"off\"", c.Runtime.Container.BuildCacheTrim))
 	}
 	switch c.Runtime.Container.VMReturn {
 	case "", "on", "off":

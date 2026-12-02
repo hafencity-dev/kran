@@ -229,6 +229,7 @@ blob_cap = ""                 # blob cache cap; "" = 20GiB (8GiB on a Mac, whose
 enabled = "auto"              # auto = when docker reachable and needed
 cache_budget = ""             # container jobs' shared caches; "" = min(20GiB, 1/4 of the Docker disk)
 cache_trim_margin = ""        # below disk_reserve + this free on the Docker disk, caches and idle workspaces are trimmed while jobs run; "" = max(5GiB, 5% of the Docker disk) (§6.2)
+build_cache_trim = "on"       # on = a node whose Docker disk comes within cache_trim_margin of the floor removes Docker's build cache nothing used for a day, once; off = never (§6.2)
 # others_window = ""          # how far back a container jobs left running is judged by what it held; "" = 10m, 1m to 1h (§6.3)
 # others_wakes = 2            # how many of those containers' largest steps back to their peaks stay counted, 0-16 (§6.3)
 host_trim_off_until = ""      # RFC 3339: no trim for the host under a Mac's VM disk until then (a measurement window); "" = on; the placement bound holds regardless (§6.2)
@@ -854,7 +855,32 @@ another directory and goes only with `--print-spec`.
   waiting and trimming together; then container jobs start again (one that
   starts stops a trim still running; a trim is safe to interrupt) and the
   next pause comes an hour later at the earliest. Any end of the trim
-  (done, failed, timed out, stopped) ends the pause. The runtime's reason
+  (done, failed, timed out, stopped) ends the pause.
+  A daemon that has not started a full pass since it came up counts its
+  start as the time its trim is overdue from (a node that always runs a
+  container job never starts one, and counting from "never" meant the pause
+  could not come: 2026-12-02, macbook-main, caches of 24.7 GB against a
+  budget of 15 GiB and a Docker disk at its floor).
+  The pause also holds the caches to their budget. While jobs run only the
+  live pass deletes, and it deletes Go's build cache alone, so a node that
+  always runs a container job stays over its budget with every other kind
+  of cache. When the last pass measured the caches (both volumes, the home
+  and installed binaries included) over the budget by a quarter or more,
+  not older than two trim periods; what a full pass may delete would bring
+  them to 80% of it (`cache_budget`'s target: the report carries
+  `deletable`, the sum of the entries of kinds kran knows, from the scan
+  before a live pass drops what it may not delete, so a home that alone
+  exceeds the target does not stop jobs for nothing); and no full pass was
+  started for six hours (the daemon's start counts), the same pause makes
+  room for one: new container jobs wait until the running ones end, at most
+  15 minutes, and the full pass takes the exclusive lock, which is how it
+  knows no entry is in use: every job container holds the shared lock for
+  its lifetime. The reason reads `kran is trimming its caches on the Docker
+  disk (they hold 23 GiB, over their budget of 15 GiB): since …`, and the
+  hold carries `used` and `budget` besides what it carried. `kran doctor`
+  warns when the caches stand over the budget, and says whether a trim may
+  delete what is over (it pauses jobs for it) or the persistent home and
+  installed binaries hold it (raise `cache_budget`). The runtime's reason
   says since when, what it waits for and until when at most: `kran is
   trimming its caches on the Docker disk (21 GiB free, it keeps 25 GiB):
   since 14:42 container jobs wait for 2 running container jobs to end, at
@@ -1008,6 +1034,45 @@ another directory and goes only with `--print-spec`.
   daemon logs what it reclaimed; `kran doctor` shows the caches' size,
   budget, the Docker disk and the last reclaim (`proto.Runtime.caches`).
   Native jobs use the node user's own caches, which kran never trims.
+* Docker disk near the floor (container runtime): when the Docker disk's
+  free space (as the cache trim and the slot check last measured it, at most
+  two hours old) comes within the margin of the floor, the floor plus
+  `runtime.container.cache_trim_margin` (default max(5 GiB, 5% of the disk)),
+  the node runs its trim pass by itself once, from the reaper, without a job
+  being refused first (the refusal that did this before comes only when a job
+  reaches the node, which the scheduler's own reading of the disk prevents):
+  the cache trim and the slot check are made due at once, and, as a step of
+  its own, Docker's build cache that nothing used for a day is removed (one
+  call, `POST /build/prune` with `all` and `until=24h`, the API form of
+  `docker builder prune --all --filter until=24h`: BuildKit's records only,
+  never an image, a volume or a container, and no global prune; BuildKit does
+  not remove a record an active build holds, which is how kran knows it
+  touches none a build uses; the removed entries and the bytes BuildKit says
+  they held are the answer). Once per episode (the disk back above the line
+  ends it), at most once an hour across episodes, and again after a day while
+  the disk stays near the floor, since a day's more unused cache may have come
+  of age; never in a loop. What it freed is in the runtime's status
+  (`build_cache_trim`: `at`, `entries`, `freed`, `free_before`, `free_after`,
+  `error` when Docker refused, `off`), in `kran status` and in the log.
+  `runtime.container.build_cache_trim = "off"` switches the step off; the
+  default is on: what it removes is a rebuild's worth of layers nothing has
+  used for a day, and the node otherwise stays at its floor for as long as
+  that cache stays (2026-12-02, macbook-main: 21.3 GB of build cache, 16.3 GB
+  of it unused, with the node's VM at 9.7 GiB free and two jobs waiting). It
+  removes no image and no volume that jobs created: those are theirs, kran
+  labels only the containers a job creates (`kran.created_by`), so it cannot
+  tell an image or volume a job made from another, and says what holds the
+  disk instead. While the disk is within the margin the node reads what
+  holds it (Docker's `/system/df`, at most every ten minutes: Docker sizes
+  every volume to answer) and publishes the largest three, by name and size
+  and never by content, in the runtime's status (`disk_holders`: kran's own
+  volumes such as `kran-cache` and `kran-slots`, each other volume by name,
+  the images together, the build cache together). The reason a job waits for
+  disk names them: `its Linux VM's disk almost full (9.7 GiB free; the
+  largest holders: Docker images 38.4 GiB (10), kran-cache 24.7 GiB, Docker
+  build cache 21.3 GiB)`; an older node publishes none and the reason is as
+  it was. `kran doctor` warns when the disk is within the margin of the floor
+  (`caches.floor`, `caches.margin`).
 * Process-tree kill: Linux = scope stop (cgroup kill); macOS native = kill
   process group, then sweep descendants by ppid walk; container =
   `docker kill`. Also: docker containers started *by the job* with label
@@ -3288,7 +3353,9 @@ cache, as an older target does.
   slot check measure it (§6.2); while the last measurement (at most two
   hours old) is below the node's floor (5% of that disk, 10–20 GiB, or
   `DiskFloor`), container slots are refused with reason `disk` and the
-  next reaper pass trims caches and idle slots at once.
+  next reaper pass trims caches and idle slots at once; within the margin
+  above it the node's own trim pass runs once without waiting for a refusal
+  (§6.2, "Docker disk near the floor").
 * Resource caps (`proto.MemCap`, `proto.DefaultMemCap`), by job kind:
   * any job with memory asked for explicitly (`--mem`, or a `.kran.toml`
     rule's `mem`): cap = what was asked × 2, at least 2 GiB, at most free

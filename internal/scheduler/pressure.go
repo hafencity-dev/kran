@@ -223,13 +223,22 @@ type diskBound struct {
 // runtimeDiskReason says why the runtime's disk takes no job: "its Linux
 // VM's disk almost full (3.0 GiB free)", or, bound by the host, "its Linux
 // VM's disk is bound by the Mac: 25.0 GiB free there, below the 30.0 GiB
-// kran keeps".
+// kran keeps". The disk's largest holders follow where the node read them:
+// "its Linux VM's disk almost full (9.7 GiB free; the largest holders:
+// Docker images 38.4 GiB (10), kran-cache 24.7 GiB, Docker build cache
+// 21.3 GiB)".
 func runtimeDiskReason(st proto.NodeState, rt proto.Runtime, b diskBound) string {
 	if b.host != nil && b.host.Short() {
 		return fmt.Sprintf("%s is bound by %s: %s free there, below the %s kran keeps",
 			runtimeDiskWords(st, rt), hostWords(st), fmtBytes(b.host.HostFree), fmtBytes(proto.VMHostDiskFloor))
 	}
-	return fmt.Sprintf("%s almost full (%s free)", runtimeDiskWords(st, rt), fmtBytes(b.free))
+	r := fmt.Sprintf("%s almost full (%s free", runtimeDiskWords(st, rt), fmtBytes(b.free))
+	if w := proto.DiskHoldersWords(rt.DiskHolders, fmtBytes); w != "" {
+		// What the node sees on the disk, so the one who reads the reason
+		// knows what to remove (SPEC §6.2); names and sizes only.
+		r += "; the largest holders: " + w
+	}
+	return r + ")"
 }
 
 // hostWords names the machine around a VM: "the Mac" on macOS.

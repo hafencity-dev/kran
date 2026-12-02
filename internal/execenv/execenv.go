@@ -150,6 +150,10 @@ type Options struct {
 	// CacheBudget bounds the container runtime's shared caches (bytes;
 	// 0 = min(20 GiB, a quarter of the Docker disk)).
 	CacheBudget int64
+	// BuildCacheOff: runtime.container.build_cache_trim = "off": the node
+	// does not trim Docker's build cache when its disk nears the floor
+	// (SPEC §6.2).
+	BuildCacheOff bool
 	// CacheTrimMargin is how far above DiskReserve the Docker disk should
 	// stay: below reserve plus margin, a trim runs while jobs run (bytes;
 	// 0 = max(5 GiB, 5% of the disk)).

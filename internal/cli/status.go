@@ -118,6 +118,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			if w := vmDiskWords(n, now); w != "" {
 				detail += " · " + w
 			}
+			if w := diskTrimWords(n, now); w != "" {
+				detail += " · " + w
+			}
 			if b := n.BookingSummary(); b != "" {
 				detail += " · " + b
 			}
@@ -852,6 +855,34 @@ func othersWords(n proto.NodeState) string {
 		}
 	}
 	return fmt.Sprintf("counts %s jobs created: %s: %s", plural(len(all), "1 container", fmt.Sprintf("%d containers", len(all))), sums, strings.Join(parts, ", "))
+}
+
+// diskTrimWords says what holds a Docker disk that is within the margin of
+// kran's floor, and what the node's own pass for it did to Docker's build
+// cache in the last day (SPEC §6.2): "disk held by Docker images 38.4 GiB
+// (10), kran-cache 24.7 GiB; build cache trimmed at 15:04: 179 entries, 16.3
+// GiB freed (9.7 GiB -> 26.0 GiB free)". "" when neither is there.
+func diskTrimWords(n proto.NodeState, now time.Time) string {
+	for _, rt := range n.Info.Runtimes {
+		if rt.Kind != proto.RuntimeContainer {
+			continue
+		}
+		var parts []string
+		if w := proto.DiskHoldersWords(rt.DiskHolders, humanBytes); w != "" {
+			parts = append(parts, "disk held by "+w)
+		}
+		if t := rt.BuildCacheTrim; t != nil && !t.Off && !t.At.IsZero() && now.Sub(t.At) < 24*time.Hour {
+			w := fmt.Sprintf("build cache trimmed at %s: %d %s, %s freed", t.At.Local().Format("15:04"), t.Entries, plural(t.Entries, "entry", "entries"), humanBytes(t.Freed))
+			if t.Error != "" {
+				w = fmt.Sprintf("build cache trim at %s failed: %s", t.At.Local().Format("15:04"), t.Error)
+			} else if t.FreeBefore > 0 && t.FreeAfter > 0 {
+				w += fmt.Sprintf(" (%s -> %s free)", humanBytes(t.FreeBefore), humanBytes(t.FreeAfter))
+			}
+			parts = append(parts, w)
+		}
+		return strings.Join(parts, "; ")
+	}
+	return ""
 }
 
 // ageWords is an age in whole seconds, as "45s" or "4m10s".
