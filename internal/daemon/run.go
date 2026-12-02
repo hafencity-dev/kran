@@ -145,26 +145,7 @@ func run(ctx context.Context, opts Options) error {
 		logf("execenv: %v", err)
 	}
 	var ex execenv.Manager
-	if m, err := execenv.New(execenv.Options{
-		StateDir: dirs.State, NodeName: cfg.Name, Self: self, Logf: logf, Namespace: ns,
-		Container: cfg.ContainerEnabled, CacheBudget: cfg.CacheBudget, CacheTrimMargin: cfg.CacheTrimMargin, BuildCacheOff: cfg.BuildCacheOff, BuildCacheOn: cfg.BuildCacheOn,
-		HeldClassBusy: func() bool {
-			if d := dref.Load(); d != nil && d.target != nil {
-				return d.target.heldClassBusy()
-			}
-			return false
-		}, DiskReserve: cfg.DiskReserve, SlotsPerRepo: cfg.SlotsPerRepo,
-		FreshHomeFor: cfg.FreshHomeFor, FsyncOff: cfg.FsyncOff,
-		JobSpoolBudget: cfg.JobSpoolBudget, BlobCap: cfg.BlobCap,
-		// Placed there by `kran link`/`kran upgrade`; the Docker VM runs the
-		// host's architecture (Apple Silicon → linux/arm64).
-		LinuxBinary: linuxBinary(),
-		// The host under the container runtime's VM disk (SPEC §6.2, §6.3).
-		VMDisk:           func() *proto.VMHostDisk { return prober.Sample().Runtimes[proto.RuntimeContainer].VMDisk },
-		HostTrimOffUntil: cfg.HostTrimOffUntil,
-		CPUCap:           cfg.Accept.CPUCap,
-		ShareNoLend:      cfg.Accept.CPUShareLend != nil && !*cfg.Accept.CPUShareLend,
-	}); err != nil {
+	if m, err := execenv.New(execOptions(cfg, dirs, self, ns, logf, prober, &dref)); err != nil {
 		logf("execenv: %v; this node will not run jobs for other nodes", err)
 	} else {
 		ex = m
@@ -333,4 +314,33 @@ func namespace(logf func(string, ...any)) (ns, slice string) {
 // ships and not only for the tests' own scheduler.
 func schedulerOptions(cfg NodeConfig, speed func(fingerprint, node string) float64, logf func(format string, args ...any)) scheduler.Options {
 	return scheduler.Options{Origin: cfg.Name, Speed: speed, Now: time.Now, Logf: logf}
+}
+
+// execOptions is the executor's options from the node's configuration and
+// what the daemon wires into it: the host under the VM's disk from the
+// prober, and, from the daemon once it exists (dref, late-bound: the
+// executor is made first), whether a job of the node's held class runs or
+// waits here, which keeps a pause for the caches from starting (SPEC §6.2).
+func execOptions(cfg NodeConfig, dirs Dirs, self, ns string, logf func(string, ...any), prober metrics.Prober, dref *atomic.Pointer[Daemon]) execenv.Options {
+	return execenv.Options{
+		StateDir: dirs.State, NodeName: cfg.Name, Self: self, Logf: logf, Namespace: ns,
+		Container: cfg.ContainerEnabled, CacheBudget: cfg.CacheBudget, CacheTrimMargin: cfg.CacheTrimMargin, BuildCacheOff: cfg.BuildCacheOff, BuildCacheOn: cfg.BuildCacheOn,
+		HeldClassBusy: func() bool {
+			if d := dref.Load(); d != nil && d.target != nil {
+				return d.target.heldClassBusy()
+			}
+			return false
+		},
+		DiskReserve: cfg.DiskReserve, SlotsPerRepo: cfg.SlotsPerRepo,
+		FreshHomeFor: cfg.FreshHomeFor, FsyncOff: cfg.FsyncOff,
+		JobSpoolBudget: cfg.JobSpoolBudget, BlobCap: cfg.BlobCap,
+		// Placed there by `kran link`/`kran upgrade`; the Docker VM runs the
+		// host's architecture (Apple Silicon → linux/arm64).
+		LinuxBinary: linuxBinary(),
+		// The host under the container runtime's VM disk (SPEC §6.2, §6.3).
+		VMDisk:           func() *proto.VMHostDisk { return prober.Sample().Runtimes[proto.RuntimeContainer].VMDisk },
+		HostTrimOffUntil: cfg.HostTrimOffUntil,
+		CPUCap:           cfg.Accept.CPUCap,
+		ShareNoLend:      cfg.Accept.CPUShareLend != nil && !*cfg.Accept.CPUShareLend,
+	}
 }
