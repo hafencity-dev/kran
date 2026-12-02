@@ -163,14 +163,22 @@ func repairSlotOwner(base, sub string, o repairOpts) (ownerRepair, error) {
 		}
 		fd = next
 	}
-	var st unix.Stat_t
-	if err := unix.Fstatat(fd, comps[len(comps)-1], &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	// The slot directory itself: opened once, and everything below is
+	// reached from this descriptor.
+	slotFd, err := unix.Openat(fd, comps[len(comps)-1], dirFlags, 0)
+	unix.Close(fd)
+	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return rep, nil
 		}
+		return rep, fmt.Errorf("open slot %s below %s (a symlink is never followed): %w", sub, base, err)
+	}
+	d := os.NewFile(uintptr(slotFd), sub)
+	defer d.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(slotFd, &st); err != nil {
 		return rep, err
 	}
-	defer unix.Close(fd)
 	slotPath := path.Join(base, sub)
 	mountsOf := o.Mounts
 	if mountsOf == nil {
@@ -192,10 +200,14 @@ func repairSlotOwner(base, sub string, o repairOpts) (ownerRepair, error) {
 		}
 	}
 	if o.Ident != nil && (uint64(st.Dev) != o.Ident.Dev || uint64(st.Ino) != o.Ident.Ino) {
+		// The daemon checked one directory (not a symlink) and a container
+		// engine mounted another (a symlink swapped in after the check is
+		// resolved by the engine, which the walk never sees): nothing is
+		// changed.
 		return rep, fmt.Errorf("the slot is not the directory the node checked (device %d inode %d, expected %d and %d): it was replaced; nothing was changed",
 			uint64(st.Dev), uint64(st.Ino), o.Ident.Dev, o.Ident.Ino)
 	}
-	err = w.entry(fd, comps[len(comps)-1], ".")
+	err = w.dir(d, st, ".")
 	return rep, err
 }
 

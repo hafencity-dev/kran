@@ -191,12 +191,12 @@ func TestRepairSlotOwnerNeverFollowsASymlinkedSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := &chownRec{}
-	if _, err := runRepair(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown); err != nil {
-		t.Fatal(err)
+	if _, err := runRepair(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown); err == nil || !(errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR)) {
+		t.Fatalf("a symlinked slot: %v, want ELOOP or ENOTDIR", err)
 	}
 	for _, p := range rec.paths {
-		if strings.HasPrefix(p, outside) {
-			t.Fatalf("followed the symlinked slot into %s", p)
+		if strings.HasPrefix(p, outside) || strings.HasSuffix(p, "/0") {
+			t.Fatalf("followed or changed the symlinked slot: %s", p)
 		}
 	}
 
@@ -1312,5 +1312,63 @@ func TestRepairSlotOwnerLeavesAHardLinkedFifoAlone(t *testing.T) {
 	}
 	if rep.Linked != 1 || len(rep.LinkedSample) != 1 || rep.LinkedSample[0] != "fifo-linked" {
 		t.Fatalf("report %+v: want the linked FIFO counted and named", rep)
+	}
+}
+
+// The slot directory is opened once, its descriptor compared with the
+// identity the node checked, and the walk goes on below that descriptor: a
+// slot swapped for another directory at any later moment (the hooks stand
+// for a process that does it just before the walk lists the slot, and just
+// after) changes nothing of the other directory.
+func TestRepairSlotOwnerWalksTheSlotItOpenedAndComparedNotTheNameItHasLater(t *testing.T) {
+	needWalk(t)
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	decoy := filepath.Join(base, ownerRepo, "1")
+	mkfile(t, filepath.Join(slot, "real.txt"), "r")
+	mkfile(t, filepath.Join(decoy, "decoy.txt"), "d")
+	id, err := slotIdentity(base, ownerRepo, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoyIno unix.Stat_t
+	if err := unix.Stat(filepath.Join(decoy, "decoy.txt"), &decoyIno); err != nil {
+		t.Fatal(err)
+	}
+	swap := func(rel string) {
+		if rel != "." {
+			return
+		}
+		if _, err := os.Lstat(slot + ".moved"); err == nil {
+			return
+		}
+		if err := os.Rename(slot, slot+".moved"); err != nil {
+			t.Error(err)
+		}
+		if err := os.Rename(decoy, slot); err != nil {
+			t.Error(err)
+		}
+	}
+	beforeOwnerOpen, afterOwnerOpen = swap, swap
+	t.Cleanup(func() { beforeOwnerOpen, afterOwnerOpen = nil, nil })
+	rec := &chownRec{}
+	rep, err := repairSlotOwner(base, ownerRepo+"/0", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(), Chown: rec.chown, Ident: &id})
+	if err != nil {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if _, err := os.Lstat(slot + ".moved"); err != nil {
+		t.Fatal("the hook did not swap the slot")
+	}
+	for i, ino := range rec.inos {
+		if ino == uint64(decoyIno.Ino) {
+			t.Fatalf("the directory that took the slot's name was changed: %s", rec.paths[i])
+		}
+	}
+	var real bool
+	for _, p := range rec.paths {
+		real = real || strings.HasSuffix(p, "real.txt")
+	}
+	if !real {
+		t.Fatalf("the slot that was compared was not walked: %v", rec.paths)
 	}
 }
