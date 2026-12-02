@@ -3774,7 +3774,8 @@ cache, as an older target does.
   an attach on, `detach <ref>` when that connection ends. A native job's
   record is in its job dir; kran's proxy in a container job writes
   `/run/kran/docker/attached` in the job's container, and the supervisor
-  copies it into the job dir through the engine (`docker cp`) before it
+  copies it into the job dir through the engine (the archive API, as
+  `docker cp`) before it
   removes that container. The mark stays once made: a client that detaches
   or dies while the job lives leaves the container the job's foreground
   work. The stop runs once, at the job's end (after the main step, or
@@ -3798,12 +3799,42 @@ cache, as an older target does.
   is bounded (20 s, the CLI killed at the bound), and so the whole end is:
   four calls, the attach record's read (10 s), the stop (45 s) and the
   other jobs' records within it (10 s), 145 s at most (review F-9).
-  A container that still runs after its job ended and is not kept on
+  A foreground container (one the job attached to: the node reads the
+  job's record) that still runs after its job ended and is not kept on
   purpose is named at once (the scan is made due by the job's end; the
   reaper runs every 30 s): `kran status` "1 container still runs after its
-  job ended", `kran doctor` "<name> (created by job X, its job ended
-  (canceled) 12 minutes ago): still running after its job ended …"
-  (`left_containers[].recent`, `creator_state`).
+  job ended", `kran doctor` warns "<name> (created by job X, its job ended
+  (canceled) 12 minutes ago): still running after its job ended …". A
+  container the job only started detached (a server, `compose up -d`,
+  `docker create` + `docker start`) is not: it waits the day like any
+  other below, since a later job may rely on it (review F-2). Wire:
+  `runtime.recent_containers` (added; entries as in `left_containers`, with
+  `recent` and `creator_state`), a field of its own: an origin of
+  0.1.12-359 does not know it and ignores it, and so never shows such a
+  container as left over a day ago (review F-6).
+  Not covered (review F-8):
+  - *Native jobs.* A native job's docker CLI reaches the engine without
+    kran's proxy: its containers carry no `kran.created_by`, so kran
+    neither records, stops nor names them, at once or after a day. (A
+    later change gives native jobs the proxy.)
+  - *What bypasses the proxy.* An attach made past the job's proxy (a tool
+    that dials the engine's socket by path, a `DOCKER_HOST` or `--context`
+    the job sets) is not recorded; the container is then not the job's
+    foreground work and is not stopped.
+  - *Another job's hold.* Only the records of jobs running on the same node
+    are read: a client attached from elsewhere (another machine, a shell
+    outside kran) is not seen, and the stop ends its stream. A container
+    job's record is read through the engine (10 s for all); one the engine
+    does not serve in time counts as no hold.
+  - *Names.* An attach is matched to a container by the ref the client
+    sent: its id, an id prefix of at least 4 characters, or its name at
+    the job's end. A container renamed after the attach is not matched. A
+    record is read up to 1 MiB.
+  - *A supervisor that never ends.* A supervisor killed with KILL (or a
+    machine that crashes) writes no end: nothing is stopped and nothing is
+    named at once. The node then knows no end for the job and takes the
+    container's creation for it: the container is named a day after it was
+    created, within the reaper's 10 minutes (review F-10).
 * *Containers jobs leave behind.* kran removes no other container a job
   created through its proxy by itself: the proxy sees only the create, and
   a later job may rely on a server an earlier one made. The node reads them every
