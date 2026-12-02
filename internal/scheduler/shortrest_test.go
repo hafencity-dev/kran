@@ -184,3 +184,31 @@ func TestTheMeasuredFigureCountsOnlyOnAShortHost(t *testing.T) {
 		t.Fatalf("not short: %d/%d MiB, short: %d/%d MiB", b1/mib, p1/mib, b2/mib, p2/mib)
 	}
 }
+
+// The view's wiring (review F6): on a host that is not short the measured
+// figure is not taken, so the carried peaks stay kept for the wakes there
+// (the mem-held review's B2); on a short one it is. Incident A's servers on
+// a 48 GiB Mac at normal pressure with 40 GiB available: the VM's ledger
+// counts them at 19660 - 8909 MiB; on the short incident host at their rest
+// bookings, 4760 MiB.
+func TestTheMeasuredFigureIsNotTakenOnAHostThatIsNotShort(t *testing.T) {
+	n := incidentA()
+	n.Metrics.MemAvailable, n.Metrics.MemPressure, n.Metrics.MemPressureLevel = 40*gib, 10, proto.MemLevelNormal
+	rm := n.Metrics.Runtimes[proto.RuntimeContainer]
+	rm.MemAvailable = 34 * gib
+	rm.Inside = &proto.RuntimeInside{Time: t0, MemTotal: 35 * gib, MemAvailable: 34 * gib, MemFree: 33 * gib}
+	n.Metrics.Runtimes[proto.RuntimeContainer] = rm
+	for _, c := range []struct {
+		name   string
+		n      proto.NodeState
+		others int64
+	}{{"not short", n, (19660 - 8909) * mib}, {"short", incidentA(), 4760 * mib}} {
+		clk := &fakeClock{t0}
+		s := New(Options{Origin: c.n.Info.Name, Now: clk.Now}).(*sched)
+		s.UpdateNode(c.n)
+		v := s.view(c.n.Info.Name, t0)
+		if v.vm == nil || v.vm.othersBooked != c.others || !v.vm.othersRest {
+			t.Fatalf("%s: the VM counts the containers at %d MiB, want %d", c.name, v.vm.othersBooked/mib, c.others/mib)
+		}
+	}
+}
