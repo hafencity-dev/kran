@@ -115,11 +115,21 @@ func (d *dockerAPI) post(ctx context.Context, path string, v any) error {
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
-// pruneBuildCache removes Docker's build cache records that nothing used
-// for unused: `docker builder prune --all --filter until=<unused>` as an
-// API call (which answers in bytes). Only BuildKit's records: no image, no
-// volume, no container. A record an active build holds stays (BuildKit
-// does not remove one in use).
+// pruneBuildCache removes Docker's build cache records that nothing used for
+// unused: `docker builder prune --all --filter until=<unused>` as an API call
+// (which answers in bytes). Only BuildKit's records: no image, no volume, no
+// container. A record an active build holds stays (BuildKit does not remove
+// one in use).
+//
+// until counts last use, not creation: read on one engine version (a Mac
+// node's VM, 2026-12-02, a hand-run `docker builder prune -f --filter
+// until=24h`): it removed records whose last use showed "44 hours ago" and
+// "3 days ago" and left today's. Other versions are not read.
+//
+// all is kept on purpose: without it BuildKit prunes only the records no
+// image build retains, and the layer cache of the images jobs build with
+// docker, the bulk of what such a node holds, stays for good. With it, the
+// unused records go, which costs a later build its cache and nothing else.
 func (d *dockerAPI) pruneBuildCache(ctx context.Context, unused time.Duration) (buildPrune, error) {
 	filters, _ := json.Marshal(map[string][]string{"until": {fmt.Sprintf("%dh", int(unused.Hours()))}})
 	q := url.Values{"all": {"1"}, "filters": {string(filters)}}

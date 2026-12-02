@@ -193,6 +193,33 @@ func (v *nodeView) boundAsksBesideClass() {
 type rtView struct {
 	rt proto.Runtime
 	vm bool // has memory of its own (proto.Runtime.OwnMemory): uses the node's VM pool
+	// paused: the runtime reads unavailable only because the node pauses
+	// new container jobs for a cache pass (SPEC §6.2). It is set available
+	// here, for the jobs of the node's hold class, which the pause never
+	// refuses; takes says whether a job may use it.
+	paused bool
+}
+
+// pausedForCaches reports whether rt is unavailable only for the node's
+// pause for its caches (Runtime.Hold says so; the runtime itself works).
+func pausedForCaches(rt proto.Runtime) bool {
+	return !rt.Available && rt.Hold != nil && rt.Hold.Reason == proto.RuntimeHoldCacheTrim
+}
+
+// newRtView is the view of rt: a runtime that is paused for the caches
+// counts as available, and the job's own class decides (usable).
+func newRtView(info proto.NodeInfo, rt proto.Runtime) rtView {
+	rv := rtView{rt: rt, vm: rt.OwnMemory(info)}
+	if pausedForCaches(rt) {
+		rv.paused, rv.rt.Available = true, true
+	}
+	return rv
+}
+
+// usable reports whether a job of these facts may use the runtime on st:
+// a pause for the caches refuses every job but those of the hold class.
+func (rv rtView) usable(st proto.NodeState, j proto.AcceptJob) bool {
+	return rv.rt.Available && (!rv.paused || inHoldClass(st, j))
 }
 
 // Why a job in the node's VM must fit the host's live memory in full
@@ -944,7 +971,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 			CPUs: info.CPUs, Mem: info.MemTotal, Available: true}}}
 	} else {
 		for _, rt := range info.Runtimes {
-			v.rts = append(v.rts, rtView{rt: rt, vm: rt.OwnMemory(info)})
+			v.rts = append(v.rts, newRtView(info, rt))
 		}
 	}
 	m := st.Metrics
@@ -959,7 +986,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	// available below every job admitted on it (below).
 	shortRest := false
 	for _, rt := range info.Runtimes {
-		rv := rtView{rt: rt, vm: rt.OwnMemory(info)}
+		rv := newRtView(info, rt)
 		if !rv.vm || !rv.rt.Available || v.vm != nil {
 			continue
 		}

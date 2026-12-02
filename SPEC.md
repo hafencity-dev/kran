@@ -877,7 +877,20 @@ another directory and goes only with `--print-spec`.
   knows no entry is in use: every job container holds the shared lock for
   its lifetime. The reason reads `kran is trimming its caches on the Docker
   disk (they hold 23 GiB, over their budget of 15 GiB): since …`, and the
-  hold carries `used` and `budget` besides what it carried. `kran doctor`
+  hold carries `used` and `budget` besides what it carried.
+  Neither pause (this one, nor the one for a starved trim above) ever costs
+  the land gate: a job of the class the node holds room for (`[accept.hold]`,
+  SPEC §6.12) is never refused by a pause. The scheduler reads a runtime that
+  is unavailable only for its cache-trim `hold` as available for such a job
+  (on the origin and in the node's own admission), and the node's slot
+  request for it skips the pause (`AcquireSlot`; the daemon marks the
+  request by the job's labels). No pause starts while a job of the class runs
+  or waits on the node, whatever the caches or the disk: a cache over its
+  budget costs less than a gate run held back. A full pass running when such
+  a job arrives is stopped by the job's start (the trim container removed,
+  15 s at most, and awaited, 20 s at most, so 35 s at the very most whatever
+  the size of the caches; the stopped pass resumes from its plan), not
+  waited for. The pause for the budget has no switch of its own. `kran doctor`
   warns when the caches stand over the budget, and says whether a trim may
   delete what is over (it pauses jobs for it) or the persistent home and
   installed binaries hold it (raise `cache_budget`). The runtime's reason

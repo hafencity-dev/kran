@@ -2,9 +2,12 @@ package execenv
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // A pass says what a full pass may delete of the caches (the entries of
@@ -184,5 +187,61 @@ func TestCacheStatusCarriesTheFloorAndMargin(t *testing.T) {
 	cs := m.cacheStatus()
 	if cs.Floor != 10*gib || cs.Margin != 5*gib || cs.Deletable != 9*gib || !cs.Scanned {
 		t.Fatalf("status %+v", cs)
+	}
+}
+
+// A pause for the caches never refuses a job of the node's held class
+// (SPEC §6.2): the gate's jobs get their slot while the others are told the
+// caches are being trimmed, and a full pass still running is stopped by that
+// job's start (holdCaches), not waited for.
+func TestAHeldClassJobGetsItsSlotDuringACachePause(t *testing.T) {
+	te := newTestEnv(t)
+	m := te.m
+	m.ct.mu.Lock()
+	m.ct.pause, m.ct.pauseUsed, m.ct.pauseBudget = m.now(), 24*gib, 15*gib
+	m.ct.mu.Unlock()
+	_, err := m.AcquireSlot(context.Background(), testRepo, "wt", proto.RuntimeContainer)
+	if !errors.Is(err, ErrRuntimeUnavailable) || !strings.Contains(err.Error(), "trimming its caches") {
+		t.Fatalf("a job outside the class: %v", err)
+	}
+	_, err = m.AcquireSlot(WithHeldClass(context.Background()), testRepo, "wt", proto.RuntimeContainer)
+	if errors.Is(err, ErrRuntimeUnavailable) && strings.Contains(err.Error(), "trimming its caches") {
+		t.Fatalf("a job of the held class was refused for the pause: %v", err)
+	}
+}
+
+// No pause starts while a job of the held class runs or waits on the node,
+// for the budget or for the disk; the same state without it pauses.
+func TestNoCachePauseStartsWhileAHeldClassJobIsHere(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, _ *tunables) { o.DiskFloor, o.DiskReserve = 1, 25*gib })
+	m := te.m
+	m.tun.cacheTrimEvery = cacheTrimEvery
+	now := m.now()
+	old := now.Add(-(cacheOverBudgetAfter + time.Minute))
+	for _, tc := range []struct {
+		name string
+		set  func()
+	}{
+		{"over the budget", func() {
+			m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = 80*gib, 100*gib, now
+			m.ct.report, m.ct.reportAt = &cacheReport{After: 24 * gib, Budget: 15 * gib, Deletable: 20 * gib, Scanned: true, Total: 100 * gib}, now
+		}},
+		{"starved for the disk", func() {
+			m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = 15*gib, 100*gib, now
+			m.ct.report = nil
+		}},
+	} {
+		for _, held := range []bool{false, true} {
+			m.ct.mu.Lock()
+			m.ct.born, m.ct.last, m.ct.pause = old, old, time.Time{}
+			tc.set()
+			m.ct.heldBusy.Store(held)
+			m.pauseStepLocked(now, true) // container jobs run
+			paused := !m.ct.pause.IsZero()
+			m.ct.mu.Unlock()
+			if paused == held {
+				t.Errorf("%s, a held-class job here=%v: paused=%v", tc.name, held, paused)
+			}
+		}
 	}
 }

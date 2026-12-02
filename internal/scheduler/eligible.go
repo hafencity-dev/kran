@@ -201,7 +201,7 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 		if j.req.GPU && rv.rt.Kind == proto.RuntimeContainer && !s.hasNvidia(v.e) {
 			continue // an Apple GPU is not reachable from a Linux container
 		}
-		if !rv.rt.Available {
+		if !rv.usable(st, j.accept) {
 			unavailable = append(unavailable, rv)
 			continue
 		}

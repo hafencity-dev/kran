@@ -50,7 +50,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	if lim := st.MaxJobs; lim > 0 && v.running >= lim && !classBesideLoans {
 		return Placement{}, &AdmitError{Code: "max_jobs", Reason: fmt.Sprintf("%s: at its limit of %d jobs (its accept.max_jobs)", self, lim)}
 	}
-	rv, ok := s.selfRuntime(v, kind)
+	rv, ok := s.selfRuntime(v, kind, st, proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner})
 	if !ok {
 		return Placement{}, &AdmitError{Code: "no_runtime", Reason: fmt.Sprintf("%s: no %s runtime available", self, kind)}
 	}
@@ -209,11 +209,11 @@ func foreignPrio(spec proto.JobSpec) proto.Priority {
 	return proto.PriorityNormal
 }
 
-func (s *sched) selfRuntime(v *nodeView, kind proto.RuntimeKind) (rtView, bool) {
+func (s *sched) selfRuntime(v *nodeView, kind proto.RuntimeKind, st proto.NodeState, facts proto.AcceptJob) (rtView, bool) {
 	info := v.e.st.Info
 	for _, rt := range info.Runtimes {
-		if rt.Kind == kind && rt.Available {
-			return rtView{rt: rt, vm: rt.OwnMemory(info)}, true
+		if rv := newRtView(info, rt); rt.Kind == kind && rv.usable(st, facts) {
+			return rv, true
 		}
 	}
 	if len(info.Runtimes) == 0 && kind == proto.RuntimeNative {

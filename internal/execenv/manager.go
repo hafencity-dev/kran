@@ -485,7 +485,9 @@ func (m *manager) AcquireSlot(ctx context.Context, repoID, hint string, rt proto
 		if err := m.checkHostDiskFloor(); err != nil {
 			return proto.SlotRef{}, err
 		}
-		if r := m.cachePauseReason(); r != "" {
+		if r := m.cachePauseReason(); r != "" && !heldClass(ctx) {
+			// Not for a job of the held class: the pause is for the others
+			// (SPEC §6.2); its start stops a full pass still running.
 			return proto.SlotRef{}, fmt.Errorf("%w: %s", ErrRuntimeUnavailable, r)
 		}
 	}

@@ -150,6 +150,10 @@ type Options struct {
 	// CacheBudget bounds the container runtime's shared caches (bytes;
 	// 0 = min(20 GiB, a quarter of the Docker disk)).
 	CacheBudget int64
+	// HeldClassBusy reports whether a job of the node's held class
+	// (accept.hold, SPEC §6.12) runs or waits on this node; nil: none does.
+	// While one does, no pause for the caches starts (SPEC §6.2).
+	HeldClassBusy func() bool
 	// BuildCacheOff: runtime.container.build_cache_trim = "off": the node
 	// does not trim Docker's build cache when its disk nears the floor
 	// (SPEC §6.2).

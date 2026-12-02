@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -61,6 +62,9 @@ type cacheTrim struct {
 	// pauseUsed and pauseBudget: the pause is for the caches' budget, not
 	// for the disk (0: for the disk); what the caches held and the budget.
 	pauseUsed, pauseBudget int64
+	// heldBusy: a job of the node's held class runs or waits here, as read
+	// before the last pass (HeldClassBusy); no pause starts while it does.
+	heldBusy atomic.Bool
 	// born is when this manager started: a node that has not started a full
 	// pass since counts from then (starveRefLocked).
 	born     time.Time
@@ -82,7 +86,11 @@ func (m *manager) trimName() string { return m.ns + "-cache-trim" }
 
 // holdCaches keeps the cache trim away while a container job starts (the
 // started job is then active, which keeps it away until it ends); a trim
-// already running is stopped first.
+// already running is stopped first. A job of the held class that arrives
+// while a full pass runs therefore waits for that pass's stop, not its end:
+// the container is removed (15 s at most) and the stop awaited (20 s at
+// most), so 35 s at the very most, usually a second or two, whatever the
+// size of the caches (a stopped pass resumes from its plan, SPEC §6.2).
 func (m *manager) holdCaches(ctx context.Context) (release func()) {
 	m.ct.mu.Lock()
 	m.ct.holds++
@@ -186,7 +194,12 @@ func (m *manager) pauseStepLocked(now time.Time, active bool) bool {
 		return false
 	}
 	if active {
-		if m.ct.pause.IsZero() {
+		// A job of the held class (the land gate's) is never made to wait
+		// for the caches, so no pause starts while one runs or waits here:
+		// a cache over its budget costs less than a gate run held back
+		// (SPEC §6.2). A pause that is already on refuses no such job
+		// either (AcquireSlot, the scheduler).
+		if m.ct.pause.IsZero() && !m.ct.heldBusy.Load() {
 			if m.trimStarvedLocked(now) {
 				m.ct.pause, m.ct.pauseUsed, m.ct.pauseBudget = now, 0, 0
 				m.logf("container caches: the Docker disk has %s free, less than kran's reserve, and the caches could not be trimmed for %s (container jobs kept running): new container jobs wait until the running ones end, at most %s",
@@ -287,6 +300,8 @@ func (m *manager) maybeTrimCaches(ctx context.Context) {
 	if dk == nil {
 		return
 	}
+	// Read before the lock: it asks the daemon, which holds locks of its own.
+	m.ct.heldBusy.Store(m.opts.HeldClassBusy != nil && m.opts.HeldClassBusy())
 	m.ct.mu.Lock()
 	defer m.ct.mu.Unlock()
 	now := m.now()
@@ -571,4 +586,17 @@ func (m *manager) cacheStatus() *proto.CacheStatus {
 		cs.DiskFree, cs.DiskTotal = m.ct.diskFree, m.ct.diskTotal
 	}
 	return cs
+}
+
+type heldClassKey struct{}
+
+// WithHeldClass marks ctx as a request of a job of the node's held class
+// (accept.hold, SPEC §6.12): a pause for the caches does not refuse it.
+func WithHeldClass(ctx context.Context) context.Context {
+	return context.WithValue(ctx, heldClassKey{}, true)
+}
+
+func heldClass(ctx context.Context) bool {
+	v, _ := ctx.Value(heldClassKey{}).(bool)
+	return v
 }

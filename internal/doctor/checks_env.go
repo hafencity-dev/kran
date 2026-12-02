@@ -91,7 +91,7 @@ func cacheResult(node string, cs *proto.CacheStatus) Result {
 			// Nothing a trim may delete brings them under it.
 			fix = fmt.Sprintf("%s of them are not cache entries kran may delete (the persistent home, installed binaries): raise runtime.container.cache_budget on %s above that, or empty the home's files", gib(cs.Used-cs.Deletable), node)
 		} else {
-			fix = "a full trim deletes the rest while no container job runs; on a node that always runs one, kran pauses new container jobs for it once the caches stand a quarter over their budget (at most every 6 hours, 15 minutes at most), or lower the load / raise runtime.container.cache_budget on " + node
+			fix = "a full trim deletes the rest while no container job runs; on a node that always runs one, kran pauses new container jobs (never the held class's) for it once the caches stand a quarter over their budget (at most every 6 hours, 15 minutes at most), or lower the load / raise runtime.container.cache_budget on " + node
 		}
 		r.Level = Warn
 		r.Detail += "; " + over

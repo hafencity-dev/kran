@@ -1001,3 +1001,27 @@ func (t *targetSide) reservations() int {
 	}
 	return n
 }
+
+// inHeldClass reports whether a job of these facts is of this node's hold
+// class (accept.hold, SPEC §6.12); false where the node holds nothing.
+func (d *Daemon) inHeldClass(j proto.AcceptJob) bool {
+	r := d.cfg.Accept.Rule
+	return r.Hold != nil && r.HeldFrom(j) == (proto.Resources{})
+}
+
+// heldClassBusy reports whether a job of the node's held class runs here or
+// waits here (reserved, not ended): no pause for the caches starts then
+// (SPEC §6.2).
+func (t *targetSide) heldClassBusy() bool {
+	if t.d.cfg.Accept.Rule.Hold == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, j := range t.jobs {
+		if !j.ended && !j.canceled && t.d.inHeldClass(proto.AcceptJob{Node: j.Node, Labels: j.Labels, Owner: j.Owner}) {
+			return true
+		}
+	}
+	return false
+}

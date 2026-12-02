@@ -358,6 +358,11 @@ func (t *targetSide) handleSlotAcquire(ps *peerSession, pc *peerConn, req rawPee
 	t.mu.Unlock()
 	ctx, cancel := t.d.streamCtx(pc, t.d.t.SlotWait)
 	defer cancel()
+	if t.d.inHeldClass(proto.AcceptJob{Node: j.Node, Labels: j.Labels, Owner: j.Owner}) {
+		// A pause for the caches refuses the others, never the class that
+		// holds room here (SPEC §6.2).
+		ctx = execenv.WithHeldClass(ctx)
+	}
 	slot, err := t.d.deps.Exec.AcquireSlot(ctx, b.RepoID, b.Hint, b.Runtime)
 	if err != nil {
 		if code, msg, answer := t.slotAcquireAnswer(err, t.d.lifetime().Err() != nil); answer {
