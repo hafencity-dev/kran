@@ -12,30 +12,31 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-// keysOf296 is every config.toml key kran 0.1.12-296 (eae8d30) knows, as
-// configKeys read them from its Config. Frozen: an older daemon refuses a
-// key that is not here (DisallowUnknownFields), so a key added later must
-// never be written by kran itself unless its owner set it.
-var keysOf296 = []string{
+// keysOfOldestWayBack is every config.toml key kran 0.1.12-270 (7ceb99c)
+// knows, as configKeys read them from its Config: the oldest version a
+// rollout sheet names as a node's way back (macbook-main, 2026-12-02).
+// Frozen: an older daemon refuses a key that is not here
+// (DisallowUnknownFields), so a key added later must never be written by
+// kran itself unless its owner set it. When a sheet names an older way back,
+// this list goes back to that version's keys.
+var keysOfOldestWayBack = []string{
 	"name",
 	"accept.enabled", "accept.reserve_cpus", "accept.reserve_mem", "accept.lend",
 	"accept.cpu_asks", "accept.mem_asks", "accept.real_use_booking",
 	"accept.disk_reserve", "accept.io_pressure_max", "accept.io_pressure_window",
 	"accept.max_jobs", "accept.slots_per_repo", "accept.measured_booking",
-	"accept.nice", "accept.cpu_cap", "accept.cpu_pool", "accept.cpu_share_lend",
-	"accept.start_drained", "accept.pinned_only", "accept.refuse", "accept.take",
-	"accept.env_allow", "accept.pause_from",
+	"accept.nice", "accept.start_drained", "accept.pinned_only", "accept.refuse",
+	"accept.take", "accept.env_allow", "accept.pause_from",
 	"accept.hold.cpus", "accept.hold.mem", "accept.hold.for",
 	"accept.hold.lend_to_restartable", "accept.hold.lend_max_run",
-	"accept.hold.lend_after_quiet", "accept.hold.prefer_elsewhere",
+	"accept.hold.lend_after_quiet",
 	"submit.prefer", "submit.rerun_evicted",
 	"ui.listen",
-	"runtime.job_spool_budget", "runtime.origin_spool_budget", "runtime.blob_cap",
+	"runtime.job_spool_budget", "runtime.blob_cap",
 	"runtime.native.enabled",
 	"runtime.container.enabled", "runtime.container.cache_budget",
-	"runtime.container.cache_trim_margin", "runtime.container.fresh_home_for",
-	"runtime.container.fsync", "runtime.container.vm_return",
-	"runtime.container.host_trim_off_until",
+	"runtime.container.fresh_home_for", "runtime.container.fsync",
+	"runtime.container.vm_return", "runtime.container.host_trim_off_until",
 }
 
 // configKeys lists the dotted TOML keys of t's fields, tables flattened.
@@ -73,27 +74,27 @@ func flatKeys(m map[string]any, prefix string, out *[]string) {
 }
 
 // A config kran writes back (Update, Save of what Load read) holds no key
-// added since 296 that its owner did not set: an older kran refuses an
-// unknown key (an older daemon does not start), so a key kran wrote by
-// itself would pin the machine to this version. The keys since 296 are
-// derived from Config against the frozen keysOf296, so the next new key is
-// caught too.
+// added since the oldest way-back version (keysOfOldestWayBack, 270) that
+// its owner did not set: an older kran refuses an unknown key (an older
+// daemon does not start), so a key kran wrote by itself would pin the
+// machine to this version. The keys added since are derived from Config
+// against the frozen list, so the next new key is caught too.
 func TestAKranWriteAddsNoKeyAnOlderKranRefuses(t *testing.T) {
 	var now []string
 	configKeys(reflect.TypeOf(Config{}), "", &now)
-	for _, k := range keysOf296 {
+	for _, k := range keysOfOldestWayBack {
 		if !slices.Contains(now, k) {
-			t.Errorf("296's key %s is gone from Config: a config an older kran wrote no longer loads", k)
+			t.Errorf("the way-back version's key %s is gone from Config: a config an older kran wrote no longer loads", k)
 		}
 	}
 	var added []string
 	for _, k := range now {
-		if !slices.Contains(keysOf296, k) {
+		if !slices.Contains(keysOfOldestWayBack, k) {
 			added = append(added, k)
 		}
 	}
 	if len(added) == 0 {
-		t.Fatal("no key added since 296 found: the walk over Config reads nothing")
+		t.Fatal("no key added since the way-back version found: the walk over Config reads nothing")
 	}
 	for _, was := range []string{
 		"",

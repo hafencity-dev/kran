@@ -78,7 +78,7 @@ type AcceptConfig struct {
 	// container jobs running there, rewritten as jobs start and end, so a
 	// job whose threads sleep and wake keeps its share against busy
 	// neighbours.
-	CPUCap string `toml:"cpu_cap"`
+	CPUCap string `toml:"cpu_cap,omitempty"`
 	// CPUPool bounds the CPUs kran may use here (SPEC §6.8): the CPU pool
 	// and what jobs are booked against, as if the CPU reserve were at
 	// least the machine's CPUs less this many. 0 (the default): the
@@ -86,7 +86,7 @@ type AcceptConfig struct {
 	// its own work leaves free: a VM's vCPUs all slow down together once
 	// more of them are busy than the host has free fast cores, which no
 	// weight or ceiling inside the VM can see (measured 2026-11-30).
-	CPUPool float64 `toml:"cpu_pool"`
+	CPUPool float64 `toml:"cpu_pool,omitempty"`
 	// CPUShareLend: under "share", a job whose use stays well below its
 	// share lends the part above its ask to the others until it needs it
 	// again (SPEC §6.8). nil: on.
@@ -136,7 +136,7 @@ type HoldConfig struct {
 	// PreferElsewhere: while a job of the class runs here, a job outside
 	// it goes to another machine where it fits as well; it still runs
 	// here when it fits nowhere else (SPEC §6.12). Off by default.
-	PreferElsewhere bool `toml:"prefer_elsewhere"`
+	PreferElsewhere bool `toml:"prefer_elsewhere,omitempty"`
 }
 
 // Lend is the hold's lending rule (nil: it lends nothing).
@@ -191,7 +191,7 @@ type RuntimeConfig struct {
 	// this machine submitted and that are final hold here, e.g. "10GiB"
 	// (oldest first; never one younger than a day); "" = 10 GiB, "0" = no
 	// bound (the 7-day age still applies).
-	OriginSpoolBudget string `toml:"origin_spool_budget"`
+	OriginSpoolBudget string `toml:"origin_spool_budget,omitempty"`
 	// BlobCap bounds the blob cache of synced files, e.g. "8GiB"; "" = 20
 	// GiB (8 GiB on a Mac, whose Linux VM's disk shares the volume), at
 	// most a tenth of the disk.
@@ -213,7 +213,7 @@ type RuntimeConfig struct {
 		// on the Docker disk, the caches are trimmed while container jobs
 		// run (what may go beside them), up to reserve plus margin, e.g.
 		// "10GiB"; "" = max(5 GiB, 5% of the Docker disk).
-		CacheTrimMargin string `toml:"cache_trim_margin"`
+		CacheTrimMargin string `toml:"cache_trim_margin,omitempty"`
 		// OthersWindow: how far back the containers jobs left running in a
 		// runtime with memory of its own are judged by what they held, e.g.
 		// "10m" (between 1m and 1h); "" = 10 minutes.
