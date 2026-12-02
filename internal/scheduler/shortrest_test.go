@@ -116,8 +116,11 @@ func TestTheShortHostExceptionKeepsATenthOfTheMachine(t *testing.T) {
 // gave it for 5.5 hours: 13.2 GiB available, a 1.0 GiB reserve, nine
 // resting test database servers holding 2.4 GiB under 19.2 GiB of peaks an
 // older kran recorded, a kran job running, a 4 GiB and a 6 GiB job
-// waiting. The containers' figures are what the node reports for them
-// (metrics.TestACarriedPeakIsReMeasuredForAWake): 8909 MiB given back with
+// waiting. The containers' figures are what the node reports for them,
+// from an older kran's file (metrics.TestACarriedPeakIsReMeasuredForAWake)
+// and on the rollout path through 79133c2, whose file has the measure mark
+// but no held_peak (metrics.TestAPeakSavedWithoutItsHeldPeakIsCarried):
+// 8909 MiB given back with
 // the two largest carried peaks kept for a wake, 14900 MiB where only what
 // it measured is kept.
 func incidentA() proto.NodeState {

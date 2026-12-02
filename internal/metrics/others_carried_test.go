@@ -121,3 +121,36 @@ func TestTheMeasuredPeakSurvivesARestart(t *testing.T) {
 			f.d.othersBooked, f.d.othersLent, f.d.othersLentMeasured)
 	}
 }
+
+// The rollout path is 289 → 79133c2 → this build: 79133c2 took over 289's
+// page-cache peaks and saved them again under its own measure mark, without
+// held_peak. Those peaks are carried all the same (review F2): incident A's
+// servers, read for a window, give back 14900 MiB where only what was
+// measured is kept, the figure TestIncidentAReplayed admits both jobs on.
+func TestAPeakSavedWithoutItsHeldPeakIsCarried(t *testing.T) {
+	dir := t.TempDir()
+	var ctrs []string
+	for _, c := range incidentA {
+		ctrs = append(ctrs, fmt.Sprintf(`%q:{"started":%q,"created_by":"0hjobgone","peak":%d,"used":%d,"split":true,"since":"2026-12-01T08:00:00Z","last":"2026-12-01T08:59:55Z"}`,
+			c.id, startedA, c.peak<<20, c.held<<20))
+	}
+	b := []byte(`{"version":1,"measure":"held","containers":{` + strings.Join(ctrs, ",") + `}}`)
+	if err := os.WriteFile(filepath.Join(dir, othersStateFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, stats := incidentAFeed(t, dir)
+	f.read(0, stats...)
+	for end := f.now.Add(DefaultOthersWindow + 2*othersBucket); f.now.Before(end); {
+		f.read(dockerStatsEvery, stats...)
+	}
+	const mib = 1 << 20
+	if f.d.othersBooked != 19660*mib || f.d.othersUsed != 2456*mib || f.d.othersLent != 8909*mib || f.d.othersLentMeasured != 14900*mib {
+		t.Fatalf("booked %d, held %d, lent %d, measured %d MiB; want 19660, 2456, 8909, 14900",
+			f.d.othersBooked/mib, f.d.othersUsed/mib, f.d.othersLent/mib, f.d.othersLentMeasured/mib)
+	}
+	for _, c := range f.d.othersList {
+		if !c.Carried {
+			t.Fatalf("not carried: %+v", c)
+		}
+	}
+}

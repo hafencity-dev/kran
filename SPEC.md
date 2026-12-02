@@ -1938,8 +1938,11 @@ applies to it. A runtime with memory of its own has a pool of its own:
   container's count and, on a host that is not short, for its wake, as
   before; beside it the node keeps the most this build read the container
   hold since (`others[].measured`, `carried`; saved in the file as
-  `held_peak` and `carried` beside the old fields, the version staying 1),
-  and reports what the resting ones give back with only that kept for the
+  `held_peak` and `carried` beside the old fields, the version staying 1).
+  A peak saved without `held_peak` is carried whatever the file's mark: the
+  build before this one took over the older peaks and saved them again
+  under its own mark, so on the way 289 → 79133c2 → this build they would
+  otherwise pass for measured. The node reports what the resting ones give back with only that kept for the
   wakes (`runtime.others_lent_measured`, never below `others_lent`). On a
   short host the scheduler takes that figure (an older node does not send
   it: `others_lent` stands). A wake this build reads puts its measured part

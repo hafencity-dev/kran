@@ -56,8 +56,8 @@ type savedCtr struct {
 	Level     int64       `json:"level,omitempty"`
 	// Carried: Peak is an older kran's; HeldPeak the most this build read
 	// the container hold since (SPEC §6.3). Added beside the old fields:
-	// an older build skips them. Absent in a file of this build without
-	// them: HeldPeak is Peak.
+	// an older build skips them. A peak saved without HeldPeak is carried,
+	// whatever the file's mark (adoptRestored).
 	Carried  bool  `json:"carried,omitempty"`
 	HeldPeak int64 `json:"held_peak,omitempty"`
 }
@@ -130,8 +130,12 @@ func (d *dockerProbe) adoptRestored(got map[string]otherCtr) {
 		}
 		o := &otherCtr{started: c.started, createdBy: c.createdBy, peak: s.Peak, used: s.Used, split: s.Split, since: s.Since, readAt: s.Last, rests: s.Rests, level: s.Level,
 			carried: s.Carried, heldPeak: s.HeldPeak}
-		if !s.Carried && s.HeldPeak <= 0 {
-			o.heldPeak = s.Peak // a file of this build before the field: its peaks are its own
+		if s.HeldPeak <= 0 {
+			// Every peak this build saves has held_peak; one without it was
+			// saved by an earlier build, also one with the measure mark:
+			// 79133c2 took over 289's page-cache peaks and saved them again
+			// as its own (review F2). Carried, re-measured from now.
+			o.carried = true
 		}
 		for _, sp := range s.Spans {
 			o.spans = append(o.spans, span{at: sp.At, hi: sp.Hi})
