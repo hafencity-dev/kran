@@ -51,13 +51,15 @@ const (
 )
 
 // KeptOnPurpose is the keep rule (SPEC §6.8): a restart policy of
-// unless-stopped or always (what lk testdb sets), or a non-empty kran.keep
+// unless-stopped, always (what lk testdb sets) or on-failure (review F4: a
+// restart policy at all says the creator meant it to run on), or a
+// non-empty kran.keep
 // label; "" otherwise. It returns what LeftContainer.Kept carries.
 func KeptOnPurpose(restartPolicy string, labels map[string]string) string {
 	if v := strings.TrimSpace(labels[KeepLabel]); v != "" {
 		return KeptLabel + v
 	}
-	if restartPolicy == "unless-stopped" || restartPolicy == "always" {
+	if restartPolicy == "unless-stopped" || restartPolicy == "always" || restartPolicy == "on-failure" {
 		return KeptRestart + restartPolicy
 	}
 	return ""

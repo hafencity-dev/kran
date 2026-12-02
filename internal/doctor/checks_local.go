@@ -369,7 +369,7 @@ func (c *checker) checkLeftContainers() {
 		}
 		c.add(Result{ID: "containers.left_behind", Title: fmt.Sprintf("containers jobs left on %s (%d left behind, %d kept on purpose)", n.Info.Name, behind, kept),
 			Level: level, Node: n.Info.Name, Detail: strings.Join(lines, "\n"),
-			Fix: "`kran trim --left-containers --dry-run -n " + n.Info.Name + "` says which it would remove (left behind, creator ended over a day ago, nothing running uses them); without --dry-run it removes them. A job keeps one on purpose with a restart policy (unless-stopped, always) or the label kran.keep=<reason>. " + proto.LeftUnseen})
+			Fix: "`kran trim --left-containers --dry-run -n " + n.Info.Name + "` says which it would remove (left behind, creator ended over a day ago, nothing running uses them); without --dry-run it removes them. A job keeps one on purpose with a restart policy (unless-stopped, always, on-failure) or the label kran.keep=<reason>. " + proto.LeftUnseen})
 	}
 }
 

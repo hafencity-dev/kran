@@ -333,7 +333,7 @@ func TestTheKeepRule(t *testing.T) {
 	}{
 		{"unless-stopped", nil, "restart policy unless-stopped"},
 		{"always", nil, "restart policy always"},
-		{"on-failure", nil, ""},
+		{"on-failure", nil, "restart policy on-failure"},
 		{"no", nil, ""},
 		{"", nil, ""},
 		{"no", map[string]string{proto.KeepLabel: "shared"}, "kran.keep=shared"},

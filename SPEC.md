@@ -3704,7 +3704,8 @@ cache, as an older target does.
   on the node is that job's and is not named; kran's own (`kran.ns`) never.
   The keep rule (`proto.KeptOnPurpose`): a restart policy of
   `unless-stopped` or `always` (what `lk testdb` sets, and what makes the
-  proxy give it Docker's kill score, above), or a non-empty label
+  proxy give it Docker's kill score, above) or `on-failure` (any restart
+  policy says its creator meant it to run on), or a non-empty label
   `kran.keep=<reason>`, which a job sets on the create like any label;
   anything else is *left behind*. Names, IDs and sizes only: never a
   container's environment or command line. The node's runtime status

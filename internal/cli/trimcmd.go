@@ -48,7 +48,7 @@ func (a *App) trimCommand() *cobra.Command {
 			"linked machine follows accept.pause_from, as drain does.\n\n" +
 			"--left-containers does something else, and only that: it removes the containers jobs created\n" +
 			"through kran's Docker proxy and left behind: the creator ended longer ago than --older-than\n" +
-			"(default a day), not kept on purpose (a restart policy unless-stopped or always, or the label\n" +
+			"(default a day), not kept on purpose (a restart policy unless-stopped, always or on-failure, or the label\n" +
 			"kran.keep), not started or exec'd into since, and nothing of a running job attached to it (a\n" +
 			"network, a network namespace, a named volume). The engine stops and removes it; its volumes\n" +
 			"and images stay. Where the engine cannot stop one, it says why and the way by hand.\n" +
