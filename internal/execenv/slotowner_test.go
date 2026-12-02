@@ -749,3 +749,121 @@ func TestRootlessEngineIsNoWayToRepairAHostSlot(t *testing.T) {
 		t.Fatalf("the docker CLI was run: %s", b)
 	}
 }
+
+// ---- hard links and mount points ----
+
+// A regular file of another user with more than one link is not given back
+// (its other name may be outside the slot); it is counted and named, and the
+// slot's other entries are.
+func TestRepairSlotOwnerLeavesHardLinkedFilesAlone(t *testing.T) {
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	mkfile(t, filepath.Join(slot, "plain.txt"), "p")
+	mkfile(t, filepath.Join(slot, "d", "linked.txt"), "l")
+	outside := filepath.Join(base, "outside.txt")
+	if err := os.Link(filepath.Join(slot, "d", "linked.txt"), outside); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	rec := &chownRec{}
+	rep, err := runRepair(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range rec.paths {
+		if strings.HasSuffix(p, "linked.txt") {
+			t.Fatalf("a file with two links was given back: %s", p)
+		}
+	}
+	if rep.Linked != 1 || len(rep.LinkedSample) != 1 || rep.LinkedSample[0] != "d/linked.txt" {
+		t.Fatalf("report %+v: want the linked file counted and named", rep)
+	}
+	var plain bool
+	for _, p := range rec.paths {
+		plain = plain || strings.HasSuffix(p, "plain.txt")
+	}
+	if !plain {
+		t.Fatalf("the plain file was not given back: %v", rec.paths)
+	}
+	if !strings.Contains(rep.leftAlone(), "1 files of another user with more than one link (d/linked.txt)") {
+		t.Errorf("the reason: %q", rep.leftAlone())
+	}
+}
+
+// A mount point inside the slot (a bind mount from the same file system is
+// not another device) is not entered and not changed; the mount table says
+// where they are.
+func TestRepairSlotOwnerDoesNotEnterAMountPointOfTheMountTable(t *testing.T) {
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	mkfile(t, filepath.Join(slot, "mnt", "inside.txt"), "i")
+	mkfile(t, filepath.Join(slot, "a", "b.txt"), "b")
+	mkfile(t, filepath.Join(slot, "filemount"), "f")
+	rec := &chownRec{}
+	rep, err := repairSlotOwner(base, ownerRepo+"/0", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(), Chown: rec.chown,
+		Mounts: func() ([]string, error) {
+			return []string{"/", slot, slot + "/mnt", slot + "/filemount", base + "/elsewhere"}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range rec.paths {
+		if strings.Contains(p, "/mnt") || strings.HasSuffix(p, "filemount") {
+			t.Fatalf("a mount point or what is below it was changed: %s", p)
+		}
+	}
+	if rep.Skipped != 2 || rep.Changed == 0 {
+		t.Fatalf("report %+v: want two mount points skipped and the rest given back", rep)
+	}
+}
+
+// Without the mount table nothing is changed.
+func TestRepairSlotOwnerNeedsTheMountTable(t *testing.T) {
+	base := t.TempDir()
+	mkfile(t, filepath.Join(base, ownerRepo, "0", "f"), "f")
+	rec := &chownRec{}
+	_, err := repairSlotOwner(base, ownerRepo+"/0", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(), Chown: rec.chown,
+		Mounts: func() ([]string, error) { return nil, errors.New("no /proc") }})
+	if err == nil || len(rec.paths) != 0 || !strings.Contains(err.Error(), "mount table") {
+		t.Fatalf("err %v, chowned %v", err, rec.paths)
+	}
+}
+
+func TestParseMountinfo(t *testing.T) {
+	got := parseMountinfo("22 28 0:21 / /sys rw,nosuid shared:7 - sysfs sysfs rw\n" +
+		"99 28 8:1 /x /work/a\\040b/c\\134d rw - ext4 /dev/sda1 rw\n\nshort line\n")
+	want := []string{"/sys", "/work/a b/c\\d"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// The reason says what was left alone.
+func TestOwnerRepairNamesWhatWasLeftAlone(t *testing.T) {
+	te := newTestEnv(t)
+	s := usedSlot(t, te)
+	probe := &repairProbe{rep: ownerRepair{Linked: 2, LinkedSample: []string{"a/x", "a/y"}, Skipped: 1}}
+	te.m.tun.repairOwner = probe.hook
+	err := te.m.withOwnerRepair(context.Background(), s, func() error { return denied("a/x") })
+	if !errors.Is(err, ErrSlotUnusable) {
+		t.Fatalf("%v", err)
+	}
+	for _, want := range []string{"2 files of another user with more than one link (a/x, a/y)", "1 mount points inside the slot were not entered"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the reason lacks %q: %v", want, err)
+		}
+	}
+}
+
+// When what was left alone is what still blocks the step, the reason says
+// so too, with the count.
+func TestOwnerRepairThatLeavesLinkedFilesSaysSoWhenTheStepStillFails(t *testing.T) {
+	te := newTestEnv(t)
+	s := usedSlot(t, te)
+	probe := &repairProbe{rep: ownerRepair{Changed: 3, Sample: []string{"a"}, Linked: 1, LinkedSample: []string{"d/l.txt"}}}
+	te.m.tun.repairOwner = probe.hook
+	err := te.m.withOwnerRepair(context.Background(), s, func() error { return denied("d/l.txt") })
+	if !errors.Is(err, ErrSlotUnusable) || !strings.Contains(err.Error(), "1 files of another user with more than one link (d/l.txt)") ||
+		!strings.Contains(err.Error(), "taken out of use") {
+		t.Fatalf("%v", err)
+	}
+}

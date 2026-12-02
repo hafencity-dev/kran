@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -71,7 +72,25 @@ func permissionDenied(err error) bool {
 type ownerRepair struct {
 	Changed int      // entries given back
 	Sample  []string // the first of them, relative to the slot
-	Skipped int      // entries on another device (a mount point) left alone
+	Skipped int      // entries on another device or at a mount point left alone
+	// Linked: regular files of another user with more than one link, left
+	// alone (the other name may be a file outside the slot, which a change
+	// of the owner would change too); LinkedSample names the first.
+	Linked       int
+	LinkedSample []string
+}
+
+// leftAlone says what the walk left alone, for a reason line ("" when
+// nothing).
+func (r ownerRepair) leftAlone() string {
+	var parts []string
+	if r.Linked > 0 {
+		parts = append(parts, fmt.Sprintf("%d files of another user with more than one link (%s) were left alone, as one of their names may be outside the slot", r.Linked, strings.Join(r.LinkedSample, ", ")))
+	}
+	if r.Skipped > 0 {
+		parts = append(parts, fmt.Sprintf("%d mount points inside the slot were not entered", r.Skipped))
+	}
+	return strings.Join(parts, "; ")
 }
 
 const ownerSample = 5
@@ -134,13 +153,35 @@ func repairSlotOwner(base, sub string, o repairOpts) (ownerRepair, error) {
 		fd = next
 	}
 	defer unix.Close(fd)
-	w := &ownerWalk{uid: uid, gid: gid, chown: chown, rep: &rep}
+	w := &ownerWalk{uid: uid, gid: gid, chown: chown, rep: &rep, stat: o.Stat}
+	if w.stat == nil {
+		w.stat = lstatAt
+	}
 	var st unix.Stat_t
 	if err := unix.Fstatat(fd, comps[len(comps)-1], &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return rep, nil
 		}
 		return rep, err
+	}
+	slotPath := path.Join(base, sub)
+	mountsOf := o.Mounts
+	if mountsOf == nil {
+		mountsOf = readMountPoints
+	}
+	mounts, err := mountsOf()
+	if err != nil {
+		// A bind mount from the same file system is not another device:
+		// the mount table is what shows it. Without it nothing is changed.
+		return rep, fmt.Errorf("the mount table cannot be read (%v), so mount points inside the slot cannot be told; nothing was changed", err)
+	}
+	for _, mp := range mounts {
+		if rel, ok := strings.CutPrefix(mp, slotPath+"/"); ok {
+			if w.mounts == nil {
+				w.mounts = map[string]bool{}
+			}
+			w.mounts[rel] = true
+		}
 	}
 	if o.Ident != nil && (uint64(st.Dev) != o.Ident.Dev || uint64(st.Ino) != o.Ident.Ino) {
 		// The daemon checked one directory (not a symlink) and a container
@@ -164,11 +205,17 @@ type repairOpts struct {
 	Uid, Gid int
 	Chown    func(dirfd int, name string, uid, gid int) error
 	Ident    *slotIdent // nil: not checked (a slot of the volume, reached by the helper's own path)
+	// Mounts lists the mount points of this mount namespace (nil: the
+	// process's own, /proc/self/mountinfo). Stat replaces lstat (tests).
+	Mounts func() ([]string, error)
+	Stat   func(dirfd int, name string, st *unix.Stat_t) error
 }
 
 type ownerWalk struct {
 	uid, gid int
 	dev      uint64
+	mounts   map[string]bool // mount points below the slot, relative to it
+	stat     func(dirfd int, name string, st *unix.Stat_t) error
 	chown    func(dirfd int, name string, uid, gid int) error
 	rep      *ownerRepair
 }
@@ -187,9 +234,17 @@ func (w *ownerWalk) give(dirfd int, name, rel string) error {
 	return nil
 }
 
+func lstatAt(dirfd int, name string, st *unix.Stat_t) error {
+	return unix.Fstatat(dirfd, name, st, unix.AT_SYMLINK_NOFOLLOW)
+}
+
 func (w *ownerWalk) entry(dirfd int, name, rel string) error {
+	if w.mounts[rel] {
+		w.rep.Skipped++
+		return nil
+	}
 	var st unix.Stat_t
-	if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	if err := w.stat(dirfd, name, &st); err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return nil
 		}
@@ -201,6 +256,13 @@ func (w *ownerWalk) entry(dirfd int, name, rel string) error {
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		if int(st.Uid) != w.uid {
+			if st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink > 1 {
+				w.rep.Linked++
+				if len(w.rep.LinkedSample) < ownerSample {
+					w.rep.LinkedSample = append(w.rep.LinkedSample, rel)
+				}
+				return nil
+			}
 			return w.give(dirfd, name, rel)
 		}
 		return nil
@@ -278,6 +340,48 @@ func slotIdentity(root, repo string, index int) (slotIdent, error) {
 	return slotIdent{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}, nil
 }
 
+// readMountPoints lists the mount points of this process's mount namespace.
+func readMountPoints() ([]string, error) {
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	return parseMountinfo(string(b)), nil
+}
+
+// parseMountinfo reads the mount points (the fifth field) of
+// /proc/self/mountinfo; the kernel escapes space, tab, newline and backslash
+// in them as \040, \011, \012 and \134.
+func parseMountinfo(s string) []string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 5 {
+			continue
+		}
+		out = append(out, unescapeMountinfo(f[4]))
+	}
+	return out
+}
+
+func unescapeMountinfo(s string) string {
+	if !strings.Contains(s, "\\") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+4 <= len(s) {
+			if n, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(n))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 func chownNoFollow(dirfd int, name string, uid, gid int) error {
 	return unix.Fchownat(dirfd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW)
 }
@@ -297,7 +401,7 @@ func (m *manager) repairOwner(ctx context.Context, s *slot) (ownerRepair, error)
 	if s.loc == locVolume {
 		req.asRoot = true
 		need, err := m.volumeRun(ctx, req, nil, nil)
-		return ownerRepair{Changed: need.Changed, Sample: need.Sample}, err
+		return ownerRepair{Changed: need.Changed, Sample: need.Sample, Skipped: need.Skipped, Linked: need.Linked, LinkedSample: need.LinkedSample}, err
 	}
 	if runtime.GOOS != "linux" || m.vmLayout() {
 		return ownerRepair{}, errors.New("this node's workspace slots are on the host's own disk, which kran cannot reach as root")
@@ -364,7 +468,7 @@ func (m *manager) runHostRepair(ctx context.Context, dk *dockerEnv, image, hostS
 	cmd := exec.CommandContext(ctx, dk.cli, args...)
 	cmd.Env = dk.cliEnv
 	need, err := m.runApplyCmd(ctx, cmd, req, nil, nil)
-	return ownerRepair{Changed: need.Changed, Sample: need.Sample}, err
+	return ownerRepair{Changed: need.Changed, Sample: need.Sample, Skipped: need.Skipped, Linked: need.Linked, LinkedSample: need.LinkedSample}, err
 }
 
 // withOwnerRepair runs op, one apply step on slot s. When it fails with a
@@ -386,22 +490,34 @@ func (m *manager) withOwnerRepair(ctx context.Context, s *slot, op func() error)
 		return &slotUnusableError{slot: name, cause: err, did: did}
 	}
 	if rep.Changed == 0 {
-		did := "none of its entries belongs to another user, so there is nothing to give back; the slot is taken out of use and another is given"
+		did := "none of its entries could be given back (none belongs to another user"
+		if left := rep.leftAlone(); left != "" {
+			did = "nothing could be given back (" + left
+		}
+		did += "); the slot is taken out of use and another is given"
 		m.logf("slot %s: %v; %s", name, err, did)
 		return &slotUnusableError{slot: name, cause: err, did: did}
 	}
-	m.logf("slot %s: %v; gave %d entries of another user back to the sync user as root (%s), trying the step again",
-		name, err, rep.Changed, strings.Join(rep.Sample, ", "))
+	m.logf("slot %s: %v; gave %d entries of another user back to the sync user as root (%s)%s, trying the step again",
+		name, err, rep.Changed, strings.Join(rep.Sample, ", "), leftNote(rep))
 	err = op()
 	if err == nil {
 		return nil
 	}
 	if permissionDenied(err) {
-		did := fmt.Sprintf("kran gave back %d entries as root (%s) and it still fails; the slot is taken out of use and another is given", rep.Changed, strings.Join(rep.Sample, ", "))
+		did := fmt.Sprintf("kran gave back %d entries as root (%s)%s and it still fails; the slot is taken out of use and another is given", rep.Changed, strings.Join(rep.Sample, ", "), leftNote(rep))
 		m.logf("slot %s: %v; %s", name, err, did)
 		return &slotUnusableError{slot: name, cause: err, did: did}
 	}
 	return err
+}
+
+// leftNote is ", <what was left alone>" or "".
+func leftNote(r ownerRepair) string {
+	if l := r.leftAlone(); l != "" {
+		return ", " + l
+	}
+	return ""
 }
 
 // maxSlotReplacements bounds how many slots one Diff takes out of use.

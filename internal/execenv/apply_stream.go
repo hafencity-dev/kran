@@ -87,8 +87,12 @@ type applyNeed struct {
 	Needed  []string `json:"needed"`
 	Changed int      `json:"changed"`
 	Deleted int      `json:"deleted"`
-	// Sample: op repair names the first entries it gave back.
-	Sample []string `json:"sample,omitempty"`
+	// Sample: op repair names the first entries it gave back; Skipped,
+	// Linked and LinkedSample what it left alone (ownerRepair).
+	Sample       []string `json:"sample,omitempty"`
+	Skipped      int      `json:"skipped,omitempty"`
+	Linked       int      `json:"linked,omitempty"`
+	LinkedSample []string `json:"linked_sample,omitempty"`
 }
 
 type applyBlob struct {
@@ -241,7 +245,7 @@ func handleApply(base string, req *applyReq, r io.Reader, w io.Writer, res *appl
 			return err
 		}
 		res.Changed = rep.Changed
-		if err := writeAFJSON(w, afNeed, applyNeed{Changed: rep.Changed, Sample: rep.Sample}); err != nil {
+		if err := writeAFJSON(w, afNeed, applyNeed{Changed: rep.Changed, Sample: rep.Sample, Skipped: rep.Skipped, Linked: rep.Linked, LinkedSample: rep.LinkedSample}); err != nil {
 			return err
 		}
 		flush(w)

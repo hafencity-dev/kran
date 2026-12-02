@@ -791,7 +791,12 @@ another directory and goes only with `--print-spec`.
   directory's device and inode to the walk, which compares them with the
   directory it has open before the first change and refuses on a mismatch
   (a swap after the daemon's look). A directory on another device than the slot (a mount point)
-  is neither entered nor changed; a directory swapped between its listing
+  is neither entered nor changed, and neither is any mount point the
+  mount table of the walk's own namespace (`/proc/self/mountinfo`) lists below
+  the slot (a bind mount from the same file system is not another device;
+  where the table cannot be read nothing is changed); a regular file of
+  another user with more than one link is not given back (its other name
+  may be outside the slot) and the reason counts and names those; a directory swapped between its listing
   and its opening (device and inode compared) is not entered; the owner it
   gives back to is never uid 0. Nothing is deleted by it, and the sync
   deletes only what it deleted before. Where kran has no way to get the
