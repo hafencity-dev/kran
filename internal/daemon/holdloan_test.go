@@ -36,8 +36,17 @@ func TestHoldLoansRestartAfterTheClassTookTheRoom(t *testing.T) {
 // at once (no quiet time); a places a job of the class on b, the first
 // attempt of any other job on b on loan, and a restart here.
 func holdLendPair(t *testing.T) (*cluster, *testNode, *testNode) {
+	return holdLendPairWith(t, nil)
+}
+
+// holdLendPairWith is holdLendPair with tune applied to both nodes before
+// they start (their Timing, a fake's behaviour).
+func holdLendPairWith(t *testing.T, tune func(a, b *testNode)) (*cluster, *testNode, *testNode) {
 	c := newCluster(t, "a", "b")
 	a, b := c.nodes["a"], c.nodes["b"]
+	if tune != nil {
+		tune(a, b)
+	}
 	b.real = true
 	a.logs, b.logs = &logCapture{}, &logCapture{}
 	b.prober.mu.Lock()
@@ -145,20 +154,35 @@ func runClassAndCheckTheLoan(t *testing.T, ctx context.Context, a, b *testNode, 
 // sweeps until it is gone, the class's job starts only then, and the loan
 // starts again on a.
 func TestHoldLoanKillIsRetriedUntilTheLoanIsGone(t *testing.T) {
-	_, a, b := holdLendPair(t)
-	b.exec.failKill.Store(2)
+	const failed = 2
+	_, a, b := holdLendPairWith(t, func(_, b *testNode) {
+		// The KILL that works is the sweep's third (sweepLoop: every
+		// ReservationTTL/6), about 3 sweeps after the admission; the class's
+		// job waits for its victims HoldVictimWait. The harness's 5 s is
+		// exactly 2 sweeps of 2.5 s, so the third KILL raced the wait's end
+		// on a loaded machine (red 1 in 20). The wait gets two sweeps of
+		// margin over the KILLs it must see; a passing run waits no longer.
+		sweep := b.timing.ReservationTTL / 6
+		b.timing.HoldVictimWait = (failed + 1 + 2) * sweep
+	})
+	b.exec.failKill.Store(failed)
 	ws := workspaceDir(t, map[string]string{"f": "x"})
 	ctx, cancel := testContext(60 * time.Second)
 	defer cancel()
 	done := startLoan(t, ctx, a, ws)
 	var id string
-	waitFor(t, 20*time.Second, "b runs the loan", func() bool {
+	// Until its start has finished the loan would be stopped as a starting
+	// job (TERM), not ended with KILL: wait for a's record to read running,
+	// which the running phase sets only after b's start is done (red 1 in
+	// 40 under -race at load 40 without it).
+	waitFor(t, 20*time.Second, "b runs the loan and a's record says so", func() bool {
 		h := viewOf(b, "b").HoldLoans
 		if h == nil || len(h.Jobs) != 1 || b.exec.startedCount() != 1 {
 			return false
 		}
 		id = h.Jobs[0].Job
-		return true
+		j, ok := a.daemon().jobs.find(id)
+		return ok && j.State == proto.JobRunning
 	})
 	runClassAndCheckTheLoan(t, ctx, a, b, ws, done)
 	kills := 0
