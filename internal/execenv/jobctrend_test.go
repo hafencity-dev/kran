@@ -78,8 +78,14 @@ func TestAnAttachIsWhatMakesAContainerForeground(t *testing.T) {
 	call("POST", "/v1.47/containers/srv/attach?stdin=1&stream=1")                     // docker attach by name
 	call("GET", "/v1.47/containers/logs-only/logs?follow=1&stdout=1")                 // docker logs -f
 	call("POST", "/v1.47/containers/not-a-stream/attach?stdout=1&logs=1&stream=0")    // a read of the logs through attach
-	for i := 0; i < 4; i++ {                                                          // two attaches, and their detaches once the proxy saw each connection end
-		<-noted
+	// Two attaches, and their detaches once the proxy saw each connection end.
+	for i := 0; i < 4; i++ {
+		select {
+		case <-noted:
+		case <-time.After(10 * time.Second):
+			b, _ := os.ReadFile(rec.path)
+			t.Fatalf("the record has %d of its 4 lines after 10 s: %q", i, b)
+		}
 	}
 	b, _ := os.ReadFile(rec.path)
 	a := parseAttaches(b)
