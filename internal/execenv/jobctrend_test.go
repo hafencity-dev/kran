@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -317,4 +318,18 @@ func TestAStepsEndDoesNotHangOnAHungEngine(t *testing.T) {
 	done := make(chan struct{})
 	go func() { res := stepResult{}; s.dockerFinish("kran-job-j-hung", &res); close(done) }()
 	<-done // without the bound this waits for the hung CLI: the test's own timeout
+}
+
+// A container job's proxy keeps its attach record where the supervisor
+// copies it from (ctrAttachFile): without it no container job has
+// foreground containers.
+func TestTheJobContainersProxyKeepsItsAttachRecord(t *testing.T) {
+	b, err := os.ReadFile("runner-init.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`internal docker-proxy [^\n]*--record ` + regexp.QuoteMeta(ctrAttachFile) + `[ \n]`)
+	if !re.Match(b) {
+		t.Fatalf("runner-init.sh does not start the proxy with --record %s", ctrAttachFile)
+	}
 }
