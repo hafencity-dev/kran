@@ -228,6 +228,7 @@ func (s *supervisor) run() int {
 		if res.code != 0 || res.err != nil || s.reason() != "" {
 			exit = s.setupExit(res)
 			exit.Usage = usage
+			s.endJobContainers() // the setup ended the job
 			s.writeStatus(exit)
 			return 0
 		}
@@ -245,6 +246,7 @@ func (s *supervisor) run() int {
 		if !s.awaitRenewal(time.Now()) {
 			exit = s.setupExit(stepResult{code: proto.ExitSignalBase + int(syscall.SIGTERM)})
 			exit.Usage = usage
+			s.endJobContainers()
 			s.writeStatus(exit)
 			return 0
 		}
@@ -262,6 +264,9 @@ func (s *supervisor) run() int {
 	usage.TmpfsPeak = s.tmpfsPeak()
 	usage.MemByAge = s.memByAge()
 	exit.Usage = usage
+	// Once, at the job's end: a foreground container a passing setup left
+	// for the main command lives until then (review F-3).
+	s.endJobContainers()
 	s.writeStatus(exit)
 	return 0
 }
@@ -1310,7 +1315,6 @@ func (s *supervisor) dockerFinish(name string, res *stepResult) {
 			s.docker(append([]string{"rm", "--force", "--volumes"}, f...)...)
 		}
 	}
-	s.endJobContainers()
 }
 
 // keepAttachRecord copies the step container's attach record (written by

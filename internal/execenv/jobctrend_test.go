@@ -191,9 +191,10 @@ func TestTheEnginesGraceIsBounded(t *testing.T) {
 }
 
 // The supervisor copies a container step's attach record out of its
-// container before removing it, reads the other running jobs' records (a
-// native job's in its job dir, a container job's in its container), and
-// stops the job's foreground containers.
+// container before removing it; at the job's end, not a step's, it reads
+// the other running jobs' records (a native job's in its job dir, a
+// container job's in its container) and stops the job's foreground
+// containers.
 func TestTheSupervisorEndsThemWithTheJobsContainer(t *testing.T) {
 	e := newLeftEnv(t)
 	eng := e.eng
@@ -221,6 +222,14 @@ func TestTheSupervisorEndsThemWithTheJobsContainer(t *testing.T) {
 		logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}
 	res := stepResult{}
 	s.dockerFinish("kran-job-j-end", &res)
+	// A step's end (a setup that passed among them) stops nothing: what it
+	// left for the main command lives until the job ends (review F-3).
+	eng.mu.Lock()
+	afterStep := eng.ctrs["fg00000000000001"].running
+	eng.mu.Unlock()
+	if !afterStep {
+		t.Fatal("the step's end stopped the job's foreground container")
+	}
 	s.endJobContainers()
 	eng.mu.Lock()
 	defer eng.mu.Unlock()

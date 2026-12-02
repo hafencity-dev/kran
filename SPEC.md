@@ -3777,7 +3777,10 @@ cache, as an older target does.
   copies it into the job dir through the engine (`docker cp`) before it
   removes that container. The mark stays once made: a client that detaches
   or dies while the job lives leaves the container the job's foreground
-  work. When the job ends, for any reason, kran's TERM reaches the job's
+  work. The stop runs once, at the job's end (after the main step, or
+  after a setup step that ends the job): a foreground container a setup
+  that passed left for the main command lives until then (review F-3).
+  When the job ends, for any reason, kran's TERM reaches the job's
   docker CLI, never the container: the CLI forwards it, and a PID 1 without
   a TERM handler ignores it; the KILL after the grace cannot be forwarded
   (on 2026-12-02 such a container, `--rm` and piped into `tail`, ran on for
