@@ -1952,7 +1952,9 @@ applies to it. A runtime with memory of its own has a pool of its own:
   build, a 4 GiB and a 6 GiB job waiting. By this rule the servers count
   their rest bookings (4.65 GiB, 2.25 GiB of it they may take again), the
   live figure is 9.95 GiB and each job is admitted (the second beside the
-  first waits for 51 MiB until the first one's use is read). The cost,
+  first waits, 51 MiB short, until the first job ends or the host's figure
+  changes: booked at its ask on a short host, a reading of its use frees
+  nothing). The cost,
   named: right after an upgrade, on a short host, a pair of servers that
   wakes before the next reading may take memory that was handed out; the
   next reading (5 s) shows it and stops further admission; kran ends no

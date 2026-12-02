@@ -147,9 +147,12 @@ func TestIncidentAReplayed(t *testing.T) {
 			t.Errorf("a %d GiB job: %v", mem/gib, err)
 		}
 	}
-	// One after the other on the same node: the second waits for 51 MiB
-	// until the first one's use is read (the proposal says so; each alone
-	// is admitted, where for 5.5 hours neither was).
+	// One after the other on the same node the second waits, 51 MiB short.
+	// On a short host every job is booked at its ask, so a reading of the
+	// first one's use does not free it: what the first takes leaves the
+	// host's available memory as its pending part shrinks. The wait is
+	// bounded by the first job's end, or by a change of the host's figure
+	// (review F9). Each alone is admitted, where for 5.5 hours neither was.
 	clk := &fakeClock{t0}
 	s := New(Options{Origin: "mbt", Now: clk.Now}).(*sched)
 	s.UpdateNode(incidentA())
