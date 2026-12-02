@@ -360,11 +360,9 @@ func (t *targetSide) handleSlotAcquire(ps *peerSession, pc *peerConn, req rawPee
 	defer cancel()
 	slot, err := t.d.deps.Exec.AcquireSlot(ctx, b.RepoID, b.Hint, b.Runtime)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			pc.fail(codeSlotsBusy, "all workspace slots of this repository on %s are in use (no free one for %s)", t.d.self, t.d.t.SlotWait)
-			return
+		if code, msg, answer := t.slotAcquireAnswer(err, t.d.lifetime().Err() != nil); answer {
+			pc.fail(code, "%s", msg)
 		}
-		pc.fail(codeNoSlot, "acquire slot on %s: %v", t.d.self, err)
 		return
 	}
 	t.mu.Lock()
@@ -1122,4 +1120,24 @@ func (t *targetSide) streamJob(pc *peerConn, j *tjob, proc execenv.Process, offs
 			}
 		}
 	}
+}
+
+// slotAcquireAnswer is what a target answers a slot.acquire that failed
+// with err: all slots busy past SlotWait, or the slot could not be had.
+// When this daemon itself is stopping (its shutdown cancelled the acquire)
+// it answers nothing: the session closes under it, and the origin reads the
+// node as gone (a transport failure) and places the job again once it is
+// back, as for any cut before the command ran. An answer, "no_slot …
+// context canceled", read as the node's own failure and ended a job pinned
+// with --no-fallback with 125 whenever it beat the session's close
+// (TestPinnedJobWhoseSyncIsCutByANodeRestartRunsOnceTheNodeIsBack, 2 in 20
+// under -race).
+func (t *targetSide) slotAcquireAnswer(err error, stopping bool) (code, msg string, answer bool) {
+	switch {
+	case stopping && errors.Is(err, context.Canceled):
+		return "", "", false
+	case errors.Is(err, context.DeadlineExceeded):
+		return codeSlotsBusy, fmt.Sprintf("all workspace slots of this repository on %s are in use (no free one for %s)", t.d.self, t.d.t.SlotWait), true
+	}
+	return codeNoSlot, fmt.Sprintf("acquire slot on %s: %v", t.d.self, err), true
 }

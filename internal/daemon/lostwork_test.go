@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -420,5 +421,32 @@ func TestRestartingHoldIsClamped(t *testing.T) {
 	until := b.daemon().peers.awayUntil("a")
 	if max := time.Now().Add(2*b.timing.HandoverTTL + time.Second); until.IsZero() || until.After(max) {
 		t.Fatalf("hold until %v, want at most 2 × HandoverTTL from now", until)
+	}
+}
+
+// What a target answers a slot.acquire that failed: nothing when its own
+// daemon's shutdown cut it (the origin then reads the node as gone and
+// places the job again once it is back), slots_busy past SlotWait, and
+// no_slot otherwise, also for a cancel while the daemon runs on.
+func TestASlotAcquireCutByTheTargetsOwnShutdownGetsNoAnswer(t *testing.T) {
+	ts := &targetSide{d: &Daemon{self: "b", t: Timing{SlotWait: time.Minute}}}
+	for _, c := range []struct {
+		name     string
+		err      error
+		stopping bool
+		code     string
+		answer   bool
+	}{
+		{"its own shutdown", context.Canceled, true, "", false},
+		{"its own shutdown, wrapped", fmt.Errorf("acquire: %w", context.Canceled), true, "", false},
+		{"the origin's stream closed", context.Canceled, false, codeNoSlot, true},
+		{"all slots busy", context.DeadlineExceeded, false, codeSlotsBusy, true},
+		{"all slots busy while stopping", context.DeadlineExceeded, true, codeSlotsBusy, true},
+		{"a broken slot", errors.New("mkdir: permission denied"), true, codeNoSlot, true},
+	} {
+		code, msg, answer := ts.slotAcquireAnswer(c.err, c.stopping)
+		if answer != c.answer || code != c.code || answer != (msg != "") {
+			t.Errorf("%s: code %q msg %q answer %v, want code %q answer %v", c.name, code, msg, answer, c.code, c.answer)
+		}
 	}
 }
