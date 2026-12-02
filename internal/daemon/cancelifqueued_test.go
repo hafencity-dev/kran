@@ -384,3 +384,61 @@ func TestVersionListsTheCancelIfQueuedCapability(t *testing.T) {
 		t.Fatalf("version %+v err %v", v, err)
 	}
 }
+
+// A job restored from a record written after its start decision answers "not
+// canceled" to --if-queued from the first moment the API listens, before its
+// driver has looked at it. The record tells a decision taken (a local job
+// says Local from its placement on, its state still queued; a remote one in
+// setup or running); a job queued by its record, never sent to a target, may
+// still be canceled.
+func TestRestoredJobsAfterTheStartDecisionAreNotCancellableBeforeTheirDriverRuns(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a := c.nodes["a"]
+	now := time.Now().UTC()
+	seed := func(j proto.Job) {
+		j.Origin = "a"
+		j.QueuedAt = now
+		if err := a.store.PutJob(context.Background(), &j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(proto.Job{Spec: proto.JobSpec{ID: "rest-local"}, State: proto.JobQueued, Local: true, Node: "a", PlacedAt: now})
+	seed(proto.Job{Spec: proto.JobSpec{ID: "rest-setup"}, State: proto.JobSetup, Node: "b", PlacedAt: now})
+	seed(proto.Job{Spec: proto.JobSpec{ID: "rest-queued"}, State: proto.JobQueued})
+	reached, release := make(chan string, 8), make(chan struct{})
+	hold := func(id string) {
+		reached <- id
+		<-release
+	}
+	testBeforeDrive.Store(&hold)
+	t.Cleanup(func() { testBeforeDrive.Store(nil) })
+	released := false
+	releaseDrivers := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	t.Cleanup(releaseDrivers)
+	a.start()
+	for range 3 { // every driver is held before it looked at its job
+		select {
+		case <-reached:
+		case <-time.After(waitCeiling):
+			t.Fatal("a restored job's driver did not start")
+		}
+	}
+	for id, want := range map[string]string{"rest-local": proto.CancelStatePlaced, "rest-setup": "setup"} {
+		res, err := cancelIfQueuedVia(t, a.sock(), id)
+		if err != nil || res.Canceled || res.State != want {
+			t.Fatalf("%s: answer %+v err %v", id, res, err)
+		}
+		if requested, _, _ := a.daemon().jobs.get(id).canceled(); requested {
+			t.Fatalf("%s: a cancel was requested", id)
+		}
+	}
+	if res, err := cancelIfQueuedVia(t, a.sock(), "rest-queued"); err != nil || !res.Canceled {
+		t.Fatalf("rest-queued: answer %+v err %v", res, err)
+	}
+	releaseDrivers()
+}

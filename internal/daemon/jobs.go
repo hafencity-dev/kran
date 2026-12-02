@@ -273,6 +273,19 @@ func (t *jobTable) restore() {
 		case j.Node != "" && j.Node != d.self && (j.State == proto.JobSetup || j.State == proto.JobRunning):
 			mode = driveRestoreRemote
 		}
+		if mode != driveResubmit {
+			// The start decision was taken (a local job's record says Local
+			// from the placement on, while its state may still say queued):
+			// the entry says so from now on, not once its driver runs, so a
+			// cancel that only succeeds while the job is queued (--if-queued)
+			// that arrives as the API starts to listen cannot cancel it. A
+			// resubmitted job is queued by its record: its state moves to
+			// syncing before the first thing is sent to a target, so nothing
+			// has started anywhere and it may be canceled.
+			e.mu.Lock()
+			e.placed = true
+			e.mu.Unlock()
+		}
 		d.logf("job %s: resuming after restart (%s, %s)", j.Spec.ID, j.State, mode)
 		d.startDriver(e, mode)
 	}
