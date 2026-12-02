@@ -55,17 +55,14 @@ func (e *slotUnusableError) Is(t error) bool { return t == ErrSlotUnusable }
 func (e *slotUnusableError) Unwrap() error   { return e.cause }
 
 // permissionDenied reports an apply step that failed for a permission: an
-// errno wrapped in-process, or its text where the error crossed the
-// helper's output.
+// errno the error wraps, in-process or carried across the helper's answer
+// (applyResult.Errno). Never the error's words: they hold file names a job
+// chooses (a file called "permission denied" is no permission error).
 func permissionDenied(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, fs.ErrPermission) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "permission denied") || strings.Contains(msg, "operation not permitted")
+	return errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, fs.ErrPermission)
 }
 
 // ownerRepair is what a repair did.

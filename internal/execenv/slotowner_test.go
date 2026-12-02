@@ -2,6 +2,7 @@ package execenv
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -288,7 +289,7 @@ func TestOwnerRepairPermissionDeniedRepairsAndRetries(t *testing.T) {
 	}
 }
 
-// The text of an error that crossed the helper's output counts too.
+// The errno an error carried across the helper's answer counts too.
 func TestOwnerRepairRecognisesTheHelpersText(t *testing.T) {
 	te := newTestEnv(t)
 	s := usedSlot(t, te)
@@ -298,7 +299,7 @@ func TestOwnerRepairRecognisesTheHelpersText(t *testing.T) {
 	err := te.m.withOwnerRepair(context.Background(), s, func() error {
 		runs++
 		if runs == 1 {
-			return errors.New("apply: remove .l255-proof/out/parser_branch.json: permission denied")
+			return applyFailure(applyResult{Error: "remove .l255-proof/out/parser_branch.json: permission denied", Errno: "EACCES"})
 		}
 		return nil
 	})
@@ -1051,5 +1052,66 @@ func TestAcquireTakesEveryUnusableTornSlotOutOfUse(t *testing.T) {
 	te.m.pool.mu.Unlock()
 	if unusable != 3 {
 		t.Fatalf("%d slots out of use, want all 3 (the last one released instead)", unusable)
+	}
+}
+
+// The words of an error are not read: a file a job named "permission denied"
+// in an unrelated failure starts no repair; an errno carried across the
+// helper's answer does.
+func TestPermissionDeniedReadsTheTypeNotTheWords(t *testing.T) {
+	if permissionDenied(errors.New("sync: write permission denied: no space left on device")) {
+		t.Error("the words of an error were taken for a permission error")
+	}
+	if permissionDenied(applyFailure(applyResult{Error: "remove permission denied/operation not permitted: input/output error"})) {
+		t.Error("a helper's answer without an errno was taken for a permission error")
+	}
+	for _, e := range []string{"EACCES", "EPERM"} {
+		err := applyFailure(applyResult{Error: "remove x: whatever", Errno: e})
+		if !permissionDenied(err) {
+			t.Errorf("%s carried across the helper's answer was not recognised", e)
+		}
+		if !strings.Contains(err.Error(), "remove x: whatever") {
+			t.Errorf("the helper's words are lost: %v", err)
+		}
+	}
+	if permissionErrno(fmt.Errorf("remove x: %w", unix.EACCES)) != "EACCES" || permissionErrno(errors.New("permission denied")) != "" {
+		t.Error("permissionErrno")
+	}
+}
+
+// The helper's answer carries the errno of a permission failure (a real one:
+// the slot's directory cannot be read), and the host's error unwraps to it.
+func TestApplyResultCarriesThePermissionErrno(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory without permission")
+	}
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	mkfile(t, filepath.Join(slot, "f"), "f")
+	if err := os.Chmod(slot, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(slot, 0o755) })
+	var in strings.Builder
+	if err := writeAFJSON(&in, afReq, applyReq{Op: "check", Slot: ownerRepo + "/0", Manifest: manifestOf(map[string]string{"f": "f"})}); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := serveApply(base, strings.NewReader(in.String()), &out); err != nil {
+		t.Fatal(err)
+	}
+	ty, b, err := readAF(strings.NewReader(out.String()))
+	if err != nil || ty != afResult {
+		t.Fatalf("%c %v", ty, err)
+	}
+	var res applyResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.OK || res.Errno != "EACCES" {
+		t.Fatalf("result %+v: want a failure carrying EACCES", res)
+	}
+	if err := applyFailure(res); !permissionDenied(err) || !errors.Is(err, unix.EACCES) {
+		t.Fatalf("the host's error %v does not unwrap to the errno", err)
 	}
 }

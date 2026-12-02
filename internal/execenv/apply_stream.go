@@ -101,8 +101,12 @@ type applyBlob struct {
 }
 
 type applyResult struct {
-	OK      bool   `json:"ok"`
-	Error   string `json:"error,omitempty"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	// Errno names the permission errno ("EACCES", "EPERM") the failure
+	// carried, so the host reads the type of the error and never the words,
+	// which hold file names a job chose (slotowner.go).
+	Errno   string `json:"errno,omitempty"`
 	Changed int    `json:"changed"`
 	Deleted int    `json:"deleted"`
 }
@@ -213,6 +217,7 @@ func serveApply(base string, r io.Reader, w io.Writer) error {
 	}
 	if err != nil {
 		res.Error = err.Error()
+		res.Errno = permissionErrno(err)
 	} else {
 		res.OK = true
 	}
@@ -498,7 +503,7 @@ func driveApply(ctx context.Context, w io.Writer, r io.Reader, req applyReq, ope
 		// An apply side that failed early closed its stdin; its result
 		// says why. Without one it never ran.
 		if t, b, rerr := readAF(r); rerr == nil && t == afResult && json.Unmarshal(b, &res) == nil && res.Error != "" {
-			return need, res, fmt.Errorf("apply: %s", res.Error)
+			return need, res, applyFailure(res)
 		}
 		return need, res, fmt.Errorf("%w: send request: %v", errNoReply, err)
 	}
@@ -509,7 +514,7 @@ func driveApply(ctx context.Context, w io.Writer, r io.Reader, req applyReq, ope
 	if t == afResult {
 		json.Unmarshal(b, &res)
 		if !res.OK {
-			return need, res, fmt.Errorf("apply: %s", res.Error)
+			return need, res, applyFailure(res)
 		}
 		return need, res, nil
 	}
@@ -574,7 +579,7 @@ func driveApply(ctx context.Context, w io.Writer, r io.Reader, req applyReq, ope
 				// The apply side may have failed first and closed its
 				// stdin; its result says why.
 				if t, b, rerr := readAF(r); rerr == nil && t == afResult && json.Unmarshal(b, &res) == nil && res.Error != "" {
-					return need, res, fmt.Errorf("apply: %s", res.Error)
+					return need, res, applyFailure(res)
 				}
 				return need, res, err
 			}
@@ -591,7 +596,7 @@ func driveApply(ctx context.Context, w io.Writer, r io.Reader, req applyReq, ope
 		return need, res, fmt.Errorf("apply: unexpected result frame %q", t)
 	}
 	if !res.OK {
-		return need, res, fmt.Errorf("apply: %s", res.Error)
+		return need, res, applyFailure(res)
 	}
 	return need, res, nil
 }
@@ -629,4 +634,41 @@ func sendBlob(w io.Writer, hash string, size int64, r io.Reader, buf []byte) err
 		}
 	}
 	return nil
+}
+
+// permissionErrno names the permission errno err wraps ("" for any other).
+func permissionErrno(err error) string {
+	switch {
+	case errors.Is(err, unix.EACCES):
+		return "EACCES"
+	case errors.Is(err, unix.EPERM):
+		return "EPERM"
+	}
+	return ""
+}
+
+// remoteError is a failure the apply side reported: its words, and the
+// permission errno it carried (errors.Is sees it).
+type remoteError struct {
+	msg   string
+	errno unix.Errno
+}
+
+func (e *remoteError) Error() string { return "apply: " + e.msg }
+func (e *remoteError) Unwrap() error {
+	if e.errno == 0 {
+		return nil
+	}
+	return e.errno
+}
+
+func applyFailure(res applyResult) error {
+	e := &remoteError{msg: res.Error}
+	switch res.Errno {
+	case "EACCES":
+		e.errno = unix.EACCES
+	case "EPERM":
+		e.errno = unix.EPERM
+	}
+	return e
 }
