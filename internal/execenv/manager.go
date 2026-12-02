@@ -48,6 +48,9 @@ type tunables struct {
 	// repairOwner replaces giving a slot's entries of other users back as
 	// root (tests; slotowner.go).
 	repairOwner func(ctx context.Context, s *slot) (ownerRepair, error)
+	// wipeFault, when it returns an error, makes the deletion of a torn
+	// slot's files fail with it (tests).
+	wipeFault func(s *slot) error
 	// afterReplaceSlot runs in Diff once a slot has been given in place of an
 	// unusable one (tests).
 	afterReplaceSlot func(next *slot)
@@ -512,11 +515,16 @@ func (m *manager) AcquireSlot(ctx context.Context, repoID, hint string, rt proto
 		if err == nil {
 			return m.pool.ref(s), nil
 		}
-		if errors.Is(err, ErrSlotUnusable) && tries < maxSlotReplacements {
+		if errors.Is(err, ErrSlotUnusable) {
 			// Its files cannot be deleted by kran's own user and could not
-			// be given back: out of use, and the next slot is taken.
+			// be given back: out of use, and the next slot is taken; after
+			// the last try the answer is the error, with the slot out of use
+			// all the same.
 			m.pool.quarantine(s)
-			continue
+			if tries < maxSlotReplacements {
+				continue
+			}
+			return proto.SlotRef{}, err
 		}
 		m.pool.release(s)
 		return proto.SlotRef{}, err

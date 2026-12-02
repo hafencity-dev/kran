@@ -160,6 +160,11 @@ func (m *manager) wipeTornSlot(ctx context.Context, s *slot) error {
 	}
 	m.logf("slot %s/%d: a job with fsync off ran in it before the last boot of its machine; deleting its files, so nothing torn by a crash is kept", short(s.repo), s.index)
 	err := m.withOwnerRepair(ctx, s, func() error {
+		if h := m.tun.wipeFault; h != nil {
+			if err := h(s); err != nil {
+				return err
+			}
+		}
 		if s.loc == locHost {
 			return removeAllForce(m.pool.hostPath(s))
 		}

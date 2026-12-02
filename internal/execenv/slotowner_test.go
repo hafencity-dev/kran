@@ -1005,3 +1005,51 @@ func TestDiffReleasesTheReplacementSlotWhenItsOwnSyncFails(t *testing.T) {
 		t.Fatalf("slots still busy after the failed Diff: %v", busy)
 	}
 }
+
+// A torn slot (a job with fsync off ran in it before the last boot) whose
+// files cannot be deleted nor given back is out of use also at the last try
+// of AcquireSlot: the answer is the error, and the slot is never handed out
+// (it was released, and so handed out again, before).
+func TestAcquireTakesEveryUnusableTornSlotOutOfUse(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, tun *tunables) { o.SlotsPerRepo = 3 })
+	te.m.tun.bootID = func(slotLoc) string { return "boot-2" }
+	te.m.tun.repairOwner = (&repairProbe{err: errors.New("no root")}).hook
+	te.m.tun.wipeFault = func(*slot) error { return denied("node_modules/.bin/x") }
+	var refs []proto.SlotRef
+	for i := 0; i < 3; i++ {
+		ref, err := te.m.AcquireSlot(context.Background(), ownerRepo, fmt.Sprintf("wt%d", i), proto.RuntimeNative)
+		if err != nil {
+			t.Fatal(err)
+		}
+		te.commit(ref, ownerRepo, map[string]string{"f": "x"})
+		refs = append(refs, ref)
+	}
+	for _, ref := range refs {
+		s, err := te.m.pool.lookup(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		te.m.pool.mu.Lock()
+		s.meta.NoFsyncBoot = "boot-1" // a job with fsync off ran in an earlier boot
+		te.m.pool.mu.Unlock()
+		te.m.ReleaseSlot(ref)
+	}
+	_, err := te.m.AcquireSlot(context.Background(), ownerRepo, "wt0", proto.RuntimeNative)
+	if !errors.Is(err, ErrSlotUnusable) {
+		t.Fatalf("AcquireSlot: %v, want ErrSlotUnusable after the third", err)
+	}
+	te.m.pool.mu.Lock()
+	var unusable int
+	for _, s := range te.m.pool.repos[poolKey(ownerRepo, locHost)] {
+		if s.unusable {
+			unusable++
+		}
+		if s.busy {
+			t.Errorf("slot %d is busy", s.index)
+		}
+	}
+	te.m.pool.mu.Unlock()
+	if unusable != 3 {
+		t.Fatalf("%d slots out of use, want all 3 (the last one released instead)", unusable)
+	}
+}
