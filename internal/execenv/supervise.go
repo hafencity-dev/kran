@@ -1277,10 +1277,32 @@ func (s *supervisor) docker(args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
+// dockerFinishCallMax bounds each docker call of a step's end (a var:
+// tests shorten it): a hung engine must never hang a job's end (review
+// F-9). A step's end is then at most 4 calls, the attach record's read
+// (attachReadMax) and, at the job's end, the stop (jobCtrEndBudget, the
+// other jobs' records within it): 4 x 20 s + 10 s + 45 s + 10 s = 145 s.
+var dockerFinishCallMax = 20 * time.Second
+
+// dockerBounded is docker within dockerFinishCallMax; the CLI is killed at
+// the bound.
+func (s *supervisor) dockerBounded(args ...string) ([]byte, error) {
+	d := s.spec.Docker
+	if d == nil {
+		return nil, errors.New("not a container job")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dockerFinishCallMax)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, d.CLI, args...)
+	cmd.Env = d.Env
+	cmd.WaitDelay = time.Second
+	return cmd.Output()
+}
+
 // dockerFinish inspects the finished container (exit code, OOM, whether
 // it started at all) and removes it and any containers the job started.
 func (s *supervisor) dockerFinish(name string, res *stepResult) {
-	out, err := s.docker("inspect", "--format", "{{json .State}}", name)
+	out, err := s.dockerBounded("inspect", "--format", "{{json .State}}", name)
 	if err == nil {
 		var st struct {
 			ExitCode  int    `json:"ExitCode"`
@@ -1309,10 +1331,10 @@ func (s *supervisor) dockerFinish(name string, res *stepResult) {
 		s.lookBeforeRemove()
 	}
 	s.keepAttachRecord(name)
-	s.docker("rm", "--force", "--volumes", name)
-	if ids, err := s.docker("ps", "--all", "--quiet", "--filter", "label=kran.job="+s.spec.JobID); err == nil {
+	s.dockerBounded("rm", "--force", "--volumes", name)
+	if ids, err := s.dockerBounded("ps", "--all", "--quiet", "--filter", "label=kran.job="+s.spec.JobID); err == nil {
 		if f := strings.Fields(string(ids)); len(f) > 0 {
-			s.docker(append([]string{"rm", "--force", "--volumes"}, f...)...)
+			s.dockerBounded(append([]string{"rm", "--force", "--volumes"}, f...)...)
 		}
 	}
 }

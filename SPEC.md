@@ -3794,6 +3794,10 @@ cache, as an older target does.
   running container shares a user-defined network, a network namespace or
   a named volume with. A `--rm` container is then removed by the engine;
   another stays stopped. A rerun of an evicted job starts only after this.
+  A hung engine never hangs a job's end: each docker call of a step's end
+  is bounded (20 s, the CLI killed at the bound), and so the whole end is:
+  four calls, the attach record's read (10 s), the stop (45 s) and the
+  other jobs' records within it (10 s), 145 s at most (review F-9).
   A container that still runs after its job ended and is not kept on
   purpose is named at once (the scan is made due by the job's end; the
   reaper runs every 30 s): `kran status` "1 container still runs after its

@@ -309,3 +309,19 @@ func TestAJobsEndMakesTheScanDue(t *testing.T) {
 		t.Fatal("a job's end did not make the scan due")
 	}
 }
+
+// A hung engine never hangs a job's end: each docker call of a step's end
+// is bounded, and the CLI is killed at the bound (review F-9).
+func TestAStepsEndDoesNotHangOnAHungEngine(t *testing.T) {
+	cli := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := dockerFinishCallMax
+	dockerFinishCallMax = 100 * time.Millisecond
+	defer func() { dockerFinishCallMax = old }()
+	s := &supervisor{dir: t.TempDir(), spec: superSpec{JobID: "j-hung", Docker: &dockerStep{CLI: cli}}, logf: t.Logf}
+	done := make(chan struct{})
+	go func() { res := stepResult{}; s.dockerFinish("kran-job-j-hung", &res); close(done) }()
+	<-done // without the bound this waits for the hung CLI: the test's own timeout
+}
