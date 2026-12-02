@@ -27,23 +27,41 @@ const ownerRepo = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc
 
 type chownRec struct {
 	t     *testing.T
-	paths []string // "<dir path>/<name>", resolved through /proc/self/fd
+	paths []string // the path of what each call changed, resolved through /proc/self/fd
+	inos  []uint64 // and its inode
+	nlink []uint64
 }
 
-func (r *chownRec) chown(dirfd int, name string, uid, gid int) error {
+// chown records the inode the descriptor stands for (the walk changes
+// descriptors, never names).
+func (r *chownRec) chown(fd int, uid, gid int) error {
 	if r.t != nil {
 		r.t.Helper()
 	}
-	dir, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", dirfd))
+	p, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
 	if err != nil {
 		return err
 	}
-	r.paths = append(r.paths, filepath.Join(dir, name))
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	r.paths = append(r.paths, p)
+	r.inos = append(r.inos, uint64(st.Ino))
+	r.nlink = append(r.nlink, uint64(st.Nlink))
 	return nil
 }
 
+// needWalk skips a test of the repair walk where it does not run.
+func needWalk(t *testing.T) {
+	t.Helper()
+	if !ownerWalkSupported {
+		t.Skip("the repair walk runs on Linux only")
+	}
+}
+
 // runRepair is repairSlotOwner as the unit tests call it.
-func runRepair(base, sub string, uid, gid int, chown func(dirfd int, name string, uid, gid int) error) (ownerRepair, error) {
+func runRepair(base, sub string, uid, gid int, chown func(fd int, uid, gid int) error) (ownerRepair, error) {
 	return repairSlotOwner(base, sub, repairOpts{Uid: uid, Gid: gid, Chown: chown})
 }
 
@@ -62,6 +80,7 @@ func mkfile(t *testing.T, p, content string) {
 // symlink of the slot points to, a file it points to) is touched or even
 // entered.
 func TestRepairSlotOwnerStaysInsideTheSlot(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	slot := filepath.Join(base, ownerRepo, "0")
 	mkfile(t, filepath.Join(slot, "a.txt"), "a")
@@ -110,6 +129,7 @@ func TestRepairSlotOwnerStaysInsideTheSlot(t *testing.T) {
 // A directory swapped for a symlink to elsewhere between its stat and its
 // opening is not entered: nothing outside the slot is given back.
 func TestRepairSlotOwnerSurvivesADirectorySwappedForASymlink(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	slot := filepath.Join(base, ownerRepo, "0")
 	mkfile(t, filepath.Join(slot, "d", "f"), "f")
@@ -146,6 +166,7 @@ func TestRepairSlotOwnerSurvivesADirectorySwappedForASymlink(t *testing.T) {
 // What is already the owner's is left alone: only foreign entries are
 // given back.
 func TestRepairSlotOwnerLeavesOwnEntriesAlone(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	slot := filepath.Join(base, ownerRepo, "0")
 	mkfile(t, filepath.Join(slot, "mine.txt"), "m")
@@ -159,6 +180,7 @@ func TestRepairSlotOwnerLeavesOwnEntriesAlone(t *testing.T) {
 // The slot itself, or the repo directory above it, replaced by a symlink to
 // elsewhere is never entered.
 func TestRepairSlotOwnerNeverFollowsASymlinkedSlot(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	outside := filepath.Join(base, "outside")
 	mkfile(t, filepath.Join(outside, "secret.txt"), "s")
@@ -196,6 +218,7 @@ func TestRepairSlotOwnerNeverFollowsASymlinkedSlot(t *testing.T) {
 // Paths that could leave the slot, and owners kran never syncs as, are
 // refused before anything is opened.
 func TestRepairSlotOwnerRefusesWhatCouldEscape(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	mkfile(t, filepath.Join(base, "victim.txt"), "v")
 	mkfile(t, filepath.Join(base, ownerRepo, "0", "f"), "f")
@@ -225,6 +248,7 @@ func TestRepairSlotOwnerRefusesWhatCouldEscape(t *testing.T) {
 
 // A slot that is not there is nothing to repair.
 func TestRepairSlotOwnerMissingSlotIsNothing(t *testing.T) {
+	needWalk(t)
 	rep, err := runRepair(t.TempDir(), ownerRepo+"/0", os.Getuid()+1, os.Getgid(), (&chownRec{}).chown)
 	if err != nil || rep.Changed != 0 {
 		t.Fatalf("%+v %v", rep, err)
@@ -703,6 +727,7 @@ func TestSlotIdentityRefusesASymlink(t *testing.T) {
 // The walk starts only in the directory the daemon checked: another one
 // (what the engine mounted after a swap) is refused before the first change.
 func TestRepairSlotOwnerRefusesAnotherDirectoryThanTheOneChecked(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	mkfile(t, filepath.Join(base, ownerRepo, "0", "f"), "f")
 	mkfile(t, filepath.Join(base, ownerRepo, "1", "g"), "g")
@@ -757,6 +782,7 @@ func TestRootlessEngineIsNoWayToRepairAHostSlot(t *testing.T) {
 // (its other name may be outside the slot); it is counted and named, and the
 // slot's other entries are.
 func TestRepairSlotOwnerLeavesHardLinkedFilesAlone(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	slot := filepath.Join(base, ownerRepo, "0")
 	mkfile(t, filepath.Join(slot, "plain.txt"), "p")
@@ -794,6 +820,7 @@ func TestRepairSlotOwnerLeavesHardLinkedFilesAlone(t *testing.T) {
 // not another device) is not entered and not changed; the mount table says
 // where they are.
 func TestRepairSlotOwnerDoesNotEnterAMountPointOfTheMountTable(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	slot := filepath.Join(base, ownerRepo, "0")
 	mkfile(t, filepath.Join(slot, "mnt", "inside.txt"), "i")
@@ -819,6 +846,7 @@ func TestRepairSlotOwnerDoesNotEnterAMountPointOfTheMountTable(t *testing.T) {
 
 // Without the mount table nothing is changed.
 func TestRepairSlotOwnerNeedsTheMountTable(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	mkfile(t, filepath.Join(base, ownerRepo, "0", "f"), "f")
 	rec := &chownRec{}
@@ -841,6 +869,7 @@ func TestParseMountinfo(t *testing.T) {
 // A directory on another device than the slot's is neither entered nor
 // changed, whatever the mount table says (here it says nothing).
 func TestRepairSlotOwnerDoesNotEnterAnotherDevice(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	slot := filepath.Join(base, ownerRepo, "0")
 	mkfile(t, filepath.Join(slot, "other-device", "inside.txt"), "i")
@@ -848,12 +877,10 @@ func TestRepairSlotOwnerDoesNotEnterAnotherDevice(t *testing.T) {
 	rec := &chownRec{}
 	rep, err := repairSlotOwner(base, ownerRepo+"/0", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(), Chown: rec.chown,
 		Mounts: func() ([]string, error) { return nil, nil },
-		Stat: func(dirfd int, name string, st *unix.Stat_t) error {
-			err := lstatAt(dirfd, name, st)
-			if name == "other-device" {
+		AfterStat: func(rel string, st *unix.Stat_t) {
+			if rel == "other-device" {
 				st.Dev++
 			}
-			return err
 		}})
 	if err != nil {
 		t.Fatal(err)
@@ -901,38 +928,45 @@ func TestOwnerRepairThatLeavesLinkedFilesSaysSoWhenTheStepStillFails(t *testing.
 
 // ---- the real chown never follows a symlink ----
 
-// chownNoFollow gives a symlink's own owner, never its target's: the call
-// carries AT_SYMLINK_NOFOLLOW (this case is the one that fails when it does
-// not, on any machine).
-func TestChownNoFollowAsksNotToFollow(t *testing.T) {
+// chownFd changes the inode its descriptor stands for: fchownat on the
+// descriptor with an empty path and AT_EMPTY_PATH, never a name (this case
+// fails, on any machine, when the call is made by name or follows a link).
+func TestChownFdChangesTheDescriptorNotAName(t *testing.T) {
+	needWalk(t)
 	dir := t.TempDir()
 	mkfile(t, filepath.Join(dir, "target"), "t")
 	if err := os.Symlink("target", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	fd, err := unix.Open(filepath.Join(dir, "link"), oPath|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unix.Close(fd)
-	var flags []int
+	type call struct {
+		path  string
+		flags int
+	}
+	var calls []call
 	old := fchownat
 	fchownat = func(dirfd int, path string, uid, gid, f int) error {
-		flags = append(flags, f)
+		calls = append(calls, call{path, f})
 		return old(dirfd, path, uid, gid, f)
 	}
 	t.Cleanup(func() { fchownat = old })
-	if err := chownNoFollow(fd, "link", os.Getuid(), os.Getgid()); err != nil {
+	if err := chownFd(fd, os.Getuid(), os.Getgid()); err != nil {
 		t.Fatal(err)
 	}
-	if len(flags) != 1 || flags[0]&unix.AT_SYMLINK_NOFOLLOW == 0 {
-		t.Fatalf("fchownat flags %v: want AT_SYMLINK_NOFOLLOW", flags)
+	if len(calls) != 1 || calls[0].path != "" || calls[0].flags&atEmptyPath == 0 {
+		t.Fatalf("fchownat calls %+v: want one with an empty path and AT_EMPTY_PATH", calls)
 	}
 }
 
-// The effect, where the account has a second group to give: the symlink
-// gets it, its target does not.
-func TestChownNoFollowChangesTheLinkNotItsTarget(t *testing.T) {
+// The effect, where the account has a second group to give: the descriptor of
+// a symlink opened O_PATH|O_NOFOLLOW gives the symlink the group, its target
+// does not get it.
+func TestChownFdChangesTheLinkNotItsTarget(t *testing.T) {
+	needWalk(t)
 	groups, _ := os.Getgroups()
 	other := -1
 	for _, g := range groups {
@@ -948,12 +982,12 @@ func TestChownNoFollowChangesTheLinkNotItsTarget(t *testing.T) {
 	if err := os.Symlink("target", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	fd, err := unix.Open(filepath.Join(dir, "link"), oPath|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unix.Close(fd)
-	if err := chownNoFollow(fd, "link", os.Getuid(), other); err != nil {
+	if err := chownFd(fd, os.Getuid(), other); err != nil {
 		t.Fatal(err)
 	}
 	var link, target unix.Stat_t
@@ -1123,6 +1157,7 @@ func TestApplyResultCarriesThePermissionErrno(t *testing.T) {
 // not receive the change: the change goes to the descriptor, which is still
 // the original.
 func TestRepairSlotOwnerChangesADirectoryThroughItsDescriptor(t *testing.T) {
+	needWalk(t)
 	base := t.TempDir()
 	slot := filepath.Join(base, ownerRepo, "0")
 	mkfile(t, filepath.Join(slot, "d", "f"), "f")
@@ -1146,41 +1181,24 @@ func TestRepairSlotOwnerChangesADirectoryThroughItsDescriptor(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { afterOwnerOpen = nil })
-	var byFd []uint64
-	var byName []string
-	rep, err := repairSlotOwner(base, ownerRepo+"/0", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(),
-		Chown: func(dirfd int, name string, uid, gid int) error {
-			byName = append(byName, name)
-			return nil
-		},
-		Fchown: func(fd, uid, gid int) error {
-			var st unix.Stat_t
-			if err := unix.Fstat(fd, &st); err != nil {
-				return err
-			}
-			byFd = append(byFd, uint64(st.Ino))
-			return nil
-		}})
+	rec := &chownRec{}
+	rep, err := repairSlotOwner(base, ownerRepo+"/0", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(), Chown: rec.chown})
 	if err != nil || !swapped {
 		t.Fatalf("%+v %v swapped %v", rep, err, swapped)
 	}
 	found := false
-	for _, ino := range byFd {
+	for _, ino := range rec.inos {
 		found = found || ino == uint64(orig.Ino)
 	}
 	if !found {
-		t.Fatalf("the directory that was checked (inode %d) was not the one changed (%v)", orig.Ino, byFd)
-	}
-	for _, n := range byName {
-		if n == "d" {
-			t.Fatalf("a directory was changed by its name after it was checked")
-		}
+		t.Fatalf("the directory that was checked (inode %d) was not the one changed (%v)", orig.Ino, rec.inos)
 	}
 }
 
-// The repair op of the helper uses the descriptor.
-func TestTheHelpersRepairChangesDirectoriesByDescriptor(t *testing.T) {
-	if o := realRepairOpts(1, 1, nil); o.Fchown == nil || o.Chown == nil {
+// The repair op of the helper changes by descriptor with AT_EMPTY_PATH.
+func TestTheHelpersRepairChangesByDescriptor(t *testing.T) {
+	needWalk(t)
+	if o := realRepairOpts(1, 1, nil); o.Chown == nil {
 		t.Fatalf("the helper's repair options %+v", o)
 	}
 }
@@ -1204,5 +1222,95 @@ func TestSlotStateCountsSlotsTakenOutOfUse(t *testing.T) {
 	st := te.m.Slots()
 	if got := st.UnusableWords(); !strings.Contains(got, "1 workspace slots taken out of use") {
 		t.Fatalf("words %q", got)
+	}
+}
+
+// ---- every entry is looked at and changed through one descriptor ----
+
+// A regular file swapped for a hard link to an outside file between the walk's
+// look at it and its change (the hook stands for a process that wins the
+// race) leaves the outside file alone: the change goes to the inode that was
+// looked at, through the descriptor, and the outside inode is never changed.
+func TestRepairSlotOwnerSwapOfAFileForALinkToAnOutsideFileChangesNothingOutside(t *testing.T) {
+	needWalk(t)
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	mkfile(t, filepath.Join(slot, "f"), "inside")
+	outsideFile := filepath.Join(base, "outside.txt")
+	mkfile(t, outsideFile, "outside")
+	var out, in unix.Stat_t
+	if err := unix.Stat(outsideFile, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Stat(filepath.Join(slot, "f"), &in); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	rec := &chownRec{}
+	rep, err := repairSlotOwner(base, ownerRepo+"/0", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(), Chown: rec.chown,
+		BeforeChown: func(rel string) {
+			if rel != "f" || swapped {
+				return
+			}
+			swapped = true
+			if err := os.Remove(filepath.Join(slot, "f")); err != nil {
+				t.Error(err)
+			}
+			if err := os.Link(outsideFile, filepath.Join(slot, "f")); err != nil {
+				t.Skipf("no hard links here: %v", err)
+			}
+		}})
+	if err != nil || !swapped {
+		t.Fatalf("%+v %v swapped %v", rep, err, swapped)
+	}
+	for i, ino := range rec.inos {
+		if ino == uint64(out.Ino) {
+			t.Fatalf("the outside file (inode %d) was changed (%s)", out.Ino, rec.paths[i])
+		}
+	}
+	found := false
+	for _, ino := range rec.inos {
+		found = found || ino == uint64(in.Ino)
+	}
+	if !found {
+		t.Fatalf("the file that was looked at (inode %d) was not the one changed: %v", in.Ino, rec.inos)
+	}
+}
+
+// A FIFO of another user with a second name (outside the slot, say) is left
+// alone like a regular file with one; a FIFO with one name is given back.
+// The walk never opens it for reading, so it cannot block.
+func TestRepairSlotOwnerLeavesAHardLinkedFifoAlone(t *testing.T) {
+	needWalk(t)
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	if err := os.MkdirAll(slot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(slot, "fifo-own"), 0o644); err != nil {
+		t.Skipf("no FIFOs here: %v", err)
+	}
+	if err := unix.Mkfifo(filepath.Join(slot, "fifo-linked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside-fifo")
+	if err := os.Link(filepath.Join(slot, "fifo-linked"), outside); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	rec := &chownRec{}
+	rep, err := runRepair(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var own, linked bool
+	for _, p := range rec.paths {
+		own = own || strings.HasSuffix(p, "fifo-own")
+		linked = linked || strings.HasSuffix(p, "fifo-linked") || strings.HasSuffix(p, "outside-fifo")
+	}
+	if !own || linked {
+		t.Fatalf("changed %v: want fifo-own given back and the linked one left alone", rec.paths)
+	}
+	if rep.Linked != 1 || len(rep.LinkedSample) != 1 || rep.LinkedSample[0] != "fifo-linked" {
+		t.Fatalf("report %+v: want the linked FIFO counted and named", rep)
 	}
 }

@@ -99,26 +99,40 @@ const ownerSample = 5
 //   - sub is validated as "<repo>/<n>" (slotSubpath: no "..", no absolute
 //     path, a repo id and an index only);
 //   - every component below base is opened with O_NOFOLLOW, and the walk
-//     goes by directory file descriptors, so a symlink a job planted (in
-//     the slot, or in place of the slot or the repo directory) is never
+//     goes by file descriptors only, so a symlink a job planted (in the
+//     slot, or in place of the slot or the repo directory) is never
 //     followed;
-//   - a symlink is given back itself (AT_SYMLINK_NOFOLLOW), never its
-//     target;
-//   - a directory whose device differs from the slot's (a mount point) is
-//     neither entered nor changed;
-//   - a directory swapped between its listing and its opening is not
-//     entered (the opened file's device and inode are compared).
+//   - every entry the walk may change is opened once, with
+//     O_PATH|O_NOFOLLOW below its parent's descriptor; its type, owner,
+//     device and link count are read from THAT descriptor (fstat), and the
+//     change goes through the same descriptor (fchownat with AT_EMPTY_PATH),
+//     so what is changed is the inode that was looked at, never what the name
+//     points to a moment later; nothing in the walk reads or changes by name;
+//   - a symlink is given back itself, never its target (the descriptor of a
+//     symlink opened with O_PATH|O_NOFOLLOW is the link);
+//   - a non-directory of another user with more than one link (a regular
+//     file, FIFO, socket, device node) is left alone: one of its names may
+//     be outside the slot, which a change of its owner would change too;
+//   - an entry whose device differs from the slot's, or that is a mount
+//     point of the mount table, is neither entered nor changed;
+//   - a directory swapped between its look and its opening is not entered
+//     (the opened directory's device and inode are compared) and is changed
+//     through the descriptor that was compared.
 //
 // A host slot is reached through the container engine's bind mount, which
 // resolves a symlink in the mount's source on the host: o.Ident, the device
 // and inode of the slot directory the daemon opened without following
-// (slotIdentity), is checked against the directory the walk starts in before
-// the first change.
+// (slotIdentity), is compared with the fstat of the slot directory this walk
+// opens, once, before the first change; the walk goes on below that very
+// descriptor.
 //
 // o.Chown is a parameter so a test can run the walk without being root.
 func repairSlotOwner(base, sub string, o repairOpts) (ownerRepair, error) {
 	var rep ownerRepair
-	uid, gid, chown := o.Uid, o.Gid, o.Chown
+	if !ownerWalkSupported {
+		return rep, errors.New("the repair walk needs Linux (O_PATH descriptors)")
+	}
+	uid, gid := o.Uid, o.Gid
 	sub, err := slotSubpath(sub)
 	if err != nil {
 		return rep, err
@@ -149,11 +163,6 @@ func repairSlotOwner(base, sub string, o repairOpts) (ownerRepair, error) {
 		}
 		fd = next
 	}
-	defer unix.Close(fd)
-	w := &ownerWalk{uid: uid, gid: gid, chown: chown, fchown: o.Fchown, rep: &rep, stat: o.Stat}
-	if w.stat == nil {
-		w.stat = lstatAt
-	}
 	var st unix.Stat_t
 	if err := unix.Fstatat(fd, comps[len(comps)-1], &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		if errors.Is(err, unix.ENOENT) {
@@ -161,6 +170,7 @@ func repairSlotOwner(base, sub string, o repairOpts) (ownerRepair, error) {
 		}
 		return rep, err
 	}
+	defer unix.Close(fd)
 	slotPath := path.Join(base, sub)
 	mountsOf := o.Mounts
 	if mountsOf == nil {
@@ -172,6 +182,7 @@ func repairSlotOwner(base, sub string, o repairOpts) (ownerRepair, error) {
 		// the mount table is what shows it. Without it nothing is changed.
 		return rep, fmt.Errorf("the mount table cannot be read (%v), so mount points inside the slot cannot be told; nothing was changed", err)
 	}
+	w := &ownerWalk{uid: uid, gid: gid, dev: uint64(st.Dev), o: o, rep: &rep}
 	for _, mp := range mounts {
 		if rel, ok := strings.CutPrefix(mp, slotPath+"/"); ok {
 			if w.mounts == nil {
@@ -181,14 +192,9 @@ func repairSlotOwner(base, sub string, o repairOpts) (ownerRepair, error) {
 		}
 	}
 	if o.Ident != nil && (uint64(st.Dev) != o.Ident.Dev || uint64(st.Ino) != o.Ident.Ino) {
-		// The daemon checked one directory (not a symlink) and a container
-		// engine mounted another (a symlink swapped in after the check is
-		// resolved by the engine, which the walk never sees): nothing is
-		// changed.
 		return rep, fmt.Errorf("the slot is not the directory the node checked (device %d inode %d, expected %d and %d): it was replaced; nothing was changed",
 			uint64(st.Dev), uint64(st.Ino), o.Ident.Dev, o.Ident.Ino)
 	}
-	w.dev = uint64(st.Dev)
 	err = w.entry(fd, comps[len(comps)-1], ".")
 	return rep, err
 }
@@ -200,33 +206,31 @@ type slotIdent struct{ Dev, Ino uint64 }
 // slot's directory must be.
 type repairOpts struct {
 	Uid, Gid int
-	Chown    func(dirfd int, name string, uid, gid int) error
-	// Fchown changes the directory the walk has open, by its descriptor, so
-	// a directory swapped for another after it was checked cannot receive
-	// the change (nil: by name through Chown; tests).
-	Fchown func(fd, uid, gid int) error
-	Ident  *slotIdent // nil: not checked (a slot of the volume, reached by the helper's own path)
+	// Chown changes the owner of the inode a descriptor stands for: an
+	// O_PATH descriptor (a non-directory) or the open descriptor of a
+	// directory. Never a name.
+	Chown func(fd int, uid, gid int) error
+	Ident *slotIdent // nil: not checked (a slot of the volume, reached by the helper's own path)
 	// Mounts lists the mount points of this mount namespace (nil: the
-	// process's own, /proc/self/mountinfo). Stat replaces lstat (tests).
+	// process's own, /proc/self/mountinfo).
 	Mounts func() ([]string, error)
-	Stat   func(dirfd int, name string, st *unix.Stat_t) error
+	// Tests: AfterStat may change what fstat said of the entry rel;
+	// BeforeChown runs between the look at a non-directory and its change.
+	AfterStat   func(rel string, st *unix.Stat_t)
+	BeforeChown func(rel string)
 }
 
 type ownerWalk struct {
 	uid, gid int
 	dev      uint64
 	mounts   map[string]bool // mount points below the slot, relative to it
-	stat     func(dirfd int, name string, st *unix.Stat_t) error
-	chown    func(dirfd int, name string, uid, gid int) error
-	fchown   func(fd, uid, gid int) error
+	o        repairOpts
 	rep      *ownerRepair
 }
 
-func (w *ownerWalk) give(dirfd int, name, rel string) error {
-	if err := w.chown(dirfd, name, w.uid, w.gid); err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return nil
-		}
+// give changes the owner of the inode fd stands for.
+func (w *ownerWalk) give(fd int, rel string) error {
+	if err := w.o.Chown(fd, w.uid, w.gid); err != nil {
 		return fmt.Errorf("give back %s: %w", rel, err)
 	}
 	w.rep.Changed++
@@ -236,50 +240,48 @@ func (w *ownerWalk) give(dirfd int, name, rel string) error {
 	return nil
 }
 
-// giveFd is give for a directory the walk has open.
-func (w *ownerWalk) giveFd(fd int, rel string) error {
-	if err := w.fchown(fd, w.uid, w.gid); err != nil {
-		return fmt.Errorf("give back %s: %w", rel, err)
-	}
-	w.rep.Changed++
-	if len(w.rep.Sample) < ownerSample {
-		w.rep.Sample = append(w.rep.Sample, rel)
-	}
-	return nil
-}
-
-func lstatAt(dirfd int, name string, st *unix.Stat_t) error {
-	return unix.Fstatat(dirfd, name, st, unix.AT_SYMLINK_NOFOLLOW)
-}
-
+// entry looks at the entry name of the directory dirfd and gives it back when
+// it is another user's. Its one descriptor is opened O_PATH|O_NOFOLLOW; what
+// is read and changed is that descriptor's inode.
 func (w *ownerWalk) entry(dirfd int, name, rel string) error {
 	if w.mounts[rel] {
 		w.rep.Skipped++
 		return nil
 	}
-	var st unix.Stat_t
-	if err := w.stat(dirfd, name, &st); err != nil {
+	pfd, err := unix.Openat(dirfd, name, oPath|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return nil
 		}
+		return fmt.Errorf("open %s: %w", rel, err)
+	}
+	defer unix.Close(pfd)
+	var st unix.Stat_t
+	if err := unix.Fstat(pfd, &st); err != nil {
 		return fmt.Errorf("stat %s: %w", rel, err)
+	}
+	if w.o.AfterStat != nil {
+		w.o.AfterStat(rel, &st)
 	}
 	if uint64(st.Dev) != w.dev {
 		w.rep.Skipped++
 		return nil
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
-		if int(st.Uid) != w.uid {
-			if st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink > 1 {
-				w.rep.Linked++
-				if len(w.rep.LinkedSample) < ownerSample {
-					w.rep.LinkedSample = append(w.rep.LinkedSample, rel)
-				}
-				return nil
-			}
-			return w.give(dirfd, name, rel)
+		if int(st.Uid) == w.uid {
+			return nil
 		}
-		return nil
+		if st.Nlink > 1 {
+			w.rep.Linked++
+			if len(w.rep.LinkedSample) < ownerSample {
+				w.rep.LinkedSample = append(w.rep.LinkedSample, rel)
+			}
+			return nil
+		}
+		if w.o.BeforeChown != nil {
+			w.o.BeforeChown(rel)
+		}
+		return w.give(pfd, rel)
 	}
 	if beforeOwnerOpen != nil {
 		beforeOwnerOpen(rel)
@@ -288,7 +290,7 @@ func (w *ownerWalk) entry(dirfd int, name, rel string) error {
 	fd, err := unix.Openat(dirfd, name, dirFlags, 0)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
-			return nil // replaced since the stat: nothing is followed
+			return nil // replaced since the look: nothing is followed
 		}
 		return fmt.Errorf("open %s: %w", rel, err)
 	}
@@ -299,14 +301,17 @@ func (w *ownerWalk) entry(dirfd int, name, rel string) error {
 		return fmt.Errorf("stat %s: %w", rel, err)
 	}
 	if st2.Dev != st.Dev || st2.Ino != st.Ino {
-		return nil // another directory than the one listed
+		return nil // another directory than the one looked at
 	}
+	return w.dir(d, st, rel)
+}
+
+// dir gives back the directory d (open, its device and inode compared with
+// what was looked at) when it is another user's, then walks what is in it.
+func (w *ownerWalk) dir(d *os.File, st unix.Stat_t, rel string) error {
+	fd := int(d.Fd())
 	if int(st.Uid) != w.uid {
-		if w.fchown != nil {
-			if err := w.giveFd(fd, rel); err != nil {
-				return err
-			}
-		} else if err := w.give(dirfd, name, rel); err != nil {
+		if err := w.give(fd, rel); err != nil {
 			return err
 		}
 	}
@@ -329,7 +334,7 @@ func (w *ownerWalk) entry(dirfd int, name, rel string) error {
 	return nil
 }
 
-// beforeOwnerOpen lets a test swap a directory between its stat and its
+// beforeOwnerOpen lets a test swap a directory between its look and its
 // opening.
 var beforeOwnerOpen func(rel string)
 
@@ -339,7 +344,7 @@ var afterOwnerOpen func(rel string)
 
 // realRepairOpts is what the helper's repair op runs with.
 func realRepairOpts(uid, gid int, ident *slotIdent) repairOpts {
-	return repairOpts{Uid: uid, Gid: gid, Chown: chownNoFollow, Fchown: unix.Fchown, Ident: ident}
+	return repairOpts{Uid: uid, Gid: gid, Chown: chownFd, Ident: ident}
 }
 
 // slotIdentity opens the slot directory <root>/<repo>/<n> the way the walk
@@ -415,8 +420,15 @@ func unescapeMountinfo(s string) string {
 // fchownat is the real call; a test records the flags it gets.
 var fchownat = unix.Fchownat
 
-func chownNoFollow(dirfd int, name string, uid, gid int) error {
-	return fchownat(dirfd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW)
+// chownFd changes the owner of the inode fd stands for, a symlink itself
+// when fd is an O_PATH descriptor of one: fchownat on the descriptor with an
+// empty path and AT_EMPTY_PATH. It needs no capability beyond CHOWN (and
+// DAC_OVERRIDE/FOWNER for entries the sync user cannot touch), which the
+// repair's containers have (measured with exactly those three), so the
+// /proc/self/fd form is not needed and the walk needs no /proc but for the
+// mount table.
+func chownFd(fd, uid, gid int) error {
+	return fchownat(fd, "", uid, gid, atEmptyPath)
 }
 
 // repairOwner gives the slot's foreign-owned entries back to the sync's
