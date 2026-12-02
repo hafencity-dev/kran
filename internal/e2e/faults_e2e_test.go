@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hafencity-dev/kran/internal/daemon"
+	"github.com/hafencity-dev/kran/internal/execenv"
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
@@ -37,7 +39,7 @@ func TestE2ETargetDiesBeforeStart(t *testing.T) {
 	for _, comesBack := range []bool{true, false} {
 		os.Remove(marks)
 		must(t, os.WriteFile(filepath.Join(repo, "setup.lock"), []byte(fmt.Sprint(comesBack)), 0o644)) // setup runs again
-		p := a.startKran(runOpts{dir: repo, env: []string{"MARKS=" + marks}}, "run", "--json-events", "-n", "b", "--",
+		p := a.startKran(runOpts{dir: repo, env: []string{"MARKS=" + marks}, timeout: giveUpRun}, "run", "--json-events", "-n", "b", "--",
 			"sh", "-c", `echo "${KRAN_NODE:-here}" >> "$MARKS"; echo "ran on ${KRAN_NODE:-here}"`)
 		if ev := waitPhase(p, "setup", 60*time.Second); ev == nil {
 			t.Fatalf("job never reached setup on b:\n%s", p.wait())
@@ -71,8 +73,24 @@ func TestE2ETargetDiesBeforeStart(t *testing.T) {
 	b.waitIdle(30 * time.Second)
 }
 
-// execLease is the supervisor's lease (SPEC §6.2).
-const execLease = 15 * time.Second
+// execLease is the supervisor's lease (SPEC §6.2), read from the code
+// under test: a supervisor that hears nothing from its origin for this long
+// ends the job. originGiveUp is how long an origin keeps a job whose node
+// went away before it gives it up (its lease and grace). Both were a
+// literal 15 s until the lease became 120 s (2026-11-23), and three tests
+// then waited out kran run's two minutes and proved nothing. The binaries
+// under test take no timing from the environment, so each test waits this
+// in real time: TargetDiesBeforeStart about 2 x execLease + originGiveUp
+// (7 minutes), DrainAndNoFallback about originGiveUp + execLease (4
+// minutes), LeaseExpiryAfterNetworkCut about originGiveUp (2 minutes), and
+// OriginRestartDuringSetup's check that nothing ran twice 2 x execLease.
+var (
+	execLease    = execenv.LeaseTTL
+	originGiveUp = daemon.DefaultTiming().LeaseTTL + daemon.DefaultTiming().LeaseGrace
+	// giveUpRun bounds a kran run that ends only when its origin gives
+	// the job up: setup, the give-up, and room to start and end.
+	giveUpRun = originGiveUp + 2*time.Minute
+)
 
 func waitPhase(p *cliProc, state string, d time.Duration) map[string]any {
 	var ev map[string]any
@@ -128,7 +146,7 @@ func TestE2EDrainAndNoFallback(t *testing.T) {
 	repo2 := makeRepo(t, filepath.Join(c.base, "repo2"), map[string]string{
 		".kran.toml": "[setup]\nrun = \"sleep 4\"\nkey = [\"k\"]\n", "k": "1",
 	})
-	p = a.startKran(runOpts{dir: repo2, env: env}, append([]string{"run", "--json-events", "--remote", "-n", "b", "--"}, cmd...)...)
+	p = a.startKran(runOpts{dir: repo2, env: env, timeout: giveUpRun}, append([]string{"run", "--json-events", "--remote", "-n", "b", "--"}, cmd...)...)
 	if waitPhase(p, "setup", 60*time.Second) == nil {
 		t.Fatalf("no setup phase: %s", p.wait())
 	}
@@ -410,7 +428,7 @@ func TestE2ELeaseExpiryAfterNetworkCut(t *testing.T) {
 	c := newCluster(t, []string{"a", "b"}, nil)
 	a, b := c.node("a"), c.node("b")
 	repo := makeRepo(t, filepath.Join(c.base, "repo"), map[string]string{"f": "x"})
-	p := a.startKran(runOpts{dir: repo}, "run", "--json-events", "-n", "b", "--", "sh", "-c", "echo started; sleep 300 & wait")
+	p := a.startKran(runOpts{dir: repo, timeout: giveUpRun}, "run", "--json-events", "-n", "b", "--", "sh", "-c", "echo started; sleep 300 & wait")
 	id := p.jobID(decisionWait)
 	if !p.waitStdout("started", 60*time.Second) {
 		t.Fatalf("%s", p.wait())
@@ -422,8 +440,8 @@ func TestE2ELeaseExpiryAfterNetworkCut(t *testing.T) {
 	if r.code != 125 {
 		t.Errorf("CLI after a permanent cut: %s", r)
 	}
-	if d := time.Since(cut); d > 45*time.Second {
-		t.Errorf("CLI took %v to give up", d)
+	if d := time.Since(cut); d > originGiveUp+30*time.Second {
+		t.Errorf("CLI took %v to give up, its origin gives a job up after %v", d, originGiveUp)
 	}
 	if jobProcsCheckable(t) && !poll(execLease+15*time.Second-time.Since(cut), func() bool { return len(processesWithJobID(id)) == 0 }) {
 		t.Errorf("job processes survive the lease: %v", processesWithJobID(id))
