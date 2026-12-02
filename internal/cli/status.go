@@ -528,6 +528,8 @@ func (a *App) cancelCommand() *cobra.Command {
 			"moment it handles the request, and a job it has placed (or is syncing, in setup or running) is\n" +
 			"never touched. One line on stdout says which: `canceled <id>` (exit 0), or\n" +
 			"`not canceled <id>: <state>` (exit 4: placed, syncing, setup, running or ended; exit 5: no such job).\n" +
+			"Read every `not canceled` as \"leave it\": `placed` means a machine was chosen and the job is about to\n" +
+			"start, `syncing` and `setup` that it is starting, `running` that it runs.\n" +
 			"A daemon older than the option would ignore it and cancel a running job, so kran refuses\n" +
 			"with exit 6 and sends nothing (restart the daemon: kran service restart).",
 		Example: "  kran cancel 01hx2\n  kran cancel --if-queued 01hx2",

@@ -108,3 +108,16 @@ func TestCancelWithoutTheFlagIsUnchanged(t *testing.T) {
 		t.Fatalf("calls %v", cl.got)
 	}
 }
+
+// The help says what a caller must read out of `not canceled`.
+func TestCancelHelpSaysWhatPlacedMeans(t *testing.T) {
+	a, out, _ := testApp(&stateClient{})
+	if code := a.Execute(context.Background(), []string{"cancel", "--help"}); code != 0 {
+		t.Fatal(code)
+	}
+	for _, want := range []string{"--if-queued", "leave it", "`placed` means a machine was chosen and the job is about to"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("help lacks %q:\n%s", want, out.String())
+		}
+	}
+}

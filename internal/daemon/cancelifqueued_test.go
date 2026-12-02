@@ -3,7 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -441,4 +444,31 @@ func TestRestoredJobsAfterTheStartDecisionAreNotCancellableBeforeTheirDriverRuns
 		t.Fatalf("rest-queued: answer %+v err %v", res, err)
 	}
 	releaseDrivers()
+}
+
+// A plain cancel whose body cannot be read still cancels, as it did before
+// the option existed (the body was never read).
+func TestPlainCancelWithAMalformedBodyStillCancels(t *testing.T) {
+	c := newCluster(t, "a")
+	a := c.nodes["a"]
+	d := a.start()
+	e := d.jobs.newEntry(proto.Job{Spec: proto.JobSpec{ID: "job-garbled"}, State: proto.JobSyncing}, testSpool(t))
+	e.accepted, e.placed = true, true
+	d.jobs.add(e)
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var nd net.Dialer
+		return nd.DialContext(ctx, "unix", a.sock())
+	}}}
+	defer hc.CloseIdleConnections()
+	resp, err := hc.Post("http://kran/api/v1/jobs/job-garbled/cancel", "application/json", strings.NewReader("{not json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if requested, _, _ := e.canceled(); !requested {
+		t.Fatal("the job was not canceled")
+	}
 }

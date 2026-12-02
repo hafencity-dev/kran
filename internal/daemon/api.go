@@ -371,9 +371,10 @@ func (d *Daemon) handleCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req proto.CancelRequest
 	if b, err := io.ReadAll(io.LimitReader(r.Body, 4096)); err == nil && len(bytes.TrimSpace(b)) > 0 {
+		// A body that cannot be read is no condition: the request is the plain
+		// cancel it was before the option existed (which ignored any body).
 		if err := json.Unmarshal(b, &req); err != nil {
-			writeAPIError(w, http.StatusBadRequest, "body must be {\"if_queued\": true} or empty", "")
-			return
+			req = proto.CancelRequest{}
 		}
 	}
 	e := d.jobs.get(id)
