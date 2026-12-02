@@ -551,3 +551,50 @@ func TestStatusShowsAskedBookedUsedPerJob(t *testing.T) {
 		t.Fatal(code, out.String(), errb.String())
 	}
 }
+
+// TrimLeft is the daemon client's removal of the containers jobs left.
+func (c *stateClient) TrimLeft(_ context.Context, node string, req proto.TrimLeftRequest) (proto.TrimLeftResult, error) {
+	c.got = append(c.got, fmt.Sprintf("trim-left:%s:%v:%d", node, req.DryRun, req.OlderThanS))
+	if c.drainErr != nil {
+		return proto.TrimLeftResult{}, c.drainErr
+	}
+	r := proto.TrimLeftResult{Node: "lk-land-01", DryRun: req.DryRun, OlderThanS: req.OlderThanS, Containers: []proto.TrimLeftCtr{
+		{LeftContainer: proto.LeftContainer{Name: "ooha-api-test-db-test-1", CreatedBy: "0hx8s641dj", EndedS: 388800, Held: 80 << 20}, Removed: true},
+		{LeftContainer: proto.LeftContainer{Name: "testpg-dev", CreatedBy: "0hsvwmcsbe", EndedS: 172800}, Why: "kept on purpose (restart policy unless-stopped)"},
+	}}
+	if !req.DryRun {
+		r.Containers = append(r.Containers, proto.TrimLeftCtr{LeftContainer: proto.LeftContainer{Name: "ooha-net", CreatedBy: "0hxfnb0x7x", EndedS: 371520},
+			Refused: true, Why: "the engine could not stop it: permission denied", Manual: "as the account that runs the engine (not root): kill -KILL 61965"})
+	}
+	return r, nil
+}
+
+// kran trim --left-containers asks only for that (never the other trim),
+// with --older-than (a day by default) and --dry-run, says per container
+// what happened, and exits 1 when the engine refused one; --older-than
+// alone is refused; plain kran trim never asks for it.
+func TestTrimLeftContainersCommand(t *testing.T) {
+	cl := &stateClient{}
+	a, out, errb := testApp(cl)
+	if code := a.Execute(context.Background(), []string{"trim", "--left-containers", "--dry-run", "-n", "lk-land-01"}); code != 0 || strings.Join(cl.got, ",") != "trim-left:lk-land-01:true:86400" ||
+		!strings.Contains(out.String(), "would remove ooha-api-test-db-test-1 (created by job 0hx8s641dj, which ended 4.5 days ago, holds 80.0 MiB)") ||
+		!strings.Contains(out.String(), "stays testpg-dev (created by job 0hsvwmcsbe, which ended 2.0 days ago): kept on purpose (restart policy unless-stopped)") ||
+		!strings.Contains(out.String(), "lk-land-01: would remove 1 container jobs left whose creator ended over 24 hours ago (80.0 MiB held); 1 stay") ||
+		!strings.Contains(out.String(), "dry run: nothing was removed") {
+		t.Fatal(code, cl.got, out.String(), errb.String())
+	}
+	out.Reset()
+	cl.got = nil
+	if code := a.Execute(context.Background(), []string{"trim", "--left-containers", "--older-than", "72h"}); code != 1 || strings.Join(cl.got, ",") != "trim-left::false:259200" ||
+		!strings.Contains(out.String(), "NOT removed ooha-net (created by job 0hxfnb0x7x, which ended 4.3 days ago): the engine could not stop it: permission denied\n    by hand: as the account that runs the engine (not root): kill -KILL 61965") ||
+		!strings.Contains(errb.String(), "could not remove 1 container") {
+		t.Fatal(code, cl.got, out.String(), errb.String())
+	}
+	cl.got = nil
+	if code := a.Execute(context.Background(), []string{"trim", "--older-than", "72h"}); code != 2 || len(cl.got) != 0 {
+		t.Fatalf("--older-than alone: exit %d, sent %v", code, cl.got)
+	}
+	if code := a.Execute(context.Background(), []string{"trim"}); code != 0 || strings.Join(cl.got, ",") != "trim::false" {
+		t.Fatalf("plain trim: exit %d, sent %v", code, cl.got)
+	}
+}

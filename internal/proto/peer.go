@@ -73,8 +73,14 @@ const (
 	// job spool over its budget and blobs over their cap, never a volume
 	// or an image (SPEC §6.2). Who may is accept.pause_from, as for a
 	// drain. An older peer answers code bad_request (unknown method).
-	PeerNodeTrim    = "node.trim"
-	PeerMeshReserve = "mesh.reserve"
+	PeerNodeTrim = "node.trim"
+	// PeerNodeTrimLeft asks the peer to remove the containers jobs left
+	// behind there (body TrimLeftRequest; it answers a TrimLeftResult; SPEC
+	// §6.8). Who may is accept.pause_from, as for a drain. An older peer
+	// answers code bad_request (unknown method), so it never runs another
+	// trim in its place.
+	PeerNodeTrimLeft = "node.trim_left"
+	PeerMeshReserve  = "mesh.reserve"
 	// the peer's current time (body {"time"}), to measure the
 	// clock offset over the live session.
 	PeerClock = "clock"

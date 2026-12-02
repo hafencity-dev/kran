@@ -807,8 +807,9 @@ another directory and goes only with `--print-spec`.
   spool down to its budget, blobs down to 90% of their cap. It reports what
   went and the bytes freed (`proto.TrimResult`); a dry run counts and
   removes nothing (workspaces are counted, not sized). It never removes a
-  volume, an image or a container. A peer older than this answers that it
-  does not know the request.
+  volume, an image or a container; `kran trim --left-containers` is a
+  request of its own that removes only containers jobs left behind (§6.8).
+  A peer older than this answers that it does not know the request.
 * The origin's own keep (SPEC §6.2): `spool/<job id>` is the full record
   of a job this machine submitted, wherever it ran, which `kran logs` and
   a reattaching CLI read; `job_spool_budget` above bounds only the dirs of
@@ -1948,7 +1949,9 @@ applies to it. A runtime with memory of its own has a pool of its own:
   (`memory.short_host_containers`) name the containers that hold the memory
   and the way out: the tool that created them collects them, or stopping
   them frees it; kran forgets a stopped container within 30 s, without a
-  daemon restart. kran itself stops no container a job left running.
+  daemon restart. kran itself stops no container a job left running unless
+  asked to with `kran trim --left-containers` (§6.8), which never takes one
+  kept on purpose, as these test servers are.
 * *A stale reading.* A stressed machine reads `docker stats` every 30 s, up
   to 2 minutes after a failed read, and one container's read can fail by
   itself. What a container holds stands for 3 minutes after its last good
@@ -3685,6 +3688,35 @@ cache, as an older target does.
   every one is kept on purpose. On 2026-12-02 a rootless Linux node held 25
   such containers, twelve of them sidecars of jobs that had ended four
   days before, and six of them six to nine days old; nothing named them.
+  `kran trim --left-containers [--older-than D] [--dry-run] [-n NODE]`
+  removes them, only when asked and nothing else (no trim pass, no
+  workspace, no volume, no image): its own API call and peer request
+  (`node.trim_left`, who may: `accept.pause_from`, as a drain; an older
+  node answers that it does not know it and removes nothing). It takes a
+  container only when all hold: a job created it through the proxy; its
+  creator ended longer ago than `--older-than` (default a day), known from
+  the job's status on this node, never from the container's age; it is not
+  kept on purpose (above); it was not started after its creator ended
+  (`State.StartedAt`) and no process was run in it with `docker exec`
+  (`ExecIDs`), either of which says something uses it; and no container of
+  a job that runs on the node (its own, or one it created) is on one of
+  its user-defined networks, shares its network namespace either way, or
+  mounts one of its named volumes. Where the node cannot read what the
+  running jobs' containers use, it says so and only the StartedAt and exec
+  rule decides. Removal is the engine's stop (10 s grace) and then its
+  remove, without `v`: the container's volumes stay, and so do its images.
+  kran sends no signal of its own: where the engine cannot stop or remove
+  one, the result says so for that container with the engine's words, the
+  AppArmor label of its process where the node can read it, and the way by
+  hand (`kill -KILL <pid>` as the account that runs the engine, the pid
+  read again first, then `docker rm`); the node keeps that line in its
+  status for `kran doctor` while the container exists, and `kran trim`
+  exits 1. On 2026-12-02 twelve sidecars ran `tcpdump` as their init, which
+  the host's AppArmor profile `tcpdump` confines so that it takes signals
+  only from unconfined processes; the rootless engine (`rootlesskit`) and
+  runc are named profiles, so every stop and kill of the engine was
+  refused, and a kill of the exact host pids by the engine's own account
+  (unconfined) followed by `docker rm` removed them.
   Any other container a job creates through kran's Docker proxy (a test
   database for this job alone, a compose service it stops) gets at least
   the job's own score in its `POST
@@ -4516,6 +4548,7 @@ kran jobs [--json] [-a] [--why]   recent jobs (--why: the scheduler's reason); a
 kran drain [--here] <node> / kran resume [--here] <node>   pause / resume a machine for every linked machine (§6.9)
 kran reserve <node> --cpus N --mem SIZE | --clear   room a machine keeps free from kran's jobs (§6.13)
 kran trim [--node N] [--dry-run]   run the trim pass now: idle workspaces, finished jobs' output over the spool budget, blobs over their cap (§6.2)
+kran trim --left-containers [--older-than D] [--dry-run] [--node N]   remove only the containers jobs left behind (§6.8)
 kran doctor [--fix] [node]
 kran agents install|uninstall|status
 kran service install|uninstall|start|stop|restart|status
