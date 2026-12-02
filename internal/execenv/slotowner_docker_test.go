@@ -89,7 +89,7 @@ func TestRootOwnedEntriesInAVolumeSlotAreRepairedInARealHelper(t *testing.T) {
 	p := ctrSlots + "/" + ref.Path
 	op := ctrSlots + "/" + other.Path
 	uid, gid := strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
-	root("mkdir -p " + p + "/.l255-proof/out && echo '{}' > " + p + "/.l255-proof/out/parser_branch.json && chown -R 0:0 " + p + "/.l255-proof/out && chown " + uid + ":" + gid + " " + p + "/.l255-proof && chmod 755 " + p + "/.l255-proof/out && echo x > " + op + "/rootfile && chown 0:0 " + op + "/rootfile")
+	root("mkdir -p " + p + "/.l255-proof/out && echo '{}' > " + p + "/.l255-proof/out/parser_branch.json && chown -R 0:0 " + p + "/.l255-proof/out && chown " + uid + ":" + gid + " " + p + "/.l255-proof && chmod 755 " + p + "/.l255-proof/out && echo x > " + op + "/rootfile && chown 0:0 " + op + "/rootfile && ln -s " + op + "/rootfile " + p + "/.l255-proof/out/lnk-to-neighbour") // a link to the neighbour's file in the root-owned directory the sync cannot clean: the repair gives back the link itself, never its target
 
 	again, err := m.AcquireSlot(ctx, ownerRepo, "wt", proto.RuntimeContainer)
 	if err != nil || again.Index != ref.Index {

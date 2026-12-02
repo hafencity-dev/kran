@@ -382,8 +382,11 @@ func unescapeMountinfo(s string) string {
 	return b.String()
 }
 
+// fchownat is the real call; a test records the flags it gets.
+var fchownat = unix.Fchownat
+
 func chownNoFollow(dirfd int, name string, uid, gid int) error {
-	return unix.Fchownat(dirfd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW)
+	return fchownat(dirfd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW)
 }
 
 // repairOwner gives the slot's foreign-owned entries back to the sync's

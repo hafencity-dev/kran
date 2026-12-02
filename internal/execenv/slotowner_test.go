@@ -837,6 +837,36 @@ func TestParseMountinfo(t *testing.T) {
 	}
 }
 
+// A directory on another device than the slot's is neither entered nor
+// changed, whatever the mount table says (here it says nothing).
+func TestRepairSlotOwnerDoesNotEnterAnotherDevice(t *testing.T) {
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	mkfile(t, filepath.Join(slot, "other-device", "inside.txt"), "i")
+	mkfile(t, filepath.Join(slot, "same", "x.txt"), "x")
+	rec := &chownRec{}
+	rep, err := repairSlotOwner(base, ownerRepo+"/0", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(), Chown: rec.chown,
+		Mounts: func() ([]string, error) { return nil, nil },
+		Stat: func(dirfd int, name string, st *unix.Stat_t) error {
+			err := lstatAt(dirfd, name, st)
+			if name == "other-device" {
+				st.Dev++
+			}
+			return err
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range rec.paths {
+		if strings.Contains(p, "other-device") {
+			t.Fatalf("a directory of another device was changed or entered: %s", p)
+		}
+	}
+	if rep.Skipped != 1 || rep.Changed == 0 {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
 // The reason says what was left alone.
 func TestOwnerRepairNamesWhatWasLeftAlone(t *testing.T) {
 	te := newTestEnv(t)
@@ -865,5 +895,74 @@ func TestOwnerRepairThatLeavesLinkedFilesSaysSoWhenTheStepStillFails(t *testing.
 	if !errors.Is(err, ErrSlotUnusable) || !strings.Contains(err.Error(), "1 files of another user with more than one link (d/l.txt)") ||
 		!strings.Contains(err.Error(), "taken out of use") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// ---- the real chown never follows a symlink ----
+
+// chownNoFollow gives a symlink's own owner, never its target's: the call
+// carries AT_SYMLINK_NOFOLLOW (this case is the one that fails when it does
+// not, on any machine).
+func TestChownNoFollowAsksNotToFollow(t *testing.T) {
+	dir := t.TempDir()
+	mkfile(t, filepath.Join(dir, "target"), "t")
+	if err := os.Symlink("target", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	var flags []int
+	old := fchownat
+	fchownat = func(dirfd int, path string, uid, gid, f int) error {
+		flags = append(flags, f)
+		return old(dirfd, path, uid, gid, f)
+	}
+	t.Cleanup(func() { fchownat = old })
+	if err := chownNoFollow(fd, "link", os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	if len(flags) != 1 || flags[0]&unix.AT_SYMLINK_NOFOLLOW == 0 {
+		t.Fatalf("fchownat flags %v: want AT_SYMLINK_NOFOLLOW", flags)
+	}
+}
+
+// The effect, where the account has a second group to give: the symlink
+// gets it, its target does not.
+func TestChownNoFollowChangesTheLinkNotItsTarget(t *testing.T) {
+	groups, _ := os.Getgroups()
+	other := -1
+	for _, g := range groups {
+		if g != os.Getgid() {
+			other = g
+		}
+	}
+	if other < 0 {
+		t.Skip("the account has no second group to give")
+	}
+	dir := t.TempDir()
+	mkfile(t, filepath.Join(dir, "target"), "t")
+	if err := os.Symlink("target", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	if err := chownNoFollow(fd, "link", os.Getuid(), other); err != nil {
+		t.Fatal(err)
+	}
+	var link, target unix.Stat_t
+	if err := unix.Lstat(filepath.Join(dir, "link"), &link); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Stat(filepath.Join(dir, "target"), &target); err != nil {
+		t.Fatal(err)
+	}
+	if int(link.Gid) != other || int(target.Gid) == other {
+		t.Fatalf("link group %d, target group %d, want the link %d and not the target", link.Gid, target.Gid, other)
 	}
 }
