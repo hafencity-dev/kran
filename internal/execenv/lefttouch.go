@@ -224,19 +224,15 @@ func (m *manager) healthCmd(ctx context.Context, api *dockerAPI, id string) stri
 			Healthcheck *struct {
 				Test []string `json:"Test"`
 			} `json:"Healthcheck"`
+			Shell []string `json:"Shell"`
 		} `json:"Config"`
 	}
 	if err := api.get(rctx, "/containers/"+url.PathEscape(id)+"/json", &in); err != nil {
 		return "\x00" // unknown: an exec counts as a use
 	}
 	cmd := ""
-	if h := in.Config.Healthcheck; h != nil && len(h.Test) > 1 {
-		switch h.Test[0] {
-		case "CMD-SHELL":
-			cmd = "/bin/sh -c " + strings.Join(h.Test[1:], " ")
-		case "CMD":
-			cmd = strings.Join(h.Test[1:], " ")
-		}
+	if h := in.Config.Healthcheck; h != nil {
+		cmd = healthExecWords(h.Test, in.Config.Shell)
 	}
 	m.lc.mu.Lock()
 	if m.lc.health == nil {
@@ -245,6 +241,33 @@ func (m *manager) healthCmd(ctx context.Context, api *dockerAPI, id string) stri
 	m.lc.health[id] = cmd
 	m.lc.mu.Unlock()
 	return cmd
+}
+
+// healthExecWords is the command of a health check as the engine names its
+// exec in the event ("exec_create: <this>"): it runs the check as an exec
+// whose entrypoint is the first word and whose arguments are the rest, and
+// names it entrypoint + " " + the arguments joined by spaces, so a check of
+// one word ends in a space. CMD-SHELL runs the check in the container's own
+// Shell (Config.Shell, the image's SHELL; /bin/sh -c when none). All the
+// forms are read from a real engine (testdata/health-exec-events.tsv). ""
+// for no check (none, NONE, or a form kran does not know).
+func healthExecWords(test, shell []string) string {
+	if len(test) < 2 {
+		return ""
+	}
+	var argv []string
+	switch test[0] {
+	case "CMD":
+		argv = test[1:]
+	case "CMD-SHELL":
+		if len(shell) == 0 {
+			shell = []string{"/bin/sh", "-c"}
+		}
+		argv = append(append([]string(nil), shell...), test[1:]...)
+	default:
+		return ""
+	}
+	return argv[0] + " " + strings.Join(argv[1:], " ")
 }
 
 // pruneTouches forgets the containers that no longer exist (exists: the

@@ -3734,7 +3734,11 @@ cache, as an older target does.
   event stream (`/events`, from the last event it read, again after a break)
   and keeps per container a job created the last start, restart, unpause,
   attach, `exec_create` (not the engine's own health-check execs, told by
-  the container's health-check command) and network connect, in its state
+  the container's health-check command as the engine names its exec: the
+  first word, a space and the rest joined by spaces, so a check of one word
+  ends in a space; `CMD-SHELL` in the container's own `Shell`, `/bin/sh -c`
+  when it has none; an exec someone runs with exactly that command is not
+  told apart) and network connect, in its state
   directory (`left-touched.json`), forgetting containers that are gone. The
   job's Docker proxy sees the same calls but runs inside the job's
   container, with no way back to the daemon; the events also show calls
