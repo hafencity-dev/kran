@@ -812,7 +812,10 @@ another directory and goes only with `--print-spec`.
   were sent for the first slot's plan) and a slot acquire cannot wait for
   one, so both answer `slots_busy`, the code every origin takes for "place
   the job again": no failed start, no breaker count, no exit 125 for a
-  pinned job. The log line and the answer name the entry (the permission
+  pinned job. A permission failure is told by its errno (the helper's answer carries `EACCES` or
+  `EPERM` as a code), never by its words, which hold file names a job chose.
+  The node's state counts the slots it took out of use (`slots.taken_out`,
+  `slots.unusable`), and `kran status` says so. The log line and the answer name the entry (the permission
   error's own words), how many entries were given back (and the first
   ones), or why they could not be, and that the slot is out of use.
   (Seen 2026-12-02: a nested root container left `.l255-proof/out`

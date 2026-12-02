@@ -105,3 +105,20 @@ func TestStatusNamesTheWayOutOfAShortHostHeldByContainers(t *testing.T) {
 		t.Fatalf("status:\n%s\nwant %q", out.String(), want)
 	}
 }
+
+// kran status shows a node that took workspace slots out of use, so a node
+// that keeps getting poisoned is seen by a human.
+func TestStatusSaysANodeTookSlotsOutOfUse(t *testing.T) {
+	st := &proto.State{Self: "here", Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "here"}, Self: true, Status: proto.NodeOnline},
+		{Info: proto.NodeInfo{Name: "mac"}, Status: proto.NodeOnline, Slots: &proto.SlotState{TakenOut: 3, Unusable: 1}},
+	}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, time.Now())
+	got := out.String()
+	want := "! mac has 3 workspace slots taken out of use since its daemon started (entries of another user kran could neither give back nor delete; 1 not yet removed)"
+	if !strings.Contains(got, want) || strings.Contains(got, "! here has") {
+		t.Fatalf("status:\n%s\nwant %q for mac only", got, want)
+	}
+}

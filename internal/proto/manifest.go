@@ -1,5 +1,7 @@
 package proto
 
+import "fmt"
+
 // Manifest describes a workspace snapshot (SPEC §6.7).
 type Manifest struct {
 	RepoID  string          `json:"repo_id"`
@@ -61,6 +63,24 @@ type SlotState struct {
 	// Repos: per repository and location, the slots there are, those in
 	// use (acquired for a job), and the most it may have now.
 	Repos []RepoSlots `json:"repos,omitempty"`
+	// TakenOut counts the slots this daemon took out of use since it
+	// started (entries of another user it could neither give back nor
+	// delete); Unusable is how many of them are still on disk.
+	TakenOut int `json:"taken_out,omitempty"`
+	Unusable int `json:"unusable,omitempty"`
+}
+
+// UnusableWords says, for a human, how many workspace slots the node took out
+// of use ("" when none).
+func (s *SlotState) UnusableWords() string {
+	if s == nil || s.TakenOut == 0 {
+		return ""
+	}
+	w := fmt.Sprintf("%d workspace slots taken out of use since its daemon started (entries of another user kran could neither give back nor delete", s.TakenOut)
+	if s.Unusable > 0 {
+		w += fmt.Sprintf("; %d not yet removed", s.Unusable)
+	}
+	return w + ")"
 }
 
 type RepoSlots struct {

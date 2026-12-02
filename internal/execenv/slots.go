@@ -98,11 +98,12 @@ type slotPool struct {
 	// read; ok is false when unknown. nil: no disk bound (tests).
 	room func(loc slotLoc) (free, reserve int64, at time.Time, ok bool)
 
-	mu     sync.Mutex
-	repos  map[string][]*slot // key: repo + "|" + loc
-	loaded map[string]bool
-	gens   uint64        // the last acquisition's number (slot.gen)
-	free   chan struct{} // closed and replaced whenever a slot is released
+	mu       sync.Mutex
+	repos    map[string][]*slot // key: repo + "|" + loc
+	loaded   map[string]bool
+	gens     uint64        // the last acquisition's number (slot.gen)
+	takenOut int           // slots quarantined since this pool was made
+	free     chan struct{} // closed and replaced whenever a slot is released
 }
 
 func newSlotPool(l layout, node string, now func() time.Time, perRepo int) *slotPool {
@@ -350,7 +351,7 @@ func (p *slotPool) countLocked(key string) int {
 func (p *slotPool) report() proto.SlotState {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	st := proto.SlotState{PerRepo: p.max}
+	st := proto.SlotState{PerRepo: p.max, TakenOut: p.takenOut}
 	for _, loc := range []slotLoc{locHost, locVolume} {
 		if p.max > proto.BaseSlotsPerRepo && p.tightLocked(loc) {
 			st.Tight = append(st.Tight, string(loc))
@@ -377,6 +378,11 @@ func (p *slotPool) report() proto.SlotState {
 			r.Max = r.Slots
 		} else if r.Slots < proto.BaseSlotsPerRepo && p.max > proto.BaseSlotsPerRepo && !p.roomLocked(k, slotLoc(loc)) {
 			r.Max = proto.BaseSlotsPerRepo
+		}
+		for _, s := range ss {
+			if s.unusable {
+				st.Unusable++
+			}
 		}
 		st.Repos = append(st.Repos, r)
 	}
@@ -665,6 +671,9 @@ func (p *slotPool) lastUsed(s *slot) time.Time {
 // forget, as for a slot being removed.
 func (p *slotPool) quarantine(s *slot) {
 	p.mu.Lock()
+	if !s.unusable {
+		p.takenOut++
+	}
 	s.unusable = true
 	s.busy = false
 	s.job = ""

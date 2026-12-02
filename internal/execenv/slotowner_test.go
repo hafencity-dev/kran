@@ -1184,3 +1184,25 @@ func TestTheHelpersRepairChangesDirectoriesByDescriptor(t *testing.T) {
 		t.Fatalf("the helper's repair options %+v", o)
 	}
 }
+
+// The pool counts the slots it took out of use, and the node reports them.
+func TestSlotStateCountsSlotsTakenOutOfUse(t *testing.T) {
+	te := newTestEnv(t)
+	ref := te.slot(ownerRepo, map[string]string{"f": "x"}, proto.RuntimeNative)
+	if st := te.m.Slots(); st.TakenOut != 0 || st.Unusable != 0 {
+		t.Fatalf("before: %+v", st)
+	}
+	s, err := te.m.pool.lookup(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	te.m.pool.quarantine(s)
+	te.m.pool.quarantine(s) // twice: one slot
+	if st := te.m.Slots(); st.TakenOut != 1 || st.Unusable != 1 {
+		t.Fatalf("after: %+v, want one slot taken out and still there", st)
+	}
+	st := te.m.Slots()
+	if got := st.UnusableWords(); !strings.Contains(got, "1 workspace slots taken out of use") {
+		t.Fatalf("words %q", got)
+	}
+}
