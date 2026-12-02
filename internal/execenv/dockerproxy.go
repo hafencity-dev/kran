@@ -283,6 +283,7 @@ func rewriteCreateSet(maps []dockerMap, score int, job, cpuset, parent string, b
 			labels = map[string]string{}
 		}
 		labels[createdByLabel] = job
+		delete(labels, foregroundLabel) // kran's key, not the job's (F-5)
 		top["Labels"], _ = json.Marshal(labels)
 		labelled = true
 	}

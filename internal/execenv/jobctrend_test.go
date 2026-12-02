@@ -32,8 +32,9 @@ func TestTheProxyMarksNothingAtCreate(t *testing.T) {
 		return v.Labels
 	}
 	for _, body := range []string{
-		`{"Image":"x","AttachStdout":true,"AttachStderr":true}`, // docker run, docker create, compose up (-d), compose create
-		`{"Image":"x","AttachStdin":true}`,                      // docker run -i
+		`{"Image":"x","AttachStdout":true,"AttachStderr":true}`,                                  // docker run, docker create, compose up (-d), compose create
+		`{"Image":"x","AttachStdin":true}`,                                                       // docker run -i
+		`{"Image":"x","Labels":{"kran.foreground":"1","kran.created_by":"another-job","a":"b"}}`, // the job's own keys
 	} {
 		l := labels(body)
 		if _, has := l[foregroundLabel]; has || l[createdByLabel] != "j-fg" {
