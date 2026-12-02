@@ -795,7 +795,9 @@ another directory and goes only with `--print-spec`.
   and its opening (device and inode compared) is not entered; the owner it
   gives back to is never uid 0. Nothing is deleted by it, and the sync
   deletes only what it deleted before. Where kran has no way to get the
-  rights (a native node, a Mac's host slot, no runner image, no Docker), or
+  rights (a native node, a Mac's host slot, no runner image, no Docker, a
+  rootless Docker, whose root is the node's own user: a walk there would
+  give the slot to a subordinate uid the node cannot remove it as), or
   the step still fails after the repair, the slot is out of use
   (`unusable`): never handed out again, not counted against the repo's slot
   cap, deleted by the next reaper pass at once (as root through the helper

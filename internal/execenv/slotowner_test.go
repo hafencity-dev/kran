@@ -719,3 +719,33 @@ func TestRepairSlotOwnerRefusesAnotherDirectoryThanTheOneChecked(t *testing.T) {
 		t.Fatalf("the checked directory: %+v %v", rep, err)
 	}
 }
+
+// A rootless engine is no way to get root for a host slot: no container is
+// started, and the reason says so.
+func TestRootlessEngineIsNoWayToRepairAHostSlot(t *testing.T) {
+	te := newTestEnv(t)
+	s := usedSlot(t, te)
+	bin := filepath.Join(t.TempDir(), "docker")
+	started := filepath.Join(t.TempDir(), "started")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$@\" >> "+started+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	te.m.rtMu.Lock()
+	te.m.dk = &dockerEnv{cli: bin, cliEnv: []string{"PATH=/usr/bin:/bin"}, ready: true,
+		info: dockerInfo{SecurityOptions: []string{"name=seccomp,profile=builtin", "name=rootless"}}}
+	te.m.rtMu.Unlock()
+	runs := 0
+	err := te.m.withOwnerRepair(context.Background(), s, func() error {
+		runs++
+		return denied(".x/out.json")
+	})
+	if !errors.Is(err, ErrSlotUnusable) || runs != 1 {
+		t.Fatalf("err %v, runs %d", err, runs)
+	}
+	if !strings.Contains(err.Error(), "rootless") || !strings.Contains(err.Error(), "taken out of use") {
+		t.Errorf("the reason does not say why: %v", err)
+	}
+	if b, _ := os.ReadFile(started); len(b) != 0 {
+		t.Fatalf("the docker CLI was run: %s", b)
+	}
+}

@@ -306,6 +306,13 @@ func (m *manager) repairOwner(ctx context.Context, s *slot) (ownerRepair, error)
 	if dk == nil {
 		return ownerRepair{}, fmt.Errorf("no container runtime to get root with (%s)", why)
 	}
+	if dk.info.rootless() || m.rootless.Load() {
+		// Root in a rootless engine's container is the node's own user, and
+		// the node's uid there is a subordinate uid of the host: a walk to
+		// "the node's uid" would give the slot away to a uid the node cannot
+		// remove it as.
+		return ownerRepair{}, errors.New("this node's Docker is rootless: root in its containers is the node's own user, so there is no way to give a host slot's entries back to it")
+	}
 	return m.repairHostSlot(ctx, dk, s, req)
 }
 
