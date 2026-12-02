@@ -3,6 +3,7 @@ package execenv
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -158,11 +159,17 @@ func (m *manager) wipeTornSlot(ctx context.Context, s *slot) error {
 		return nil
 	}
 	m.logf("slot %s/%d: a job with fsync off ran in it before the last boot of its machine; deleting its files, so nothing torn by a crash is kept", short(s.repo), s.index)
-	if s.loc == locHost {
-		if err := removeAllForce(m.pool.hostPath(s)); err != nil {
-			return fmt.Errorf("clearing slot %s/%d: %w", short(s.repo), s.index, err)
+	err := m.withOwnerRepair(ctx, s, func() error {
+		if s.loc == locHost {
+			return removeAllForce(m.pool.hostPath(s))
 		}
-	} else if _, err := m.volumeApply(ctx, applyReq{Op: "remove", Slot: m.pool.ref(s).Path}, nil); err != nil {
+		_, err := m.volumeApply(ctx, applyReq{Op: "remove", Slot: m.pool.ref(s).Path}, nil)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, ErrSlotUnusable) {
+			return err
+		}
 		return fmt.Errorf("clearing slot %s/%d: %w", short(s.repo), s.index, err)
 	}
 	os.Remove(m.pool.setupKeyPath(s))

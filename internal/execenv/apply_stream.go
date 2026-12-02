@@ -60,7 +60,7 @@ const (
 )
 
 type applyReq struct {
-	Op       string          `json:"op"`   // commit | check | sync | remove
+	Op       string          `json:"op"`   // commit | check | sync | remove | repair
 	Slot     string          `json:"slot"` // "<repo>/<n>" below base
 	Manifest *proto.Manifest `json:"manifest,omitempty"`
 	// Compact: the manifest follows in 'M' frames instead of Manifest.
@@ -68,6 +68,12 @@ type applyReq struct {
 	// Stale and HashAll: the quick check's exceptions (quickCheck).
 	Stale   []string `json:"stale,omitempty"`
 	HashAll bool     `json:"hash_all,omitempty"`
+	// Uid and Gid: op repair gives the slot's entries of other users to
+	// this owner (slotowner.go). asRoot: the host runs the helper as uid 0
+	// for it; never sent.
+	Uid    int  `json:"uid,omitempty"`
+	Gid    int  `json:"gid,omitempty"`
+	asRoot bool `json:"-"`
 }
 
 // maxManifestEntries bounds a decoded manifest.
@@ -77,6 +83,8 @@ type applyNeed struct {
 	Needed  []string `json:"needed"`
 	Changed int      `json:"changed"`
 	Deleted int      `json:"deleted"`
+	// Sample: op repair names the first entries it gave back.
+	Sample []string `json:"sample,omitempty"`
 }
 
 type applyBlob struct {
@@ -216,6 +224,20 @@ func handleApply(base string, req *applyReq, r io.Reader, w io.Writer, res *appl
 	switch req.Op {
 	case "remove":
 		return removeSlotTree(base, sub)
+	case "repair":
+		if os.Geteuid() != 0 {
+			return errors.New("repair needs root")
+		}
+		rep, err := repairSlotOwner(base, sub, req.Uid, req.Gid, chownNoFollow)
+		if err != nil {
+			return err
+		}
+		res.Changed = rep.Changed
+		if err := writeAFJSON(w, afNeed, applyNeed{Changed: rep.Changed, Sample: rep.Sample}); err != nil {
+			return err
+		}
+		flush(w)
+		return nil
 	case "commit", "check", "sync":
 	default:
 		return fmt.Errorf("unknown op %q", req.Op)

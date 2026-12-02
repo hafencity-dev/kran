@@ -1,0 +1,352 @@
+package execenv
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// A slot with entries another user owns (SPEC §6.2).
+//
+// A job container drops to the node's uid (kran-init), but what the job
+// starts through its Docker socket does not: `docker run -v "$PWD":/src
+// image` writes into the job's workspace as root. Those entries belong to
+// uid 0 in the slot, and the sync, which runs as the node's uid (in the
+// sync helper for a volume slot, in the daemon for a host slot), may not
+// delete or open them: "remove .x/out.json: permission denied" before any
+// later job given that slot started, and three of those in a row marked the
+// node degraded (seen 2026-12-02).
+//
+// The cure is on the failure, not on every job: when an apply step of a
+// slot that held files fails with a permission error, kran gives the slot's
+// entries owned by another user back to the sync's user as root, confined
+// to that one slot (repairSlotOwner), and runs the step once more. A slot
+// where that is not possible or does not help is taken out of use
+// (slotPool.quarantine) and the job gets another: Diff gives a fresh slot
+// itself; Commit, which cannot (its blobs went to the first slot's plan),
+// answers ErrSlotUnusable, which the daemon turns into "busy", never a
+// failure counted against the node.
+
+// ErrSlotUnusable: a slot held entries that kran could not make its own
+// again; it is out of use and another slot takes the job.
+var ErrSlotUnusable = errors.New("workspace slot taken out of use")
+
+type slotUnusableError struct {
+	slot  string // "<repo prefix>/<n>"
+	cause error  // the permission error of the apply step; names the entry
+	did   string // what kran did about it
+}
+
+func (e *slotUnusableError) Error() string {
+	return fmt.Sprintf("slot %s holds entries kran may not change (%v); %s", e.slot, e.cause, e.did)
+}
+func (e *slotUnusableError) Is(t error) bool { return t == ErrSlotUnusable }
+func (e *slotUnusableError) Unwrap() error   { return e.cause }
+
+// permissionDenied reports an apply step that failed for a permission: an
+// errno wrapped in-process, or its text where the error crossed the
+// helper's output.
+func permissionDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, fs.ErrPermission) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "permission denied") || strings.Contains(msg, "operation not permitted")
+}
+
+// ownerRepair is what a repair did.
+type ownerRepair struct {
+	Changed int      // entries given back
+	Sample  []string // the first of them, relative to the slot
+	Skipped int      // entries on another device (a mount point) left alone
+}
+
+const ownerSample = 5
+
+// repairSlotOwner gives every entry of the slot <base>/<sub> that is not
+// owned by uid to uid:gid. Run as root in the sync helper (or in a throwaway
+// container for a host slot), it is confined to the slot:
+//
+//   - sub is validated as "<repo>/<n>" (slotSubpath: no "..", no absolute
+//     path, a repo id and an index only);
+//   - every component below base is opened with O_NOFOLLOW, and the walk
+//     goes by directory file descriptors, so a symlink a job planted (in
+//     the slot, or in place of the slot or the repo directory) is never
+//     followed;
+//   - a symlink is given back itself (AT_SYMLINK_NOFOLLOW), never its
+//     target;
+//   - a directory whose device differs from the slot's (a mount point) is
+//     neither entered nor changed;
+//   - a directory swapped between its listing and its opening is not
+//     entered (the opened file's device and inode are compared).
+//
+// chown is a parameter so a test can run the walk without being root.
+func repairSlotOwner(base, sub string, uid, gid int, chown func(dirfd int, name string, uid, gid int) error) (ownerRepair, error) {
+	var rep ownerRepair
+	sub, err := slotSubpath(sub)
+	if err != nil {
+		return rep, err
+	}
+	if uid <= 0 || gid < 0 {
+		return rep, fmt.Errorf("repair to uid %d gid %d refused: not an owner kran syncs as", uid, gid)
+	}
+	if !filepath.IsAbs(base) || filepath.Clean(base) != base {
+		return rep, fmt.Errorf("repair base %q is not a clean absolute path", base)
+	}
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Open(base, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return rep, nil
+		}
+		return rep, err
+	}
+	comps := strings.Split(sub, "/")
+	for _, c := range comps[:len(comps)-1] {
+		next, err := unix.Openat(fd, c, dirFlags, 0)
+		unix.Close(fd)
+		if errors.Is(err, unix.ENOENT) {
+			return rep, nil
+		}
+		if err != nil {
+			return rep, fmt.Errorf("open %s below %s: %w", c, base, err)
+		}
+		fd = next
+	}
+	defer unix.Close(fd)
+	w := &ownerWalk{uid: uid, gid: gid, chown: chown, rep: &rep}
+	var st unix.Stat_t
+	if err := unix.Fstatat(fd, comps[len(comps)-1], &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return rep, nil
+		}
+		return rep, err
+	}
+	w.dev = uint64(st.Dev)
+	err = w.entry(fd, comps[len(comps)-1], ".")
+	return rep, err
+}
+
+type ownerWalk struct {
+	uid, gid int
+	dev      uint64
+	chown    func(dirfd int, name string, uid, gid int) error
+	rep      *ownerRepair
+}
+
+func (w *ownerWalk) give(dirfd int, name, rel string) error {
+	if err := w.chown(dirfd, name, w.uid, w.gid); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("give back %s: %w", rel, err)
+	}
+	w.rep.Changed++
+	if len(w.rep.Sample) < ownerSample {
+		w.rep.Sample = append(w.rep.Sample, rel)
+	}
+	return nil
+}
+
+func (w *ownerWalk) entry(dirfd int, name, rel string) error {
+	var st unix.Stat_t
+	if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("stat %s: %w", rel, err)
+	}
+	if uint64(st.Dev) != w.dev {
+		w.rep.Skipped++
+		return nil
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		if int(st.Uid) != w.uid {
+			return w.give(dirfd, name, rel)
+		}
+		return nil
+	}
+	if beforeOwnerOpen != nil {
+		beforeOwnerOpen(rel)
+	}
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Openat(dirfd, name, dirFlags, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+			return nil // replaced since the stat: nothing is followed
+		}
+		return fmt.Errorf("open %s: %w", rel, err)
+	}
+	d := os.NewFile(uintptr(fd), name)
+	defer d.Close()
+	var st2 unix.Stat_t
+	if err := unix.Fstat(fd, &st2); err != nil {
+		return fmt.Errorf("stat %s: %w", rel, err)
+	}
+	if st2.Dev != st.Dev || st2.Ino != st.Ino {
+		return nil // another directory than the one listed
+	}
+	if int(st.Uid) != w.uid {
+		if err := w.give(dirfd, name, rel); err != nil {
+			return err
+		}
+	}
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		return fmt.Errorf("list %s: %w", rel, err)
+	}
+	for _, n := range names {
+		child := n
+		if rel != "." {
+			child = rel + "/" + n
+		}
+		if err := w.entry(fd, n, child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// beforeOwnerOpen lets a test swap a directory between its stat and its
+// opening.
+var beforeOwnerOpen func(rel string)
+
+func chownNoFollow(dirfd int, name string, uid, gid int) error {
+	return unix.Fchownat(dirfd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW)
+}
+
+// repairOwner gives the slot's foreign-owned entries back to the sync's
+// user with the rights kran can get: a root exec in the sync helper for a
+// slot in the volume, a throwaway root container with only that slot
+// mounted for a host slot on a Linux node with its own Docker. Where there
+// is no way (a native node, a Mac's host slot) the error says so.
+func (m *manager) repairOwner(ctx context.Context, s *slot) (ownerRepair, error) {
+	if h := m.tun.repairOwner; h != nil {
+		return h(ctx, s)
+	}
+	req := applyReq{Op: "repair", Slot: s.repo + "/" + strconv.Itoa(s.index), Uid: os.Getuid(), Gid: os.Getgid()}
+	ctx, cancel := context.WithTimeout(ctx, slotRepairTimeout)
+	defer cancel()
+	if s.loc == locVolume {
+		req.asRoot = true
+		need, err := m.volumeRun(ctx, req, nil, nil)
+		return ownerRepair{Changed: need.Changed, Sample: need.Sample}, err
+	}
+	if runtime.GOOS != "linux" || m.vmLayout() {
+		return ownerRepair{}, errors.New("this node's workspace slots are on the host's own disk, which kran cannot reach as root")
+	}
+	dk, why := m.docker()
+	if dk == nil {
+		return ownerRepair{}, fmt.Errorf("no container runtime to get root with (%s)", why)
+	}
+	return m.repairHostSlot(ctx, dk, s, req)
+}
+
+// slotRepairTimeout bounds one repair; a slot is a repository's tree.
+const slotRepairTimeout = 10 * time.Minute
+
+// hostRepairArgs is the throwaway container of a host slot's repair: root
+// inside, with the three capabilities the walk needs and no others, no
+// network, a read-only root file system, and nothing mounted but the one
+// slot at /slot/<repo>/<n> (base /slot; the apply side confines the walk
+// to that subpath again).
+func (m *manager) hostRepairArgs(image, hostSlot, sub string) []string {
+	return []string{"run", "--rm", "--interactive", "--pull=never", "--user", "0:0", "--network", "none",
+		"--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
+		"--security-opt", "no-new-privileges", "--read-only",
+		"--cpus", "1", "--memory", "512m", "--pids-limit", "256",
+		"--label", "kran.ns=" + m.ns, "--label", "kran.role=trim",
+		"--mount", "type=bind,src=" + hostSlot + ",dst=/slot/" + sub,
+		"--entrypoint", ctrRunnerKran, image, "internal", "apply", "--base", "/slot"}
+}
+
+func (m *manager) repairHostSlot(ctx context.Context, dk *dockerEnv, s *slot, req applyReq) (ownerRepair, error) {
+	image := ""
+	if m.imageBuilt(ctx, dk) {
+		image = m.imageTag()
+	} else {
+		image = m.previousRunnerImage()
+	}
+	if image == "" {
+		return ownerRepair{}, fmt.Errorf("%w: no runner image to get root with", ErrRuntimeUnavailable)
+	}
+	sub, err := slotSubpath(req.Slot)
+	if err != nil {
+		return ownerRepair{}, err
+	}
+	hostSlot := m.pool.hostPath(s)
+	args := m.hostRepairArgs(image, hostSlot, sub)
+	cmd := exec.CommandContext(ctx, dk.cli, args...)
+	cmd.Env = dk.cliEnv
+	need, err := m.runApplyCmd(ctx, cmd, req, nil, nil)
+	return ownerRepair{Changed: need.Changed, Sample: need.Sample}, err
+}
+
+// withOwnerRepair runs op, one apply step on slot s. When it fails with a
+// permission error and the slot held files (a failure on an empty slot is
+// the node's own, not a foreign entry), the foreign-owned entries are given
+// back and op runs once more. A step that still fails for a permission, or
+// a repair that could not be done, is a *slotUnusableError naming the
+// entry (the permission error's own words) and what kran did.
+func (m *manager) withOwnerRepair(ctx context.Context, s *slot, op func() error) error {
+	err := op()
+	if err == nil || !permissionDenied(err) || ctx.Err() != nil || m.pool.isFresh(s) {
+		return err
+	}
+	name := short(s.repo) + "/" + strconv.Itoa(s.index)
+	rep, rerr := m.repairOwner(ctx, s)
+	if rerr != nil {
+		did := fmt.Sprintf("kran has no way to give them back (%v); the slot is taken out of use and another is given", rerr)
+		m.logf("slot %s: %v; %s", name, err, did)
+		return &slotUnusableError{slot: name, cause: err, did: did}
+	}
+	if rep.Changed == 0 {
+		did := "none of its entries belongs to another user, so there is nothing to give back; the slot is taken out of use and another is given"
+		m.logf("slot %s: %v; %s", name, err, did)
+		return &slotUnusableError{slot: name, cause: err, did: did}
+	}
+	m.logf("slot %s: %v; gave %d entries of another user back to the sync user as root (%s), trying the step again",
+		name, err, rep.Changed, strings.Join(rep.Sample, ", "))
+	err = op()
+	if err == nil {
+		return nil
+	}
+	if permissionDenied(err) {
+		did := fmt.Sprintf("kran gave back %d entries as root (%s) and it still fails; the slot is taken out of use and another is given", rep.Changed, strings.Join(rep.Sample, ", "))
+		m.logf("slot %s: %v; %s", name, err, did)
+		return &slotUnusableError{slot: name, cause: err, did: did}
+	}
+	return err
+}
+
+// maxSlotReplacements bounds how many slots one Diff takes out of use.
+const maxSlotReplacements = 2
+
+// replaceSlot takes the unusable slot s out of use and acquires another for
+// its holder (same repo, same worktree hint, same location). The holder's
+// ref changes: the caller hands the new one on.
+func (m *manager) replaceSlot(ctx context.Context, s *slot) (*slot, error) {
+	m.pool.mu.Lock()
+	repo, hint, loc := s.repo, s.meta.Hint, s.loc
+	m.pool.mu.Unlock()
+	m.pool.quarantine(s)
+	next, err := m.pool.acquire(ctx, repo, hint, loc)
+	if err != nil {
+		return nil, err
+	}
+	m.logf("slot %s/%d taken out of use; the job got slot %s/%d instead", short(repo), s.index, short(repo), next.index)
+	return next, nil
+}

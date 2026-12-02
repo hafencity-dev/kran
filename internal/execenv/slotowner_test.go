@@ -1,0 +1,667 @@
+package execenv
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/hafencity-dev/kran/internal/proto"
+)
+
+// A job's nested root container left entries of uid 0 in a slot; the sync,
+// which is not root, could not delete them and the next job given the slot
+// failed before it started (2026-12-02). These tests hold the cure:
+// repairSlotOwner's confinement, withOwnerRepair's decision, and what Diff,
+// Commit and the pool do with a slot that cannot be repaired.
+
+const ownerRepo = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+type chownRec struct {
+	t     *testing.T
+	paths []string // "<dir path>/<name>", resolved through /proc/self/fd
+}
+
+func (r *chownRec) chown(dirfd int, name string, uid, gid int) error {
+	if r.t != nil {
+		r.t.Helper()
+	}
+	dir, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", dirfd))
+	if err != nil {
+		return err
+	}
+	r.paths = append(r.paths, filepath.Join(dir, name))
+	return nil
+}
+
+func mkfile(t *testing.T, p, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every entry below the slot is given back, the symlinks themselves and not
+// what they point at; nothing outside the slot (another slot, a directory a
+// symlink of the slot points to, a file it points to) is touched or even
+// entered.
+func TestRepairSlotOwnerStaysInsideTheSlot(t *testing.T) {
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	mkfile(t, filepath.Join(slot, "a.txt"), "a")
+	mkfile(t, filepath.Join(slot, ".proof", "out", "x.json"), "x")
+	mkfile(t, filepath.Join(slot, "src", "deep", "er", "f.go"), "f")
+	outside := filepath.Join(base, "outside")
+	mkfile(t, filepath.Join(outside, "secret.txt"), "s")
+	mkfile(t, filepath.Join(outside, "sub", "more.txt"), "m")
+	sibling := filepath.Join(base, ownerRepo, "1")
+	mkfile(t, filepath.Join(sibling, "other.txt"), "o")
+	if err := os.Symlink(outside, filepath.Join(slot, "link-to-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(slot, "link-to-file")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../1", filepath.Join(slot, "link-to-sibling")); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &chownRec{}
+	// Every entry is foreign to this owner.
+	rep, err := repairSlotOwner(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rec.paths {
+		rel, err := filepath.Rel(slot, p)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			t.Fatalf("chown reached %s, outside the slot %s", p, slot)
+		}
+		got = append(got, rel)
+	}
+	sort.Strings(got)
+	want := []string{".", ".proof", ".proof/out", ".proof/out/x.json", "a.txt", "link-to-dir", "link-to-file", "link-to-sibling", "src", "src/deep", "src/deep/er", "src/deep/er/f.go"}
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("entries given back:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if rep.Changed != len(want) || len(rep.Sample) != ownerSample {
+		t.Fatalf("report %+v, want %d changed and a sample of %d", rep, len(want), ownerSample)
+	}
+}
+
+// A directory swapped for a symlink to elsewhere between its stat and its
+// opening is not entered: nothing outside the slot is given back.
+func TestRepairSlotOwnerSurvivesADirectorySwappedForASymlink(t *testing.T) {
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	mkfile(t, filepath.Join(slot, "d", "f"), "f")
+	outside := filepath.Join(base, "outside")
+	mkfile(t, filepath.Join(outside, "secret.txt"), "s")
+	swapped := false
+	beforeOwnerOpen = func(rel string) {
+		if rel != "d" || swapped {
+			return
+		}
+		swapped = true
+		if err := os.RemoveAll(filepath.Join(slot, "d")); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(slot, "d")); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { beforeOwnerOpen = nil })
+	rec := &chownRec{}
+	if _, err := repairSlotOwner(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown); err != nil {
+		t.Fatal(err)
+	}
+	if !swapped {
+		t.Fatal("the hook did not run")
+	}
+	for _, p := range rec.paths {
+		if strings.HasPrefix(p, outside) {
+			t.Fatalf("followed the swapped directory into %s", p)
+		}
+	}
+}
+
+// What is already the owner's is left alone: only foreign entries are
+// given back.
+func TestRepairSlotOwnerLeavesOwnEntriesAlone(t *testing.T) {
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	mkfile(t, filepath.Join(slot, "mine.txt"), "m")
+	rec := &chownRec{}
+	rep, err := repairSlotOwner(base, ownerRepo+"/0", os.Getuid(), os.Getgid(), rec.chown)
+	if err != nil || rep.Changed != 0 || len(rec.paths) != 0 {
+		t.Fatalf("own entries: %+v %v, chowned %v", rep, err, rec.paths)
+	}
+}
+
+// The slot itself, or the repo directory above it, replaced by a symlink to
+// elsewhere is never entered.
+func TestRepairSlotOwnerNeverFollowsASymlinkedSlot(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	mkfile(t, filepath.Join(outside, "secret.txt"), "s")
+	if err := os.MkdirAll(filepath.Join(base, ownerRepo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(base, ownerRepo, "0")); err != nil {
+		t.Fatal(err)
+	}
+	rec := &chownRec{}
+	if _, err := repairSlotOwner(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range rec.paths {
+		if strings.HasPrefix(p, outside) {
+			t.Fatalf("followed the symlinked slot into %s", p)
+		}
+	}
+
+	base2 := t.TempDir()
+	mkfile(t, filepath.Join(base2, "elsewhere", "0", "f"), "f")
+	if err := os.Symlink(filepath.Join(base2, "elsewhere"), filepath.Join(base2, ownerRepo)); err != nil {
+		t.Fatal(err)
+	}
+	rec2 := &chownRec{}
+	_, err := repairSlotOwner(base2, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec2.chown)
+	if err == nil || !(errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR)) {
+		t.Fatalf("a symlinked repo directory: %v, want ELOOP or ENOTDIR", err)
+	}
+	if len(rec2.paths) != 0 {
+		t.Fatalf("followed the symlinked repo directory: %v", rec2.paths)
+	}
+}
+
+// Paths that could leave the slot, and owners kran never syncs as, are
+// refused before anything is opened.
+func TestRepairSlotOwnerRefusesWhatCouldEscape(t *testing.T) {
+	base := t.TempDir()
+	mkfile(t, filepath.Join(base, "victim.txt"), "v")
+	mkfile(t, filepath.Join(base, ownerRepo, "0", "f"), "f")
+	uid, gid := os.Getuid()+1, os.Getgid()
+	for _, sub := range []string{
+		ownerRepo + "/../..", ownerRepo + "/..", "../" + ownerRepo + "/0", ownerRepo + "/0/../1", "/etc",
+		ownerRepo + "/0/sub", ownerRepo, "", ".", "x y/0", ".hidden/0", ownerRepo + "/00", ownerRepo + "/-1", ownerRepo + "/0\x00",
+	} {
+		rec := &chownRec{}
+		if _, err := repairSlotOwner(base, sub, uid, gid, rec.chown); err == nil || len(rec.paths) != 0 {
+			t.Errorf("slot %q: err %v, chowned %v: want a refusal", sub, err, rec.paths)
+		}
+	}
+	for _, o := range [][2]int{{0, gid}, {-1, gid}, {uid, -1}} {
+		rec := &chownRec{}
+		if _, err := repairSlotOwner(base, ownerRepo+"/0", o[0], o[1], rec.chown); err == nil || len(rec.paths) != 0 {
+			t.Errorf("owner %v: err %v, chowned %v: want a refusal", o, err, rec.paths)
+		}
+	}
+	for _, b := range []string{"relative/base", base + "/../" + filepath.Base(base), base + "/"} {
+		rec := &chownRec{}
+		if _, err := repairSlotOwner(b, ownerRepo+"/0", uid, gid, rec.chown); err == nil || len(rec.paths) != 0 {
+			t.Errorf("base %q: err %v, chowned %v: want a refusal", b, err, rec.paths)
+		}
+	}
+}
+
+// A slot that is not there is nothing to repair.
+func TestRepairSlotOwnerMissingSlotIsNothing(t *testing.T) {
+	rep, err := repairSlotOwner(t.TempDir(), ownerRepo+"/0", os.Getuid()+1, os.Getgid(), (&chownRec{}).chown)
+	if err != nil || rep.Changed != 0 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	rep, err = repairSlotOwner(filepath.Join(t.TempDir(), "gone"), ownerRepo+"/0", os.Getuid()+1, os.Getgid(), (&chownRec{}).chown)
+	if err != nil || rep.Changed != 0 {
+		t.Fatalf("no base: %+v %v", rep, err)
+	}
+}
+
+// ---- the decision ----
+
+func denied(what string) error {
+	return fmt.Errorf("apply: remove %s: %w", what, unix.EACCES)
+}
+
+type repairProbe struct {
+	calls int
+	rep   ownerRepair
+	err   error
+}
+
+func (p *repairProbe) hook(ctx context.Context, s *slot) (ownerRepair, error) {
+	p.calls++
+	return p.rep, p.err
+}
+
+// usedSlot is a slot that held files (not fresh).
+func usedSlot(t *testing.T, te *testEnv) *slot {
+	t.Helper()
+	ref := te.slot(ownerRepo, map[string]string{"f": "x"}, proto.RuntimeNative)
+	s, err := te.m.pool.lookup(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// A step that fails with a permission error on a slot that held files is
+// repaired and run again; the second run succeeds, the job never sees it.
+func TestOwnerRepairPermissionDeniedRepairsAndRetries(t *testing.T) {
+	te := newTestEnv(t)
+	s := usedSlot(t, te)
+	probe := &repairProbe{rep: ownerRepair{Changed: 2, Sample: []string{".l255-proof/out", ".l255-proof/out/parser_branch.json"}}}
+	te.m.tun.repairOwner = probe.hook
+	runs := 0
+	err := te.m.withOwnerRepair(context.Background(), s, func() error {
+		runs++
+		if runs == 1 {
+			return denied(".l255-proof/out/parser_branch.json")
+		}
+		return nil
+	})
+	if err != nil || runs != 2 || probe.calls != 1 {
+		t.Fatalf("err %v, runs %d, repairs %d: want success on the second run after one repair", err, runs, probe.calls)
+	}
+	log := te.log.String()
+	for _, want := range []string{".l255-proof/out/parser_branch.json", "gave 2 entries of another user back", "trying the step again"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log lacks %q:\n%s", want, log)
+		}
+	}
+}
+
+// The text of an error that crossed the helper's output counts too.
+func TestOwnerRepairRecognisesTheHelpersText(t *testing.T) {
+	te := newTestEnv(t)
+	s := usedSlot(t, te)
+	probe := &repairProbe{rep: ownerRepair{Changed: 1}}
+	te.m.tun.repairOwner = probe.hook
+	runs := 0
+	err := te.m.withOwnerRepair(context.Background(), s, func() error {
+		runs++
+		if runs == 1 {
+			return errors.New("apply: remove .l255-proof/out/parser_branch.json: permission denied")
+		}
+		return nil
+	})
+	if err != nil || runs != 2 || probe.calls != 1 {
+		t.Fatalf("err %v, runs %d, repairs %d", err, runs, probe.calls)
+	}
+}
+
+// Repair impossible (no root to be had): the slot is out of use, and the
+// reason names the entry and what kran did.
+func TestOwnerRepairImpossibleTakesTheSlotOutOfUse(t *testing.T) {
+	te := newTestEnv(t)
+	s := usedSlot(t, te)
+	probe := &repairProbe{err: errors.New("no container runtime to get root with (docker is not installed)")}
+	te.m.tun.repairOwner = probe.hook
+	runs := 0
+	err := te.m.withOwnerRepair(context.Background(), s, func() error {
+		runs++
+		return denied(".l255-proof/out/parser_branch.json")
+	})
+	if !errors.Is(err, ErrSlotUnusable) || runs != 1 || probe.calls != 1 {
+		t.Fatalf("err %v, runs %d, repairs %d: want ErrSlotUnusable after one run and one repair", err, runs, probe.calls)
+	}
+	for _, want := range []string{".l255-proof/out/parser_branch.json", "no container runtime to get root with", "taken out of use", "another is given"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the reason lacks %q: %v", want, err)
+		}
+	}
+	if !errors.Is(err, unix.EACCES) {
+		t.Errorf("the cause is lost: %v", err)
+	}
+}
+
+// A repair that gave entries back but the step still fails: out of use,
+// after one retry only.
+func TestOwnerRepairThatDoesNotHelpTakesTheSlotOutOfUse(t *testing.T) {
+	te := newTestEnv(t)
+	s := usedSlot(t, te)
+	probe := &repairProbe{rep: ownerRepair{Changed: 1, Sample: []string{"x"}}}
+	te.m.tun.repairOwner = probe.hook
+	runs := 0
+	err := te.m.withOwnerRepair(context.Background(), s, func() error {
+		runs++
+		return denied("x/y")
+	})
+	if !errors.Is(err, ErrSlotUnusable) || runs != 2 || probe.calls != 1 {
+		t.Fatalf("err %v, runs %d, repairs %d: want one repair and one retry, then out of use", err, runs, probe.calls)
+	}
+	if !strings.Contains(err.Error(), "still fails") {
+		t.Errorf("the reason: %v", err)
+	}
+}
+
+// Nothing of another user's found: no retry that cannot help.
+func TestOwnerRepairWithNothingToGiveBackDoesNotRetry(t *testing.T) {
+	te := newTestEnv(t)
+	s := usedSlot(t, te)
+	probe := &repairProbe{}
+	te.m.tun.repairOwner = probe.hook
+	runs := 0
+	err := te.m.withOwnerRepair(context.Background(), s, func() error {
+		runs++
+		return denied("x")
+	})
+	if !errors.Is(err, ErrSlotUnusable) || runs != 1 {
+		t.Fatalf("err %v, runs %d", err, runs)
+	}
+}
+
+// Other failures, and a permission error on a slot that never held files
+// (the node's own breakage, not a foreign entry), pass through untouched.
+func TestOwnerRepairLeavesOtherFailuresAlone(t *testing.T) {
+	te := newTestEnv(t)
+	s := usedSlot(t, te)
+	probe := &repairProbe{rep: ownerRepair{Changed: 1}}
+	te.m.tun.repairOwner = probe.hook
+	other := errors.New("sync to testnode: no space left on device")
+	if err := te.m.withOwnerRepair(context.Background(), s, func() error { return other }); err != other || probe.calls != 0 {
+		t.Fatalf("a failure that is no permission: %v, repairs %d", err, probe.calls)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := te.m.withOwnerRepair(ctx, s, func() error { return denied("x") }); errors.Is(err, ErrSlotUnusable) || probe.calls != 0 {
+		t.Fatalf("a cancelled step: %v, repairs %d", err, probe.calls)
+	}
+	fresh, err := te.m.pool.acquire(context.Background(), ownerRepo, "other", locHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !te.m.pool.isFresh(fresh) {
+		t.Fatal("test setup: the slot is not fresh")
+	}
+	denial := denied("x")
+	if err := te.m.withOwnerRepair(context.Background(), fresh, func() error { return denial }); err != denial || probe.calls != 0 {
+		t.Fatalf("a permission error on a fresh slot: %v, repairs %d", err, probe.calls)
+	}
+}
+
+// ---- Diff, Commit and the pool, with a real permission error ----
+
+// lockSlot makes the slot's directory unreadable to its owner, so the next
+// sync of it fails with a real "permission denied" (as an entry of uid 0
+// does), and restores it at the end of the test so the temp directory can
+// be removed.
+func lockSlot(t *testing.T, te *testEnv, ref proto.SlotRef) string {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory without permission: the failure cannot be made")
+	}
+	if err := os.Chmod(ref.Path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(ref.Path, 0o755) })
+	return ref.Path
+}
+
+func manifestOf(files map[string]string) *proto.Manifest {
+	mf := &proto.Manifest{RepoID: ownerRepo, Root: "/origin/" + ownerRepo}
+	mt := time.Date(2025, 1, 2, 3, 4, 5, 6, time.UTC).UnixNano()
+	names := make([]string, 0, len(files))
+	for p := range files {
+		names = append(names, p)
+	}
+	sort.Strings(names)
+	for _, p := range names {
+		c := files[p]
+		mf.Entries = append(mf.Entries, proto.ManifestEntry{Path: p, Kind: proto.EntryFile, Mode: 0o644, Size: int64(len(c)), MTime: mt, Hash: hashOf(c)})
+	}
+	return mf
+}
+
+func putAll(t *testing.T, m *manager, files map[string]string) {
+	t.Helper()
+	for _, c := range files {
+		if err := m.PutBlob(context.Background(), hashOf(c), int64(len(c)), strings.NewReader(c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The case of the fault: Diff of a slot with an entry the sync may not
+// change fails with "permission denied"; kran gives the entry back and the
+// same Diff goes through in the same slot, no job lost.
+func TestDiffRepairsTheSlotAndGoesThrough(t *testing.T) {
+	te := newTestEnv(t)
+	files := map[string]string{"f.txt": "one"}
+	ref := te.slot(ownerRepo, files, proto.RuntimeNative)
+	te.m.ReleaseSlot(ref)
+	ref2, err := te.m.AcquireSlot(context.Background(), ownerRepo, "wt", proto.RuntimeNative)
+	if err != nil || ref2.Index != ref.Index {
+		t.Fatalf("%v %+v %+v", err, ref, ref2)
+	}
+	path := lockSlot(t, te, ref2)
+	probe := &repairProbe{rep: ownerRepair{Changed: 1, Sample: []string{"."}}}
+	te.m.tun.repairOwner = func(ctx context.Context, s *slot) (ownerRepair, error) {
+		os.Chmod(path, 0o755) // what giving the entry back does
+		return probe.hook(ctx, s)
+	}
+	next := map[string]string{"f.txt": "one", "g.txt": "two"}
+	putAll(t, te.m, next)
+	plan, err := te.m.Diff(context.Background(), ref2, manifestOf(next))
+	if err != nil {
+		t.Fatalf("Diff: %v", err)
+	}
+	if plan.Slot != ref2 || !plan.Committed || probe.calls != 1 {
+		t.Fatalf("plan %+v, repairs %d: want the same slot, committed, one repair", plan, probe.calls)
+	}
+	if b, err := os.ReadFile(filepath.Join(path, "g.txt")); err != nil || string(b) != "two" {
+		t.Fatalf("g.txt: %q %v", b, err)
+	}
+}
+
+// A slot that cannot be repaired is taken out of use and Diff hands the job
+// a fresh one: the job is not failed, the new ref is in the plan, the old
+// slot is never handed out again and does not take a place of the repo's
+// cap.
+func TestDiffTakesAnUnrepairableSlotOutOfUseAndGivesAnother(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, tun *tunables) { o.SlotsPerRepo = 2 })
+	files := map[string]string{"f.txt": "one"}
+	ref := te.slot(ownerRepo, files, proto.RuntimeNative)
+	te.m.ReleaseSlot(ref)
+	ref2, err := te.m.AcquireSlot(context.Background(), ownerRepo, "wt", proto.RuntimeNative)
+	if err != nil || ref2.Index != ref.Index {
+		t.Fatalf("%v %+v %+v", err, ref, ref2)
+	}
+	lockSlot(t, te, ref2)
+	probe := &repairProbe{err: errors.New("no container runtime to get root with (docker is not installed)")}
+	te.m.tun.repairOwner = probe.hook
+	next := map[string]string{"f.txt": "one", "g.txt": "two"}
+	putAll(t, te.m, next)
+	plan, err := te.m.Diff(context.Background(), ref2, manifestOf(next))
+	if err != nil {
+		t.Fatalf("Diff failed the job: %v", err)
+	}
+	if plan.Slot.Index == ref2.Index || plan.Slot.RepoID != ownerRepo {
+		t.Fatalf("plan slot %+v, want another slot than %+v", plan.Slot, ref2)
+	}
+	if probe.calls != 1 {
+		t.Fatalf("%d repairs", probe.calls)
+	}
+	// The new slot is the job's: it holds the manifest's files (the blobs
+	// were in the store, so Diff committed).
+	if !plan.Committed {
+		t.Fatalf("plan %+v: the new slot was not brought up to date", plan)
+	}
+	if b, err := os.ReadFile(filepath.Join(plan.Slot.Path, "g.txt")); err != nil || string(b) != "two" {
+		t.Fatalf("g.txt in the new slot: %q %v", b, err)
+	}
+	if _, err := te.m.pool.lookup(plan.Slot); err != nil {
+		t.Fatalf("the job's new slot is not its own: %v", err)
+	}
+	// The old one is out of use: another acquire never gets it, and it
+	// leaves room (SlotsPerRepo is 2: the new slot and one more).
+	old, _ := te.m.pool.lookup(ref2)
+	if old != nil {
+		t.Fatalf("the old slot is still the job's")
+	}
+	// A failure here is a wait for a place the cap does not give: bounded
+	// only so that failing does not hang the run.
+	wait, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	third, err := te.m.AcquireSlot(wait, ownerRepo, "wt3", proto.RuntimeNative)
+	if err != nil {
+		t.Fatalf("the unusable slot took a place of the cap: %v", err)
+	}
+	if third.Index == ref2.Index || third.Index == plan.Slot.Index {
+		t.Fatalf("third slot %d, old %d, new %d", third.Index, ref2.Index, plan.Slot.Index)
+	}
+	log := te.log.String()
+	for _, want := range []string{"no container runtime to get root with", "taken out of use", "the job got slot"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log lacks %q:\n%s", want, log)
+		}
+	}
+	// The reaper deletes it at once, not after the idle time.
+	got := te.m.pool.stale(24*time.Hour, nil)
+	if len(got) != 1 || got[0].index != ref2.Index {
+		t.Fatalf("stale: %d slots, want the unusable one", len(got))
+	}
+}
+
+// Commit cannot give another slot (the blobs it writes were sent for this
+// one's plan): it takes the slot out of use and answers ErrSlotUnusable,
+// which the daemon answers as "busy".
+func TestCommitOfAnUnrepairableSlotTakesItOutOfUse(t *testing.T) {
+	te := newTestEnv(t)
+	files := map[string]string{"f.txt": "one"}
+	ref := te.slot(ownerRepo, files, proto.RuntimeNative)
+	te.m.ReleaseSlot(ref)
+	ref2, err := te.m.AcquireSlot(context.Background(), ownerRepo, "wt", proto.RuntimeNative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := map[string]string{"f.txt": "one", "g.txt": "two"}
+	mf := manifestOf(next)
+	// Not stored: Diff plans only; Commit does the writing.
+	plan, err := te.m.Diff(context.Background(), ref2, mf)
+	if err != nil || plan.Committed || len(plan.Missing) == 0 {
+		t.Fatalf("plan %+v %v", plan, err)
+	}
+	putAll(t, te.m, next)
+	lockSlot(t, te, ref2)
+	te.m.tun.repairOwner = (&repairProbe{err: errors.New("no root")}).hook
+	err = te.m.Commit(context.Background(), ref2, mf)
+	if !errors.Is(err, ErrSlotUnusable) {
+		t.Fatalf("Commit: %v, want ErrSlotUnusable", err)
+	}
+	// The origin lets the reservation go after the "busy" answer.
+	te.m.ReleaseSlot(ref2)
+	third, err := te.m.AcquireSlot(context.Background(), ownerRepo, "wt", proto.RuntimeNative)
+	if err != nil || third.Index == ref2.Index {
+		t.Fatalf("after the commit, acquire gave %+v %v: the unusable slot %d must not come back", third, err, ref2.Index)
+	}
+}
+
+// With room for one slot per repo only, the unusable slot does not hold the
+// place: the job gets a new slot (its index is the next one).
+func TestDiffReplacesTheOnlySlotOfARepo(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, tun *tunables) { o.SlotsPerRepo = 1 })
+	files := map[string]string{"f.txt": "one"}
+	ref := te.slot(ownerRepo, files, proto.RuntimeNative)
+	te.m.ReleaseSlot(ref)
+	ref2, err := te.m.AcquireSlot(context.Background(), ownerRepo, "wt", proto.RuntimeNative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockSlot(t, te, ref2)
+	te.m.tun.repairOwner = (&repairProbe{err: errors.New("no root")}).hook
+	mf := manifestOf(files)
+	// With the one slot out of use, the replacement is a new index, which
+	// the cap allows (the unusable slot does not count), and it is empty.
+	plan, err := te.m.Diff(context.Background(), ref2, mf)
+	if err != nil || plan.Slot.Index == ref2.Index {
+		t.Fatalf("plan %+v %v", plan, err)
+	}
+}
+
+// A permission error on a slot the node's own user cannot even make (a
+// fresh slot) is not turned into a slot swap: it fails as before and counts.
+func TestDiffOfAFreshSlotWithAPermissionErrorFailsAsBefore(t *testing.T) {
+	te := newTestEnv(t)
+	ref, err := te.m.AcquireSlot(context.Background(), ownerRepo, "wt", proto.RuntimeNative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ref.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lockSlot(t, te, ref)
+	probe := &repairProbe{rep: ownerRepair{Changed: 1}}
+	te.m.tun.repairOwner = probe.hook
+	_, err = te.m.Diff(context.Background(), ref, manifestOf(map[string]string{"f": "x"}))
+	if err == nil || errors.Is(err, ErrSlotUnusable) || probe.calls != 0 {
+		t.Fatalf("err %v, repairs %d: want the plain failure", err, probe.calls)
+	}
+}
+
+// ---- the helper's op and its argv ----
+
+// The throwaway container of a host slot's repair mounts only that slot,
+// drops every capability but the three the walk needs, has no network and a
+// read-only root.
+func TestHostRepairContainerMountsOnlyThatSlot(t *testing.T) {
+	te := newTestEnv(t)
+	args := te.m.hostRepairArgs("kran-runner:x", "/state/slots/"+ownerRepo+"/0", ownerRepo+"/0")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--network none", "--cap-drop ALL", "--cap-add CHOWN", "--cap-add DAC_OVERRIDE", "--cap-add FOWNER", "--read-only",
+		"--security-opt no-new-privileges", "--pull=never", "type=bind,src=/state/slots/" + ownerRepo + "/0,dst=/slot/" + ownerRepo + "/0", "internal apply --base /slot"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the container lacks %q: %s", want, joined)
+		}
+	}
+	mounts := 0
+	for _, a := range args {
+		if strings.HasPrefix(a, "type=") {
+			mounts++
+		}
+		if strings.Contains(a, "docker.sock") || a == "--privileged" || a == "--network=host" {
+			t.Errorf("unexpected argument %q", a)
+		}
+	}
+	if mounts != 1 {
+		t.Errorf("%d mounts, want only the slot", mounts)
+	}
+}
+
+// The helper's repair op runs as root only: a helper run as a user refuses
+// and says so, and touches nothing.
+func TestApplyRepairOpRefusesToRunAsAUser(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("as root the op would really chown")
+	}
+	base := t.TempDir()
+	mkfile(t, filepath.Join(base, ownerRepo, "0", "f"), "f")
+	var out strings.Builder
+	var in strings.Builder
+	if err := writeAFJSON(&in, afReq, applyReq{Op: "repair", Slot: ownerRepo + "/0", Uid: os.Getuid() + 1, Gid: os.Getgid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := serveApply(base, strings.NewReader(in.String()), &out); err != nil {
+		t.Fatal(err)
+	}
+	_, payload, err := readAF(strings.NewReader(out.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not root: it refuses, saying so.
+	if !strings.Contains(string(payload), "repair needs root") {
+		t.Fatalf("first frame %s: want the refusal to run as a user", payload)
+	}
+}
