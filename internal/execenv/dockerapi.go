@@ -1,6 +1,7 @@
 package execenv
 
 import (
+	"archive/tar"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -232,4 +233,32 @@ func (s *supervisor) dockerStats(name string) (statsSample, bool) {
 	defer cancel()
 	st, err := api.stats(ctx, name)
 	return st, err == nil
+}
+
+// archiveFile reads one file of a container (running or stopped) through
+// the engine's archive API (`docker cp`), at most limit bytes; a path that
+// is not there is an error.
+func (d *dockerAPI) archiveFile(ctx context.Context, id, path string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/containers/"+url.PathEscape(id)+"/archive?path="+url.QueryEscape(path), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Transport: d.hc.Transport}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return nil, &dockerError{status: resp.StatusCode, msg: "archive " + path}
+	}
+	tr := tar.NewReader(resp.Body)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			return nil, err
+		}
+		if h.Typeflag == tar.TypeReg {
+			return io.ReadAll(io.LimitReader(tr, limit))
+		}
+	}
 }

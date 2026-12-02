@@ -19,20 +19,91 @@ import (
 // KILL that follows the grace cannot be forwarded. On 2026-12-02 such a
 // container ran on for twelve hours at one core. So when a container job
 // ends, for any reason, its supervisor stops through the engine (TERM, the
-// grace, then the engine's KILL) every container the job created in the
-// foreground (foregroundLabel) that still runs, unless something else may
+// grace, then the engine's KILL) every container the job created and
+// attached to (its foreground work: the job's proxy passed an attach stream
+// to it, attachRecord; the create cannot tell, `compose up -d` and `docker
+// create` ask to attach too) that still runs, unless something else may
 // still need it: a restart policy or kran.keep (kept on purpose), an exec
-// running in it, or another running container on one of its user-defined
-// networks, in its network namespace or on one of its named volumes.
+// running in it, another job's open attach to it, or another running
+// container on one of its user-defined networks, in its network namespace
+// or on one of its named volumes.
 // Stopping a container someone needs is the worse failure; one left running
 // is named by the node at once (leftctr.go).
 
 const (
 	// jobCtrEndGraceMax bounds the engine's grace per container.
 	jobCtrEndGraceMax = 10 * time.Second
-	// jobCtrEndBudget bounds the whole step, whatever the engine does.
-	jobCtrEndBudget = 45 * time.Second
+	// attachFile is a job's attach record in its job dir (and, for a
+	// container job, in its container: ctrAttachFile).
+	attachFile    = "attached"
+	ctrAttachFile = "/run/kran/docker/attached"
 )
+
+// attachReadMax bounds reading attach records; attachRecordMax one record.
+const (
+	attachReadMax   = 10 * time.Second
+	attachRecordMax = 1 << 20
+)
+
+// jobCtrEndBudget bounds the whole step, whatever the engine does (a var:
+// tests shorten it).
+var jobCtrEndBudget = 45 * time.Second
+
+// attaches is an attach record read: every container ref the job attached
+// to, and the refs with an attach still open.
+type attaches struct {
+	ever []string
+	open map[string]int
+}
+
+func parseAttaches(b []byte) attaches {
+	a := attaches{open: map[string]int{}}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(b), "\n") {
+		ev, ref, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok || ref == "" {
+			continue
+		}
+		switch ev {
+		case "attach":
+			if !seen[ref] {
+				seen[ref] = true
+				a.ever = append(a.ever, ref)
+			}
+			a.open[ref]++
+		case "detach":
+			if a.open[ref] > 0 {
+				a.open[ref]--
+			}
+		}
+	}
+	return a
+}
+
+// refIs reports whether ref (as a client named it: an id, a prefix of
+// one, or a name) is the container id/name.
+func refIs(ref, id, name string) bool {
+	ref = strings.TrimPrefix(ref, "/")
+	return ref == id || ref == name || len(ref) >= 4 && strings.HasPrefix(id, ref)
+}
+
+func (a attaches) attached(id, name string) bool {
+	for _, r := range a.ever {
+		if refIs(r, id, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a attaches) openTo(id, name string) bool {
+	for r, n := range a.open {
+		if n > 0 && refIs(r, id, name) {
+			return true
+		}
+	}
+	return false
+}
 
 // jobCtrEnd is what endJobContainers did with one container.
 type jobCtrEnd struct {
@@ -42,9 +113,11 @@ type jobCtrEnd struct {
 }
 
 // endJobContainers stops the foreground containers job created that still
-// run, as the rule above says; grace is the job's kill grace (at most
-// jobCtrEndGraceMax). It never blocks longer than jobCtrEndBudget.
-func endJobContainers(ctx context.Context, api *dockerAPI, job string, grace time.Duration) []jobCtrEnd {
+// run, as the rule above says: own is the job's attach record, held the
+// records of the node's other running jobs (by job id); grace is the job's
+// kill grace (at most jobCtrEndGraceMax). It never blocks longer than
+// jobCtrEndBudget.
+func endJobContainers(ctx context.Context, api *dockerAPI, job string, grace time.Duration, own attaches, held map[string]attaches) []jobCtrEnd {
 	if api == nil || job == "" {
 		return nil
 	}
@@ -61,7 +134,7 @@ func endJobContainers(ctx context.Context, api *dockerAPI, job string, grace tim
 		if c.State != "running" && c.State != "paused" && c.State != "restarting" {
 			continue
 		}
-		if c.Labels[createdByLabel] == job && c.Labels[foregroundLabel] == "1" {
+		if c.Labels[createdByLabel] == job && own.attached(c.ID, strings.TrimPrefix(firstName(c.Names), "/")) {
 			mine = append(mine, c)
 		} else {
 			others = append(others, c)
@@ -81,6 +154,8 @@ func endJobContainers(ctx context.Context, api *dockerAPI, job string, grace tim
 			r.Why = "left running: kept on purpose (" + proto.KeptOnPurpose(in.HostConfig.RestartPolicy.Name, in.Config.Labels) + ")"
 		case len(in.ExecIDs) > 0:
 			r.Why = "left running: a docker exec runs in it"
+		case heldBy(held, c.ID, r.Name) != "":
+			r.Why = "left running: job " + heldBy(held, c.ID, r.Name) + " holds a docker attach to it"
 		default:
 			r.Why = sharedWith(c, others)
 		}
@@ -102,6 +177,21 @@ func endJobContainers(ctx context.Context, api *dockerAPI, job string, grace tim
 // sharedWith says which other running container uses something of c: one
 // of its user-defined networks, its network namespace (either way), or one
 // of its named volumes; "" for none.
+// heldBy is a job of others with an attach to the container still open.
+func heldBy(others map[string]attaches, id, name string) string {
+	jobs := make([]string, 0, len(others))
+	for j := range others {
+		jobs = append(jobs, j)
+	}
+	sort.Strings(jobs)
+	for _, j := range jobs {
+		if others[j].openTo(id, name) {
+			return j
+		}
+	}
+	return ""
+}
+
 func sharedWith(c containerSummary, others []containerSummary) string {
 	vols := map[string]bool{}
 	for _, m := range c.Mounts {

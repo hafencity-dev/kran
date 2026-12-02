@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -179,23 +180,58 @@ func rewriteCreateContainer(maps []dockerMap, score int, body []byte) ([]byte, b
 // (lefttrim.go).
 const createdByLabel = "kran.created_by"
 
-// foregroundLabel marks a container the job created attached to its
-// output, as a foreground `docker run` does (AttachStdout, AttachStderr or
-// AttachStdin in the create call); `docker run -d`, `compose up -d`,
-// testcontainers and lk testdb create detached and are never marked. A
-// label is fixed at create: the mark cannot be lost (SPEC §6.8).
+// foregroundLabel was the mark of a foreground container at its create;
+// the create cannot tell (`compose up -d` and `docker create` ask to attach
+// too, review of 15dcf46 F-1), so a job's foreground containers are the
+// ones its proxy passed an attach stream to (attachRecord). The proxy owns
+// the key: a job's own kran.foreground is dropped at create (F-5).
 const foregroundLabel = "kran.foreground"
 
-// attachedCreate reports whether a create call asks to attach the
-// container's stdin, stdout or stderr.
-func attachedCreate(top map[string]json.RawMessage) bool {
-	for _, k := range []string{"AttachStdout", "AttachStderr", "AttachStdin"} {
-		var v bool
-		if raw, ok := top[k]; ok && json.Unmarshal(raw, &v) == nil && v {
-			return true
-		}
+// attachRe is an attach call: POST /containers/{ref}/attach (docker run,
+// start -a, attach, compose up without -d, compose run) and its websocket
+// form.
+var attachRe = regexp.MustCompile(`^(/v[0-9.]+)?/containers/([^/]+)/attach(/ws)?$`)
+
+// attachedRef is the container a request attaches a stream to ("" for
+// none): stream=1 and stdin, stdout or stderr. `docker logs -f` is not an
+// attach.
+func attachedRef(req *http.Request) string {
+	m := attachRe.FindStringSubmatch(req.URL.Path)
+	if m == nil {
+		return ""
 	}
-	return false
+	q := req.URL.Query()
+	on := func(k string) bool { v := q.Get(k); return v == "1" || strings.EqualFold(v, "true") }
+	if !on("stream") || !(on("stdin") || on("stdout") || on("stderr")) {
+		return ""
+	}
+	return m[2]
+}
+
+// attachRecord appends the job's attaches to a file, one line each:
+// "attach <ref>" when the proxy passes an attach stream on, "detach <ref>"
+// when that connection ends (jobctrend.go reads it).
+type attachRecord struct {
+	mu     sync.Mutex
+	path   string
+	onNote func() // tests: after each line
+}
+
+func (r *attachRecord) note(ev, ref string) {
+	if r == nil || r.path == "" || ref == "" || strings.ContainsAny(ref, " \n") {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f, err := os.OpenFile(r.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	f.WriteString(ev + " " + ref + "\n")
+	f.Close()
+	if r.onNote != nil {
+		r.onNote()
+	}
 }
 
 // rewriteCreate is rewriteCreateContainer for job (its ID, "" for none):
@@ -247,11 +283,6 @@ func rewriteCreateSet(maps []dockerMap, score int, job, cpuset, parent string, b
 			labels = map[string]string{}
 		}
 		labels[createdByLabel] = job
-		if attachedCreate(top) {
-			// A foreground `docker run` (or compose run): its only client is
-			// the job's own CLI; the job's end ends it (jobctrend.go).
-			labels[foregroundLabel] = "1"
-		}
 		top["Labels"], _ = json.Marshal(labels)
 		labelled = true
 	}
@@ -630,6 +661,7 @@ func DockerProxy(args []string) int {
 	fs := flag.NewFlagSet("docker-proxy", flag.ContinueOnError)
 	listen := fs.String("listen", "", "socket to serve")
 	upstream := fs.String("upstream", "", "Docker's socket")
+	record := fs.String("record", "", "file the job's attaches are appended to")
 	if err := fs.Parse(args); err != nil || *listen == "" || *upstream == "" {
 		fmt.Fprintln(os.Stderr, "usage: kran internal docker-proxy --listen <socket> --upstream <socket>")
 		return 2
@@ -656,7 +688,7 @@ func DockerProxy(args []string) int {
 		return 1
 	}
 	os.Chmod(*listen, 0o660)
-	serveDockerProxyWith(ln, *upstream, maps, score, os.Getenv("KRAN_JOB_ID"), proxyCPUSet(os.Getenv("KRAN_INIT_CPUSET")), proxyParent(os.Getenv("KRAN_INIT_CGROUP_PARENT")))
+	serveDockerProxyRec(ln, *upstream, maps, score, os.Getenv("KRAN_JOB_ID"), proxyCPUSet(os.Getenv("KRAN_INIT_CPUSET")), proxyParent(os.Getenv("KRAN_INIT_CGROUP_PARENT")), &attachRecord{path: *record})
 	return 1
 }
 
@@ -674,6 +706,11 @@ func serveDockerProxyFor(ln net.Listener, upstream string, maps []dockerMap, sco
 // serveDockerProxyWith is serveDockerProxyFor with the job's CPU pool: what
 // it creates runs on the pool's CPUs too (rewriteCreateSet).
 func serveDockerProxyWith(ln net.Listener, upstream string, maps []dockerMap, score int, job, cpuset, parent string) {
+	serveDockerProxyRec(ln, upstream, maps, score, job, cpuset, parent, nil)
+}
+
+// serveDockerProxyRec is serveDockerProxyWith with the job's attach record.
+func serveDockerProxyRec(ln net.Listener, upstream string, maps []dockerMap, score int, job, cpuset, parent string, rec *attachRecord) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -684,7 +721,7 @@ func serveDockerProxyWith(ln net.Listener, upstream string, maps []dockerMap, sc
 			}
 			return
 		}
-		go proxyDockerConn(c, upstream, maps, score, job, cpuset, parent)
+		go proxyDockerConnRec(c, upstream, maps, score, job, cpuset, parent, rec)
 	}
 }
 
@@ -695,6 +732,12 @@ func serveDockerProxyWith(ln net.Listener, upstream string, maps []dockerMap, sc
 // to ask opens a new connection, whose first request is parsed again.
 // Upgraded connections (attach, exec) carry no further requests.
 func proxyDockerConn(c net.Conn, upstream string, maps []dockerMap, score int, job, cpuset, parent string) {
+	proxyDockerConnRec(c, upstream, maps, score, job, cpuset, parent, nil)
+}
+
+// proxyDockerConnRec is proxyDockerConn that notes an attach stream it
+// passes on in rec, and its end.
+func proxyDockerConnRec(c net.Conn, upstream string, maps []dockerMap, score int, job, cpuset, parent string, rec *attachRecord) {
 	defer c.Close()
 	// A request kran cannot handle must not end the job's proxy (and with
 	// it the job's Docker): it ends this connection only.
@@ -719,6 +762,10 @@ func proxyDockerConn(c net.Conn, upstream string, maps []dockerMap, score int, j
 	// the upgraded protocol; anywhere else Docker answers and closes, so a
 	// second request on the connection never reaches Docker unread.
 	req.Close = true
+	if ref := attachedRef(req); ref != "" && rec != nil {
+		rec.note("attach", ref)
+		defer rec.note("detach", ref)
+	}
 	if err := req.Write(up); err != nil {
 		return
 	}

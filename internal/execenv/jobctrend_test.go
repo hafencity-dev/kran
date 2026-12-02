@@ -1,8 +1,12 @@
 package execenv
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,9 +17,10 @@ import (
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
-// A foreground `docker run` asks the create call to attach its output; the
-// proxy marks it. `docker run -d` does not, and is never marked.
-func TestTheProxyMarksAForegroundCreate(t *testing.T) {
+// The create call cannot say foreground (`compose up -d` and `docker
+// create` ask to attach too, review of 15dcf46 F-1): the proxy marks
+// nothing at create, and drops a job's own kran.foreground (F-5).
+func TestTheProxyMarksNothingAtCreate(t *testing.T) {
 	labels := func(body string) map[string]string {
 		t.Helper()
 		out, _, err := rewriteCreate(nil, 0, "j-fg", []byte(body))
@@ -27,56 +32,119 @@ func TestTheProxyMarksAForegroundCreate(t *testing.T) {
 		return v.Labels
 	}
 	for _, body := range []string{
-		`{"Image":"x","AttachStdout":true,"AttachStderr":true}`, // docker run
-		`{"Image":"x","AttachStdin":true}`,                      // docker run -i, its output elsewhere
+		`{"Image":"x","AttachStdout":true,"AttachStderr":true}`, // docker run, docker create, compose up (-d), compose create
+		`{"Image":"x","AttachStdin":true}`,                      // docker run -i
 	} {
-		if l := labels(body); l[foregroundLabel] != "1" || l[createdByLabel] != "j-fg" {
+		l := labels(body)
+		if _, has := l[foregroundLabel]; has || l[createdByLabel] != "j-fg" {
 			t.Fatalf("%s: labels %v", body, l)
 		}
 	}
-	for _, body := range []string{
-		`{"Image":"x","AttachStdout":false,"AttachStderr":false,"AttachStdin":false}`, // docker run -d
-		`{"Image":"x"}`, // an API client that creates detached
-	} {
-		if l := labels(body); l[foregroundLabel] != "" || l[createdByLabel] != "j-fg" {
-			t.Fatalf("%s: labels %v", body, l)
+}
+
+// What makes a container the job's foreground work is an attach stream its
+// proxy passes on: `docker run`, `start -a`, `attach`, `compose up`
+// without -d, `compose run`. `docker logs -f` and a plain start are not.
+// The record holds the attach and, when the connection ends, its detach.
+func TestAnAttachIsWhatMakesAContainerForeground(t *testing.T) {
+	eng, api := newLeftEngine(t)
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "docker.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	noted := make(chan struct{}, 16)
+	rec := &attachRecord{path: filepath.Join(dir, "attached"), onNote: func() { noted <- struct{}{} }}
+	go serveDockerProxyRec(ln, api.sock, nil, 0, "j-fg", "", "", rec)
+	call := func(method, uri string) {
+		t.Helper()
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatal(err)
 		}
+		fmt.Fprintf(c, "%s %s HTTP/1.1\r\nHost: docker\r\nContent-Length: 0\r\n\r\n", method, uri)
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		c.Close()
+	}
+	call("POST", "/v1.47/containers/abc123def4567/attach?stderr=1&stdout=1&stream=1") // docker run, start -a, compose up
+	call("POST", "/v1.47/containers/srv/attach?stdin=1&stream=1")                     // docker attach by name
+	call("GET", "/v1.47/containers/logs-only/logs?follow=1&stdout=1")                 // docker logs -f
+	call("POST", "/v1.47/containers/not-a-stream/attach?stdout=1&logs=1&stream=0")    // a read of the logs through attach
+	for i := 0; i < 4; i++ {                                                          // two attaches, and their detaches once the proxy saw each connection end
+		<-noted
+	}
+	b, _ := os.ReadFile(rec.path)
+	a := parseAttaches(b)
+	if strings.Join(a.ever, " ") != "abc123def4567 srv" || a.openTo("abc123def4567xyz", "") || a.openTo("", "srv") {
+		t.Fatalf("record %q: ever %v open %v", b, a.ever, a.open)
+	}
+	if !a.attached("abc123def4567xyz", "web") || !a.attached("zzz", "srv") || a.attached("logs-only", "logs-only") || a.attached("not-a-stream", "not-a-stream") {
+		t.Fatalf("attached: %+v", a)
+	}
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	if len(eng.attaches) != 3 {
+		t.Fatalf("engine got %v", eng.attaches)
 	}
 }
 
 // jobEndCase is a fake engine with the containers of a job that ended
-// (j-end) and of others.
+// (j-end) and of others; fgAttaches is j-end's record of the ones it
+// attached to.
 func jobEndCase(t *testing.T) (*leftEngine, *dockerAPI) {
 	t.Helper()
 	eng, api := newLeftEngine(t)
-	fg := func(id string) map[string]string {
-		return map[string]string{createdByLabel: "j-end", foregroundLabel: "1"}
+	by := map[string]string{createdByLabel: "j-end"}
+	lbl := func(extra map[string]string) map[string]string {
+		out := map[string]string{createdByLabel: "j-end"}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
 	}
-	eng.add(&fakeCtr{id: "fg00000000000001", name: "measure-1", labels: fg("1"), running: true})
-	eng.add(&fakeCtr{id: "det0000000000001", name: "testpg", labels: map[string]string{createdByLabel: "j-end"}, running: true})
-	eng.add(&fakeCtr{id: "rst0000000000001", name: "fg-restart", labels: fg("2"), running: true, restart: "unless-stopped"})
-	eng.add(&fakeCtr{id: "kep0000000000001", name: "fg-keep", labels: map[string]string{createdByLabel: "j-end", foregroundLabel: "1", proto.KeepLabel: "the bench db"}, running: true})
-	eng.add(&fakeCtr{id: "exe0000000000001", name: "fg-exec", labels: fg("3"), running: true, execs: []string{"e1"}})
-	eng.add(&fakeCtr{id: "net0000000000001", name: "fg-net", labels: fg("4"), running: true, networks: []string{"bridge", "e2e"}})
+	eng.add(&fakeCtr{id: "fg00000000000001", name: "measure-1", labels: lbl(nil), running: true})
+	eng.add(&fakeCtr{id: "det0000000000001", name: "testpg", labels: lbl(nil), running: true})
+	eng.add(&fakeCtr{id: "cmp0000000000001", name: "proj-web-1", labels: lbl(map[string]string{"com.docker.compose.project": "proj"}), running: true})
+	eng.add(&fakeCtr{id: "own0000000000001", name: "says-foreground", labels: lbl(map[string]string{foregroundLabel: "1"}), running: true})
+	eng.add(&fakeCtr{id: "rst0000000000001", name: "fg-restart", labels: lbl(nil), running: true, restart: "unless-stopped"})
+	eng.add(&fakeCtr{id: "kep0000000000001", name: "fg-keep", labels: lbl(map[string]string{proto.KeepLabel: "the bench db"}), running: true})
+	eng.add(&fakeCtr{id: "exe0000000000001", name: "fg-exec", labels: lbl(nil), running: true, execs: []string{"e1"}})
+	eng.add(&fakeCtr{id: "net0000000000001", name: "fg-net", labels: lbl(nil), running: true, networks: []string{"bridge", "e2e"}})
 	eng.add(&fakeCtr{id: "cli0000000000001", name: "e2e-client", running: true, networks: []string{"e2e"}})
-	eng.add(&fakeCtr{id: "vol0000000000001", name: "fg-vol", labels: fg("5"), running: true, volumes: []string{"pgdata"}})
+	eng.add(&fakeCtr{id: "vol0000000000001", name: "fg-vol", labels: lbl(nil), running: true, volumes: []string{"pgdata"}})
 	eng.add(&fakeCtr{id: "vcl0000000000001", name: "pg-reader", running: true, volumes: []string{"pgdata"}})
-	eng.add(&fakeCtr{id: "nsx0000000000001", name: "fg-ns", labels: fg("6"), running: true})
+	eng.add(&fakeCtr{id: "nsx0000000000001", name: "fg-ns", labels: lbl(nil), running: true})
 	eng.add(&fakeCtr{id: "nsc0000000000001", name: "ns-sidecar", running: true, netMode: "container:nsx0000000000001"})
-	eng.add(&fakeCtr{id: "oth0000000000001", name: "other-job-fg", labels: map[string]string{createdByLabel: "j-other", foregroundLabel: "1"}, running: true})
-	eng.add(&fakeCtr{id: "dne0000000000001", name: "fg-done", labels: fg("7")})
-	eng.add(&fakeCtr{id: "ref0000000000001", name: "fg-confined", labels: fg("8"), running: true})
+	eng.add(&fakeCtr{id: "hld0000000000001", name: "fg-held", labels: lbl(nil), running: true})
+	eng.add(&fakeCtr{id: "oth0000000000001", name: "other-job-fg", labels: map[string]string{createdByLabel: "j-other"}, running: true})
+	eng.add(&fakeCtr{id: "dne0000000000001", name: "fg-done", labels: by})
+	eng.add(&fakeCtr{id: "ref0000000000001", name: "fg-confined", labels: lbl(nil), running: true})
 	eng.refuse["ref0000000000001"] = "cannot stop container: permission denied"
 	return eng, api
 }
 
-// At a job's end its foreground containers that still run are stopped
-// through the engine, with the job's grace; none that something else may
-// still need, none it ran detached, none of another job.
+// j-end's attach record: what it ran in the foreground (by id, short id
+// and name, as clients name them), and nothing of what it ran detached.
+const fgAttaches = "attach fg00000000000001\ndetach fg00000000000001\nattach rst0000000000001\nattach kep000000\nattach fg-exec\n" +
+	"attach net0000000000001\nattach vol0000000000001\nattach nsx0000000000001\nattach fg-held\nattach dne0000000000001\n" +
+	"attach ref0000000000001\nattach other-job-fg\n"
+
+// At a job's end the containers it attached to that still run are stopped
+// through the engine, with the job's grace; none it only created and
+// started (a detached server, a compose stack up -d), none that says
+// foreground of itself, none something else may still need (another job's
+// open attach among them), none of another job.
 func TestAJobsForegroundContainersEndWithIt(t *testing.T) {
 	eng, api := jobEndCase(t)
+	held := map[string]attaches{"j-two": parseAttaches([]byte("attach fg-held\n")), "j-three": parseAttaches([]byte("attach measure-1\ndetach measure-1\n"))}
 	got := map[string]jobCtrEnd{}
-	for _, r := range endJobContainers(context.Background(), api, "j-end", 3*time.Second) {
+	for _, r := range endJobContainers(context.Background(), api, "j-end", 3*time.Second, parseAttaches([]byte(fgAttaches)), held) {
 		got[r.Name] = r
 	}
 	eng.mu.Lock()
@@ -86,7 +154,7 @@ func TestAJobsForegroundContainersEndWithIt(t *testing.T) {
 	if want := []string{"fg00000000000001?t=3", "ref0000000000001?t=3"}; strings.Join(stops, " ") != strings.Join(want, " ") {
 		t.Fatalf("stops asked: %v, want %v", stops, want)
 	}
-	if !got["measure-1"].Stopped || eng.has("fg00000000000001") && eng.ctrs["fg00000000000001"].running {
+	if !got["measure-1"].Stopped {
 		t.Fatalf("measure-1: %+v", got["measure-1"])
 	}
 	for name, why := range map[string]string{
@@ -96,13 +164,14 @@ func TestAJobsForegroundContainersEndWithIt(t *testing.T) {
 		"fg-net":      "left running: the running container e2e-client is on its network e2e",
 		"fg-vol":      "left running: the running container pg-reader uses its volume pgdata",
 		"fg-ns":       "left running: the running container ns-sidecar shares its network namespace",
+		"fg-held":     "left running: job j-two holds a docker attach to it",
 		"fg-confined": "the engine did not stop it: cannot stop container: permission denied",
 	} {
 		if r := got[name]; r.Stopped || r.Why != why {
 			t.Errorf("%s: %+v, want %q", name, r, why)
 		}
 	}
-	for _, name := range []string{"testpg", "other-job-fg", "fg-done", "e2e-client"} {
+	for _, name := range []string{"testpg", "proj-web-1", "says-foreground", "other-job-fg", "fg-done", "e2e-client"} {
 		if _, ok := got[name]; ok {
 			t.Errorf("%s was looked at: %+v", name, got[name])
 		}
@@ -112,7 +181,7 @@ func TestAJobsForegroundContainersEndWithIt(t *testing.T) {
 // The grace is the job's, at most ten seconds.
 func TestTheEnginesGraceIsBounded(t *testing.T) {
 	eng, api := jobEndCase(t)
-	endJobContainers(context.Background(), api, "j-end", time.Hour)
+	endJobContainers(context.Background(), api, "j-end", time.Hour, parseAttaches([]byte(fgAttaches)), nil)
 	eng.mu.Lock()
 	defer eng.mu.Unlock()
 	if len(eng.stops) == 0 || !strings.HasSuffix(eng.stops[0], "?t=10") {
@@ -120,20 +189,48 @@ func TestTheEnginesGraceIsBounded(t *testing.T) {
 	}
 }
 
-// The supervisor stops them when the job's container step is over, before
-// the job's end is written (a rerun never meets them).
+// The supervisor copies a container step's attach record out of its
+// container before removing it, reads the other running jobs' records (a
+// native job's in its job dir, a container job's in its container), and
+// stops the job's foreground containers.
 func TestTheSupervisorEndsThemWithTheJobsContainer(t *testing.T) {
-	eng, api := jobEndCase(t)
+	e := newLeftEnv(t)
+	eng := e.eng
+	for _, c := range []*fakeCtr{
+		{id: "fg00000000000001", name: "measure-1", labels: map[string]string{createdByLabel: "j-end"}, running: true},
+		{id: "fg00000000000002", name: "held-by-native", labels: map[string]string{createdByLabel: "j-end"}, running: true},
+		{id: "fg00000000000003", name: "held-by-ctr", labels: map[string]string{createdByLabel: "j-end"}, running: true},
+		{id: "det0000000000001", name: "testpg", labels: map[string]string{createdByLabel: "j-end"}, running: true},
+		{id: "jobctr-two00001", name: "kran-job-two", labels: map[string]string{"kran.job": "j-ctr", "kran.ns": "kran-test"}, running: true},
+	} {
+		eng.add(c)
+	}
+	eng.mu.Lock()
+	eng.archive = map[string]map[string]string{
+		"kran-job-j-end":  {ctrAttachFile: "attach fg00000000000001\nattach held-by-native\nattach held-by-ctr\n"},
+		"jobctr-two00001": {ctrAttachFile: "attach held-by-ctr\n"},
+	}
+	eng.mu.Unlock()
+	e.running(t, "j-native")
+	os.WriteFile(filepath.Join(e.m.l.job("j-native"), attachFile), []byte("attach held-by-native\n"), 0o600)
+	dir := e.m.l.job("j-end")
+	os.MkdirAll(dir, 0o700)
 	var logged []string
-	s := &supervisor{spec: superSpec{JobID: "j-end", KillGrace: 2 * time.Second, Docker: &dockerStep{CLI: "true", API: api.sock}},
-		logf: func(f string, a ...any) { logged = append(logged, f) }}
+	s := &supervisor{dir: dir, spec: superSpec{JobID: "j-end", KillGrace: 2 * time.Second, Docker: &dockerStep{CLI: "true", API: e.m.dk.api.sock}},
+		logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}
 	res := stepResult{}
 	s.dockerFinish("kran-job-j-end", &res)
-	if eng.ctrs["fg00000000000001"].running {
-		t.Fatalf("the foreground container still runs; log %v", logged)
+	s.endJobContainers()
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	if eng.ctrs["fg00000000000001"].running || !eng.ctrs["det0000000000001"].running ||
+		!eng.ctrs["fg00000000000002"].running || !eng.ctrs["fg00000000000003"].running {
+		t.Fatalf("running: measure-1 %v testpg %v held-by-native %v held-by-ctr %v; log %v", eng.ctrs["fg00000000000001"].running,
+			eng.ctrs["det0000000000001"].running, eng.ctrs["fg00000000000002"].running, eng.ctrs["fg00000000000003"].running, logged)
 	}
-	if eng.ctrs["det0000000000001"].running == false {
-		t.Fatal("the detached container was stopped")
+	b, _ := os.ReadFile(filepath.Join(dir, attachFile))
+	if !strings.Contains(string(b), "attach fg00000000000001") {
+		t.Fatalf("the job dir's record: %q", b)
 	}
 }
 

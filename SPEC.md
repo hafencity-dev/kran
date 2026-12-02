@@ -3763,30 +3763,40 @@ cache, as an older target does.
   VM ended first, every time, beside lenders at 100. A container created
   before this rule keeps its score (Docker cannot change it): it is
   recreated once to get 0.
-* *A job's foreground containers end with the job.* A foreground `docker
-  run` in a job (the create asks to attach its stdout, stderr or stdin) is
-  marked by the proxy `kran.foreground=1`; `docker run -d`, `compose up
-  -d`, testcontainers and `lk testdb` create detached and are never marked.
-  When the job ends, for any reason, kran's TERM reaches the job's docker
-  CLI, never the container: the CLI forwards it, and a PID 1 without a TERM
-  handler ignores it; the KILL after the grace cannot be forwarded (on
-  2026-12-02 such a container, `--rm` and piped into `tail`, ran on for
-  twelve hours). So the supervisor, after the job's own container is gone
-  and before the job's end is written, stops through the engine each
-  marked container of the job that still runs (`POST /containers/{id}/stop`
-  with the job's grace, at most 10 s; the engine's KILL after it; 45 s for
-  all): never one kept on purpose (a restart policy, `kran.keep`), one an
-  exec runs in, or one another running container shares a user-defined
-  network, a network namespace or a named volume with. A `--rm` container
-  is then removed by the engine; another stays stopped. A rerun of an
-  evicted job starts only after this. A native job's containers carry no
-  label (no proxy) and are not stopped. A container that still runs after
-  its job ended and is not kept on purpose is named at once (the scan is
-  made due by the job's end; the reaper runs every 30 s): `kran status`
-  "1 container still runs after its job ended", `kran doctor` "<name>
-  (created by job X, its job ended (canceled) 12 minutes ago): still
-  running after its job ended …" (`left_containers[].recent`,
-  `creator_state`).
+* *A job's foreground containers end with the job.* A job's foreground
+  container is one it created through kran's proxy and attached to: the
+  proxy passed an attach stream for it (`docker run` without -d, `docker
+  start -a`, `docker attach`, `compose up` without -d, `compose run`). The
+  create cannot tell: `compose up -d`, `compose create` and `docker create`
+  ask to attach too (review of 15dcf46, F-1). `docker logs -f`, a plain
+  `docker start` and `compose up -d` attach nothing. A label cannot change
+  after create, so the proxy keeps a record: `attach <ref>` when it passes
+  an attach on, `detach <ref>` when that connection ends. A native job's
+  record is in its job dir; kran's proxy in a container job writes
+  `/run/kran/docker/attached` in the job's container, and the supervisor
+  copies it into the job dir through the engine (`docker cp`) before it
+  removes that container. The mark stays once made: a client that detaches
+  or dies while the job lives leaves the container the job's foreground
+  work. When the job ends, for any reason, kran's TERM reaches the job's
+  docker CLI, never the container: the CLI forwards it, and a PID 1 without
+  a TERM handler ignores it; the KILL after the grace cannot be forwarded
+  (on 2026-12-02 such a container, `--rm` and piped into `tail`, ran on for
+  twelve hours). So the supervisor stops through the engine each
+  container the job attached to that still runs (`POST
+  /containers/{id}/stop` with the job's grace, at most 10 s; the engine's
+  KILL after it; 45 s for all): never one kept on purpose (a restart
+  policy, `kran.keep`), one an exec runs in, one another running job holds
+  an attach to (read from the other jobs' records: native ones in their
+  job dirs, container ones in their running containers), or one another
+  running container shares a user-defined network, a network namespace or
+  a named volume with. A `--rm` container is then removed by the engine;
+  another stays stopped. A rerun of an evicted job starts only after this.
+  A container that still runs after its job ended and is not kept on
+  purpose is named at once (the scan is made due by the job's end; the
+  reaper runs every 30 s): `kran status` "1 container still runs after its
+  job ended", `kran doctor` "<name> (created by job X, its job ended
+  (canceled) 12 minutes ago): still running after its job ended …"
+  (`left_containers[].recent`, `creator_state`).
 * *Containers jobs leave behind.* kran removes no other container a job
   created through its proxy by itself: the proxy sees only the create, and
   a later job may rely on a server an earlier one made. The node reads them every

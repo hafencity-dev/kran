@@ -1,12 +1,16 @@
 package execenv
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +53,10 @@ type leftEngine struct {
 	fails map[string]int
 	// stops: every stop asked, "<id>?<query>".
 	stops []string
+	// archive: a file in a container the archive API serves, by id then
+	// path; attaches: every attach asked, "<ref>?<query>".
+	archive  map[string]map[string]string
+	attaches []string
 }
 
 type fakeCtr struct {
@@ -110,6 +118,9 @@ func (e *leftEngine) has(id string) bool {
 }
 
 func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
+	if m := regexp.MustCompile(`^/v[0-9.]+(/.*)$`).FindStringSubmatch(r.URL.Path); m != nil {
+		r.URL.Path = m[1] // the engine's versioned API is the same API
+	}
 	if r.Method == http.MethodGet && r.URL.Path == "/events" {
 		e.serveEvents(w, r)
 		return
@@ -235,6 +246,24 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(e.ctrs, c.id)
 		w.WriteHeader(http.StatusNoContent)
+	case len(parts) == 3 && parts[0] == "containers" && r.Method == http.MethodGet && parts[2] == "archive":
+		content, ok := e.archive[parts[1]][r.URL.Query().Get("path")]
+		if !ok {
+			fail(404, "Could not find the file in container "+parts[1])
+			return
+		}
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		tw.WriteHeader(&tar.Header{Name: path.Base(r.URL.Query().Get("path")), Mode: 0o600, Size: int64(len(content)), Typeflag: tar.TypeReg})
+		tw.Write([]byte(content))
+		tw.Close()
+		w.Header().Set("Content-Type", "application/x-tar")
+		w.Write(buf.Bytes())
+	case len(parts) == 3 && parts[0] == "containers" && r.Method == http.MethodPost && parts[2] == "attach":
+		e.attaches = append(e.attaches, parts[1]+"?"+r.URL.RawQuery)
+		w.WriteHeader(http.StatusOK)
+	case len(parts) == 3 && parts[0] == "containers" && r.Method == http.MethodGet && parts[2] == "logs":
+		w.WriteHeader(http.StatusOK)
 	default:
 		e.t.Errorf("unexpected engine request %s %s", r.Method, r.URL.RequestURI())
 		http.NotFound(w, r)
