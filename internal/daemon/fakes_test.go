@@ -539,9 +539,16 @@ type fakeExec struct {
 	putBlobGate               chan struct{}
 	commitStalls              int // the next this many Commits wait for their context to end (a saturated disk)
 	commitCalls               int
-	putBlobErr                error         // PutBlob fails with it (disk full)
-	commitHold                time.Duration // a stalled Commit ignores its context this long (the host path commitLocal does)
-	startGate                 chan struct{} // Start blocks until closed (nil = no wait); starting counts entries
+	// diffFails: the next Diffs fail with these errors, one each (a slot
+	// kran took out of use: execenv.ErrSlotUnusable). diffSwap: Diff gives
+	// the job another slot than it asked for and says so in the plan.
+	// startSlot: the slot of the last Start.
+	diffFails  []error
+	diffSwap   *proto.SlotRef
+	startSlot  proto.SlotRef
+	putBlobErr error         // PutBlob fails with it (disk full)
+	commitHold time.Duration // a stalled Commit ignores its context this long (the host path commitLocal does)
+	startGate  chan struct{} // Start blocks until closed (nil = no wait); starting counts entries
 	// startsInFlight: Start calls that have not returned yet.
 	startsInFlight atomic.Int64
 	// endBeforeStart: Start succeeds but the job ends with this exit
@@ -662,7 +669,15 @@ func (x *fakeExec) Diff(ctx context.Context, slot proto.SlotRef, m *proto.Manife
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.diffed = append(x.diffed, m)
+	if len(x.diffFails) > 0 {
+		err := x.diffFails[0]
+		x.diffFails = x.diffFails[1:]
+		return proto.SyncPlan{Slot: slot}, err
+	}
 	plan := proto.SyncPlan{Slot: slot}
+	if x.diffSwap != nil {
+		plan.Slot = *x.diffSwap
+	}
 	seen := map[string]bool{}
 	for _, e := range m.Entries {
 		if e.Hash == "" || seen[e.Hash] {
@@ -763,6 +778,7 @@ func (x *fakeExec) Start(ctx context.Context, req execenv.StartRequest) (execenv
 	x.startNodeLendsMem = req.NodeLendsMem
 	x.startCPUCap, x.startReserveCPUs = req.CPUCap, req.ReserveCPUs
 	x.started = append(x.started, req.Spec.ID)
+	x.startSlot = req.Slot
 	if x.aliveAtStart == nil {
 		x.aliveAtStart = map[string][]string{}
 	}

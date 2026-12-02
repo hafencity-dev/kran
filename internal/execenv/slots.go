@@ -80,6 +80,11 @@ type slot struct {
 	// the pool, never handed out, its index taken, until forget drops it
 	// (or unremove gives it back when the deletion failed).
 	removing bool
+	// unusable: a sync found entries in the slot that another user owns and
+	// kran could neither give back nor delete (slotowner.go). It is never
+	// handed out and does not count against the per-repo cap; the reaper
+	// deletes it as soon as it can (stale).
+	unusable bool
 }
 
 // slotPool hands out slots per repo and location (SPEC §6.7).
@@ -93,11 +98,12 @@ type slotPool struct {
 	// read; ok is false when unknown. nil: no disk bound (tests).
 	room func(loc slotLoc) (free, reserve int64, at time.Time, ok bool)
 
-	mu     sync.Mutex
-	repos  map[string][]*slot // key: repo + "|" + loc
-	loaded map[string]bool
-	gens   uint64        // the last acquisition's number (slot.gen)
-	free   chan struct{} // closed and replaced whenever a slot is released
+	mu       sync.Mutex
+	repos    map[string][]*slot // key: repo + "|" + loc
+	loaded   map[string]bool
+	gens     uint64        // the last acquisition's number (slot.gen)
+	takenOut int           // slots quarantined since this pool was made
+	free     chan struct{} // closed and replaced whenever a slot is released
 }
 
 func newSlotPool(l layout, node string, now func() time.Time, perRepo int) *slotPool {
@@ -191,7 +197,7 @@ func (p *slotPool) acquire(ctx context.Context, repo, hint string, loc slotLoc) 
 		key := poolKey(repo, loc)
 		var pick *slot
 		for _, s := range p.repos[key] {
-			if s.busy || s.removing {
+			if s.busy || s.removing || s.unusable {
 				continue
 			}
 			if hint != "" && s.meta.Hint == hint {
@@ -329,11 +335,12 @@ func (p *slotPool) tightLocked(loc slotLoc) bool {
 	return !ok || free-p.pendingLocked(loc, at, 0) < reserve
 }
 
-// countLocked is the slots of key that are not being removed.
+// countLocked is the slots of key that are not being removed and not
+// unusable (a poisoned slot must not take a place a good one could have).
 func (p *slotPool) countLocked(key string) int {
 	n := 0
 	for _, s := range p.repos[key] {
-		if !s.removing {
+		if !s.removing && !s.unusable {
 			n++
 		}
 	}
@@ -344,7 +351,7 @@ func (p *slotPool) countLocked(key string) int {
 func (p *slotPool) report() proto.SlotState {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	st := proto.SlotState{PerRepo: p.max}
+	st := proto.SlotState{PerRepo: p.max, TakenOut: p.takenOut}
 	for _, loc := range []slotLoc{locHost, locVolume} {
 		if p.max > proto.BaseSlotsPerRepo && p.tightLocked(loc) {
 			st.Tight = append(st.Tight, string(loc))
@@ -371,6 +378,11 @@ func (p *slotPool) report() proto.SlotState {
 			r.Max = r.Slots
 		} else if r.Slots < proto.BaseSlotsPerRepo && p.max > proto.BaseSlotsPerRepo && !p.roomLocked(k, slotLoc(loc)) {
 			r.Max = proto.BaseSlotsPerRepo
+		}
+		for _, s := range ss {
+			if s.unusable {
+				st.Unusable++
+			}
 		}
 		st.Repos = append(st.Repos, r)
 	}
@@ -542,7 +554,7 @@ func (p *slotPool) stale(idle time.Duration, skip func(*slot) bool) []*slot {
 			if s.index >= proto.BaseSlotsPerRepo {
 				c = extraCut
 			}
-			if !s.busy && !s.removing && !(skip != nil && skip(s)) && p.lastUsed(s).Before(c) {
+			if !s.busy && !s.removing && !(skip != nil && skip(s)) && (s.unusable || p.lastUsed(s).Before(c)) {
 				s.removing = true
 				out = append(out, s)
 			}
@@ -651,6 +663,31 @@ func (p *slotPool) lastUsed(s *slot) time.Time {
 	}
 	s.meta.LastUsed = t
 	return t
+}
+
+// quarantine takes the slot its holder has out of use: it is free of its
+// holder (the holder is given another slot), never handed out again by
+// acquire, and the reaper deletes it (stale). Its index stays taken until
+// forget, as for a slot being removed.
+func (p *slotPool) quarantine(s *slot) {
+	p.mu.Lock()
+	if !s.unusable {
+		p.takenOut++
+	}
+	s.unusable = true
+	s.busy = false
+	s.job = ""
+	s.synced = nil
+	close(p.free)
+	p.free = make(chan struct{})
+	p.mu.Unlock()
+}
+
+// isFresh: no files were ever committed into the slot by this pool.
+func (p *slotPool) isFresh(s *slot) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return s.fresh
 }
 
 // forget deletes a GC'd slot's bookkeeping files.

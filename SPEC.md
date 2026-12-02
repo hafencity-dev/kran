@@ -763,6 +763,78 @@ another directory and goes only with `--print-spec`.
   on top. Others' data on the disk (images of other projects, the
   owner's files) is never touched; when only that is left, the log says
   so.
+* Entries of another user in a slot: a job container drops to the node's
+  uid, but what the job starts through its Docker socket does not
+  (`docker run -v "$PWD":/src image` writes as root), so a slot can hold
+  entries of uid 0 that the sync, which runs as the node's uid (in the
+  sync helper for a volume slot, in the daemon for a host slot), may not
+  open or delete. kran cures it where it shows, never by running every job
+  as another user and never by a pass after each job: an apply step of a
+  slot that held files (not a slot made and still empty: that failure is
+  the node's own) that fails with a permission error gives the slot's
+  entries not owned by the sync user back to it, as root, once, and runs
+  the step again. The root is a `kran internal apply` exec as uid 0 in the
+  running sync helper (op `repair`; it refuses to run as another user) for
+  a volume slot, and for a host slot on a Linux node with its own Docker a
+  throwaway container of the runner image: uid 0, `--cap-drop ALL` plus
+  CHOWN, DAC_OVERRIDE and FOWNER, no network, `--read-only`,
+  `no-new-privileges`, 1 CPU, 512 MiB, `--pull=never`, and only that one
+  slot bind-mounted. The walk is confined to the slot: its path must be
+  `<repo>/<n>` (`slotSubpath`; no `..`, no absolute path) and every
+  component is opened with O_NOFOLLOW, the slot directory itself last and
+  once: everything below is reached from that descriptor, by descriptors
+  only, so no symlink is followed and nothing is looked at or changed by
+  name. Each entry the walk may change is opened once, `O_PATH|O_NOFOLLOW`
+  below its parent's descriptor; its type, owner, device and link count are
+  read from that descriptor (`fstat`) and the change goes through the same
+  descriptor (`fchownat` with an empty path and `AT_EMPTY_PATH`, which needs
+  no capability beyond the CHOWN, DAC_OVERRIDE and FOWNER the repair has, so
+  the `/proc/self/fd` form is not used), so what is changed is the inode
+  that was looked at: a symlink is given back itself, never its target, and
+  a file swapped for a link to an outside file after the look changes
+  nothing outside. Every non-directory of another user with more than one
+  link (a regular file, a FIFO, a socket, a device node) is left alone,
+  since one of its names may be outside the slot, and the reason counts and
+  names those (a slot where such an entry is what blocks the step goes out
+  of use like any other). A container engine resolves a symlink in a bind
+  mount's source on the host, which the walk inside the container cannot
+  see, so for a host slot the daemon first opens the slot, from kran's slots
+  directory down, without following (a slot or repo directory that is a
+  symlink is refused: the slot is out of use) and passes the slot
+  directory's device and inode to the walk, which compares them with the
+  fstat of the slot directory it opens, once, before the first change, and
+  refuses on a mismatch (a swap after the daemon's look). A directory on
+  another device than the slot (a mount point) is neither entered nor
+  changed, and neither is any mount point the mount table of the walk's own
+  namespace (`/proc/self/mountinfo`) lists below the slot (a bind mount from
+  the same file system is not another device; where the table cannot be
+  read nothing is changed); a directory swapped between its look and its
+  opening (device and inode compared) is not entered and is changed through
+  the descriptor that was compared; the owner it
+  gives back to is never uid 0. Nothing is deleted by it, and the sync
+  deletes only what it deleted before. Where kran has no way to get the
+  rights (a native node, a Mac's host slot, no runner image, no Docker, a
+  rootless Docker, whose root is the node's own user: a walk there would
+  give the slot to a subordinate uid the node cannot remove it as), or
+  the step still fails after the repair, the slot is out of use
+  (`unusable`): never handed out again, not counted against the repo's slot
+  cap, deleted by the next reaper pass at once (as root through the helper
+  where there is one). A Diff then gives the job another slot of the same
+  repo and worktree hint in the same call (the plan's `slot` is the new
+  one, which the target keeps for the job); a Commit cannot (its blobs
+  were sent for the first slot's plan) and a slot acquire cannot wait for
+  one, so both answer `slots_busy`, the code every origin takes for "place
+  the job again": no failed start, no breaker count, no exit 125 for a
+  pinned job. A permission failure is told by its errno (the helper's answer carries `EACCES` or
+  `EPERM` as a code), never by its words, which hold file names a job chose.
+  The node's state counts the slots it took out of use (`slots.taken_out`,
+  `slots.unusable`), and `kran status` says so. The log line and the answer name the entry (the permission
+  error's own words), how many entries were given back (and the first
+  ones), or why they could not be, and that the slot is out of use.
+  (Seen 2026-12-02: a nested root container left `.l255-proof/out`
+  in a slot; every job given it failed "remove ...: permission denied"
+  before it started for about two hours, and three in a row marked the
+  node degraded.)
 * Host under a VM's disk (§6.3): when the volume holding a Mac's Linux
   VM disk file keeps less than `proto.VMHostDiskFloor` (30 GiB) free, each
   reaper pass trims kran's own state, in this order, towards the floor

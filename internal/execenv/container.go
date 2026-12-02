@@ -689,8 +689,21 @@ func (m *manager) volumeExec(ctx context.Context, req applyReq, open blobOpener,
 	dk.mu.Lock()
 	bin := dk.syncBin
 	dk.mu.Unlock()
-	cmd := exec.CommandContext(ctx, dk.cli, "exec", "--interactive", m.syncName(), bin, "internal", "apply", "--base", ctrSlots)
+	args := []string{"exec", "--interactive"}
+	if req.asRoot {
+		// Only the repair of a slot's ownership (slotowner.go) needs the
+		// rights to give entries of another user back.
+		args = append(args, "--user", "0")
+	}
+	args = append(args, m.syncName(), bin, "internal", "apply", "--base", ctrSlots)
+	cmd := exec.CommandContext(ctx, dk.cli, args...)
 	cmd.Env = dk.cliEnv
+	return m.runApplyCmd(ctx, cmd, req, open, proceed)
+}
+
+// runApplyCmd runs cmd, a process that speaks the apply protocol on its
+// stdin and stdout, for req.
+func (m *manager) runApplyCmd(ctx context.Context, cmd *exec.Cmd, req applyReq, open blobOpener, proceed func(applyNeed) bool) (applyNeed, error) {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return applyNeed{}, err

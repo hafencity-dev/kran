@@ -45,6 +45,15 @@ type tunables struct {
 	// slot fail before anything is touched (tests: a slot that cannot be
 	// deleted).
 	removeSlotErr func(*slot) error
+	// repairOwner replaces giving a slot's entries of other users back as
+	// root (tests; slotowner.go).
+	repairOwner func(ctx context.Context, s *slot) (ownerRepair, error)
+	// wipeFault, when it returns an error, makes the deletion of a torn
+	// slot's files fail with it (tests).
+	wipeFault func(s *slot) error
+	// afterReplaceSlot runs in Diff once a slot has been given in place of an
+	// unusable one (tests).
+	afterReplaceSlot func(next *slot)
 	// dockerDisk replaces the measurement of the Docker disk before an
 	// image build (tests).
 	dockerDisk       func() (free, total int64, err error)
@@ -497,15 +506,29 @@ func (m *manager) AcquireSlot(ctx context.Context, repoID, hint string, rt proto
 			return proto.SlotRef{}, err
 		}
 	}
-	s, err := m.pool.acquire(ctx, repoID, hint, loc)
-	if err != nil {
-		return proto.SlotRef{}, err
-	}
-	if err := m.wipeTornSlot(ctx, s); err != nil {
+	for tries := 0; ; tries++ {
+		s, err := m.pool.acquire(ctx, repoID, hint, loc)
+		if err != nil {
+			return proto.SlotRef{}, err
+		}
+		err = m.wipeTornSlot(ctx, s)
+		if err == nil {
+			return m.pool.ref(s), nil
+		}
+		if errors.Is(err, ErrSlotUnusable) {
+			// Its files cannot be deleted by kran's own user and could not
+			// be given back: out of use, and the next slot is taken; after
+			// the last try the answer is the error, with the slot out of use
+			// all the same.
+			m.pool.quarantine(s)
+			if tries < maxSlotReplacements {
+				continue
+			}
+			return proto.SlotRef{}, err
+		}
 		m.pool.release(s)
 		return proto.SlotRef{}, err
 	}
-	return m.pool.ref(s), nil
 }
 
 func (m *manager) ReleaseSlot(ref proto.SlotRef) {
@@ -522,6 +545,42 @@ func (m *manager) ReleaseSlot(ref proto.SlotRef) {
 // Committed: an unchanged sync then costs one scan (one helper run for a
 // slot in the Docker volume), and Commit of the same manifest is a no-op.
 func (m *manager) Diff(ctx context.Context, ref proto.SlotRef, mf *proto.Manifest) (proto.SyncPlan, error) {
+	for replaced := 0; ; replaced++ {
+		plan, err := m.diffSlot(ctx, ref, mf)
+		if !errors.Is(err, ErrSlotUnusable) {
+			if err != nil && replaced > 0 {
+				// The slot given in place of the unusable one is nobody's
+				// when the caller gets an error and no new ref: free it now,
+				// not at the abandoned-slot pass.
+				m.ReleaseSlot(ref)
+			}
+			return plan, err
+		}
+		// The slot holds entries kran could not make its own again
+		// (slotowner.go): it is out of use and this job gets another, whose
+		// ref the caller keeps (plan.Slot). Only when there is none is it
+		// an answer, which is "busy", never a failure of the node.
+		s, lerr := m.pool.lookup(ref)
+		if lerr != nil {
+			return plan, err
+		}
+		if replaced >= maxSlotReplacements {
+			m.pool.quarantine(s)
+			return plan, err
+		}
+		next, aerr := m.replaceSlot(ctx, s)
+		if aerr != nil {
+			return plan, fmt.Errorf("%w; and no other slot could be had: %v", err, aerr)
+		}
+		if h := m.tun.afterReplaceSlot; h != nil {
+			h(next)
+		}
+		ref = m.pool.ref(next)
+	}
+}
+
+// diffSlot is one Diff of the slot ref names.
+func (m *manager) diffSlot(ctx context.Context, ref proto.SlotRef, mf *proto.Manifest) (proto.SyncPlan, error) {
 	s, err := m.pool.lookup(ref)
 	if err != nil {
 		return proto.SyncPlan{}, err
@@ -549,23 +608,36 @@ func (m *manager) Diff(ctx context.Context, ref proto.SlotRef, mf *proto.Manifes
 	q := m.pool.quickCheck(s, mf)
 	if s.loc == locHost {
 		root := m.pool.hostPath(s)
-		p, err := planSlot(root, mf, runtime.GOOS == "darwin", q)
+		err := m.withOwnerRepair(ctx, s, func() error {
+			needed, plan.Changed, plan.Deleted, plan.Committed = nil, 0, 0, false
+			p, err := planSlot(root, mf, runtime.GOOS == "darwin", q)
+			if err != nil {
+				return err
+			}
+			needed, plan.Changed, plan.Deleted = p.needed, p.changed(), len(p.deletes)
+			if stored(needed) {
+				if err := applyPlanLocal(root, p, m.blobs, max(2, runtime.NumCPU()/2)); err != nil {
+					return fmt.Errorf("sync to %s: %w", m.opts.NodeName, err)
+				}
+				plan.Committed = true
+			}
+			return nil
+		})
 		if err != nil {
 			return plan, err
-		}
-		needed, plan.Changed, plan.Deleted = p.needed, p.changed(), len(p.deletes)
-		if stored(needed) {
-			if err := applyPlanLocal(root, p, m.blobs, max(2, runtime.NumCPU()/2)); err != nil {
-				return plan, fmt.Errorf("sync to %s: %w", m.opts.NodeName, err)
-			}
-			plan.Committed = true
 		}
 	} else {
-		need, done, err := m.volumeSync(ctx, ref.Path, mf, q, func(n applyNeed) bool { return stored(n.Needed) })
+		err := m.withOwnerRepair(ctx, s, func() error {
+			need, done, err := m.volumeSync(ctx, ref.Path, mf, q, func(n applyNeed) bool { return stored(n.Needed) })
+			if err != nil {
+				return err
+			}
+			needed, plan.Changed, plan.Deleted, plan.Committed = need.Needed, need.Changed, need.Deleted, done
+			return nil
+		})
 		if err != nil {
 			return plan, err
 		}
-		needed, plan.Changed, plan.Deleted, plan.Committed = need.Needed, need.Changed, need.Deleted, done
 	}
 	if plan.Committed {
 		m.pool.setSynced(s, mf)
@@ -607,17 +679,29 @@ func (m *manager) Commit(ctx context.Context, ref proto.SlotRef, mf *proto.Manif
 		return nil // Diff carried it out already
 	}
 	q := m.pool.quickCheck(s, mf)
-	if s.loc == locHost {
-		if _, err := commitLocal(m.pool.hostPath(s), mf, m.blobs, max(2, runtime.NumCPU()/2), runtime.GOOS == "darwin", q); err != nil {
-			return fmt.Errorf("sync to %s: %w", m.opts.NodeName, err)
+	err = m.withOwnerRepair(ctx, s, func() error {
+		if s.loc == locHost {
+			if _, err := commitLocal(m.pool.hostPath(s), mf, m.blobs, max(2, runtime.NumCPU()/2), runtime.GOOS == "darwin", q); err != nil {
+				return fmt.Errorf("sync to %s: %w", m.opts.NodeName, err)
+			}
+			return nil
 		}
-	} else {
 		m.blobs.trimMu.RLock()
 		_, err := m.volumeApply(ctx, applyReq{Op: "commit", Slot: ref.Path, Manifest: mf, Stale: q.staleList(), HashAll: q.hashAll}, m.openBlob)
 		m.blobs.trimMu.RUnlock()
 		if err != nil {
 			return fmt.Errorf("sync to %s: %w", m.opts.NodeName, err)
 		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrSlotUnusable) {
+			// The blobs this commit writes were sent for this slot's plan:
+			// another slot is not given here, the origin places the job
+			// again (the daemon answers "busy") and gets a good one.
+			m.pool.quarantine(s)
+		}
+		return err
 	}
 	m.pool.setManifest(s, mf)
 	return nil

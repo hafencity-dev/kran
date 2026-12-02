@@ -454,8 +454,20 @@ func (t *targetSide) handleSlotDiff(ps *peerSession, pc *peerConn, req rawPeerRe
 	defer cancel()
 	plan, err := t.d.deps.Exec.Diff(ctx, *slot, m)
 	if err != nil {
+		if code, msg := slotUnusableAnswer(err, t.d.self, "diff"); code != "" {
+			pc.fail(code, "%s", msg)
+			return
+		}
 		pc.fail(codeInternal, "diff on %s: %v", t.d.self, err)
 		return
+	}
+	if plan.Slot != *slot {
+		// The slot the job held was taken out of use and it got another
+		// (execenv slotowner.go): the job goes on with the new one.
+		if !t.adoptSlot(j, plan.Slot) {
+			pc.fail(codeNoReservation, "reservation of job %s ended while its slot was being synced", j.ID)
+			return
+		}
 	}
 	blobs := make(map[string]int64, len(m.Entries))
 	for _, e := range m.Entries {
@@ -467,6 +479,22 @@ func (t *targetSide) handleSlotDiff(ps *peerSession, pc *peerConn, req rawPeerRe
 	j.manifest, j.blobs = m, blobs
 	t.mu.Unlock()
 	pc.respond(plan)
+}
+
+// adoptSlot makes next the slot of the job j, which was given another slot
+// while its slot.diff ran. When the job's reservation ended meanwhile (a
+// slot.release, which released the slot the job held before), nobody would
+// release next: it is released here, at once.
+func (t *targetSide) adoptSlot(j *tjob, next proto.SlotRef) bool {
+	t.mu.Lock()
+	if t.jobs[j.ID] != j || j.Slot == nil {
+		t.mu.Unlock()
+		t.d.deps.Exec.ReleaseSlot(next)
+		return false
+	}
+	j.Slot = &next
+	t.mu.Unlock()
+	return true
 }
 
 func (t *targetSide) handleBlobPut(ps *peerSession, pc *peerConn, req rawPeerRequest) {
@@ -598,6 +626,10 @@ func (t *targetSide) handleSlotCommit(ps *peerSession, pc *peerConn, req rawPeer
 	ctx, cancel := t.d.streamCtx(pc, t.d.t.PrestartTimeout)
 	defer cancel()
 	if err := t.d.deps.Exec.Commit(ctx, *slot, m); err != nil {
+		if code, msg := slotUnusableAnswer(err, t.d.self, "commit"); code != "" {
+			pc.fail(code, "%s", msg)
+			return
+		}
 		pc.fail(codeInternal, "commit on %s: %v", t.d.self, err)
 		return
 	}
@@ -1127,6 +1159,19 @@ func (t *targetSide) streamJob(pc *peerConn, j *tjob, proc execenv.Process, offs
 	}
 }
 
+// slotUnusableAnswer is what a target answers a sync step that found the
+// job's slot holding entries kran could not make its own again and took the
+// slot out of use (execenv.ErrSlotUnusable): busy, the code every origin
+// takes for "place it again", never a failure counted against the node
+// (2026-12-02: three such failures in a row marked a node degraded). The
+// message names the entry and what kran did. code "" for any other error.
+func slotUnusableAnswer(err error, self, step string) (code, msg string) {
+	if !errors.Is(err, execenv.ErrSlotUnusable) {
+		return "", ""
+	}
+	return codeSlotsBusy, fmt.Sprintf("%s on %s: %v", step, self, err)
+}
+
 // slotAcquireAnswer is what a target answers a slot.acquire that failed
 // with err: all slots busy past SlotWait, or the slot could not be had.
 // When this daemon itself is stopping (its shutdown cancelled the acquire)
@@ -1147,6 +1192,10 @@ func (t *targetSide) slotAcquireAnswer(err error, stopping bool) (code, msg stri
 		// count. The code is slots_busy because every origin that knows it
 		// takes it for busy; an origin that does not sees a failure, as it
 		// did for the same refusal before.
+		return codeSlotsBusy, fmt.Sprintf("acquire slot on %s: %v", t.d.self, err), true
+	case errors.Is(err, execenv.ErrSlotUnusable):
+		// The slot it would hand out held entries kran could not make its
+		// own again and is out of use (slotowner.go): busy like the pause.
 		return codeSlotsBusy, fmt.Sprintf("acquire slot on %s: %v", t.d.self, err), true
 	case errors.Is(err, context.DeadlineExceeded):
 		return codeSlotsBusy, fmt.Sprintf("all workspace slots of this repository on %s are in use (no free one for %s)", t.d.self, t.d.t.SlotWait), true

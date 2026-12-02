@@ -60,7 +60,7 @@ const (
 )
 
 type applyReq struct {
-	Op       string          `json:"op"`   // commit | check | sync | remove
+	Op       string          `json:"op"`   // commit | check | sync | remove | repair
 	Slot     string          `json:"slot"` // "<repo>/<n>" below base
 	Manifest *proto.Manifest `json:"manifest,omitempty"`
 	// Compact: the manifest follows in 'M' frames instead of Manifest.
@@ -68,6 +68,16 @@ type applyReq struct {
 	// Stale and HashAll: the quick check's exceptions (quickCheck).
 	Stale   []string `json:"stale,omitempty"`
 	HashAll bool     `json:"hash_all,omitempty"`
+	// Uid and Gid: op repair gives the slot's entries of other users to
+	// this owner (slotowner.go). asRoot: the host runs the helper as uid 0
+	// for it; never sent.
+	Uid    int  `json:"uid,omitempty"`
+	Gid    int  `json:"gid,omitempty"`
+	asRoot bool `json:"-"`
+	// Dev and Ino: the device and inode of the slot directory the host
+	// checked (op repair of a host slot; Ino 0: not checked).
+	Dev uint64 `json:"dev,omitempty"`
+	Ino uint64 `json:"ino,omitempty"`
 }
 
 // maxManifestEntries bounds a decoded manifest.
@@ -77,6 +87,12 @@ type applyNeed struct {
 	Needed  []string `json:"needed"`
 	Changed int      `json:"changed"`
 	Deleted int      `json:"deleted"`
+	// Sample: op repair names the first entries it gave back; Skipped,
+	// Linked and LinkedSample what it left alone (ownerRepair).
+	Sample       []string `json:"sample,omitempty"`
+	Skipped      int      `json:"skipped,omitempty"`
+	Linked       int      `json:"linked,omitempty"`
+	LinkedSample []string `json:"linked_sample,omitempty"`
 }
 
 type applyBlob struct {
@@ -85,8 +101,12 @@ type applyBlob struct {
 }
 
 type applyResult struct {
-	OK      bool   `json:"ok"`
-	Error   string `json:"error,omitempty"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	// Errno names the permission errno ("EACCES", "EPERM") the failure
+	// carried, so the host reads the type of the error and never the words,
+	// which hold file names a job chose (slotowner.go).
+	Errno   string `json:"errno,omitempty"`
 	Changed int    `json:"changed"`
 	Deleted int    `json:"deleted"`
 }
@@ -197,6 +217,7 @@ func serveApply(base string, r io.Reader, w io.Writer) error {
 	}
 	if err != nil {
 		res.Error = err.Error()
+		res.Errno = permissionErrno(err)
 	} else {
 		res.OK = true
 	}
@@ -216,6 +237,24 @@ func handleApply(base string, req *applyReq, r io.Reader, w io.Writer, res *appl
 	switch req.Op {
 	case "remove":
 		return removeSlotTree(base, sub)
+	case "repair":
+		if os.Geteuid() != 0 {
+			return errors.New("repair needs root")
+		}
+		var ident *slotIdent
+		if req.Ino != 0 {
+			ident = &slotIdent{Dev: req.Dev, Ino: req.Ino}
+		}
+		rep, err := repairSlotOwner(base, sub, realRepairOpts(req.Uid, req.Gid, ident))
+		if err != nil {
+			return err
+		}
+		res.Changed = rep.Changed
+		if err := writeAFJSON(w, afNeed, applyNeed{Changed: rep.Changed, Sample: rep.Sample, Skipped: rep.Skipped, Linked: rep.Linked, LinkedSample: rep.LinkedSample}); err != nil {
+			return err
+		}
+		flush(w)
+		return nil
 	case "commit", "check", "sync":
 	default:
 		return fmt.Errorf("unknown op %q", req.Op)
@@ -464,7 +503,7 @@ func driveApply(ctx context.Context, w io.Writer, r io.Reader, req applyReq, ope
 		// An apply side that failed early closed its stdin; its result
 		// says why. Without one it never ran.
 		if t, b, rerr := readAF(r); rerr == nil && t == afResult && json.Unmarshal(b, &res) == nil && res.Error != "" {
-			return need, res, fmt.Errorf("apply: %s", res.Error)
+			return need, res, applyFailure(res)
 		}
 		return need, res, fmt.Errorf("%w: send request: %v", errNoReply, err)
 	}
@@ -475,7 +514,7 @@ func driveApply(ctx context.Context, w io.Writer, r io.Reader, req applyReq, ope
 	if t == afResult {
 		json.Unmarshal(b, &res)
 		if !res.OK {
-			return need, res, fmt.Errorf("apply: %s", res.Error)
+			return need, res, applyFailure(res)
 		}
 		return need, res, nil
 	}
@@ -540,7 +579,7 @@ func driveApply(ctx context.Context, w io.Writer, r io.Reader, req applyReq, ope
 				// The apply side may have failed first and closed its
 				// stdin; its result says why.
 				if t, b, rerr := readAF(r); rerr == nil && t == afResult && json.Unmarshal(b, &res) == nil && res.Error != "" {
-					return need, res, fmt.Errorf("apply: %s", res.Error)
+					return need, res, applyFailure(res)
 				}
 				return need, res, err
 			}
@@ -557,7 +596,7 @@ func driveApply(ctx context.Context, w io.Writer, r io.Reader, req applyReq, ope
 		return need, res, fmt.Errorf("apply: unexpected result frame %q", t)
 	}
 	if !res.OK {
-		return need, res, fmt.Errorf("apply: %s", res.Error)
+		return need, res, applyFailure(res)
 	}
 	return need, res, nil
 }
@@ -595,4 +634,41 @@ func sendBlob(w io.Writer, hash string, size int64, r io.Reader, buf []byte) err
 		}
 	}
 	return nil
+}
+
+// permissionErrno names the permission errno err wraps ("" for any other).
+func permissionErrno(err error) string {
+	switch {
+	case errors.Is(err, unix.EACCES):
+		return "EACCES"
+	case errors.Is(err, unix.EPERM):
+		return "EPERM"
+	}
+	return ""
+}
+
+// remoteError is a failure the apply side reported: its words, and the
+// permission errno it carried (errors.Is sees it).
+type remoteError struct {
+	msg   string
+	errno unix.Errno
+}
+
+func (e *remoteError) Error() string { return "apply: " + e.msg }
+func (e *remoteError) Unwrap() error {
+	if e.errno == 0 {
+		return nil
+	}
+	return e.errno
+}
+
+func applyFailure(res applyResult) error {
+	e := &remoteError{msg: res.Error}
+	switch res.Errno {
+	case "EACCES":
+		e.errno = unix.EACCES
+	case "EPERM":
+		e.errno = unix.EPERM
+	}
+	return e
 }

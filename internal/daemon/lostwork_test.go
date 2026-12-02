@@ -443,6 +443,7 @@ func TestASlotAcquireCutByTheTargetsOwnShutdownGetsNoAnswer(t *testing.T) {
 		{"all slots busy", context.DeadlineExceeded, false, codeSlotsBusy, true},
 		{"all slots busy while stopping", context.DeadlineExceeded, true, codeSlotsBusy, true},
 		{"a broken slot", errors.New("mkdir: permission denied"), true, codeNoSlot, true},
+		{"a slot taken out of use", fmt.Errorf("clearing slot: %w", execenv.ErrSlotUnusable), false, codeSlotsBusy, true},
 	} {
 		code, msg, answer := ts.slotAcquireAnswer(c.err, c.stopping)
 		if answer != c.answer || code != c.code || answer != (msg != "") {
