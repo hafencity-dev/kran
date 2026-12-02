@@ -158,6 +158,7 @@ func Run(ctx context.Context, o Options) []Result {
 	c.checkOriginSpool()
 	c.checkLoopback()
 	c.checkFirstReading()
+	c.checkShortHostWayOut()
 	c.checkRuntimes(ctx)
 	c.checkSyncHelper(ctx)
 	c.checkPipeLimits(ctx)

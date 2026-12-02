@@ -228,6 +228,44 @@ func lendStop(st proto.NodeState, rt proto.RuntimeKind, vm bool) bool {
 	return !in.Good(m.Time) || in.MemAvailable < in.MemTotal/10
 }
 
+// restOnAShortHost reports whether the containers kran jobs left resting in
+// a runtime with memory of its own give back their room although the host
+// reads short of memory (SPEC §6.3, "a container at rest on a short host").
+// Withheld there, every resting test server counted at its whole peak and
+// what it might take again came off the host's live figure: on 2026-12-02
+// a Mac at pressure level warn with 52 % free and nothing running took no
+// job for over half an hour, not even one that would have collected those
+// servers. It holds only where no job of kran's can be what presses the
+// host (its owner's own programs may be; the guard below still answers for
+// them) and nothing of a job's is lent:
+//   - no kran job is booked or running on the node, so no job's memory is
+//     in question and a job that wakes one of them is the first admitted;
+//   - the host is short by its pressure alone (not critical; its available
+//     memory above the owner's reserve and a tenth of the machine), so the
+//     live figure it gives what is admitted is still real room;
+//   - the runtime's own reading is good and not short (lendStop's VM test);
+//   - the node says some of them rest (OthersLent: the 10-minute rule,
+//     less the two largest parts kept for a wake, as always).
+//
+// Every job admitted there still fits the host's live memory in full (the
+// guard stays), and its own booking stays at its ask (lendStop).
+func restOnAShortHost(st proto.NodeState, allocs map[string]*allocation, rt proto.RuntimeKind) bool {
+	m := st.Metrics
+	if len(allocs) > 0 || st.Running > 0 || m.Time.IsZero() {
+		return false
+	}
+	if m.MemPressureLevel == proto.MemLevelCritical || m.MemAvailable < st.Reserve.Mem ||
+		st.Info.MemTotal > 0 && m.MemAvailable < st.Info.MemTotal/10 {
+		return false
+	}
+	rm, ok := m.Runtimes[rt]
+	if !ok || rm.OthersLent <= 0 {
+		return false
+	}
+	in := rm.Inside
+	return in.Good(m.Time) && in.MemAvailable >= in.MemTotal/10
+}
+
 // lendsMemory reports whether the node lends memory by the rule of this
 // version (SPEC §6.3): its accept.lend names memory and it says it books by
 // use. A node that lends memory by an older rule (it does not say

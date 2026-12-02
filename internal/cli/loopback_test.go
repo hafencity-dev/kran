@@ -89,3 +89,19 @@ func TestStatusSaysAMachineHasNotReadItsMemory(t *testing.T) {
 		t.Errorf("before the bound nothing is said:\n%s", got)
 	}
 }
+
+// kran status lists among its problems the way out of a short node whose
+// memory containers jobs created hold, while jobs wait for memory.
+func TestStatusNamesTheWayOutOfAShortHostHeldByContainers(t *testing.T) {
+	st := &proto.State{Self: "gx", Jobs: []proto.Job{{State: proto.JobQueued, WaitFor: proto.WaitMemory}},
+		Nodes: []proto.NodeState{{Info: proto.NodeInfo{Name: "mbt"}, Status: proto.NodeOnline,
+			RuntimeGuard: map[proto.RuntimeKind]string{proto.RuntimeContainer: proto.GuardHostShort},
+			Metrics: proto.NodeMetrics{Runtimes: map[proto.RuntimeKind]proto.RuntimeMetrics{proto.RuntimeContainer: {OthersUsed: 1 << 30,
+				Others: []proto.OtherContainer{{Name: "pg-a", Counted: 2 << 30}}}}}}}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, time.Now())
+	if want := "! mbt runs no job and reads short of memory while 1 job waits for memory; 1 containers jobs created hold 1.0 GiB there"; !strings.Contains(out.String(), want) {
+		t.Fatalf("status:\n%s\nwant %q", out.String(), want)
+	}
+}

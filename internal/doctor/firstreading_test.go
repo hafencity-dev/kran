@@ -39,3 +39,31 @@ func TestDoctorFailsForAMachineWithoutItsFirstReading(t *testing.T) {
 		t.Fatalf("%+v, want one fail for mac: %q", got, want)
 	}
 }
+
+// kran doctor names the containers that hold a short node's memory and the
+// way out, while jobs wait for memory and nothing of kran's runs there.
+func TestDoctorNamesTheWayOutOfAShortHostHeldByContainers(t *testing.T) {
+	st := &proto.State{
+		Jobs: []proto.Job{{State: proto.JobQueued, WaitFor: proto.WaitMemory}},
+		Nodes: []proto.NodeState{{Info: proto.NodeInfo{Name: "mbt"}, Status: proto.NodeOnline,
+			RuntimeGuard: map[proto.RuntimeKind]string{proto.RuntimeContainer: proto.GuardHostShort},
+			Metrics: proto.NodeMetrics{Runtimes: map[proto.RuntimeKind]proto.RuntimeMetrics{proto.RuntimeContainer: {OthersUsed: 1 << 30,
+				Others: []proto.OtherContainer{{Name: "pg-a", Counted: 2 << 30}}}}}},
+			{Info: proto.NodeInfo{Name: "busy"}, Status: proto.NodeOnline, Running: 2,
+				RuntimeGuard: map[proto.RuntimeKind]string{proto.RuntimeContainer: proto.GuardHostShort}}},
+	}
+	o := baseOpts(t)
+	o.Dial = func(context.Context) (client.Client, error) {
+		return &fakeClient{ver: version.Info(), st: st}, nil
+	}
+	var got []Result
+	for _, r := range Run(context.Background(), o) {
+		if r.ID == "memory.short_host_containers" {
+			got = append(got, r)
+		}
+	}
+	if len(got) != 1 || got[0].Node != "mbt" || got[0].Level != Warn || got[0].Fix == "" ||
+		got[0].Detail != "mbt runs no job and reads short of memory while 1 job waits for memory; 1 containers jobs created hold 1.0 GiB there and count up to their peaks (pg-a): the tool that created them collects them, or stopping them frees that room (kran forgets a stopped container within 30 s)" {
+		t.Fatalf("%+v", got)
+	}
+}

@@ -1823,6 +1823,27 @@ applies to it. A runtime with memory of its own has a pool of its own:
   given back where the node books by asks (it lends no memory), while the VM
   or its host is short (*never lent*, above), or on a stale reading (below):
   there each counts at its peak.
+* *A container at rest on a short host.* One exception to "nothing is given
+  back while the host is short": where nothing of kran's runs or is booked
+  on the node, the host is short by its pressure alone (not critical, its
+  available memory above the owner's reserve and a tenth of the machine),
+  and the runtime's own reading is good and not short, the containers at
+  rest give back as on a host that is not short (the two largest parts still
+  kept for a wake). Withheld there, every resting server counted at its
+  whole peak and what it might take again came off the host's live figure,
+  so the node took no job at all, not even the one that would collect them
+  (2026-12-02, a 48 GiB Mac at pressure level warn, 52 % free by macOS,
+  12.9 GiB available by kran's reading, ten resting test database servers:
+  0 MiB free for over half an hour). The guard stays: every job admitted
+  there must fit the host's live memory in full, and is booked at its ask.
+  No job is admitted beyond that live figure, not even a small one meant
+  to collect them: on a host the OS already calls pressed, room kran has
+  not measured is not room. When such a node runs nothing while jobs wait
+  for memory, `kran status` (its problems) and `kran doctor`
+  (`memory.short_host_containers`) name the containers that hold the memory
+  and the way out: the tool that created them collects them, or stopping
+  them frees it; kran forgets a stopped container within 30 s, without a
+  daemon restart. kran itself stops no container a job left running.
 * *A stale reading.* A stressed machine reads `docker stats` every 30 s, up
   to 2 minutes after a failed read, and one container's read can fail by
   itself. What a container holds stands for 3 minutes after its last good

@@ -230,7 +230,7 @@ func guardWords(guard string) string {
 	case guardUnmeasured:
 		return "not measured from inside"
 	case guardHostShort:
-		return "the host is short of memory"
+		return proto.GuardHostShort
 	case guardPlaced:
 		return "placed jobs would take the host below its reserve"
 	case guardNoPressure:
@@ -969,7 +969,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		// keeps for one of them waking, where the node books by use and the
 		// VM is not short. othersVM keeps it for the host's live figure
 		// below.
-		rest := lendsMemory(st) && !lendStop(st, rt.Kind, true)
+		rest := lendsMemory(st) && (!lendStop(st, rt.Kind, true) || restOnAShortHost(st, e.allocs, rt.Kind))
 		others, othersPending, rested, othersNames := othersOf(m, rt.Kind, rest)
 		given := int64(0)
 		if rested {

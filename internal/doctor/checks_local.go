@@ -316,3 +316,24 @@ func (c *checker) checkFirstReading() {
 			Fix: "on " + n.Info.Name + ": read the daemon's log for its metrics lines (a Mac: is the Linux VM running, does `docker stats` answer?); `kran service restart` there takes a new first reading"})
 	}
 }
+
+// checkShortHostWayOut warns for every machine that reads short of memory,
+// runs no job and counts containers jobs created, while jobs wait for
+// memory (SPEC §6.3, "a container at rest on a short host"): it names them
+// and the way out, since nothing of kran's frees that room.
+func (c *checker) checkShortHostWayOut() {
+	if c.state == nil {
+		return
+	}
+	for _, n := range c.state.Nodes {
+		if c.o.Node != "" && n.Info.Name != c.o.Node {
+			continue
+		}
+		w := c.state.ShortHostWayOut(n)
+		if w == "" {
+			continue
+		}
+		c.add(Result{ID: "memory.short_host_containers", Title: "containers hold memory on " + n.Info.Name, Level: Warn, Node: n.Info.Name, Detail: n.Info.Name + " " + w,
+			Fix: "collect them with the tool that created them, or stop them on " + n.Info.Name + "; kran stops no container a job left running"})
+	}
+}
