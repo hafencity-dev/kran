@@ -88,3 +88,26 @@ func TestRestingContainersGiveNothingBackOnAShortHostOtherwise(t *testing.T) {
 		}
 	}
 }
+
+// On the short-host exception the admitted job keeps a tenth of the machine
+// available (hostShortOfMemory's own line): where the resting containers
+// give back nearly all, the host's live figure alone would let a job take
+// the host down to its reserve. Tonight's case is not touched: the
+// collector still gets in.
+func TestTheShortHostExceptionKeepsATenthOfTheMachine(t *testing.T) {
+	n := shortMac()
+	n.Metrics.MemAvailable = 6 * gib // a tenth of 48 GiB is 4.8 GiB
+	rm := n.Metrics.Runtimes[proto.RuntimeContainer]
+	rm.OthersBooked, rm.OthersUsed, rm.OthersLent = 4*gib, 2*gib, 2*gib-100<<20 // nearly all given back
+	n.Metrics.Runtimes[proto.RuntimeContainer] = rm
+	var ae *AdmitError
+	if err := admitOn(t, n, "big", 3*gib); !errors.As(err, &ae) || ae.Code != "busy" {
+		t.Fatalf("a 3 GiB job would leave 3 GiB available, under a tenth of the machine: %v, want busy", err)
+	}
+	if err := admitOn(t, n, "collector", 512<<20); err != nil {
+		t.Fatalf("a 512 MiB job leaves 5.5 GiB available: %v", err)
+	}
+	if err := admitOn(t, shortMac(), "collector", 512<<20); err != nil {
+		t.Fatalf("tonight's case, the collector: %v", err)
+	}
+}

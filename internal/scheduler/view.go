@@ -954,6 +954,10 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 	var othersVM int64 // what the VM's other containers may still take (othersOf)
 	var othersVMNames []string
 	othersVMRest := false
+	// shortRest: the resting containers give back on a host that reads
+	// short (restOnAShortHost); the host then keeps a tenth of the machine
+	// available below every job admitted on it (below).
+	shortRest := false
 	for _, rt := range info.Runtimes {
 		rv := rtView{rt: rt, vm: rt.OwnMemory(info)}
 		if !rv.vm || !rv.rt.Available || v.vm != nil {
@@ -969,7 +973,9 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		// keeps for one of them waking, where the node books by use and the
 		// VM is not short. othersVM keeps it for the host's live figure
 		// below.
-		rest := lendsMemory(st) && (!lendStop(st, rt.Kind, true) || restOnAShortHost(st, e.allocs, rt.Kind))
+		stop := lendStop(st, rt.Kind, true)
+		rest := lendsMemory(st) && (!stop || restOnAShortHost(st, e.allocs, rt.Kind))
+		shortRest = rest && stop
 		others, othersPending, rested, othersNames := othersOf(m, rt.Kind, rest)
 		given := int64(0)
 		if rested {
@@ -1083,6 +1089,14 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		lo := v.liveIn.compute()
 		v.vmGuard, v.vmGrow, v.vmClaimed = lo.guard, lo.grow, lo.claimed
 		v.host.liveMem, v.host.liveAsk = lo.live, lo.liveAsk
+		if shortRest {
+			// On a host the OS already calls pressed, the job the exception
+			// admits never takes its available memory below a tenth of the
+			// machine, where kran calls it short by memory itself
+			// (hostShortOfMemory): the same reading, not a new figure.
+			floor := max(0, m.MemAvailable-st.Info.MemTotal/10)
+			v.host.liveMem, v.host.liveAsk = min(v.host.liveMem, floor), min(v.host.liveAsk, floor)
+		}
 		v.host.liveAvail, v.host.liveReserve, v.host.livePending = m.MemAvailable, st.Reserve.Mem, lo.pending
 		if othersVM > 0 && lo.guard == guardNone {
 			// What of the host's live figure those containers claim through

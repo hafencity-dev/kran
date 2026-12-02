@@ -1835,7 +1835,13 @@ applies to it. A runtime with memory of its own has a pool of its own:
   (2026-12-02, a 48 GiB Mac at pressure level warn, 52 % free by macOS,
   12.9 GiB available by kran's reading, ten resting test database servers:
   0 MiB free for over half an hour). The guard stays: every job admitted
-  there must fit the host's live memory in full, and is booked at its ask.
+  there must fit the host's live memory in full, and is booked at its ask,
+  and may not take the host's available memory below a tenth of the
+  machine, where kran calls a host short by memory itself (the same line,
+  not a new figure: on 2026-12-02's figures it leaves 8.1 GiB above it,
+  more than the 3.7 GiB live figure, so the collector still gets in; it
+  binds where the containers give back nearly all and the live figure alone
+  would let a job take the pressed host down to its reserve).
   No job is admitted beyond that live figure, not even a small one meant
   to collect them: on a host the OS already calls pressed, room kran has
   not measured is not room. When such a node runs nothing while jobs wait
