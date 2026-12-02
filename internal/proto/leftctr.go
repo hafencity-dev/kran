@@ -41,6 +41,42 @@ type LeftContainer struct {
 	// Stuck: the engine could not stop it when the node last tried (`kran
 	// trim --left-containers`), with the reason and the manual way.
 	Stuck string `json:"stuck,omitempty"`
+	// Unheard: the node did not follow the engine's events for a span
+	// after its creator ended, so `kran trim --left-containers` does not
+	// take it as unused yet (UnheardWords); "" when it heard all of it.
+	Unheard string `json:"unheard,omitempty"`
+}
+
+// UnheardWords says why a container is kept for a span the node did not
+// follow the engine's events: from (zero: before it first followed them)
+// to to (open: it does not follow them now), and when the watch that
+// starts again at its end can let it go.
+func UnheardWords(from, to time.Time, open bool, after time.Duration) string {
+	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04Z") }
+	since := "before it first followed the engine's events"
+	if !from.IsZero() {
+		since = stamp(from)
+	}
+	if open {
+		return "kept: kran is not listening to the engine's events now (since " + since +
+			"), so a use is not known; it is taken as unused only after " + DaysWords(after) + " heard unused"
+	}
+	return fmt.Sprintf("kept: kran was not listening from %s to %s, so a use then is not known; removable once heard unused for %s after that (from %s)",
+		since, stamp(to), DaysWords(after), stamp(to.Add(after)))
+}
+
+// LeftUnheard counts the runtimes' left containers kept for a span the node
+// did not hear.
+func LeftUnheard(rts []Runtime) int {
+	n := 0
+	for _, rt := range rts {
+		for _, c := range rt.LeftContainers {
+			if c.Unheard != "" {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // KeptRestart is LeftContainer.Kept for a restart policy; KeptLabel for the
@@ -99,6 +135,9 @@ func (c LeftContainer) LeftWords(size func(int64) string) string {
 		what = "kept on purpose (" + c.Kept + ")"
 	}
 	s := c.Name + " (" + strings.Join(about, ", ") + "): " + what
+	if c.Unheard != "" {
+		s += "; " + c.Unheard
+	}
 	if c.Stuck != "" {
 		s += "; " + c.Stuck
 	}
@@ -107,7 +146,7 @@ func (c LeftContainer) LeftWords(size func(int64) string) string {
 
 // LeftUnseen says what kran cannot see of a container's use (SPEC §6.8):
 // `kran trim --left-containers`' help and kran doctor say it.
-const LeftUnseen = "kran sees use through Docker's API (start, exec, attach, network connect); use over a published port or an address, by a native job, or while the node did not follow the engine's events is not seen: run --dry-run first."
+const LeftUnseen = "kran sees use through Docker's API (start, exec, attach, network connect); use over a published port or an address, or by a native job, is not seen: run --dry-run first. A span in which the node did not follow the engine's events (its daemon stopped, the stream cut, the engine's buffer short) is never taken for no use: a container left before it is removed only once heard unused for --older-than after it."
 
 // DaysWords says a duration of hours or days: "26 hours", "4.3 days".
 func DaysWords(d time.Duration) string {

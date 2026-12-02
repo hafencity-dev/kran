@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +33,11 @@ type leftEngine struct {
 	slow map[string]bool
 	// events: what GET /events streams before it ends.
 	events []dockerEvent
+	// buffer: what the engine still holds for a query with until (the
+	// events from since to until come from it alone); hold: a stream stays
+	// open after its events until the request ends.
+	buffer []dockerEvent
+	hold   bool
 }
 
 type fakeCtr struct {
@@ -49,6 +55,7 @@ type fakeCtr struct {
 	held          int64
 	statsRefusals int
 	health        []string // Config.Healthcheck.Test
+	shell         []string // Config.Shell
 }
 
 func newLeftEngine(t *testing.T) (*leftEngine, *dockerAPI) {
@@ -92,6 +99,10 @@ func (e *leftEngine) has(id string) bool {
 }
 
 func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/events" {
+		e.serveEvents(w, r)
+		return
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.calls = append(e.calls, r.Method+" "+r.URL.Path)
@@ -101,10 +112,6 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"message": msg})
 	}
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/events":
-		for _, ev := range e.events {
-			json.NewEncoder(w).Encode(ev)
-		}
 	case r.Method == http.MethodGet && r.URL.Path == "/containers/json":
 		var f map[string][]string
 		json.Unmarshal([]byte(r.URL.Query().Get("filters")), &f)
@@ -149,7 +156,7 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 			"Id": c.id, "Name": "/" + c.name, "Created": c.created,
 			// Secrets a container may carry: kran never reads or repeats them.
 			"Config": map[string]any{"Labels": c.labels, "Env": []string{"PGPASSWORD=SECRET-VALUE"}, "Cmd": []string{"postgres", "--secret=SECRET-CMD"},
-				"Healthcheck": map[string]any{"Test": c.health}},
+				"Healthcheck": map[string]any{"Test": c.health}, "Shell": c.shell},
 			"State":           map[string]any{"Status": state(c), "Running": c.running, "Pid": c.pid, "StartedAt": started},
 			"HostConfig":      map[string]any{"RestartPolicy": map[string]string{"Name": c.restart}, "NetworkMode": c.netMode},
 			"NetworkSettings": map[string]any{"Networks": nets},
@@ -220,7 +227,20 @@ func newLeftEnv(t *testing.T) *leftEnv {
 	e.m.rtMu.Lock()
 	e.m.dk = &dockerEnv{api: api}
 	e.m.rtMu.Unlock()
+	e.listening()
 	return e
+}
+
+// listening puts the node where it has followed the engine's events
+// without a break (leftheard.go), as every case but the gap tests assumes.
+func (e *leftEnv) listening() {
+	e.m.lc.mu.Lock()
+	defer e.m.lc.mu.Unlock()
+	e.m.lc.touchLoaded = true
+	if e.m.lc.touched == nil {
+		e.m.lc.touched = map[string]time.Time{}
+	}
+	e.m.lc.listening, e.m.lc.deafFrom, e.m.lc.gaps = true, time.Time{}, nil
 }
 
 // ended makes job id one of this node's that ended at end.
@@ -344,4 +364,44 @@ func TestTheKeepRule(t *testing.T) {
 			t.Errorf("%q %v: %q, want %q", c.policy, c.labels, got, c.want)
 		}
 	}
+}
+
+// serveEvents is GET /events: with until, the buffered events from since to
+// until (both inclusive, as the engine); else the stream of events, held
+// open after them while hold is set.
+func (e *leftEngine) serveEvents(w http.ResponseWriter, r *http.Request) {
+	e.mu.Lock()
+	e.calls = append(e.calls, r.Method+" "+r.URL.Path)
+	q := r.URL.Query()
+	var out []dockerEvent
+	if q.Get("until") != "" {
+		since, until := eventNano(e.t, q.Get("since")), eventNano(e.t, q.Get("until"))
+		for _, ev := range e.buffer {
+			if ev.TimeNano >= since && ev.TimeNano <= until {
+				out = append(out, ev)
+			}
+		}
+	} else {
+		out = append(out, e.events...)
+	}
+	hold := e.hold && q.Get("until") == ""
+	e.mu.Unlock()
+	for _, ev := range out {
+		json.NewEncoder(w).Encode(ev)
+	}
+	w.(http.Flusher).Flush()
+	if hold {
+		<-r.Context().Done()
+	}
+}
+
+// eventNano reads the engine's "seconds.nanoseconds".
+func eventNano(t *testing.T, v string) int64 {
+	sec, ns, _ := strings.Cut(v, ".")
+	a, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil {
+		t.Errorf("since/until %q", v)
+	}
+	b, _ := strconv.ParseInt(ns, 10, 64)
+	return a*1e9 + b
 }

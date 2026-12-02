@@ -1,0 +1,7 @@
+# The exec_create events a real engine (Docker 29.2.1, 2026-12-02) wrote, trimmed to the action; the container's health check and Shell as created; what the event is.
+# health check (JSON)	Shell (JSON)	action, verbatim (a trailing space included)	is
+["CMD-SHELL","true"]	[]	exec_create: /bin/sh -c true	health
+["CMD-SHELL","true"]	[]	exec_create: true 	use
+["CMD","true"]	[]	exec_create: true 	health
+["CMD","sh","-c","exit 0"]	[]	exec_create: sh -c exit 0	health
+["CMD-SHELL","exit 0"]	["/bin/ash","-c"]	exec_create: /bin/ash -c exit 0	health

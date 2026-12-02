@@ -30,9 +30,18 @@ const leftTouchSaveEvery = time.Minute
 // leftTouchFile keeps the record across a daemon restart.
 const leftTouchFile = "left-touched.json"
 
+// leftTouchVersion marks the file's form; an older kran (before this file)
+// never reads it.
+const leftTouchVersion = 1
+
 type savedTouches struct {
+	Version int                  `json:"version"`
 	Since   time.Time            `json:"since"` // the last event read
 	Touched map[string]time.Time `json:"touched"`
+	// Gaps: the spans the node did not follow the events (leftheard.go);
+	// DeafFrom: set when it was not following them at the save.
+	Gaps     []listenGap `json:"gaps,omitempty"`
+	DeafFrom *time.Time  `json:"deaf_from,omitempty"`
 }
 
 type dockerEvent struct {
@@ -63,10 +72,17 @@ func (m *manager) loadTouches() {
 	m.lc.touchLoaded = true
 	var s savedTouches
 	if err := readJSON(filepath.Join(m.opts.StateDir, leftTouchFile), &s); err == nil {
-		m.lc.touched, m.lc.eventsAt = s.Touched, s.Since
+		m.lc.touched, m.lc.eventsAt, m.lc.gaps = s.Touched, s.Since, s.Gaps
 	}
 	if m.lc.touched == nil {
 		m.lc.touched = map[string]time.Time{}
+	}
+	// Read once, at the start: the node does not follow the events now. It
+	// stopped hearing them at the cut it saved, else at the last event it
+	// saved (zero: never, a time not known).
+	m.lc.listening, m.lc.deafFrom = false, m.lc.eventsAt
+	if s.DeafFrom != nil {
+		m.lc.deafFrom = *s.DeafFrom
 	}
 }
 
@@ -78,9 +94,14 @@ func (m *manager) saveTouches(force bool) {
 		m.lc.mu.Unlock()
 		return
 	}
-	s := savedTouches{Since: m.lc.eventsAt, Touched: make(map[string]time.Time, len(m.lc.touched))}
+	s := savedTouches{Version: leftTouchVersion, Since: m.lc.eventsAt, Touched: make(map[string]time.Time, len(m.lc.touched)),
+		Gaps: append([]listenGap(nil), m.lc.gaps...)}
 	for id, t := range m.lc.touched {
 		s.Touched[id] = t
+	}
+	if !m.lc.listening {
+		from := m.lc.deafFrom
+		s.DeafFrom = &from
 	}
 	m.lc.touchDirty, m.lc.touchSaved = false, time.Now()
 	m.lc.mu.Unlock()
@@ -117,11 +138,12 @@ func (m *manager) followEvents(ctx context.Context, api *dockerAPI) error {
 	m.lc.mu.Lock()
 	since := m.lc.eventsAt
 	m.lc.mu.Unlock()
+	last := since // the last event read; zero when none was
 	if since.IsZero() {
 		since = m.now()
 	}
 	f, _ := json.Marshal(map[string][]string{"type": {"container", "network"}})
-	path := fmt.Sprintf("/events?since=%d.%09d&filters=%s", since.Unix(), since.Nanosecond(), url.QueryEscape(string(f)))
+	path := fmt.Sprintf("/events?since=%s&filters=%s", eventTime(since), url.QueryEscape(string(f)))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
 	if err != nil {
 		return err
@@ -135,6 +157,11 @@ func (m *manager) followEvents(ctx context.Context, api *dockerAPI) error {
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("docker api /events: HTTP %d", resp.StatusCode)
 	}
+	// Subscribed: from now on every event reaches this stream. What came
+	// between the last event read and now is in it only if the engine's
+	// buffer still holds that event; else that span is a gap.
+	m.heard(m.now(), m.bufferHolds(ctx, api, last, string(f)))
+	defer func() { m.deaf(m.now()) }()
 	dec := json.NewDecoder(bufio.NewReader(resp.Body))
 	for {
 		var ev dockerEvent
@@ -197,19 +224,15 @@ func (m *manager) healthCmd(ctx context.Context, api *dockerAPI, id string) stri
 			Healthcheck *struct {
 				Test []string `json:"Test"`
 			} `json:"Healthcheck"`
+			Shell []string `json:"Shell"`
 		} `json:"Config"`
 	}
 	if err := api.get(rctx, "/containers/"+url.PathEscape(id)+"/json", &in); err != nil {
 		return "\x00" // unknown: an exec counts as a use
 	}
 	cmd := ""
-	if h := in.Config.Healthcheck; h != nil && len(h.Test) > 1 {
-		switch h.Test[0] {
-		case "CMD-SHELL":
-			cmd = "/bin/sh -c " + strings.Join(h.Test[1:], " ")
-		case "CMD":
-			cmd = strings.Join(h.Test[1:], " ")
-		}
+	if h := in.Config.Healthcheck; h != nil {
+		cmd = healthExecWords(h.Test, in.Config.Shell)
 	}
 	m.lc.mu.Lock()
 	if m.lc.health == nil {
@@ -218,6 +241,33 @@ func (m *manager) healthCmd(ctx context.Context, api *dockerAPI, id string) stri
 	m.lc.health[id] = cmd
 	m.lc.mu.Unlock()
 	return cmd
+}
+
+// healthExecWords is the command of a health check as the engine names its
+// exec in the event ("exec_create: <this>"): it runs the check as an exec
+// whose entrypoint is the first word and whose arguments are the rest, and
+// names it entrypoint + " " + the arguments joined by spaces, so a check of
+// one word ends in a space. CMD-SHELL runs the check in the container's own
+// Shell (Config.Shell, the image's SHELL; /bin/sh -c when none). All the
+// forms are read from a real engine (testdata/health-exec-events.tsv). ""
+// for no check (none, NONE, or a form kran does not know).
+func healthExecWords(test, shell []string) string {
+	if len(test) < 2 {
+		return ""
+	}
+	var argv []string
+	switch test[0] {
+	case "CMD":
+		argv = test[1:]
+	case "CMD-SHELL":
+		if len(shell) == 0 {
+			shell = []string{"/bin/sh", "-c"}
+		}
+		argv = append(append([]string(nil), shell...), test[1:]...)
+	default:
+		return ""
+	}
+	return argv[0] + " " + strings.Join(argv[1:], " ")
 }
 
 // pruneTouches forgets the containers that no longer exist (exists: the

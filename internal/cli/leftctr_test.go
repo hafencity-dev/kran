@@ -28,3 +28,23 @@ func TestStatusCountsTheContainersJobsLeft(t *testing.T) {
 		t.Fatalf("status names them:\n%s", out.String())
 	}
 }
+
+// A container kept for a span the node did not hear the engine is counted
+// on the node's line, and kran doctor's line for it names the span.
+func TestStatusCountsTheContainersKeptForASpanNotHeard(t *testing.T) {
+	unheard := "kept: kran was not listening from 2026-12-02 08:00Z to 2026-12-02 08:03Z, so a use then is not known; removable once heard unused for 24 hours after that (from 2026-12-03 08:03Z)"
+	st := &proto.State{Self: "gx", Nodes: []proto.NodeState{{Info: proto.NodeInfo{Name: "macbook-temp", Runtimes: []proto.Runtime{
+		{Kind: proto.RuntimeContainer, Available: true, LeftContainers: []proto.LeftContainer{
+			{Name: "ooha-net", CreatedBy: "0hxfnb0x7x", EndedS: 371520, State: "running", Unheard: unheard},
+			{Name: "ooha-db", CreatedBy: "0hxfnb0x7x", EndedS: 371520, State: "exited"},
+		}}}}, Status: proto.NodeOnline}}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, time.Now())
+	if want := "2 containers jobs left over a day ago (2 left behind, 0 kept on purpose, 1 not removable yet: kran was not listening to the engine; kran doctor names them)"; !strings.Contains(out.String(), want) {
+		t.Fatalf("status:\n%s\nwant %q", out.String(), want)
+	}
+	if w := st.Nodes[0].Info.Runtimes[0].LeftContainers[0].LeftWords(func(int64) string { return "" }); !strings.HasSuffix(w, ": left behind; "+unheard) {
+		t.Fatalf("doctor's words: %q", w)
+	}
+}

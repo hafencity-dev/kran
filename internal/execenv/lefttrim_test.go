@@ -257,6 +257,9 @@ func TestTrimLeftKeepsAContainerUsedAfterItsCreatorEnded(t *testing.T) {
 	if err := e.m.followEvents(context.Background(), dk.api); err != nil {
 		t.Fatal(err)
 	}
+	// The fake's stream ends after its events, a cut; here the node follows
+	// on without one (the gaps have their own tests, leftheard_test.go).
+	e.listening()
 	check := func(when string) {
 		t.Helper()
 		got := byName(e.m.TrimLeft(context.Background(), 0, true))
@@ -279,6 +282,7 @@ func TestTrimLeftKeepsAContainerUsedAfterItsCreatorEnded(t *testing.T) {
 	e.m.lc.touched, e.m.lc.touchLoaded, e.m.lc.eventsAt = nil, false, time.Time{}
 	e.m.lc.mu.Unlock()
 	e.m.loadTouches()
+	e.listening()
 	check("after a restart")
 }
 

@@ -3806,15 +3806,37 @@ cache, as an older target does.
   event stream (`/events`, from the last event it read, again after a break)
   and keeps per container a job created the last start, restart, unpause,
   attach, `exec_create` (not the engine's own health-check execs, told by
-  the container's health-check command) and network connect, in its state
+  the container's health-check command as the engine names its exec: the
+  first word, a space and the rest joined by spaces, so a check of one word
+  ends in a space; `CMD-SHELL` in the container's own `Shell`, `/bin/sh -c`
+  when it has none; an exec someone runs with exactly that command is not
+  told apart) and network connect, in its state
   directory (`left-touched.json`), forgetting containers that are gone. The
   job's Docker proxy sees the same calls but runs inside the job's
   container, with no way back to the daemon; the events also show calls
   made around it. What stays unseen, and `kran trim`'s help and `kran
-  doctor` say so: use over a published port or a network address, use by a
-  native job, and anything while the node did not follow the events (before
-  this version, or while its daemon was down and the engine no longer had
-  them); and no container of
+  doctor` say so: use over a published port or a network address, and use
+  by a native job. A span in which the node did not follow the events is
+  never taken for no use: the trim removes a container only when the node
+  KNOWS nothing used it since its creator ended. The node keeps every such
+  span as a gap in `left-touched.json` (file `version` 1; an older kran
+  never reads the file): its daemon not running (from the cut it saved at
+  its stop, else from the last event it saved), the stream cut (from the
+  cut), a node that never followed them (from a time not known). A gap ends
+  when the node subscribes again, unless the engine proves the replay
+  whole: the engine keeps only a bounded buffer of events (292, 9.4 s on a
+  busy host on 2026-12-02), so the node asks it for the events from the
+  last one it read to a microsecond later (`since` is inclusive to the
+  nanosecond, and a query with an `until` in the past answers from the
+  buffer alone and ends): the replay is whole only when that very event is
+  still there. A container whose creator ended before the end of the last
+  gap, or while the node is not listening now, is kept until it has been
+  heard unused for the whole `--older-than` after that gap's end; the
+  trim's reason and the node's status (`left_containers[].unheard`, `kran
+  doctor`, the count on the node's line) say "kept: kran was not listening
+  from A to B" and from when it can go. Not detected: an event the engine
+  drops for a reader that falls more than its channel behind (kran's reader
+  does no slow work per event but one bounded inspect per container); and no container of
   a job that runs on the node (its own, or one it created) is on one of
   its user-defined networks, shares its network namespace either way, or
   mounts one of its named volumes. Where the node cannot read what the
