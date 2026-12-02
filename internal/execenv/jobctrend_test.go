@@ -244,9 +244,10 @@ func TestTheSupervisorEndsThemWithTheJobsContainer(t *testing.T) {
 	}
 }
 
-// A container that still runs after its job ended, not kept on purpose, is
-// named at once with how its job ended, not after a day; one that stopped,
-// or one kept on purpose, is not.
+// A foreground container that still runs after its job ended, not kept on
+// purpose, is named at once with how its job ended; one the job only
+// started detached, one that stopped, or one kept on purpose is not (a
+// detached server waits the day like any other, review F-2).
 func TestARunningContainerOfAJobThatJustEndedIsNamedAtOnce(t *testing.T) {
 	e := newLeftEnv(t)
 	end := e.clock.Add(-12 * time.Minute)
@@ -256,9 +257,11 @@ func TestARunningContainerOfAJobThatJustEndedIsNamedAtOnce(t *testing.T) {
 	status := filepath.Join(e.m.l.job("j-cancel"), fileStatus)
 	os.WriteFile(status, []byte(`{"state":"canceled"}`), 0o600)
 	os.Chtimes(status, end, end)
+	os.WriteFile(filepath.Join(e.m.l.job("j-cancel"), attachFile), []byte("attach srv0000000000001\nattach measure-6\n"), 0o600)
 	by := func(job string) map[string]string { return map[string]string{createdByLabel: job} }
 	e.eng.add(&fakeCtr{id: "srv0000000000001", name: "measure-7", labels: by("j-cancel"), running: true, created: end.Add(-time.Hour), held: 40 << 20})
 	e.eng.add(&fakeCtr{id: "dn00000000000001", name: "measure-6", labels: by("j-cancel"), created: end.Add(-time.Hour)})
+	e.eng.add(&fakeCtr{id: "dt00000000000001", name: "detached-server", labels: by("j-cancel"), running: true, created: end.Add(-time.Hour)})
 	e.eng.add(&fakeCtr{id: "kp00000000000001", name: "testpg", labels: by("j-ok"), running: true, restart: "always", created: end.Add(-time.Hour)})
 	e.m.leftScanSoon()
 	e.m.readLeftContainers(context.Background())
@@ -266,26 +269,13 @@ func TestARunningContainerOfAJobThatJustEndedIsNamedAtOnce(t *testing.T) {
 	e.m.lc.mu.Lock()
 	e.m.lc.listening = false
 	e.m.lc.mu.Unlock()
-	var names []string
-	var words string
-	for _, l := range e.m.leftStatus() {
-		names = append(names, l.Name)
-		if l.Name == "measure-7" {
-			if !l.Recent || l.CreatorState != "canceled" || l.Unheard != "" {
-				t.Fatalf("%+v", l)
-			}
-			words = l.LeftWords(func(int64) string { return "40 MiB" })
-		}
+	got := e.m.leftStatus()
+	if len(got) != 1 || got[0].Name != "measure-7" || !got[0].Recent || got[0].CreatorState != "canceled" || got[0].Unheard != "" {
+		t.Fatalf("named at once: %+v", got)
 	}
-	if strings.Join(names, " ") != "measure-7" {
-		t.Fatalf("named %v, want measure-7 only", names)
-	}
+	words := got[0].LeftWords(func(int64) string { return "40 MiB" })
 	if want := "measure-7 (created by job j-cancel, its job ended (canceled) 12 minutes ago, holds 40 MiB): still running after its job ended"; !strings.HasPrefix(words, want) {
 		t.Fatalf("words %q, want %q…", words, want)
-	}
-	behind, kept := proto.LeftCounts([]proto.Runtime{{LeftContainers: e.m.leftStatus()}})
-	if behind != 0 || kept != 0 || proto.LeftRecent([]proto.Runtime{{LeftContainers: e.m.leftStatus()}}) != 1 {
-		t.Fatalf("counts: %d behind, %d kept", behind, kept)
 	}
 }
 

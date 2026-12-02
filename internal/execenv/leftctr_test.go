@@ -375,8 +375,6 @@ func TestLeftContainersAreNamedADayAfterTheirCreatorEnded(t *testing.T) {
 		{Name: "loving_mcclintock", ID: "ffffffffffff", CreatedBy: "0hxy7bbxe0", EndedS: int64((3*day + 17*time.Hour) / time.Second), EndedBound: true, State: "running"},
 		{Name: "shared-db", ID: "cccccccccccc", CreatedBy: "j-keep", EndedS: int64(3 * day / time.Second), State: "exited", Kept: "kran.keep=the dev db of the e2e lane"},
 		{Name: "testpg-dev", ID: "bbbbbbbbbbbb", CreatedBy: "j-pg", EndedS: int64(2 * day / time.Second), State: "running", Held: 300 << 20, Kept: "restart policy unless-stopped"},
-		// Its job ended 2 hours ago and it still runs: named at once (jobctrend.go).
-		{Name: "fresh", ID: "dddddddddddd", CreatedBy: "j-fresh", EndedS: int64(2 * time.Hour / time.Second), State: "running", Recent: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v", got)

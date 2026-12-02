@@ -119,6 +119,9 @@ type leftCtr struct {
 	in       ctrInspect
 	ended    time.Time // when its creator ended; with EndedBound its creation
 	endKnown bool
+	// foreground: its creator attached to it (the job's attach record):
+	// it was the job's foreground work and was meant to end with it.
+	foreground bool
 }
 
 // creatorEnd says what the node knows of job id, the creator of a
@@ -202,6 +205,9 @@ func (m *manager) scanLeft(ctx context.Context, api *dockerAPI, now time.Time) (
 			if readJSON(filepath.Join(m.l.job(job), fileStatus), &exit) == nil {
 				lc.CreatorState = string(exit.State)
 			}
+			if b, err := os.ReadFile(filepath.Join(m.l.job(job), attachFile)); err == nil {
+				lc.foreground = parseAttaches(b).attached(in.ID, strings.TrimPrefix(in.Name, "/"))
+			}
 		}
 		if in.State.Running {
 			rctx, rcancel := context.WithTimeout(ctx, leftReadMax)
@@ -269,9 +275,12 @@ func (m *manager) setLeft(got []leftCtr, now time.Time) {
 	for _, c := range got {
 		exists[c.in.ID] = true
 		if now.Sub(c.ended) <= proto.LeftAfter {
-			// Its job ended less than a day ago: named only while it still
-			// runs and nothing keeps it on purpose (jobctrend.go).
-			if !c.endKnown || !c.in.State.Running || c.Kept != "" {
+			// Its job ended less than a day ago: named at once only when it
+			// was the job's foreground work (the job attached to it), still
+			// runs and nothing keeps it on purpose (jobctrend.go). A server
+			// the job started detached waits the day like any other (review
+			// F-2).
+			if !c.endKnown || !c.foreground || !c.in.State.Running || c.Kept != "" {
 				continue
 			}
 			c.Recent = true
