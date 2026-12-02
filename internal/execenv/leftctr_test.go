@@ -33,11 +33,20 @@ type leftEngine struct {
 	slow map[string]bool
 	// events: what GET /events streams before it ends.
 	events []dockerEvent
-	// buffer: what the engine still holds for a query with until (the
-	// events from since to until come from it alone); hold: a stream stays
-	// open after its events until the request ends.
-	buffer []dockerEvent
-	hold   bool
+	// ring: the engine's event buffer; when set, a stream replays from it
+	// as Docker 29.2.1 does (loadBufferedEvents: the newest run of events
+	// not older than since, stopping at the first older one) and then
+	// streams live. hold: a stream stays open after its events until the
+	// request ends.
+	ring []dockerEvent
+	live []dockerEvent
+	hold bool
+	// gate: an inspect of these IDs waits until the channel is closed
+	// (an engine under load); arrived is told each such inspect's ID.
+	gate    map[string]chan struct{}
+	arrived chan string
+	// fails: an inspect of these IDs answers 500 this many times.
+	fails map[string]int
 }
 
 type fakeCtr struct {
@@ -103,6 +112,17 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 		e.serveEvents(w, r)
 		return
 	}
+	if parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/"); r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "containers" && parts[2] == "json" {
+		e.mu.Lock()
+		g, arrived := e.gate[parts[1]], e.arrived
+		e.mu.Unlock()
+		if g != nil {
+			if arrived != nil {
+				arrived <- parts[1]
+			}
+			<-g
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.calls = append(e.calls, r.Method+" "+r.URL.Path)
@@ -137,6 +157,11 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if e.slow[c.id] {
+			fail(500, "context deadline exceeded")
+			return
+		}
+		if e.fails[c.id] > 0 {
+			e.fails[c.id]--
 			fail(500, "context deadline exceeded")
 			return
 		}
@@ -366,25 +391,27 @@ func TestTheKeepRule(t *testing.T) {
 	}
 }
 
-// serveEvents is GET /events: with until, the buffered events from since to
-// until (both inclusive, as the engine); else the stream of events, held
-// open after them while hold is set.
+// serveEvents is GET /events: with a ring, Docker's replay from since and
+// then the live events; without, the events as they are.
 func (e *leftEngine) serveEvents(w http.ResponseWriter, r *http.Request) {
 	e.mu.Lock()
 	e.calls = append(e.calls, r.Method+" "+r.URL.Path)
 	q := r.URL.Query()
 	var out []dockerEvent
-	if q.Get("until") != "" {
-		since, until := eventNano(e.t, q.Get("since")), eventNano(e.t, q.Get("until"))
-		for _, ev := range e.buffer {
-			if ev.TimeNano >= since && ev.TimeNano <= until {
-				out = append(out, ev)
+	if e.ring != nil {
+		since := eventNano(e.t, q.Get("since"))
+		var replay []dockerEvent
+		for i := len(e.ring) - 1; i >= 0; i-- {
+			if e.ring[i].TimeNano < since {
+				break
 			}
+			replay = append([]dockerEvent{e.ring[i]}, replay...)
 		}
+		out = append(replay, e.live...)
 	} else {
 		out = append(out, e.events...)
 	}
-	hold := e.hold && q.Get("until") == ""
+	hold := e.hold
 	e.mu.Unlock()
 	for _, ev := range out {
 		json.NewEncoder(w).Encode(ev)

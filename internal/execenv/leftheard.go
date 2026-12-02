@@ -1,12 +1,7 @@
 package execenv
 
 import (
-	"bufio"
-	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -18,11 +13,11 @@ import (
 // what it heard. Every span in which it did not follow the engine's events
 // is kept as a gap: the daemon not running (from the last event it saved),
 // the stream cut (from the cut), a node that never followed them (from an
-// unknown time). A gap ends when the node follows again, unless the engine
-// proves it missed nothing: its event buffer still holds the last event the
-// node read, so the replay from there is whole. The engine keeps only a
-// bounded buffer (292 events, 9.4 s on a busy host on 2026-12-02), so a
-// re-follow is never assumed whole: it is asked.
+// unknown time). A gap ends at the first event of the next stream, unless
+// that event is the last one the node read: the engine's replay from there
+// was whole (followEvents). The engine keeps only a bounded buffer (292
+// events, 9.4 s on a busy host on 2026-12-02), so a re-follow is never
+// assumed whole.
 //
 // A container whose creator ended before the end of the last gap is kept
 // until the node has heard it unused for the whole --older-than after that
@@ -66,45 +61,6 @@ func (m *manager) deaf(at time.Time) {
 	defer m.lc.mu.Unlock()
 	if m.lc.listening {
 		m.lc.listening, m.lc.deafFrom, m.lc.touchDirty = false, at, true
-	}
-}
-
-// bufferHolds asks the engine whether its event buffer still holds an event
-// at exactly since (the last one the node read): the events from since to
-// until, with until a microsecond later, come from the buffer alone and the
-// answer ends at once (verified on Docker 29.2.1: `since` is inclusive to
-// the nanosecond; a since one nanosecond later answers nothing). Anything
-// else, a failed or slow read included, is "not known": a gap.
-func (m *manager) bufferHolds(ctx context.Context, api *dockerAPI, since time.Time, filters string) bool {
-	if since.IsZero() {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, leftReadMax)
-	defer cancel()
-	until := since.Add(time.Microsecond)
-	path := fmt.Sprintf("/events?since=%s&until=%s&filters=%s", eventTime(since), eventTime(until), url.QueryEscape(filters))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
-	if err != nil {
-		return false
-	}
-	hc := &http.Client{Transport: api.hc.Transport}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return false
-	}
-	dec := json.NewDecoder(bufio.NewReader(resp.Body))
-	for {
-		var ev dockerEvent
-		if err := dec.Decode(&ev); err != nil {
-			return false
-		}
-		if ev.TimeNano == since.UnixNano() {
-			return true
-		}
 	}
 }
 

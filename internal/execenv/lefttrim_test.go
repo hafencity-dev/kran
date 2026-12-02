@@ -254,8 +254,17 @@ func TestTrimLeftKeepsAContainerUsedAfterItsCreatorEnded(t *testing.T) {
 	}
 	e.eng.mu.Unlock()
 	dk, _ := e.m.docker()
+	// The node reads them as they happen: a use is stamped no earlier than
+	// it is read (review F2), so the clock stands at the first event.
+	now := e.clock
+	e.clock = end.Add(-time.Hour)
 	if err := e.m.followEvents(context.Background(), dk.api); err != nil {
 		t.Fatal(err)
+	}
+	e.clock = now
+	// The execs' commands, learned beside the reader (leftlearn.go).
+	for _, id := range []string{"left000000000001", "stop000000000001"} {
+		e.m.learnHealth(context.Background(), dk.api, id)
 	}
 	// The fake's stream ends after its events, a cut; here the node follows
 	// on without one (the gaps have their own tests, leftheard_test.go).

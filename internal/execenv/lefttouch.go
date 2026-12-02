@@ -20,9 +20,9 @@ import (
 // same calls but runs inside the job's container, with no way back to the
 // daemon; the engine's events also show the calls made around the proxy
 // (the host's docker CLI, another job's socket). What stays invisible: use
-// over a published port or a network by its address, and anything while the
-// node did not follow the events (before this version, or while its daemon
-// was down and the engine no longer had the events).
+// over a published port or a network by its address. A span the node did
+// not follow the events is a gap and never taken for no use (leftheard.go);
+// health commands are learned beside the reader (leftlearn.go).
 
 // leftTouchSaveEvery: how often the record is written when it changed.
 const leftTouchSaveEvery = time.Minute
@@ -35,9 +35,16 @@ const leftTouchFile = "left-touched.json"
 const leftTouchVersion = 1
 
 type savedTouches struct {
-	Version int                  `json:"version"`
-	Since   time.Time            `json:"since"` // the last event read
-	Touched map[string]time.Time `json:"touched"`
+	Version int       `json:"version"`
+	Since   time.Time `json:"since"` // the last event read
+	// SinceID and SinceAction name that event: a re-follow is whole only
+	// when the engine replays exactly it first (followEvents).
+	SinceID     string               `json:"since_id,omitempty"`
+	SinceAction string               `json:"since_action,omitempty"`
+	Touched     map[string]time.Time `json:"touched"`
+	// Pending: execs not yet told from the engine's own health check, by
+	// container and command (leftlearn.go); each counts as a use.
+	Pending map[string]map[string]time.Time `json:"pending,omitempty"`
 	// Gaps: the spans the node did not follow the events (leftheard.go);
 	// DeafFrom: set when it was not following them at the save.
 	Gaps     []listenGap `json:"gaps,omitempty"`
@@ -71,8 +78,13 @@ func (m *manager) loadTouches() {
 	}
 	m.lc.touchLoaded = true
 	var s savedTouches
-	if err := readJSON(filepath.Join(m.opts.StateDir, leftTouchFile), &s); err == nil {
-		m.lc.touched, m.lc.eventsAt, m.lc.gaps = s.Touched, s.Since, s.Gaps
+	if err := readJSON(filepath.Join(m.opts.StateDir, leftTouchFile), &s); err == nil && s.Version == leftTouchVersion {
+		m.lc.touched, m.lc.eventsAt, m.lc.gaps, m.lc.pending = s.Touched, s.Since, s.Gaps, s.Pending
+		m.lc.lastID, m.lc.lastAction = s.SinceID, s.SinceAction
+	} else {
+		// No file, one that cannot be read, or one of another version
+		// (review N4): the node has never followed the events.
+		s = savedTouches{}
 	}
 	if m.lc.touched == nil {
 		m.lc.touched = map[string]time.Time{}
@@ -94,10 +106,19 @@ func (m *manager) saveTouches(force bool) {
 		m.lc.mu.Unlock()
 		return
 	}
-	s := savedTouches{Version: leftTouchVersion, Since: m.lc.eventsAt, Touched: make(map[string]time.Time, len(m.lc.touched)),
-		Gaps: append([]listenGap(nil), m.lc.gaps...)}
+	s := savedTouches{Version: leftTouchVersion, Since: m.lc.eventsAt, SinceID: m.lc.lastID, SinceAction: m.lc.lastAction,
+		Touched: make(map[string]time.Time, len(m.lc.touched)), Gaps: append([]listenGap(nil), m.lc.gaps...)}
 	for id, t := range m.lc.touched {
 		s.Touched[id] = t
+	}
+	for id, execs := range m.lc.pending {
+		if s.Pending == nil {
+			s.Pending = map[string]map[string]time.Time{}
+		}
+		s.Pending[id] = make(map[string]time.Time, len(execs))
+		for c, t := range execs {
+			s.Pending[id][c] = t
+		}
 	}
 	if !m.lc.listening {
 		from := m.lc.deafFrom
@@ -111,9 +132,23 @@ func (m *manager) saveTouches(force bool) {
 }
 
 // touchLoop follows the engine's events until ctx ends, again after a
-// break (5 s, doubling to a minute).
+// break (5 s, doubling to a minute). Beside it run the health-command
+// learner and the saver: the reader itself only reads and records.
 func (m *manager) touchLoop(ctx context.Context) {
 	m.loadTouches()
+	go m.healthLearner(ctx)
+	go func() {
+		t := time.NewTicker(leftTouchSaveEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				m.saveTouches(false)
+			}
+		}
+	}()
 	wait := 5 * time.Second
 	for ctx.Err() == nil {
 		if dk, _ := m.docker(); dk != nil && dk.api != nil {
@@ -132,11 +167,26 @@ func (m *manager) touchLoop(ctx context.Context) {
 }
 
 // followEvents reads one stream of the engine's events, from the last one
-// read (the engine still has a recent part of them), until it ends.
+// read, until it ends. The reader never waits on the engine (review B1):
+// per event it decodes and records under a leaf lock, nothing else; the
+// health commands are learned beside it (leftlearn.go), the record saved
+// beside it (touchLoop).
+//
+// Whether the node heard everything since the last event read is decided
+// by the stream itself, at its first event (review F1, F3): the engine
+// writes 200 before it subscribes, so only an event proves the subscription
+// stands; and it replays the newest run of its buffer not older than since
+// (daemon/events/events.go loadBufferedEvents: it stops at the first older
+// event), under the same lock as the subscription. So the replay is whole
+// exactly when its first event is the last event read, same time, ID and
+// action: an event dropped from the buffer, or an engine clock that stepped
+// back (its newer events carry older times, and the replay stops at them),
+// gives another first event, and the span is a gap. Until the first event
+// the node is not listening.
 func (m *manager) followEvents(ctx context.Context, api *dockerAPI) error {
 	m.loadTouches()
 	m.lc.mu.Lock()
-	since := m.lc.eventsAt
+	since, lastID, lastAction := m.lc.eventsAt, m.lc.lastID, m.lc.lastAction
 	m.lc.mu.Unlock()
 	last := since // the last event read; zero when none was
 	if since.IsZero() {
@@ -157,26 +207,39 @@ func (m *manager) followEvents(ctx context.Context, api *dockerAPI) error {
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("docker api /events: HTTP %d", resp.StatusCode)
 	}
-	// Subscribed: from now on every event reaches this stream. What came
-	// between the last event read and now is in it only if the engine's
-	// buffer still holds that event; else that span is a gap.
-	m.heard(m.now(), m.bufferHolds(ctx, api, last, string(f)))
-	defer func() { m.deaf(m.now()) }()
+	defer func() { m.deaf(m.now()) }() // no-op while it never heard
 	dec := json.NewDecoder(bufio.NewReader(resp.Body))
+	first := true
 	for {
 		var ev dockerEvent
 		if err := dec.Decode(&ev); err != nil {
 			return nil // the stream ended (the engine went, or ctx)
 		}
-		m.noteEvent(ctx, api, ev)
-		m.saveTouches(false)
+		recv := m.now()
+		if first {
+			first = false
+			whole := !last.IsZero() && ev.TimeNano == last.UnixNano() && ev.Actor.ID == lastID && ev.Action == lastAction
+			m.heard(recv, whole)
+		}
+		m.noteEvent(ev, recv)
 	}
 }
 
-// noteEvent keeps what an event says of a container's use.
-func (m *manager) noteEvent(ctx context.Context, api *dockerAPI, ev dockerEvent) {
+// noteEvent keeps what an event says of a container's use; recv is when
+// the node read it. A use is stamped with the later of the event's time and
+// recv (review F2): the engine's clock (a Mac's VM after a sleep) may lag
+// the node's, against which the creator's end is measured, and the node
+// never reads an event before it happened. No engine call: an exec whose
+// container's health command is not known yet is kept pending, and the
+// container asked for (leftlearn.go).
+func (m *manager) noteEvent(ev dockerEvent, recv time.Time) {
 	at := time.Unix(0, ev.TimeNano)
-	id := ""
+	use := at
+	if recv.After(use) {
+		use = recv
+	}
+	id, ask := "", ""
+	exec, execCmd := false, ""
 	switch ev.Type {
 	case "container":
 		if ev.Actor.Attributes[createdByLabel] == "" {
@@ -184,14 +247,12 @@ func (m *manager) noteEvent(ctx context.Context, api *dockerAPI, ev dockerEvent)
 		}
 		action, cmd, _ := strings.Cut(ev.Action, ": ")
 		switch action {
+		case "create":
+			ask = ev.Actor.ID // learn its health command before its first check
 		case "start", "restart", "unpause", "attach":
-			id = ev.Actor.ID
+			id, ask = ev.Actor.ID, ev.Actor.ID
 		case "exec_create":
-			// The engine runs a health check as an exec too: not a use.
-			if cmd != "" && cmd == m.healthCmd(ctx, api, ev.Actor.ID) {
-				break
-			}
-			id = ev.Actor.ID
+			exec, execCmd = true, cmd
 		}
 	case "network":
 		if ev.Action == "connect" {
@@ -200,47 +261,46 @@ func (m *manager) noteEvent(ctx context.Context, api *dockerAPI, ev dockerEvent)
 	}
 	m.lc.mu.Lock()
 	defer m.lc.mu.Unlock()
-	if at.After(m.lc.eventsAt) {
-		m.lc.eventsAt, m.lc.touchDirty = at, true
+	// The last event read is the one a re-follow must find first; it is the
+	// last one received, not the latest time (a clock that stepped back).
+	m.lc.eventsAt, m.lc.lastID, m.lc.lastAction, m.lc.touchDirty = at, ev.Actor.ID, ev.Action, true
+	if id != "" {
+		m.touchLocked(id, use)
 	}
-	if id != "" && at.After(m.lc.touched[id]) {
-		m.lc.touched[id], m.lc.touchDirty = at, true
+	if exec {
+		cid := ev.Actor.ID
+		h, known := m.lc.health[cid]
+		switch {
+		case known && h != "" && execCmd == h:
+			// The engine's own health check: not a use.
+		case known:
+			m.touchLocked(cid, use)
+		default:
+			if m.lc.pending == nil {
+				m.lc.pending = map[string]map[string]time.Time{}
+			}
+			if m.lc.pending[cid] == nil {
+				m.lc.pending[cid] = map[string]time.Time{}
+			}
+			if use.After(m.lc.pending[cid][execCmd]) {
+				m.lc.pending[cid][execCmd] = use
+			}
+			ask = cid
+		}
+	}
+	if ask != "" {
+		m.askHealthLocked(ask, recv)
 	}
 }
 
-// healthCmd is the command line the engine runs for a container's health
-// check, as its exec events name it ("" for none), read once per container.
-func (m *manager) healthCmd(ctx context.Context, api *dockerAPI, id string) string {
-	m.lc.mu.Lock()
-	if c, ok := m.lc.health[id]; ok {
-		m.lc.mu.Unlock()
-		return c
+// touchLocked keeps at as container id's last use if it is later. m.lc.mu held.
+func (m *manager) touchLocked(id string, at time.Time) {
+	if at.After(m.lc.touched[id]) {
+		if m.lc.touched == nil {
+			m.lc.touched = map[string]time.Time{}
+		}
+		m.lc.touched[id], m.lc.touchDirty = at, true
 	}
-	m.lc.mu.Unlock()
-	rctx, cancel := context.WithTimeout(ctx, leftReadMax)
-	defer cancel()
-	var in struct {
-		Config struct {
-			Healthcheck *struct {
-				Test []string `json:"Test"`
-			} `json:"Healthcheck"`
-			Shell []string `json:"Shell"`
-		} `json:"Config"`
-	}
-	if err := api.get(rctx, "/containers/"+url.PathEscape(id)+"/json", &in); err != nil {
-		return "\x00" // unknown: an exec counts as a use
-	}
-	cmd := ""
-	if h := in.Config.Healthcheck; h != nil {
-		cmd = healthExecWords(h.Test, in.Config.Shell)
-	}
-	m.lc.mu.Lock()
-	if m.lc.health == nil {
-		m.lc.health = map[string]string{}
-	}
-	m.lc.health[id] = cmd
-	m.lc.mu.Unlock()
-	return cmd
 }
 
 // healthExecWords is the command of a health check as the engine names its
@@ -282,6 +342,17 @@ func (m *manager) pruneTouches(exists map[string]bool) {
 	for id := range m.lc.health {
 		if !exists[id] {
 			delete(m.lc.health, id)
+		}
+	}
+	for id := range m.lc.healthRetry {
+		if !exists[id] {
+			delete(m.lc.healthRetry, id)
+		}
+	}
+	for id := range m.lc.pending {
+		if !exists[id] {
+			delete(m.lc.pending, id)
+			m.lc.touchDirty = true
 		}
 	}
 }

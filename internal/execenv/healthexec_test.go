@@ -47,8 +47,14 @@ func TestHealthCheckExecsAsARealEngineNamesThem(t *testing.T) {
 			e.eng.add(&fakeCtr{id: id, name: "hc", labels: map[string]string{createdByLabel: "j-hc"}, running: true, health: test, shell: shell})
 			at := e.clock.Add(-time.Hour)
 			dk, _ := e.m.docker()
-			e.m.noteEvent(context.Background(), dk.api, engineEvent("container", col[2], id, at, map[string]string{createdByLabel: "j-hc"}))
+			// Read when it happened; its command is learned beside the
+			// reader (leftlearn.go), which settles the pending exec.
+			e.m.noteEvent(engineEvent("container", col[2], id, at, map[string]string{createdByLabel: "j-hc"}), at)
+			e.m.learnHealth(context.Background(), dk.api, id)
 			used := e.m.touchedAt(id).Equal(at)
+			if !e.m.pendingAfter(id, time.Time{}).IsZero() {
+				t.Fatal("still pending after its command was learned")
+			}
 			if want := col[3] == "use"; used != want {
 				t.Fatalf("%q with check %v, shell %v: counted as a use %v, want %v (rebuilt %q)", col[2], test, shell, used, want, healthExecWords(test, shell))
 			}
