@@ -3747,24 +3747,44 @@ cache, as an older target does.
   by a native job. A span in which the node did not follow the events is
   never taken for no use: the trim removes a container only when the node
   KNOWS nothing used it since its creator ended. The node keeps every such
-  span as a gap in `left-touched.json` (file `version` 1; an older kran
-  never reads the file): its daemon not running (from the cut it saved at
-  its stop, else from the last event it saved), the stream cut (from the
-  cut), a node that never followed them (from a time not known). A gap ends
-  when the node subscribes again, unless the engine proves the replay
-  whole: the engine keeps only a bounded buffer of events (292, 9.4 s on a
-  busy host on 2026-12-02), so the node asks it for the events from the
-  last one it read to a microsecond later (`since` is inclusive to the
-  nanosecond, and a query with an `until` in the past answers from the
-  buffer alone and ends): the replay is whole only when that very event is
-  still there. A container whose creator ended before the end of the last
+  span as a gap in `left-touched.json` (file `version` 1; a file of any
+  other version, or one that cannot be read, is "never followed"; an older
+  kran never reads the file): its daemon not running (from the cut it saved
+  at its stop, else from the last event it saved: a daemon killed while it
+  listened), the stream cut (from the cut), a node that never followed them
+  (from a time not known). Whether a re-follow heard everything is decided
+  by the stream's first event: the engine writes 200 before it subscribes,
+  so only an event proves the subscription stands, and it replays, under the
+  same lock as the subscription, the newest run of its buffer not older than
+  `since` (it stops at the first older event; Docker 29.2.1
+  `daemon/events/events.go`). The replay is whole exactly when its first
+  event is the last event the node read, same time, ID and action; an event
+  dropped from the bounded buffer (292 events, 9.4 s on a busy host on
+  2026-12-02) or an engine clock that stepped back (its newer events carry
+  older times, so the replay stops at them) gives another first event, and
+  the span up to that event is a gap. Until the first event the node is not
+  listening. A container whose creator ended before the end of the last
   gap, or while the node is not listening now, is kept until it has been
   heard unused for the whole `--older-than` after that gap's end; the
-  trim's reason and the node's status (`left_containers[].unheard`, `kran
-  doctor`, the count on the node's line) say "kept: kran was not listening
-  from A to B" and from when it can go. Not detected: an event the engine
-  drops for a reader that falls more than its channel behind (kran's reader
-  does no slow work per event but one bounded inspect per container); and no container of
+  trim's reason and the node's status (`left_containers[].unheard`, said as
+  of the moment the status is read, `kran doctor`, the count on the node's
+  line) say "kept: kran may have missed the engine's events before B (a
+  span it noticed from A)" and from when it can go. The engine drops events
+  without a word for a subscriber with 1024 queued that has not read for
+  100 ms, so the node's reader never waits: per event it decodes and
+  records, nothing else. An `exec_create` whose container's health command
+  is not known yet is kept pending, and the trim counts it as a use; the
+  command is learned beside the reader, one lookup per container (on its
+  create or start event, its first exec, and the 10-minute scan), a failed
+  lookup remembered and tried again at most once a minute; once known, each
+  pending exec is a use or the engine's own check. The record is saved
+  beside the reader too. A use is stamped with the later of the event's time
+  and the moment the node read it: the engine's clock (a Mac's VM after a
+  sleep) may lag the node's, against which the creator's end is measured;
+  so an event read late (replayed after a cut, or read again after a
+  restart) counts from when it was read, and a container started shortly
+  before its creator ended whose start is read after that end is kept as
+  used; and no container of
   a job that runs on the node (its own, or one it created) is on one of
   its user-defined networks, shares its network namespace either way, or
   mounts one of its named volumes. Where the node cannot read what the

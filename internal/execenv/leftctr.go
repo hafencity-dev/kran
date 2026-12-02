@@ -43,7 +43,19 @@ type leftState struct {
 	touchLoaded bool
 	touchDirty  bool
 	touchSaved  time.Time
-	health      map[string]string // a container's health check command line
+	health      map[string]string // a container's health check command line, as learned (leftlearn.go)
+	// lastID and lastAction name the last event read (eventsAt's).
+	lastID, lastAction string
+	// pending: execs not yet told from the engine's own health check, by
+	// container and command, each at its latest stamp; asked: lookups
+	// queued or running; healthRetry: when a failed lookup may run again;
+	// learnQ: the learner's queue (leftlearn.go).
+	pending     map[string]map[string]time.Time
+	asked       map[string]bool
+	healthRetry map[string]time.Time
+	learnQ      chan string
+	onLearned   func(id string)      // tests: after a lookup
+	listEnded   map[string]time.Time // when the creator of each listed container ended, by its short ID
 	// listening: the node follows the engine's events now and the span
 	// before was either heard whole or kept as a gap (leftheard.go); while
 	// false, deafFrom is when it stopped (zero: not known). gaps are the
@@ -151,6 +163,11 @@ func (m *manager) scanLeft(ctx context.Context, api *dockerAPI, now time.Time) (
 		if job == "" {
 			continue
 		}
+		// Its health command, learned before its exec events need it, and
+		// again here after a failed lookup's wait (leftlearn.go).
+		m.lc.mu.Lock()
+		m.askHealthLocked(c.ID, now)
+		m.lc.mu.Unlock()
 		if _, mine := c.Labels["kran.ns"]; mine {
 			continue // kran's own container: the reaper's
 		}
@@ -235,6 +252,7 @@ func (m *manager) setLeft(got []leftCtr, now time.Time) {
 	m.lc.mu.Lock()
 	defer m.lc.mu.Unlock()
 	exists := map[string]bool{}
+	ended := map[string]time.Time{}
 	var list []proto.LeftContainer
 	for _, c := range got {
 		exists[c.in.ID] = true
@@ -242,9 +260,7 @@ func (m *manager) setLeft(got []leftCtr, now time.Time) {
 			continue
 		}
 		c.Stuck = m.lc.stuck[c.in.ID]
-		if c.Kept == "" {
-			c.Unheard = m.unheardWhyLocked(c.ended, now, proto.LeftAfter)
-		}
+		ended[c.ID] = c.ended
 		list = append(list, c.LeftContainer)
 	}
 	for id := range m.lc.stuck {
@@ -252,12 +268,22 @@ func (m *manager) setLeft(got []leftCtr, now time.Time) {
 			delete(m.lc.stuck, id)
 		}
 	}
-	m.lc.list = list
+	m.lc.list, m.lc.listEnded = list, ended
 }
 
 // leftStatus is the list for the node's status (proto.Runtime.LeftContainers).
+// Unheard is said as of now, not as of the last scan (review N1): a node
+// that follows the events again says so at once.
 func (m *manager) leftStatus() []proto.LeftContainer {
 	m.lc.mu.Lock()
 	defer m.lc.mu.Unlock()
-	return append([]proto.LeftContainer(nil), m.lc.list...)
+	out := append([]proto.LeftContainer(nil), m.lc.list...)
+	now := m.now()
+	for i := range out {
+		out[i].Unheard = ""
+		if end, ok := m.lc.listEnded[out[i].ID]; ok && out[i].Kept == "" {
+			out[i].Unheard = m.unheardWhyLocked(end, now, proto.LeftAfter)
+		}
+	}
+	return out
 }

@@ -48,9 +48,9 @@ type LeftContainer struct {
 }
 
 // UnheardWords says why a container is kept for a span the node did not
-// follow the engine's events: from (zero: before it first followed them)
-// to to (open: it does not follow them now), and when the watch that
-// starts again at its end can let it go.
+// follow the engine's events, ending at to (open: it does not follow them
+// now) and noticed from from (zero: before it first followed them), and
+// when the watch that starts again at its end can let it go.
 func UnheardWords(from, to time.Time, open bool, after time.Duration) string {
 	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04Z") }
 	since := "before it first followed the engine's events"
@@ -58,11 +58,14 @@ func UnheardWords(from, to time.Time, open bool, after time.Duration) string {
 		since = stamp(from)
 	}
 	if open {
-		return "kept: kran is not listening to the engine's events now (since " + since +
+		return "kept: kran is not following the engine's events now (it may have missed them since " + since +
 			"), so a use is not known; it is taken as unused only after " + DaysWords(after) + " heard unused"
 	}
-	return fmt.Sprintf("kept: kran was not listening from %s to %s, so a use then is not known; removable once heard unused for %s after that (from %s)",
-		since, stamp(to), DaysWords(after), stamp(to.Add(after)))
+	// from is the last event the node saved or the cut it saw, not when it
+	// really stopped hearing (review N1): only to decides, and the words
+	// claim no more than that.
+	return fmt.Sprintf("kept: kran may have missed the engine's events before %s (a span it noticed from %s), so a use then is not known; removable once heard unused for %s after that (from %s)",
+		stamp(to), since, DaysWords(after), stamp(to.Add(after)))
 }
 
 // LeftUnheard counts the runtimes' left containers kept for a span the node

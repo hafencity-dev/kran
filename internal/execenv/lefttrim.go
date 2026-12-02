@@ -186,6 +186,12 @@ func (m *manager) TrimLeft(ctx context.Context, olderThan time.Duration, dry boo
 			t := m.touchedAt(c.in.ID)
 			o.Why = fmt.Sprintf("used %s after its creator ended (a start, exec, attach or network connect the node saw %s ago)",
 				t.Sub(c.ended).Round(time.Second), now.Sub(t).Round(time.Second))
+		case !m.pendingAfter(c.in.ID, c.ended).IsZero():
+			// An exec the node could not yet tell from the engine's own
+			// health check (its command is still being learned, or the
+			// lookup failed): a use until it is told (leftlearn.go).
+			t := m.pendingAfter(c.in.ID, c.ended)
+			o.Why = fmt.Sprintf("an exec into it %s after its creator ended is not yet told from its health check, so it counts as a use", t.Sub(c.ended).Round(time.Second))
 		case len(c.in.ExecIDs) > 0:
 			o.Why = "a docker exec runs in it now: something uses it"
 		default:
