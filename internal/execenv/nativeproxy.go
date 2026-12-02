@@ -53,6 +53,9 @@ func (m *manager) nativeDockerFor(req *StartRequest, env []string, dir string) *
 	if dk == nil || dk.sock == "" {
 		return nil
 	}
+	if m.tun.nativeSockDir != "" {
+		dir = m.tun.nativeSockDir
+	}
 	return &nativeDocker{Listen: filepath.Join(dir, "docker.sock"), Upstream: dk.sock, HostSocket: dk.hostSocket()}
 }
 

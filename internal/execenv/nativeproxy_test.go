@@ -253,3 +253,20 @@ func TestANativeJobsForegroundContainerEndsWithIt(t *testing.T) {
 		t.Fatalf("exit %+v; container %+v; record %q", exit, c, rec)
 	}
 }
+
+// End to end: where the job's socket cannot be served, the job runs as
+// before (docker would reach the engine directly) and its stderr says so on
+// one line.
+func TestANativeJobSaysSoWhenItsSocketCannotBeServed(t *testing.T) {
+	e := newLeftEnv(t)
+	e.m.tun.nativeSockDir = filepath.Join(t.TempDir(), "no", "such", "dir")
+	te := &testEnv{t: t, m: e.m}
+	ref := te.slot(testRepo, nil, proto.RuntimeNative)
+	p := te.start(ref, sh(`echo "host=${DOCKER_HOST:-none}"`))
+	exit := waitExit(t, p, 30*time.Second)
+	out, errOut := output(t, p)
+	if exit.Code != 0 || out != "host=none\n" ||
+		!strings.HasPrefix(errOut, "kran: the job's own Docker socket could not be served (") || !strings.Contains(errOut, "do not end with the job\n") {
+		t.Fatalf("exit %+v out %q err %q", exit, out, errOut)
+	}
+}
