@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,8 +17,29 @@ import (
 // Real containers (KRAN_TEST_DOCKER=1). Each test has a namespace of its own
 // (its volumes, helper and image are named after it and removed by exact
 // name at the end), so it never meets another run's resources.
+//
+// KRAN_TEST_DOCKER_CPUS=N bounds every container these tests start (the sync
+// helper, the repair's throwaway containers, their own helpers) to N CPUs: a
+// `docker` in front of the real one in PATH adds `--cpus N` to each `docker
+// run` (an explicit --cpus later in the arguments wins). Run them on a
+// machine that limits container runs as
+//
+//	gx10-box env KRAN_TEST_DOCKER=1 KRAN_TEST_DOCKER_CPUS=4 GOROOT=$(go env GOROOT) \
+//	    go test ./internal/execenv/ -run 'TestRootOwnedEntriesIn|TestUnrepairableVolumeSlot|TestHostSlotReplaced' -count=1 -v
 func ownerDockerEnv(t *testing.T, volume bool) *testEnv {
 	t.Helper()
+	if n := os.Getenv("KRAN_TEST_DOCKER_CPUS"); n != "" {
+		real, err := exec.LookPath("docker")
+		if err != nil {
+			t.Skip("docker not found")
+		}
+		dir := t.TempDir()
+		wrapper := "#!/bin/sh\nif [ \"$1\" = run ]; then shift; exec " + real + " run --cpus " + n + " \"$@\"; fi\nexec " + real + " \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(wrapper), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	ns := "kran-test-owner-" + randHex(3)
 	te := newContainerEnv(t, volume, func(o *Options, tun *tunables) { o.Namespace = ns })
 	t.Cleanup(func() {
@@ -205,5 +227,91 @@ func TestRootOwnedEntriesInAHostSlotAreRepairedByAThrowawayContainer(t *testing.
 	}
 	if !strings.Contains(te.log.String(), "of another user back to the sync user as root") {
 		t.Errorf("not logged:\n%s", te.log.String())
+	}
+}
+
+// A host slot replaced by a symlink to elsewhere (what a job's `ln -s /etc 3`
+// does): the daemon refuses it before any container starts; and if the swap
+// comes after that check, the container the engine started on the link's
+// target finds another directory than the one checked and changes nothing.
+// Run through gx10-box: see the note at the top of the real-Docker tests.
+func TestHostSlotReplacedByASymlinkIsNeverRepaired(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("as root the test proves nothing")
+	}
+	te := ownerDockerEnv(t, false)
+	m := te.m
+	if m.useVolume() {
+		t.Skip("this Docker is rootless: its slots are in the volume")
+	}
+	ctx := context.Background()
+	if err := m.ensureContainerReady(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := m.AcquireSlot(ctx, ownerRepo, "wt", proto.RuntimeContainer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	te.commit(ref, ownerRepo, map[string]string{"f.txt": "kept"})
+	m.ReleaseSlot(ref)
+	dk, _ := m.docker()
+	image := m.imageTag()
+	outside := filepath.Join(te.dir, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rootRun := func(dir, script string) {
+		t.Helper()
+		out, err := dk.run(ctx, nil, "run", "--rm", "--cpus", "1", "--user", "0", "--pull=never", "--network", "none",
+			"--mount", "type=bind,src="+dir+",dst=/s", "--entrypoint", "sh", image, "-c", script)
+		if err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	rootRun(outside, "echo x > /s/rootfile && chown 0:0 /s/rootfile")
+	t.Cleanup(func() { rootRun(outside, "chown -R "+strconv.Itoa(os.Getuid())+":"+strconv.Itoa(os.Getgid())+" /s") })
+	owner := func() string {
+		out, err := dk.run(ctx, nil, "run", "--rm", "--cpus", "1", "--user", "0", "--pull=never", "--network", "none",
+			"--mount", "type=bind,src="+outside+",dst=/s", "--entrypoint", "stat", image, "-c", "%u", "/s/rootfile")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	// The slot's directory, kept aside, and a link to elsewhere in its place.
+	real := ref.Path + ".real"
+	if err := os.Rename(ref.Path, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, ref.Path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(ref.Path); os.Rename(real, ref.Path) })
+	var s *slot
+	m.pool.mu.Lock()
+	s = m.pool.repos[poolKey(ownerRepo, locHost)][0]
+	m.pool.mu.Unlock()
+	if _, err := m.repairHostSlot(ctx, dk, s, applyReq{Op: "repair", Slot: ownerRepo + "/0", Uid: os.Getuid(), Gid: os.Getgid()}); err == nil {
+		t.Fatal("the symlinked slot was repaired")
+	}
+	if got := owner(); got != "0" {
+		t.Fatalf("the target of the slot's symlink is owned by %s: it was changed", got)
+	}
+	// A swap after the daemon's check: the identity it passed is the real
+	// slot's, the engine mounts the link's target.
+	id, err := slotIdentity(m.l.slotsDir(), ownerRepo, 1) // any other directory
+	if err != nil {
+		os.MkdirAll(filepath.Join(m.l.slotsDir(), ownerRepo, "1"), 0o755)
+		id, err = slotIdentity(m.l.slotsDir(), ownerRepo, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := applyReq{Op: "repair", Slot: ownerRepo + "/0", Uid: os.Getuid(), Gid: os.Getgid(), Dev: id.Dev, Ino: id.Ino}
+	if _, err := m.runHostRepair(ctx, dk, image, ref.Path, ownerRepo+"/0", req); err == nil || !strings.Contains(err.Error(), "not the directory the node checked") {
+		t.Fatalf("the container on the swapped slot: %v", err)
+	}
+	if got := owner(); got != "0" {
+		t.Fatalf("the target of the slot's symlink is owned by %s after the container run", got)
 	}
 }

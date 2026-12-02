@@ -93,9 +93,16 @@ const ownerSample = 5
 //   - a directory swapped between its listing and its opening is not
 //     entered (the opened file's device and inode are compared).
 //
-// chown is a parameter so a test can run the walk without being root.
-func repairSlotOwner(base, sub string, uid, gid int, chown func(dirfd int, name string, uid, gid int) error) (ownerRepair, error) {
+// A host slot is reached through the container engine's bind mount, which
+// resolves a symlink in the mount's source on the host: o.Ident, the device
+// and inode of the slot directory the daemon opened without following
+// (slotIdentity), is checked against the directory the walk starts in before
+// the first change.
+//
+// o.Chown is a parameter so a test can run the walk without being root.
+func repairSlotOwner(base, sub string, o repairOpts) (ownerRepair, error) {
 	var rep ownerRepair
+	uid, gid, chown := o.Uid, o.Gid, o.Chown
 	sub, err := slotSubpath(sub)
 	if err != nil {
 		return rep, err
@@ -135,9 +142,28 @@ func repairSlotOwner(base, sub string, uid, gid int, chown func(dirfd int, name 
 		}
 		return rep, err
 	}
+	if o.Ident != nil && (uint64(st.Dev) != o.Ident.Dev || uint64(st.Ino) != o.Ident.Ino) {
+		// The daemon checked one directory (not a symlink) and a container
+		// engine mounted another (a symlink swapped in after the check is
+		// resolved by the engine, which the walk never sees): nothing is
+		// changed.
+		return rep, fmt.Errorf("the slot is not the directory the node checked (device %d inode %d, expected %d and %d): it was replaced; nothing was changed",
+			uint64(st.Dev), uint64(st.Ino), o.Ident.Dev, o.Ident.Ino)
+	}
 	w.dev = uint64(st.Dev)
 	err = w.entry(fd, comps[len(comps)-1], ".")
 	return rep, err
+}
+
+// slotIdent is the device and inode of a slot directory.
+type slotIdent struct{ Dev, Ino uint64 }
+
+// repairOpts: the owner to give entries to, how to change one, and what the
+// slot's directory must be.
+type repairOpts struct {
+	Uid, Gid int
+	Chown    func(dirfd int, name string, uid, gid int) error
+	Ident    *slotIdent // nil: not checked (a slot of the volume, reached by the helper's own path)
 }
 
 type ownerWalk struct {
@@ -224,6 +250,34 @@ func (w *ownerWalk) entry(dirfd int, name, rel string) error {
 // opening.
 var beforeOwnerOpen func(rel string)
 
+// slotIdentity opens the slot directory <root>/<repo>/<n> the way the walk
+// does, without following a symlink in any component below root (root is
+// kran's own slots directory), and returns its device and inode. A slot that
+// is a symlink, or below a repo directory that is one, is refused: a bind
+// mount's source is resolved by the container engine, which would mount (and
+// the repair would change) whatever the link points to.
+func slotIdentity(root, repo string, index int) (slotIdent, error) {
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return slotIdent{}, fmt.Errorf("open %s: %w", root, err)
+	}
+	for _, c := range []string{repo, strconv.Itoa(index)} {
+		next, err := unix.Openat(fd, c, dirFlags, 0)
+		unix.Close(fd)
+		if err != nil {
+			return slotIdent{}, fmt.Errorf("%s below %s is not a plain directory (a symlink there is never followed): %w", c, root, err)
+		}
+		fd = next
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return slotIdent{}, err
+	}
+	return slotIdent{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}, nil
+}
+
 func chownNoFollow(dirfd int, name string, uid, gid int) error {
 	return unix.Fchownat(dirfd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW)
 }
@@ -288,6 +342,17 @@ func (m *manager) repairHostSlot(ctx context.Context, dk *dockerEnv, s *slot, re
 		return ownerRepair{}, err
 	}
 	hostSlot := m.pool.hostPath(s)
+	id, err := slotIdentity(m.l.slotsDir(), s.repo, s.index)
+	if err != nil {
+		return ownerRepair{}, err
+	}
+	req.Dev, req.Ino = id.Dev, id.Ino
+	return m.runHostRepair(ctx, dk, image, hostSlot, sub, req)
+}
+
+// runHostRepair starts the throwaway container for hostSlot; req carries
+// the identity the walk must find there.
+func (m *manager) runHostRepair(ctx context.Context, dk *dockerEnv, image, hostSlot, sub string, req applyReq) (ownerRepair, error) {
 	args := m.hostRepairArgs(image, hostSlot, sub)
 	cmd := exec.CommandContext(ctx, dk.cli, args...)
 	cmd.Env = dk.cliEnv

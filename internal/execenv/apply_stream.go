@@ -74,6 +74,10 @@ type applyReq struct {
 	Uid    int  `json:"uid,omitempty"`
 	Gid    int  `json:"gid,omitempty"`
 	asRoot bool `json:"-"`
+	// Dev and Ino: the device and inode of the slot directory the host
+	// checked (op repair of a host slot; Ino 0: not checked).
+	Dev uint64 `json:"dev,omitempty"`
+	Ino uint64 `json:"ino,omitempty"`
 }
 
 // maxManifestEntries bounds a decoded manifest.
@@ -228,7 +232,11 @@ func handleApply(base string, req *applyReq, r io.Reader, w io.Writer, res *appl
 		if os.Geteuid() != 0 {
 			return errors.New("repair needs root")
 		}
-		rep, err := repairSlotOwner(base, sub, req.Uid, req.Gid, chownNoFollow)
+		o := repairOpts{Uid: req.Uid, Gid: req.Gid, Chown: chownNoFollow}
+		if req.Ino != 0 {
+			o.Ident = &slotIdent{Dev: req.Dev, Ino: req.Ino}
+		}
+		rep, err := repairSlotOwner(base, sub, o)
 		if err != nil {
 			return err
 		}

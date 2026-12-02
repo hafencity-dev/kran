@@ -783,7 +783,14 @@ another directory and goes only with `--print-spec`.
   `<repo>/<n>` (`slotSubpath`; no `..`, no absolute path), every component
   is opened with O_NOFOLLOW and the walk goes by directory descriptors, so
   no symlink is followed (a symlink of the slot is given back itself, never
-  its target); a directory on another device than the slot (a mount point)
+  its target). A container engine resolves a symlink in a bind mount's
+  source on the host, which the walk inside the container cannot see, so
+  for a host slot the daemon first opens the slot, from kran's slots
+  directory down, without following (a slot or repo directory that is a
+  symlink is refused: the slot is out of use) and passes the slot
+  directory's device and inode to the walk, which compares them with the
+  directory it has open before the first change and refuses on a mismatch
+  (a swap after the daemon's look). A directory on another device than the slot (a mount point)
   is neither entered nor changed; a directory swapped between its listing
   and its opening (device and inode compared) is not entered; the owner it
   gives back to is never uid 0. Nothing is deleted by it, and the sync

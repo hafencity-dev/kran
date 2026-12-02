@@ -41,6 +41,11 @@ func (r *chownRec) chown(dirfd int, name string, uid, gid int) error {
 	return nil
 }
 
+// runRepair is repairSlotOwner as the unit tests call it.
+func runRepair(base, sub string, uid, gid int, chown func(dirfd int, name string, uid, gid int) error) (ownerRepair, error) {
+	return repairSlotOwner(base, sub, repairOpts{Uid: uid, Gid: gid, Chown: chown})
+}
+
 func mkfile(t *testing.T, p, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -78,7 +83,7 @@ func TestRepairSlotOwnerStaysInsideTheSlot(t *testing.T) {
 
 	rec := &chownRec{}
 	// Every entry is foreign to this owner.
-	rep, err := repairSlotOwner(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown)
+	rep, err := runRepair(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +129,7 @@ func TestRepairSlotOwnerSurvivesADirectorySwappedForASymlink(t *testing.T) {
 	}
 	t.Cleanup(func() { beforeOwnerOpen = nil })
 	rec := &chownRec{}
-	if _, err := repairSlotOwner(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown); err != nil {
+	if _, err := runRepair(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown); err != nil {
 		t.Fatal(err)
 	}
 	if !swapped {
@@ -144,7 +149,7 @@ func TestRepairSlotOwnerLeavesOwnEntriesAlone(t *testing.T) {
 	slot := filepath.Join(base, ownerRepo, "0")
 	mkfile(t, filepath.Join(slot, "mine.txt"), "m")
 	rec := &chownRec{}
-	rep, err := repairSlotOwner(base, ownerRepo+"/0", os.Getuid(), os.Getgid(), rec.chown)
+	rep, err := runRepair(base, ownerRepo+"/0", os.Getuid(), os.Getgid(), rec.chown)
 	if err != nil || rep.Changed != 0 || len(rec.paths) != 0 {
 		t.Fatalf("own entries: %+v %v, chowned %v", rep, err, rec.paths)
 	}
@@ -163,7 +168,7 @@ func TestRepairSlotOwnerNeverFollowsASymlinkedSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := &chownRec{}
-	if _, err := repairSlotOwner(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown); err != nil {
+	if _, err := runRepair(base, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec.chown); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range rec.paths {
@@ -178,7 +183,7 @@ func TestRepairSlotOwnerNeverFollowsASymlinkedSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec2 := &chownRec{}
-	_, err := repairSlotOwner(base2, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec2.chown)
+	_, err := runRepair(base2, ownerRepo+"/0", os.Getuid()+1, os.Getgid(), rec2.chown)
 	if err == nil || !(errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR)) {
 		t.Fatalf("a symlinked repo directory: %v, want ELOOP or ENOTDIR", err)
 	}
@@ -199,19 +204,19 @@ func TestRepairSlotOwnerRefusesWhatCouldEscape(t *testing.T) {
 		ownerRepo + "/0/sub", ownerRepo, "", ".", "x y/0", ".hidden/0", ownerRepo + "/00", ownerRepo + "/-1", ownerRepo + "/0\x00",
 	} {
 		rec := &chownRec{}
-		if _, err := repairSlotOwner(base, sub, uid, gid, rec.chown); err == nil || len(rec.paths) != 0 {
+		if _, err := runRepair(base, sub, uid, gid, rec.chown); err == nil || len(rec.paths) != 0 {
 			t.Errorf("slot %q: err %v, chowned %v: want a refusal", sub, err, rec.paths)
 		}
 	}
 	for _, o := range [][2]int{{0, gid}, {-1, gid}, {uid, -1}} {
 		rec := &chownRec{}
-		if _, err := repairSlotOwner(base, ownerRepo+"/0", o[0], o[1], rec.chown); err == nil || len(rec.paths) != 0 {
+		if _, err := runRepair(base, ownerRepo+"/0", o[0], o[1], rec.chown); err == nil || len(rec.paths) != 0 {
 			t.Errorf("owner %v: err %v, chowned %v: want a refusal", o, err, rec.paths)
 		}
 	}
 	for _, b := range []string{"relative/base", base + "/../" + filepath.Base(base), base + "/"} {
 		rec := &chownRec{}
-		if _, err := repairSlotOwner(b, ownerRepo+"/0", uid, gid, rec.chown); err == nil || len(rec.paths) != 0 {
+		if _, err := runRepair(b, ownerRepo+"/0", uid, gid, rec.chown); err == nil || len(rec.paths) != 0 {
 			t.Errorf("base %q: err %v, chowned %v: want a refusal", b, err, rec.paths)
 		}
 	}
@@ -219,11 +224,11 @@ func TestRepairSlotOwnerRefusesWhatCouldEscape(t *testing.T) {
 
 // A slot that is not there is nothing to repair.
 func TestRepairSlotOwnerMissingSlotIsNothing(t *testing.T) {
-	rep, err := repairSlotOwner(t.TempDir(), ownerRepo+"/0", os.Getuid()+1, os.Getgid(), (&chownRec{}).chown)
+	rep, err := runRepair(t.TempDir(), ownerRepo+"/0", os.Getuid()+1, os.Getgid(), (&chownRec{}).chown)
 	if err != nil || rep.Changed != 0 {
 		t.Fatalf("%+v %v", rep, err)
 	}
-	rep, err = repairSlotOwner(filepath.Join(t.TempDir(), "gone"), ownerRepo+"/0", os.Getuid()+1, os.Getgid(), (&chownRec{}).chown)
+	rep, err = runRepair(filepath.Join(t.TempDir(), "gone"), ownerRepo+"/0", os.Getuid()+1, os.Getgid(), (&chownRec{}).chown)
 	if err != nil || rep.Changed != 0 {
 		t.Fatalf("no base: %+v %v", rep, err)
 	}
@@ -663,5 +668,54 @@ func TestApplyRepairOpRefusesToRunAsAUser(t *testing.T) {
 	// Not root: it refuses, saying so.
 	if !strings.Contains(string(payload), "repair needs root") {
 		t.Fatalf("first frame %s: want the refusal to run as a user", payload)
+	}
+}
+
+// ---- the slot's identity (host slots: the engine resolves a bind source) ----
+
+// A slot that is a symlink, or below a repo directory that is one, is
+// refused before any container is started: the engine would mount the
+// link's target and the repair would change that.
+func TestSlotIdentityRefusesASymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "etc")
+	mkfile(t, filepath.Join(outside, "passwd"), "x")
+	mkfile(t, filepath.Join(root, ownerRepo, "0", "f"), "f")
+	if _, err := slotIdentity(root, ownerRepo, 0); err != nil {
+		t.Fatalf("a plain slot: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, ownerRepo, "1")); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := slotIdentity(root, ownerRepo, 1); err == nil {
+		t.Fatalf("a symlinked slot was opened: %+v", id)
+	}
+	other := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	if err := os.Symlink(filepath.Join(root, ownerRepo), filepath.Join(root, other)); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := slotIdentity(root, other, 0); err == nil {
+		t.Fatalf("a slot below a symlinked repo directory was opened: %+v", id)
+	}
+}
+
+// The walk starts only in the directory the daemon checked: another one
+// (what the engine mounted after a swap) is refused before the first change.
+func TestRepairSlotOwnerRefusesAnotherDirectoryThanTheOneChecked(t *testing.T) {
+	base := t.TempDir()
+	mkfile(t, filepath.Join(base, ownerRepo, "0", "f"), "f")
+	mkfile(t, filepath.Join(base, ownerRepo, "1", "g"), "g")
+	id0, err := slotIdentity(base, ownerRepo, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &chownRec{}
+	_, err = repairSlotOwner(base, ownerRepo+"/1", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(), Chown: rec.chown, Ident: &id0})
+	if err == nil || len(rec.paths) != 0 {
+		t.Fatalf("another directory than the one checked: err %v, chowned %v", err, rec.paths)
+	}
+	rep, err := repairSlotOwner(base, ownerRepo+"/0", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(), Chown: rec.chown, Ident: &id0})
+	if err != nil || rep.Changed == 0 {
+		t.Fatalf("the checked directory: %+v %v", rep, err)
 	}
 }
