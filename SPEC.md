@@ -780,24 +780,37 @@ another directory and goes only with `--print-spec`.
   CHOWN, DAC_OVERRIDE and FOWNER, no network, `--read-only`,
   `no-new-privileges`, 1 CPU, 512 MiB, `--pull=never`, and only that one
   slot bind-mounted. The walk is confined to the slot: its path must be
-  `<repo>/<n>` (`slotSubpath`; no `..`, no absolute path), every component
-  is opened with O_NOFOLLOW and the walk goes by directory descriptors, so
-  no symlink is followed (a symlink of the slot is given back itself, never
-  its target). A container engine resolves a symlink in a bind mount's
-  source on the host, which the walk inside the container cannot see, so
-  for a host slot the daemon first opens the slot, from kran's slots
+  `<repo>/<n>` (`slotSubpath`; no `..`, no absolute path) and every
+  component is opened with O_NOFOLLOW, the slot directory itself last and
+  once: everything below is reached from that descriptor, by descriptors
+  only, so no symlink is followed and nothing is looked at or changed by
+  name. Each entry the walk may change is opened once, `O_PATH|O_NOFOLLOW`
+  below its parent's descriptor; its type, owner, device and link count are
+  read from that descriptor (`fstat`) and the change goes through the same
+  descriptor (`fchownat` with an empty path and `AT_EMPTY_PATH`, which needs
+  no capability beyond the CHOWN, DAC_OVERRIDE and FOWNER the repair has, so
+  the `/proc/self/fd` form is not used), so what is changed is the inode
+  that was looked at: a symlink is given back itself, never its target, and
+  a file swapped for a link to an outside file after the look changes
+  nothing outside. Every non-directory of another user with more than one
+  link (a regular file, a FIFO, a socket, a device node) is left alone,
+  since one of its names may be outside the slot, and the reason counts and
+  names those (a slot where such an entry is what blocks the step goes out
+  of use like any other). A container engine resolves a symlink in a bind
+  mount's source on the host, which the walk inside the container cannot
+  see, so for a host slot the daemon first opens the slot, from kran's slots
   directory down, without following (a slot or repo directory that is a
   symlink is refused: the slot is out of use) and passes the slot
   directory's device and inode to the walk, which compares them with the
-  directory it has open before the first change and refuses on a mismatch
-  (a swap after the daemon's look). A directory on another device than the slot (a mount point)
-  is neither entered nor changed, and neither is any mount point the
-  mount table of the walk's own namespace (`/proc/self/mountinfo`) lists below
-  the slot (a bind mount from the same file system is not another device;
-  where the table cannot be read nothing is changed); a regular file of
-  another user with more than one link is not given back (its other name
-  may be outside the slot) and the reason counts and names those; a directory swapped between its listing
-  and its opening (device and inode compared) is not entered; the owner it
+  fstat of the slot directory it opens, once, before the first change, and
+  refuses on a mismatch (a swap after the daemon's look). A directory on
+  another device than the slot (a mount point) is neither entered nor
+  changed, and neither is any mount point the mount table of the walk's own
+  namespace (`/proc/self/mountinfo`) lists below the slot (a bind mount from
+  the same file system is not another device; where the table cannot be
+  read nothing is changed); a directory swapped between its look and its
+  opening (device and inode compared) is not entered and is changed through
+  the descriptor that was compared; the owner it
   gives back to is never uid 0. Nothing is deleted by it, and the sync
   deletes only what it deleted before. Where kran has no way to get the
   rights (a native node, a Mac's host slot, no runner image, no Docker, a

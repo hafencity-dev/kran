@@ -1372,3 +1372,47 @@ func TestRepairSlotOwnerWalksTheSlotItOpenedAndComparedNotTheNameItHasLater(t *t
 		t.Fatalf("the slot that was compared was not walked: %v", rec.paths)
 	}
 }
+
+// The SPEC says what the walk does (its §6.2 paragraph on entries of another
+// user): the rules the code holds are in the text, and the claim the earlier
+// text made for regular files only is gone.
+func TestSpecStatesWhatTheRepairWalkHolds(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "SPEC.md"))
+	if err != nil {
+		t.Skipf("no SPEC.md here: %v", err)
+	}
+	spec := strings.Join(strings.Fields(string(b)), " ")
+	for _, want := range []string{
+		"Every non-directory of another user with more than one link (a regular file, a FIFO, a socket, a device node) is left alone",
+		"`O_PATH|O_NOFOLLOW` below its parent's descriptor",
+		"`fchownat` with an empty path and `AT_EMPTY_PATH`",
+		"nothing is looked at or changed by name",
+		"fstat of the slot directory it opens, once, before the first change",
+	} {
+		if !strings.Contains(spec, want) {
+			t.Errorf("SPEC.md lacks %q", want)
+		}
+	}
+	if strings.Contains(spec, "a regular file of another user with more than one link is not given back") {
+		t.Error("SPEC.md still says the hard-link rule holds for regular files only")
+	}
+}
+
+// repoRoot is the directory with go.mod above this package.
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	d, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(d, "go.mod")); err == nil {
+			return d
+		}
+		up := filepath.Dir(d)
+		if up == d {
+			t.Skip("no go.mod above the test directory")
+		}
+		d = up
+	}
+}
