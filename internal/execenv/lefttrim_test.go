@@ -155,12 +155,15 @@ func TestTrimLeftSaysWhereTheEngineCannotStopOne(t *testing.T) {
 		return ""
 	}
 	t.Cleanup(func() { procLabel = old })
+	e.m.rtMu.Lock()
+	e.m.dk.info.SecurityOptions = []string{"name=seccomp,profile=builtin", "name=rootless"} // lk-land-01's engine
+	e.m.rtMu.Unlock()
 	e.m.readLeftContainers(context.Background())
 	res := e.m.TrimLeft(context.Background(), 0, false)
 	c := byName(res)["ooha-gate-run-build-0hxfnb0x7x-net"]
 	if !c.Refused || c.Removed ||
 		c.Why != "the engine could not stop it: cannot stop container: aa00000000000001: permission denied; its process runs under the AppArmor label tcpdump (enforce)" ||
-		c.Manual != "as the account that runs the engine (not root): kill -KILL 61965 (read the pid again first: docker inspect --format '{{.State.Pid}}' ooha-gate-run-build-0hxfnb0x7x-net), then docker rm ooha-gate-run-build-0hxfnb0x7x-net" {
+		c.Manual != "as the account that runs the engine (not root): read its pid again first (docker inspect --format '{{.State.Pid}}' ooha-gate-run-build-0hxfnb0x7x-net; it was 61965 at this trim, 2026-12-02 07:00Z), kill -KILL that pid, then docker rm ooha-gate-run-build-0hxfnb0x7x-net" {
 		t.Fatalf("%+v", c)
 	}
 	if !e.eng.has("aa00000000000001") {
@@ -175,7 +178,8 @@ func TestTrimLeftSaysWhereTheEngineCannotStopOne(t *testing.T) {
 			t.Errorf("a removed container is still in the status")
 		}
 	}
-	if !strings.HasPrefix(stuck, "the engine could not stop it: ") || !strings.Contains(stuck, "by hand: as the account that runs the engine (not root): kill -KILL 61965") {
+	if !strings.HasPrefix(stuck, "the engine could not stop it: ") || !strings.Contains(stuck, "by hand: as the account that runs the engine (not root): read its pid again first") ||
+		!strings.Contains(stuck, "it was 61965 at this trim, 2026-12-02 07:00Z") {
 		t.Fatalf("status: %q", stuck)
 	}
 	// The next read keeps it while the container exists.
@@ -276,4 +280,14 @@ func TestTrimLeftKeepsAContainerUsedAfterItsCreatorEnded(t *testing.T) {
 	e.m.lc.mu.Unlock()
 	e.m.loadTouches()
 	check("after a restart")
+}
+
+// On an engine that runs as root the way by hand does not say "(not root)"
+// (review F7).
+func TestTheWayByHandOnARootfulEngine(t *testing.T) {
+	e := leftCase(t)
+	c := byName(e.m.TrimLeft(context.Background(), 0, false))["ooha-gate-run-build-0hxfnb0x7x-net"]
+	if !c.Refused || strings.Contains(c.Manual, "not root") || !strings.HasPrefix(c.Manual, "as the account that runs the engine: read its pid again first") {
+		t.Fatalf("%+v", c)
+	}
 }

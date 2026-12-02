@@ -249,9 +249,13 @@ func (m *manager) refuseLeft(ctx context.Context, api *dockerAPI, c leftCtr, o *
 	}
 	o.Refused, o.Why = true, why
 	if pid > 0 {
-		o.Manual = fmt.Sprintf("as the account that runs the engine (not root): kill -KILL %d (read the pid again first: docker inspect --format '{{.State.Pid}}' %s), then docker rm %s", pid, c.Name, c.Name)
+		// The pid is the one at this trim: the note stays in the node's
+		// status for as long as the container exists, and a restart of it
+		// gives the pid to another process (review F7).
+		o.Manual = fmt.Sprintf("as the account that runs the engine%s: read its pid again first (docker inspect --format '{{.State.Pid}}' %s; it was %d at this trim, %s), kill -KILL that pid, then docker rm %s",
+			notRoot(api, m), c.Name, pid, m.now().UTC().Format("2006-01-02 15:04Z"), c.Name)
 	} else {
-		o.Manual = "docker rm -f " + c.Name + " as the account that runs the engine"
+		o.Manual = "docker rm -f " + c.Name + " as the account that runs the engine" + notRoot(api, m)
 	}
 	m.lc.mu.Lock()
 	if m.lc.stuck == nil {
@@ -266,6 +270,15 @@ func (m *manager) refuseLeft(ctx context.Context, api *dockerAPI, c leftCtr, o *
 	}
 	m.lc.mu.Unlock()
 	m.logf("trim: container %s stays: %s", c.Name, why)
+}
+
+// notRoot is " (not root)" on a rootless engine, whose account is not
+// root; "" on any other, where the account that runs it is root.
+func notRoot(_ *dockerAPI, m *manager) string {
+	if dk, _ := m.docker(); dk != nil && dk.info.rootless() {
+		return " (not root)"
+	}
+	return ""
 }
 
 // procLabel is the security label of a host process (/proc/<pid>/attr/current

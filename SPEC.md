@@ -3752,8 +3752,10 @@ cache, as an older target does.
   kran sends no signal of its own: where the engine cannot stop or remove
   one, the result says so for that container with the engine's words, the
   AppArmor label of its process where the node can read it, and the way by
-  hand (`kill -KILL <pid>` as the account that runs the engine, the pid
-  read again first, then `docker rm`); the node keeps that line in its
+  hand (`kill -KILL <pid>` as the account that runs the engine, "not root"
+  said only on a rootless engine, the pid read again first: the line names
+  the pid it had at the trim and when, for a restart of the container gives
+  that pid to another process; then `docker rm`); the node keeps that line in its
   status for `kran doctor` while the container exists, and `kran trim`
   exits 1. On 2026-12-02 twelve sidecars ran `tcpdump` as their init, which
   the host's AppArmor profile `tcpdump` confines so that it takes signals
