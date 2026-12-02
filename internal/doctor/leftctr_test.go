@@ -55,3 +55,26 @@ func TestDoctorNamesTheContainersJobsLeft(t *testing.T) {
 		t.Fatalf("devmac: %+v", mac)
 	}
 }
+
+// A container that still runs after its job ended is a warning at once,
+// named with how its job ended.
+func TestDoctorNamesAContainerStillRunningAfterItsJobEnded(t *testing.T) {
+	st := &proto.State{Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "mariuspc", Runtimes: []proto.Runtime{{Kind: proto.RuntimeContainer, LeftContainers: []proto.LeftContainer{
+			{Name: "measure-7", CreatedBy: "0hjob", EndedS: 720, State: "running", Recent: true, CreatorState: "canceled"},
+		}}}}, Status: proto.NodeOnline},
+	}}
+	o := baseOpts(t)
+	o.Dial = func(context.Context) (client.Client, error) { return &fakeClient{ver: version.Info(), st: st}, nil }
+	for _, r := range Run(context.Background(), o) {
+		if r.ID != "containers.left_behind" {
+			continue
+		}
+		if r.Level != Warn || !strings.HasSuffix(r.Title, ", 1 still running after their job ended") ||
+			!strings.HasPrefix(r.Detail, "measure-7 (created by job 0hjob, its job ended (canceled) 12 minutes ago): still running after its job ended") {
+			t.Fatalf("%+v", r)
+		}
+		return
+	}
+	t.Fatal("not named")
+}

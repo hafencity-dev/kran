@@ -197,6 +197,12 @@ func (m *manager) scanLeft(ctx context.Context, api *dockerAPI, now time.Time) (
 		lc.EndedS = int64(max(0, now.Sub(lc.ended)) / time.Second)
 		lc.State = in.State.Status
 		lc.Kept = proto.KeptOnPurpose(in.HostConfig.RestartPolicy.Name, in.Config.Labels)
+		if known {
+			var exit proto.Exit
+			if readJSON(filepath.Join(m.l.job(job), fileStatus), &exit) == nil {
+				lc.CreatorState = string(exit.State)
+			}
+		}
 		if in.State.Running {
 			rctx, rcancel := context.WithTimeout(ctx, leftReadMax)
 			if st, err := api.stats(rctx, in.ID); err == nil {
@@ -263,7 +269,12 @@ func (m *manager) setLeft(got []leftCtr, now time.Time) {
 	for _, c := range got {
 		exists[c.in.ID] = true
 		if now.Sub(c.ended) <= proto.LeftAfter {
-			continue
+			// Its job ended less than a day ago: named only while it still
+			// runs and nothing keeps it on purpose (jobctrend.go).
+			if !c.endKnown || !c.in.State.Running || c.Kept != "" {
+				continue
+			}
+			c.Recent = true
 		}
 		c.Stuck = m.lc.stuck[c.in.ID]
 		ended[c.ID] = c.ended
@@ -287,9 +298,17 @@ func (m *manager) leftStatus() []proto.LeftContainer {
 	now := m.now()
 	for i := range out {
 		out[i].Unheard = ""
-		if end, ok := m.lc.listEnded[out[i].ID]; ok && out[i].Kept == "" {
+		if end, ok := m.lc.listEnded[out[i].ID]; ok && out[i].Kept == "" && !out[i].Recent {
 			out[i].Unheard = m.unheardWhyLocked(end, now, proto.LeftAfter)
 		}
 	}
 	return out
+}
+
+// leftScanSoon makes the next reaper pass read the containers jobs left: a
+// job just ended, and a container of it that still runs is named at once.
+func (m *manager) leftScanSoon() {
+	m.lc.mu.Lock()
+	m.lc.at = time.Time{}
+	m.lc.mu.Unlock()
 }

@@ -197,6 +197,7 @@ func (js *jobState) finish(exit proto.Exit) {
 	if js.spec.CPUShare || js.spec.Runtime == proto.RuntimeContainer {
 		js.m.shareLeave(js.id) // the others grow, if it counted (cpushare.go)
 	}
+	js.m.leftScanSoon()
 }
 
 // supervisorAlive reports whether a supervisor holds the job's lock.

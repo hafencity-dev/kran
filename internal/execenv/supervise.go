@@ -1309,6 +1309,26 @@ func (s *supervisor) dockerFinish(name string, res *stepResult) {
 			s.docker(append([]string{"rm", "--force", "--volumes"}, f...)...)
 		}
 	}
+	s.endJobContainers()
+}
+
+// endJobContainers stops the job's foreground containers that still run,
+// before the job's end is written: a rerun never meets them (jobctrend.go).
+func (s *supervisor) endJobContainers() {
+	d := s.spec.Docker
+	if d == nil || d.API == "" {
+		return
+	}
+	for _, r := range endJobContainers(context.Background(), newDockerAPI(d.API), s.spec.JobID, s.spec.KillGrace) {
+		switch {
+		case r.Stopped:
+			s.logf("stopped container %s (%s) the job ran in the foreground, which still ran after the job's end", r.Name, r.ID)
+		case r.Name != "":
+			s.logf("container %s (%s) the job ran in the foreground still runs after the job's end: %s", r.Name, r.ID, r.Why)
+		default:
+			s.logf("the job's foreground containers: %s", r.Why)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------

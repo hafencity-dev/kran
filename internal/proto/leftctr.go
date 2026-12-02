@@ -45,6 +45,39 @@ type LeftContainer struct {
 	// after its creator ended, so `kran trim --left-containers` does not
 	// take it as unused yet (UnheardWords); "" when it heard all of it.
 	Unheard string `json:"unheard,omitempty"`
+	// Recent: it still runs, not kept on purpose, and its creator ended
+	// less than LeftAfter ago (CreatorState: how that job ended). A job's
+	// foreground containers are stopped at its end; one that still runs is
+	// named at once, not after a day (SPEC §6.8).
+	Recent       bool   `json:"recent,omitempty"`
+	CreatorState string `json:"creator_state,omitempty"`
+}
+
+// AgoWords says a duration as minutes, hours or days: "12 minutes",
+// "5 hours", "4.3 days".
+func AgoWords(d time.Duration) string {
+	if d < time.Hour {
+		m := int(d / time.Minute)
+		if m == 1 {
+			return "1 minute"
+		}
+		return fmt.Sprintf("%d minutes", m)
+	}
+	return DaysWords(d)
+}
+
+// LeftRecent counts the runtimes' left containers that still run although
+// their job ended less than LeftAfter ago.
+func LeftRecent(rts []Runtime) int {
+	n := 0
+	for _, rt := range rts {
+		for _, c := range rt.LeftContainers {
+			if c.Recent {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // UnheardWords says why a container is kept for a span the node did not
@@ -117,9 +150,11 @@ func KeptOnPurpose(restartPolicy string, labels map[string]string) string {
 func LeftCounts(rts []Runtime) (behind, kept int) {
 	for _, rt := range rts {
 		for _, c := range rt.LeftContainers {
-			if c.Kept != "" {
+			switch {
+			case c.Recent:
+			case c.Kept != "":
 				kept++
-			} else {
+			default:
 				behind++
 			}
 		}
@@ -131,6 +166,22 @@ func LeftCounts(rts []Runtime) (behind, kept int) {
 // (created by job 0hxfnb0x7s, ended 4.3 days ago, holds 12 MiB, running):
 // left behind".
 func (c LeftContainer) LeftWords(size func(int64) string) string {
+	if c.Recent {
+		about := []string{"created by job " + c.CreatedBy}
+		ended := "its job ended " + AgoWords(time.Duration(c.EndedS)*time.Second) + " ago"
+		if c.CreatorState != "" {
+			ended = "its job ended (" + c.CreatorState + ") " + AgoWords(time.Duration(c.EndedS)*time.Second) + " ago"
+		}
+		about = append(about, ended)
+		if c.Held > 0 {
+			about = append(about, "holds "+size(c.Held))
+		}
+		s := c.Name + " (" + strings.Join(about, ", ") + "): still running after its job ended; kran stops at a job's end only what the job ran in the foreground and nothing else needs. Look with docker inspect " + c.Name + "; stop it with docker stop " + c.Name + " if nothing needs it"
+		if c.Stuck != "" {
+			s += "; " + c.Stuck
+		}
+		return s
+	}
 	ago := DaysWords(time.Duration(c.EndedS) * time.Second)
 	ended := "ended " + ago + " ago"
 	if c.EndedBound {

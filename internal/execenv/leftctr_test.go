@@ -47,6 +47,8 @@ type leftEngine struct {
 	arrived chan string
 	// fails: an inspect of these IDs answers 500 this many times.
 	fails map[string]int
+	// stops: every stop asked, "<id>?<query>".
+	stops []string
 }
 
 type fakeCtr struct {
@@ -146,7 +148,16 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if ok {
-				out = append(out, map[string]any{"Id": c.id, "Names": []string{"/" + c.name}, "Labels": c.labels, "State": state(c)})
+				nets := map[string]any{}
+				for _, n := range c.networks {
+					nets[n] = map[string]string{}
+				}
+				var mounts []map[string]string
+				for _, v := range c.volumes {
+					mounts = append(mounts, map[string]string{"Type": "volume", "Name": v})
+				}
+				out = append(out, map[string]any{"Id": c.id, "Names": []string{"/" + c.name}, "Labels": c.labels, "State": state(c),
+					"HostConfig": map[string]string{"NetworkMode": c.netMode}, "NetworkSettings": map[string]any{"Networks": nets}, "Mounts": mounts})
 			}
 		}
 		json.NewEncoder(w).Encode(out)
@@ -202,6 +213,7 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 			fail(404, "No such container")
 			return
 		}
+		e.stops = append(e.stops, c.id+"?"+r.URL.RawQuery)
 		if msg, ok := e.refuse[c.id]; ok {
 			fail(500, msg)
 			return
@@ -334,6 +346,8 @@ func TestLeftContainersAreNamedADayAfterTheirCreatorEnded(t *testing.T) {
 		{Name: "loving_mcclintock", ID: "ffffffffffff", CreatedBy: "0hxy7bbxe0", EndedS: int64((3*day + 17*time.Hour) / time.Second), EndedBound: true, State: "running"},
 		{Name: "shared-db", ID: "cccccccccccc", CreatedBy: "j-keep", EndedS: int64(3 * day / time.Second), State: "exited", Kept: "kran.keep=the dev db of the e2e lane"},
 		{Name: "testpg-dev", ID: "bbbbbbbbbbbb", CreatedBy: "j-pg", EndedS: int64(2 * day / time.Second), State: "running", Held: 300 << 20, Kept: "restart policy unless-stopped"},
+		// Its job ended 2 hours ago and it still runs: named at once (jobctrend.go).
+		{Name: "fresh", ID: "dddddddddddd", CreatedBy: "j-fresh", EndedS: int64(2 * time.Hour / time.Second), State: "running", Recent: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v", got)

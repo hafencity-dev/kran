@@ -179,6 +179,25 @@ func rewriteCreateContainer(maps []dockerMap, score int, body []byte) ([]byte, b
 // (lefttrim.go).
 const createdByLabel = "kran.created_by"
 
+// foregroundLabel marks a container the job created attached to its
+// output, as a foreground `docker run` does (AttachStdout, AttachStderr or
+// AttachStdin in the create call); `docker run -d`, `compose up -d`,
+// testcontainers and lk testdb create detached and are never marked. A
+// label is fixed at create: the mark cannot be lost (SPEC §6.8).
+const foregroundLabel = "kran.foreground"
+
+// attachedCreate reports whether a create call asks to attach the
+// container's stdin, stdout or stderr.
+func attachedCreate(top map[string]json.RawMessage) bool {
+	for _, k := range []string{"AttachStdout", "AttachStderr", "AttachStdin"} {
+		var v bool
+		if raw, ok := top[k]; ok && json.Unmarshal(raw, &v) == nil && v {
+			return true
+		}
+	}
+	return false
+}
+
 // rewriteCreate is rewriteCreateContainer for job (its ID, "" for none):
 // the container is also labelled createdByLabel=job.
 func rewriteCreate(maps []dockerMap, score int, job string, body []byte) ([]byte, bool, error) {
@@ -228,6 +247,11 @@ func rewriteCreateSet(maps []dockerMap, score int, job, cpuset, parent string, b
 			labels = map[string]string{}
 		}
 		labels[createdByLabel] = job
+		if attachedCreate(top) {
+			// A foreground `docker run` (or compose run): its only client is
+			// the job's own CLI; the job's end ends it (jobctrend.go).
+			labels[foregroundLabel] = "1"
+		}
 		top["Labels"], _ = json.Marshal(labels)
 		labelled = true
 	}
