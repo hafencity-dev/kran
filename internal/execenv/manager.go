@@ -168,6 +168,7 @@ type manager struct {
 	ct  cacheTrim
 	ht  hostTrimState // the host under the VM's disk (hostbound.go)
 	dt  diskTrimState // what jobs left in Docker, when its disk nears the floor (dockerdisk.go)
+	lc  leftState     // containers jobs created whose creators ended (leftctr.go)
 
 	binMu  sync.Mutex // guards binKey, binSum
 	binKey struct {
@@ -345,6 +346,7 @@ func (m *manager) Runtimes(ctx context.Context) []proto.Runtime {
 			rts[i].HostTrim = m.hostTrimStatus()
 			rts[i].BuildCacheTrim = m.buildCacheTrimStatus()
 			rts[i].DiskHolders = m.diskHoldersStatus()
+			rts[i].LeftContainers = m.leftStatus()
 			if paused != "" && rts[i].Available {
 				rts[i].Available, rts[i].Reason, rts[i].Hold = false, paused, hold
 			}
@@ -1059,6 +1061,8 @@ func (m *manager) Run(ctx context.Context) error {
 	// The CPU share's passes (cpushare.go) run beside this loop, so a
 	// slow Docker never holds up the reaper; ctx ends both.
 	go m.shareLoop(ctx)
+	// When the containers jobs created were last used (lefttouch.go).
+	go m.touchLoop(ctx)
 	for {
 		select {
 		case <-ctx.Done():

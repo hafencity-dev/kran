@@ -159,6 +159,7 @@ func Run(ctx context.Context, o Options) []Result {
 	c.checkLoopback()
 	c.checkFirstReading()
 	c.checkShortHostWayOut()
+	c.checkLeftContainers()
 	c.checkRuntimes(ctx)
 	c.checkSyncHelper(ctx)
 	c.checkPipeLimits(ctx)

@@ -216,5 +216,14 @@ type Trimmer interface {
 	Trim(ctx context.Context, dry bool) proto.TrimResult
 }
 
+// LeftTrimmer is the optional part of a Manager that removes the
+// containers jobs left behind (`kran trim --left-containers`, SPEC §6.8):
+// created through kran's proxy, the creator ended longer ago than
+// olderThan, not kept on purpose, nothing running attached to them. Never a
+// volume or an image. dry removes nothing.
+type LeftTrimmer interface {
+	TrimLeft(ctx context.Context, olderThan time.Duration, dry bool) proto.TrimLeftResult
+}
+
 // New returns the production Manager.
 func New(opts Options) (Manager, error) { return newManager(opts) }

@@ -81,9 +81,15 @@ type otherCtr struct {
 	inspected time.Time
 	seen      time.Time
 
-	peak   int64     // the most it held since it started
-	used   int64     // what it held at its last good reading
-	readAt time.Time // that reading; zero: never read
+	peak int64 // the most it held since it started
+	// carried: peak is an older kran's (it counted page cache: persist.go);
+	// heldPeak is the most this build read it hold in this life, what the
+	// room kept for its wake rests on where the host reads short (SPEC
+	// §6.3). Without carried, heldPeak is peak.
+	carried  bool
+	heldPeak int64
+	used     int64     // what it held at its last good reading
+	readAt   time.Time // that reading; zero: never read
 	// split: the figures leave the page cache out. false: the engine gave
 	// no such reading, and they are docker stats', which count part of it.
 	split bool
@@ -123,6 +129,7 @@ func (o *otherCtr) read(mem int64, now time.Time, creatorRuns bool, window time.
 	gap := !o.readAt.IsZero() && now.Sub(o.readAt) > othersStaleKeep
 	woke := o.rests && mem > recentBooking(o.level)
 	o.peak = max(o.peak, mem)
+	o.heldPeak = max(o.heldPeak, mem)
 	o.used, o.readAt = mem, now
 	if creatorRuns || gap || woke {
 		o.forget()
@@ -191,6 +198,7 @@ func (d *dockerProbe) trackOthers(ctx context.Context, info DockerInfo, stats []
 	d.adoptRestored(got)
 	d.othersBooked, d.othersUsed, d.othersList = sumOthers(d.others, got, stats, now, active, running, d.window())
 	d.othersLent = lentOf(d.othersList, d.wakes())
+	d.othersLentMeasured = lentMeasured(d.othersList, d.wakes())
 	d.othersAt = now
 	d.settleRestored(stats)
 	st := d.snapshotOthers()
@@ -217,6 +225,33 @@ func lentOf(list []proto.OtherContainer, wakes int) int64 {
 	for _, i := range lenders[:min(max(0, wakes), len(lenders))] {
 		list[i].Kept = true
 		sum -= list[i].Lends
+	}
+	return sum
+}
+
+// lentMeasured is lentOf where the room kept for a wake is only what this
+// build measured (RuntimeMetrics.OthersLentMeasured, SPEC §6.3, "a
+// container at rest on a short host"): a resting container whose peak an
+// older kran recorded keeps for its wake only what it was read to hold
+// above its booking since (Measured), never that older figure; the wakes
+// largest such parts stay counted. It is never below lentOf's figure.
+func lentMeasured(list []proto.OtherContainer, wakes int) int64 {
+	var keeps []int64
+	var sum int64
+	for _, c := range list {
+		if c.Lends <= 0 {
+			continue
+		}
+		sum += c.Lends
+		keep := c.Lends
+		if c.Carried {
+			keep = max(0, min(c.Lends, c.Measured-(c.Counted-c.Lends)))
+		}
+		keeps = append(keeps, keep)
+	}
+	sort.Slice(keeps, func(a, b int) bool { return keeps[a] > keeps[b] })
+	for _, k := range keeps[:min(max(0, wakes), len(keeps))] {
+		sum -= k
 	}
 	return sum
 }
@@ -263,6 +298,7 @@ func sumOthers(known map[string]*otherCtr, inspected map[string]otherCtr, stats 
 			o.read(s.mem, now, creatorRuns, window)
 		case o.split && now.Sub(o.readAt) > othersStaleKeep:
 			o.peak = max(o.peak, s.mem)
+			o.heldPeak = max(o.heldPeak, s.mem)
 		}
 	}
 	booked, used, list = countOthers(known, now, active, running)
@@ -314,6 +350,9 @@ func countOthers(known map[string]*otherCtr, at time.Time, active, running map[s
 		}
 		b := o.bound()
 		c := proto.OtherContainer{Name: o.name, Counted: b, Used: o.used, CreatedBy: o.createdBy}
+		if o.carried {
+			c.Carried, c.Measured = true, min(o.heldPeak, b)
+		}
 		if !o.readAt.IsZero() {
 			age := at.Sub(o.readAt)
 			if age > dockerStatsFresh {
@@ -368,6 +407,7 @@ func (d *dockerProbe) recountOthers() {
 	}
 	d.othersBooked, d.othersUsed, d.othersList = countOthers(d.others, d.othersAt, active, running)
 	d.othersLent = lentOf(d.othersList, d.wakes())
+	d.othersLentMeasured = lentMeasured(d.othersList, d.wakes())
 }
 
 // activeJobs is the set Options.ActiveJobs lists (nil: none).

@@ -276,11 +276,12 @@ func TestACarriedPeakCountsBeforeItsFirstReading(t *testing.T) {
 	if len(l) != 1 || f.d.othersBooked != 3<<30 {
 		t.Fatalf("unread: %+v, booked %d MiB, want its 3 GiB peak", l, f.d.othersBooked>>20)
 	}
-	if want := (proto.OtherContainer{Name: "db", Counted: 3 << 30, CreatedBy: "0hjobgone"}); l[0] != want {
+	// Carried: an older kran's peak; nothing of it measured by this build yet.
+	if want := (proto.OtherContainer{Name: "db", Counted: 3 << 30, CreatedBy: "0hjobgone", Carried: true}); l[0] != want {
 		t.Fatalf("unread: %+v, want %+v", l[0], want)
 	}
 	l = f.read(dockerStatsEvery, dockerStat{id: "db", name: "db", mem: 400 << 20})
-	if want := (proto.OtherContainer{Name: "db", Counted: 3 << 30, Used: 400 << 20, CreatedBy: "0hjobgone"}); l[0] != want {
+	if want := (proto.OtherContainer{Name: "db", Counted: 3 << 30, Used: 400 << 20, CreatedBy: "0hjobgone", Carried: true, Measured: 400 << 20}); l[0] != want {
 		t.Fatalf("first read by docker stats: %+v, want %+v", l[0], want)
 	}
 }

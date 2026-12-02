@@ -1001,9 +1001,9 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		// VM is not short. othersVM keeps it for the host's live figure
 		// below.
 		stop := lendStop(st, rt.Kind, true)
-		rest := lendsMemory(st) && (!stop || restOnAShortHost(st, e.allocs, rt.Kind))
+		rest := lendsMemory(st) && (!stop || restOnAShortHost(st, rt.Kind))
 		shortRest = rest && stop
-		others, othersPending, rested, othersNames := othersOf(m, rt.Kind, rest)
+		others, othersPending, rested, othersNames := othersOf(m, rt.Kind, rest, shortRest)
 		given := int64(0)
 		if rested {
 			given = m.Runtimes[rt.Kind].OthersBooked - others
@@ -1150,8 +1150,11 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 // §6.3): booked, the most each used since it started, or, with rest, less
 // what the node says those at rest give back (OthersLent; rested: some
 // did); pending, the part of that they do not use now. A container at rest
-// is never counted below its use.
-func othersOf(m proto.NodeMetrics, kind proto.RuntimeKind, rest bool) (booked, pending int64, rested bool, names []string) {
+// is never counted below its use. short: the host reads short and they
+// give back by restOnAShortHost; then the room kept for their wakes is only
+// what the node measured them hold (OthersLentMeasured), never a peak an
+// older kran recorded.
+func othersOf(m proto.NodeMetrics, kind proto.RuntimeKind, rest, short bool) (booked, pending int64, rested bool, names []string) {
 	rm, ok := m.Runtimes[kind]
 	if !ok || m.Time.IsZero() || rm.OthersBooked <= 0 {
 		return 0, 0, false, nil
@@ -1161,7 +1164,11 @@ func othersOf(m proto.NodeMetrics, kind proto.RuntimeKind, rest bool) (booked, p
 	}
 	used := min(max(0, rm.OthersUsed), rm.OthersBooked)
 	booked = rm.OthersBooked
-	if lent := min(max(0, rm.OthersLent), booked-used); rest && lent > 0 {
+	lent := rm.OthersLent
+	if short {
+		lent = max(lent, rm.OthersLentMeasured)
+	}
+	if lent := min(max(0, lent), booked-used); rest && lent > 0 {
 		booked, rested = booked-lent, true
 	}
 	return booked, booked - used, rested, names

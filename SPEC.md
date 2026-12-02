@@ -879,8 +879,9 @@ another directory and goes only with `--print-spec`.
   spool down to its budget, blobs down to 90% of their cap. It reports what
   went and the bytes freed (`proto.TrimResult`); a dry run counts and
   removes nothing (workspaces are counted, not sized). It never removes a
-  volume, an image or a container. A peer older than this answers that it
-  does not know the request.
+  volume, an image or a container; `kran trim --left-containers` is a
+  request of its own that removes only containers jobs left behind (§6.8).
+  A peer older than this answers that it does not know the request.
 * The origin's own keep (SPEC §6.2): `spool/<job id>` is the full record
   of a job this machine submitted, wherever it ran, which `kran logs` and
   a reattaching CLI read; `job_spool_budget` above bounds only the dirs of
@@ -1995,12 +1996,42 @@ applies to it. A runtime with memory of its own has a pool of its own:
   or its host is short (*never lent*, above), or on a stale reading (below):
   there each counts at its peak.
 * *A container at rest on a short host.* One exception to "nothing is given
-  back while the host is short": where nothing of kran's runs or is booked
-  on the node, the host is short by its pressure alone (not critical, its
-  available memory above the owner's reserve and a tenth of the machine),
-  and the runtime's own reading is good and not short, the containers at
-  rest give back as on a host that is not short (the two largest parts still
-  kept for a wake). Withheld there, every resting server counted at its
+  back while the host is short": where the host is short by its pressure
+  alone (not critical, its available memory above the owner's reserve and a
+  tenth of the machine), and the runtime's own reading is good and not
+  short, the containers at rest give back as on a host that is not short
+  (the two largest parts still kept for a wake), also while kran jobs run or
+  are booked there: on a short host nothing is lent, so every job there is
+  booked at its ask and what it may still grow into comes off the live
+  figure in full; the room the servers give back hides no job's growth. The
+  room kept for the wakes there is what the node *measured* the servers
+  hold, never a peak an older kran recorded: a peak carried from a state
+  file without the `measure` mark (it counted page cache) is kept as the
+  container's count and, on a host that is not short, for its wake, as
+  before; beside it the node keeps the most this build read the container
+  hold since (`others[].measured`, `carried`; saved in the file as
+  `held_peak` and `carried` beside the old fields, the version staying 1).
+  A peak saved without `held_peak` is carried whatever the file's mark: the
+  build before this one took over the older peaks and saved them again
+  under its own mark, so on the way 289 → 79133c2 → this build they would
+  otherwise pass for measured. The node reports what the resting ones give
+  back with only that kept for the wakes (`runtime.others_lent_measured`, never below `others_lent`). On a
+  short host the scheduler takes that figure (an older node does not send
+  it: `others_lent` stands). A wake this build reads puts its measured part
+  back among the kept ones. On 2026-12-02 a Mac took no job for 5.5 hours
+  with a kran job running: 13.2 GiB available, a 1.0 GiB reserve, nine
+  resting servers holding 2.4 GiB under 19.2 GiB of peaks from an older
+  build, a 4 GiB and a 6 GiB job waiting. By this rule the servers count
+  their rest bookings (4.65 GiB, 2.25 GiB of it they may take again), the
+  live figure is 9.95 GiB and each job is admitted (the second beside the
+  first waits, 51 MiB short, until the first job ends or the host's figure
+  changes: booked at its ask on a short host, a reading of its use frees
+  nothing). The cost,
+  named: right after an upgrade, on a short host, a pair of servers that
+  wakes before the next reading may take memory that was handed out; the
+  next reading (5 s) shows it and stops further admission; kran ends no
+  job for it. The first version of this exception asked for nothing of
+  kran's on the node, and with a job running gave nothing back. Withheld there, every resting server counted at its
   whole peak and what it might take again came off the host's live figure,
   so the node took no job at all, not even the one that would collect them
   (2026-12-02, a 48 GiB Mac at pressure level warn, 52 % free by macOS,
@@ -2020,7 +2051,9 @@ applies to it. A runtime with memory of its own has a pool of its own:
   (`memory.short_host_containers`) name the containers that hold the memory
   and the way out: the tool that created them collects them, or stopping
   them frees it; kran forgets a stopped container within 30 s, without a
-  daemon restart. kran itself stops no container a job left running.
+  daemon restart. kran itself stops no container a job left running unless
+  asked to with `kran trim --left-containers` (§6.8), which never takes one
+  kept on purpose, as these test servers are.
 * *A stale reading.* A stressed machine reads `docker stats` every 30 s, up
   to 2 minutes after a failed read, and one container's read can fail by
   itself. What a container holds stands for 3 minutes after its last good
@@ -3717,7 +3750,8 @@ cache, as an older target does.
   Every container a job creates through kran's Docker proxy is labelled
   `kran.created_by=<job id>` (nothing is removed by it: such a server is
   often meant to outlive the job; the node shows it with the containers it
-  counts, §6.3). A container that *outlives the job* gets Docker's 0,
+  counts, §6.3, and with the containers jobs leave behind, below). A
+  container that *outlives the job* gets Docker's 0,
   never the job's score: the proxy sees only
   the create, so it decides by the restart policy there, `always` or
   `unless-stopped` (Docker starts it again after it ends, after the
@@ -3729,6 +3763,80 @@ cache, as an older target does.
   VM ended first, every time, beside lenders at 100. A container created
   before this rule keeps its score (Docker cannot change it): it is
   recreated once to get 0.
+* *Containers jobs leave behind.* kran removes no container a job created
+  through its proxy by itself: the proxy sees only the create, and a later
+  job may rely on a server an earlier one made. The node reads them every
+  10 minutes (its reaper; the Engine API: the list by `kran.created_by`,
+  one inspect and, for a running one, one stats read each, 20 s for all,
+  2 s for one) and names those whose creator ended more than a day ago
+  (`proto.LeftAfter`): name, how long ago the creator ended, the creating
+  job, what it holds now (usage less the page cache on the file LRUs) and
+  whether it is *kept on purpose*. When the creator ended is its job's
+  status time on this node; where the node no longer has the job dir
+  (pruned after 7 days) or never had it, the container's own age stands
+  for it and is said to be an upper bound. A container whose creator runs
+  on the node is that job's and is not named; kran's own (`kran.ns`) never.
+  The keep rule (`proto.KeptOnPurpose`): a restart policy of
+  `unless-stopped` or `always` (what `lk testdb` sets, and what makes the
+  proxy give it Docker's kill score, above) or `on-failure` (any restart
+  policy says its creator meant it to run on), or a non-empty label
+  `kran.keep=<reason>`, which a job sets on the create like any label;
+  anything else is *left behind*. Names, IDs and sizes only: never a
+  container's environment or command line. The node's runtime status
+  carries them (`runtime.left_containers`, added; an older node sends
+  none), `kran status` counts them on the node's line ("3 containers jobs
+  left over a day ago (2 left behind, 1 kept on purpose; kran doctor names
+  them)"), and `kran doctor` (`containers.left_behind`) names each, warn
+  where one is left behind or the engine could not stop it, info where
+  every one is kept on purpose. On 2026-12-02 a rootless Linux node held 25
+  such containers, twelve of them sidecars of jobs that had ended four
+  days before, and six of them six to nine days old; nothing named them.
+  `kran trim --left-containers [--older-than D] [--dry-run] [-n NODE]`
+  removes them, only when asked and nothing else (no trim pass, no
+  workspace, no volume, no image): its own API call and peer request
+  (`node.trim_left`, who may: `accept.pause_from`, as a drain; an older
+  node answers that it does not know it and removes nothing). It takes a
+  container only when all hold: a job created it through the proxy; its
+  creator ended longer ago than `--older-than` (default a day), known from
+  the job's status on this node, never from the container's age; it is not
+  kept on purpose (above); it was not started after its creator ended
+  (`State.StartedAt`) and no process was run in it with `docker exec`
+  (`ExecIDs`: one running now), either of which says something uses it; it
+  was not *used* after its creator ended: the node follows the engine's
+  event stream (`/events`, from the last event it read, again after a break)
+  and keeps per container a job created the last start, restart, unpause,
+  attach, `exec_create` (not the engine's own health-check execs, told by
+  the container's health-check command) and network connect, in its state
+  directory (`left-touched.json`), forgetting containers that are gone. The
+  job's Docker proxy sees the same calls but runs inside the job's
+  container, with no way back to the daemon; the events also show calls
+  made around it. What stays unseen, and `kran trim`'s help and `kran
+  doctor` say so: use over a published port or a network address, use by a
+  native job, and anything while the node did not follow the events (before
+  this version, or while its daemon was down and the engine no longer had
+  them); and no container of
+  a job that runs on the node (its own, or one it created) is on one of
+  its user-defined networks, shares its network namespace either way, or
+  mounts one of its named volumes. Where the node cannot read what the
+  running jobs' containers use (a read is bounded, 2 s for one, 20 s for
+  all, and fails on a loaded engine), it removes nothing, says which it
+  would have removed and why it did not, and `kran trim` exits 1
+  (`incomplete`). Removal is the engine's stop (10 s grace) and then its
+  remove, without `v`: the container's volumes stay, and so do its images.
+  kran sends no signal of its own: where the engine cannot stop or remove
+  one, the result says so for that container with the engine's words, the
+  AppArmor label of its process where the node can read it, and the way by
+  hand (`kill -KILL <pid>` as the account that runs the engine, "not root"
+  said only on a rootless engine, the pid read again first: the line names
+  the pid it had at the trim and when, for a restart of the container gives
+  that pid to another process; then `docker rm`); the node keeps that line in its
+  status for `kran doctor` while the container exists, and `kran trim`
+  exits 1. On 2026-12-02 twelve sidecars ran `tcpdump` as their init, which
+  the host's AppArmor profile `tcpdump` confines so that it takes signals
+  only from unconfined processes; the rootless engine (`rootlesskit`) and
+  runc are named profiles, so every stop and kill of the engine was
+  refused, and a kill of the exact host pids by the engine's own account
+  (unconfined) followed by `docker rm` removed them.
   Any other container a job creates through kran's Docker proxy (a test
   database for this job alone, a compose service it stops) gets at least
   the job's own score in its `POST
@@ -4560,6 +4668,7 @@ kran jobs [--json] [-a] [--why]   recent jobs (--why: the scheduler's reason); a
 kran drain [--here] <node> / kran resume [--here] <node>   pause / resume a machine for every linked machine (§6.9)
 kran reserve <node> --cpus N --mem SIZE | --clear   room a machine keeps free from kran's jobs (§6.13)
 kran trim [--node N] [--dry-run]   run the trim pass now: idle workspaces, finished jobs' output over the spool budget, blobs over their cap (§6.2)
+kran trim --left-containers [--older-than D] [--dry-run] [--node N]   remove only the containers jobs left behind (§6.8)
 kran doctor [--fix] [node]
 kran agents install|uninstall|status
 kran service install|uninstall|start|stop|restart|status

@@ -275,6 +275,16 @@ func (c *httpClient) Trim(ctx context.Context, node string, req proto.TrimReques
 	return res, err
 }
 
+// TrimLeft removes the containers jobs left behind on the named machine
+// ("": this one) (not part of the Client interface; an older daemon answers
+// 404).
+func (c *httpClient) TrimLeft(ctx context.Context, node string, req proto.TrimLeftRequest) (proto.TrimLeftResult, error) {
+	var res proto.TrimLeftResult
+	req.Node = node
+	err := c.do(ctx, http.MethodPost, "/api/v1/trim/left-containers", req, &res)
+	return res, err
+}
+
 // DaemonInfo says which process serves the API (not part of the Client
 // interface; reach it with a type assertion).
 func (c *httpClient) DaemonInfo(ctx context.Context) (proto.DaemonInfo, error) {

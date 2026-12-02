@@ -169,6 +169,11 @@ type Runtime struct {
 	// disk is within the margin of the floor; the scheduler names them in
 	// the reason a job waits for disk (SPEC §6.2). Nil when not read.
 	DiskHolders []DiskHolder `json:"disk_holders,omitempty"`
+	// LeftContainers are the containers jobs created through kran's Docker
+	// proxy whose creators ended more than LeftAfter ago, as the node last
+	// read them (SPEC §6.8, "containers jobs leave behind"); nil: none, not
+	// read, or an older node.
+	LeftContainers []LeftContainer `json:"left_containers,omitempty"`
 	// Problem: a defect of the node itself (not of Docker) that keeps this
 	// runtime unavailable and that an operator fixes by hand. Reason carries
 	// the same thing as one sentence.
@@ -407,6 +412,13 @@ type RuntimeMetrics struct {
 	// OthersBooked - OthersLent where the node books by use and its runtime
 	// is not short. 0 on a stale read, and from an older node.
 	OthersLent int64 `json:"others_lent,omitempty"`
+	// OthersLentMeasured is OthersLent where the room kept for the wakes is
+	// only what this build measured the containers hold (SPEC §6.3, "a
+	// container at rest on a short host"): a peak an older kran recorded
+	// (OtherContainer.Measured) is not kept as truth. It is never below
+	// OthersLent; the scheduler takes it only where the host reads short. 0:
+	// none, or an older node.
+	OthersLentMeasured int64 `json:"others_lent_measured,omitempty"`
 	// OthersAgeS is the age in seconds of the read OthersUsed comes from,
 	// set when it is stale (older than a fresh read; nothing is given back
 	// then). Past the time the node keeps it, it is 0: not read. 0: fresh,
@@ -439,6 +451,11 @@ type OtherContainer struct {
 	// CreatedBy is the kran job that created it through kran's Docker proxy
 	// (its kran.created_by label); "" for one created otherwise.
 	CreatedBy string `json:"created_by,omitempty"`
+	// Carried: Counted is a peak an older kran recorded (it counted page
+	// cache); Measured is the most this build read it hold since (SPEC
+	// §6.3). false: Counted is this build's own reading.
+	Carried  bool  `json:"carried,omitempty"`
+	Measured int64 `json:"measured,omitempty"`
 }
 
 // RuntimeInside is what a runtime's own kernel says about its memory

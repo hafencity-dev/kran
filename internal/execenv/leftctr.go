@@ -1,0 +1,251 @@
+package execenv
+
+import (
+	"context"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
+)
+
+// Containers jobs leave behind (SPEC §6.8): a container a job creates
+// through kran's Docker proxy carries kran.created_by and outlives its job
+// unless the job removes it; kran removes none by itself. The node reads
+// them now and then and names those whose creator ended more than
+// proto.LeftAfter ago, with what they hold and whether they look kept on
+// purpose (proto.KeptOnPurpose), so `kran doctor` can name them and `kran
+// trim --left-containers` can remove the ones left behind (lefttrim.go).
+
+const (
+	// leftReadEvery: how often the reaper reads them again.
+	leftReadEvery = 10 * time.Minute
+	// leftBudget bounds one read of them all; leftReadMax one container's.
+	leftBudget  = 20 * time.Second
+	leftReadMax = 2 * time.Second
+)
+
+type leftState struct {
+	mu   sync.Mutex
+	at   time.Time // the last read, also a failed one
+	list []proto.LeftContainer
+	// stuck: what the engine said when the node last could not stop a
+	// container (by its ID), kept while the container exists.
+	stuck map[string]string
+	// touched: when each container was last used, from the engine's
+	// events (lefttouch.go); eventsAt the last event read.
+	touched     map[string]time.Time
+	eventsAt    time.Time
+	touchLoaded bool
+	touchDirty  bool
+	touchSaved  time.Time
+	health      map[string]string // a container's health check command line
+}
+
+// ctrInspect is the part of GET /containers/{id}/json kran reads of a
+// container a job created: never its environment or command.
+type ctrInspect struct {
+	ID      string    `json:"Id"`
+	Name    string    `json:"Name"`
+	Created time.Time `json:"Created"`
+	Config  struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+	State struct {
+		Status    string    `json:"Status"`
+		Running   bool      `json:"Running"`
+		Pid       int       `json:"Pid"`
+		StartedAt time.Time `json:"StartedAt"`
+	} `json:"State"`
+	HostConfig struct {
+		RestartPolicy struct {
+			Name string `json:"Name"`
+		} `json:"RestartPolicy"`
+		NetworkMode string `json:"NetworkMode"`
+	} `json:"HostConfig"`
+	NetworkSettings struct {
+		Networks map[string]struct {
+			NetworkID string `json:"NetworkID"`
+		} `json:"Networks"`
+	} `json:"NetworkSettings"`
+	Mounts []struct {
+		Type string `json:"Type"`
+		Name string `json:"Name"`
+	} `json:"Mounts"`
+	ExecIDs []string `json:"ExecIDs"`
+}
+
+func (d *dockerAPI) inspect(ctx context.Context, id string) (ctrInspect, error) {
+	var c ctrInspect
+	err := d.get(ctx, "/containers/"+url.PathEscape(id)+"/json", &c)
+	return c, err
+}
+
+// leftCtr is one container a job created whose creator ended, as scanLeft
+// read it.
+type leftCtr struct {
+	proto.LeftContainer
+	in       ctrInspect
+	ended    time.Time // when its creator ended; with EndedBound its creation
+	endKnown bool
+}
+
+// creatorEnd says what the node knows of job id, the creator of a
+// container: running (a job of this node that has not ended, or whose
+// supervisor still runs), or ended at end (its status was written then),
+// or unknown (no job dir here: pruned after a week, or never this
+// node's; also a job dir without a status and without a supervisor).
+func (m *manager) creatorEnd(id string) (end time.Time, known, running bool) {
+	if validJobID(id) != nil {
+		return time.Time{}, false, false
+	}
+	m.jobsMu.Lock()
+	js := m.jobs[id]
+	m.jobsMu.Unlock()
+	if js != nil && !js.isDone() {
+		return time.Time{}, false, true
+	}
+	dir := m.l.job(id)
+	if _, err := os.Stat(filepath.Join(dir, fileSpec)); err != nil {
+		return time.Time{}, false, false
+	}
+	if fi, err := os.Stat(filepath.Join(dir, fileStatus)); err == nil {
+		return fi.ModTime(), true, false
+	}
+	if supervisorAlive(dir) {
+		return time.Time{}, false, true
+	}
+	return time.Time{}, false, false
+}
+
+// scanLeft lists the containers jobs created through kran's proxy whose
+// creators are not running here, with when the creator ended (or the
+// container's age for a bound), what each holds and whether it is kept on
+// purpose. Running creators' containers are not listed: they are that
+// job's.
+func (m *manager) scanLeft(ctx context.Context, api *dockerAPI, now time.Time) ([]leftCtr, map[string]bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, leftBudget)
+	defer cancel()
+	cs, err := api.containers(ctx, createdByLabel)
+	if err != nil {
+		return nil, nil, err
+	}
+	listed := make(map[string]bool, len(cs))
+	var out []leftCtr
+	for _, c := range cs {
+		listed[c.ID] = true
+		job := c.Labels[createdByLabel]
+		if job == "" {
+			continue
+		}
+		if _, mine := c.Labels["kran.ns"]; mine {
+			continue // kran's own container: the reaper's
+		}
+		end, known, running := m.creatorEnd(job)
+		if running {
+			continue
+		}
+		rctx, rcancel := context.WithTimeout(ctx, leftReadMax)
+		in, err := api.inspect(rctx, c.ID)
+		rcancel()
+		if err != nil {
+			continue // gone between the list and the read, or slow: next time
+		}
+		lc := leftCtr{in: in, ended: end, endKnown: known}
+		if !known {
+			lc.ended, lc.EndedBound = in.Created, true
+		}
+		lc.Name = strings.TrimPrefix(in.Name, "/")
+		lc.ID = shortID(in.ID)
+		lc.CreatedBy = job
+		lc.EndedS = int64(max(0, now.Sub(lc.ended)) / time.Second)
+		lc.State = in.State.Status
+		lc.Kept = proto.KeptOnPurpose(in.HostConfig.RestartPolicy.Name, in.Config.Labels)
+		if in.State.Running {
+			rctx, rcancel := context.WithTimeout(ctx, leftReadMax)
+			if st, err := api.stats(rctx, in.ID); err == nil {
+				lc.Held = st.need
+			}
+			rcancel()
+		}
+		out = append(out, lc)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].EndedS != out[j].EndedS {
+			return out[i].EndedS > out[j].EndedS
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, listed, nil
+}
+
+func shortID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
+// readLeftContainers is the reaper's step: every leftReadEvery it reads the
+// containers jobs left and keeps those whose creator ended more than
+// proto.LeftAfter ago for the node's status. A failed read keeps the last
+// list.
+func (m *manager) readLeftContainers(ctx context.Context) {
+	dk, _ := m.docker()
+	if dk == nil || dk.api == nil {
+		return
+	}
+	now := m.now()
+	m.lc.mu.Lock()
+	due := m.lc.at.IsZero() || now.Sub(m.lc.at) >= leftReadEvery
+	if due {
+		m.lc.at = now // a failed read waits its turn too
+	}
+	m.lc.mu.Unlock()
+	if !due {
+		return
+	}
+	got, listed, err := m.scanLeft(ctx, dk.api, now)
+	if err != nil {
+		m.logf("reaper: cannot list the containers jobs created: %v", err)
+		return
+	}
+	m.setLeft(got, now)
+	m.lc.mu.Lock()
+	m.pruneTouches(listed)
+	m.lc.mu.Unlock()
+}
+
+// setLeft keeps, of a scan, the containers past proto.LeftAfter, and the
+// stuck notes of those that still exist.
+func (m *manager) setLeft(got []leftCtr, now time.Time) {
+	m.lc.mu.Lock()
+	defer m.lc.mu.Unlock()
+	exists := map[string]bool{}
+	var list []proto.LeftContainer
+	for _, c := range got {
+		exists[c.in.ID] = true
+		if now.Sub(c.ended) <= proto.LeftAfter {
+			continue
+		}
+		c.Stuck = m.lc.stuck[c.in.ID]
+		list = append(list, c.LeftContainer)
+	}
+	for id := range m.lc.stuck {
+		if !exists[id] {
+			delete(m.lc.stuck, id)
+		}
+	}
+	m.lc.list = list
+}
+
+// leftStatus is the list for the node's status (proto.Runtime.LeftContainers).
+func (m *manager) leftStatus() []proto.LeftContainer {
+	m.lc.mu.Lock()
+	defer m.lc.mu.Unlock()
+	return append([]proto.LeftContainer(nil), m.lc.list...)
+}

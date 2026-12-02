@@ -54,6 +54,12 @@ type savedCtr struct {
 	Spans     []savedSpan `json:"spans,omitempty"`
 	Rests     bool        `json:"rests,omitempty"`
 	Level     int64       `json:"level,omitempty"`
+	// Carried: Peak is an older kran's; HeldPeak the most this build read
+	// the container hold since (SPEC §6.3). Added beside the old fields:
+	// an older build skips them. A peak saved without HeldPeak is carried,
+	// whatever the file's mark (adoptRestored).
+	Carried  bool  `json:"carried,omitempty"`
+	HeldPeak int64 `json:"held_peak,omitempty"`
 }
 
 type savedSpan struct {
@@ -101,7 +107,7 @@ func (d *dockerProbe) loadOthers() {
 	}
 	if st.Measure != othersMeasure {
 		for id, c := range st.Containers {
-			st.Containers[id] = savedCtr{Started: c.Started, CreatedBy: c.CreatedBy, Peak: c.Peak}
+			st.Containers[id] = savedCtr{Started: c.Started, CreatedBy: c.CreatedBy, Peak: c.Peak, Carried: true}
 		}
 		d.p.logf("metrics: %s is an older kran's: its peaks are kept (they counted page cache), its readings are not", path)
 		d.restored = st.Containers
@@ -122,7 +128,15 @@ func (d *dockerProbe) adoptRestored(got map[string]otherCtr) {
 		if !ok || c.kran || c.createdBy == "" || s.Started != c.started || s.CreatedBy != c.createdBy || s.Peak <= 0 {
 			continue
 		}
-		o := &otherCtr{started: c.started, createdBy: c.createdBy, peak: s.Peak, used: s.Used, split: s.Split, since: s.Since, readAt: s.Last, rests: s.Rests, level: s.Level}
+		o := &otherCtr{started: c.started, createdBy: c.createdBy, peak: s.Peak, used: s.Used, split: s.Split, since: s.Since, readAt: s.Last, rests: s.Rests, level: s.Level,
+			carried: s.Carried, heldPeak: s.HeldPeak}
+		if s.HeldPeak <= 0 {
+			// Every peak this build saves has held_peak; one without it was
+			// saved by an earlier build, also one with the measure mark:
+			// 79133c2 took over 289's page-cache peaks and saved them again
+			// as its own (review F2). Carried, re-measured from now.
+			o.carried = true
+		}
 		for _, sp := range s.Spans {
 			o.spans = append(o.spans, span{at: sp.At, hi: sp.Hi})
 		}
@@ -163,7 +177,8 @@ func (d *dockerProbe) snapshotOthers() savedState {
 		if o.kran || o.createdBy == "" || o.peak <= 0 || o.started == "" {
 			continue
 		}
-		s := savedCtr{Started: o.started, CreatedBy: o.createdBy, Peak: o.peak, Used: o.used, Split: o.split, Since: o.since, Last: o.readAt, Rests: o.rests, Level: o.level}
+		s := savedCtr{Started: o.started, CreatedBy: o.createdBy, Peak: o.peak, Used: o.used, Split: o.split, Since: o.since, Last: o.readAt, Rests: o.rests, Level: o.level,
+			Carried: o.carried, HeldPeak: o.heldPeak}
 		for _, sp := range o.spans {
 			s.Spans = append(s.Spans, savedSpan{At: sp.at, Hi: sp.hi})
 		}
@@ -201,7 +216,7 @@ func stateKey(st savedState) string {
 	var b []byte
 	for _, id := range ids {
 		c := st.Containers[id]
-		k, _ := json.Marshal([]any{id, c.Started, c.Peak, c.Split, c.Rests, c.Level, c.Since, c.Spans})
+		k, _ := json.Marshal([]any{id, c.Started, c.Peak, c.Split, c.Rests, c.Level, c.Since, c.Spans, c.Carried, c.HeldPeak})
 		b = append(b, k...)
 	}
 	return string(b)

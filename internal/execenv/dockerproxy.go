@@ -174,7 +174,9 @@ func rewriteCreateContainer(maps []dockerMap, score int, body []byte) ([]byte, b
 // proxy, the job that created it: the node lists it with the containers it
 // counts that are not kran's (proto.OtherContainer.CreatedBy), so a
 // machine's owner sees which job left a server running. kran removes
-// nothing by it: such a server is often meant to outlive its job.
+// nothing by it by itself: such a server is often meant to outlive its job;
+// `kran trim --left-containers` removes, when asked, those left behind
+// (lefttrim.go).
 const createdByLabel = "kran.created_by"
 
 // rewriteCreate is rewriteCreateContainer for job (its ID, "" for none):
