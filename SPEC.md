@@ -4364,7 +4364,7 @@ lowercase base32 (job IDs: 10 chars, sortable by time).
 | GET | `/api/v1/jobs?limit=&owner=&node=` | job history |
 | GET | `/api/v1/jobs/{id}` | one job |
 | GET | `/api/v1/jobs/{id}/log?follow=1&offset=` | output (SSE when follow) |
-| POST | `/api/v1/jobs/{id}/cancel` | cancel (204); with `{"if_queued": true}` only a job not yet placed, answered 200 with `{"canceled", "state"}` |
+| POST | `/api/v1/jobs/{id}/cancel` | cancel (204); with `{"if_queued": true}` only a job not yet placed, answered 200 with `{"canceled", "state"}`; an empty body is the plain cancel, any other body that is not exactly that one field (damaged, cut short, unknown fields) is answered 400 and cancels nothing |
 | POST | `/api/v1/jobs/{id}/priority` | `{priority}` |
 | POST | `/api/v1/nodes/{name}/drain` / `resume` `?here=1` | drain or resume the named machine (§6.9): 200 `proto.DrainResult`; 409 `APIError` when the outcome is not the state asked for; an older daemon answers 204 and holds the drain here |
 | POST | `/api/v1/run` | upgrade to run session (unix socket only) |

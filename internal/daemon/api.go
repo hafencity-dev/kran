@@ -369,12 +369,22 @@ func (d *Daemon) handleJob(w http.ResponseWriter, r *http.Request) {
 // either way; a plain cancel answers 204 as ever.
 func (d *Daemon) handleCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	// An empty body is the plain cancel, as before the option existed and as
+	// every plain caller sends it. Any other body must be exactly the one
+	// known field: a conditional cancel whose body arrived damaged or cut
+	// must never become a plain cancel, which would cancel a running job.
 	var req proto.CancelRequest
-	if b, err := io.ReadAll(io.LimitReader(r.Body, 4096)); err == nil && len(bytes.TrimSpace(b)) > 0 {
-		// A body that cannot be read is no condition: the request is the plain
-		// cancel it was before the option existed (which ignored any body).
-		if err := json.Unmarshal(b, &req); err != nil {
-			req = proto.CancelRequest{}
+	b, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "the cancel request's body could not be read; nothing was canceled", "")
+		return
+	}
+	if len(b) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil || dec.More() {
+			writeAPIError(w, http.StatusBadRequest, "body must be {\"if_queued\": true} or empty; nothing was canceled", "")
+			return
 		}
 	}
 	e := d.jobs.get(id)
