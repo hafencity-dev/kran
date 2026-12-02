@@ -77,3 +77,30 @@ func TestSlotGivenByDiffIsTheJobsSlot(t *testing.T) {
 		t.Fatalf("the job started in slot %+v, want the one Diff gave it (%+v)", got, swapped)
 	}
 }
+
+// A job whose reservation ended while its slot.diff gave it another slot
+// leaves nobody to release that slot: adopting it releases it at once; a job
+// still reserved keeps it.
+func TestAdoptSlotReleasesTheNewSlotOfAnEndedReservation(t *testing.T) {
+	ex := &fakeExec{slots: map[string]bool{}}
+	ts := &targetSide{d: &Daemon{deps: Deps{Exec: ex}}, jobs: map[string]*tjob{}}
+	old := proto.SlotRef{Index: 0}
+	j := &tjob{ID: "j1", Slot: &old}
+	ts.jobs["j1"] = j
+	next := proto.SlotRef{RepoID: "r", Index: 1}
+	ex.slots["r/1"] = true
+	if !ts.adoptSlot(j, next) || j.Slot.Index != 1 {
+		t.Fatalf("a reserved job did not take the slot: %+v", j.Slot)
+	}
+	if _, _, rel := ex.counts(); rel != 0 {
+		t.Fatalf("%d releases for a job that holds the slot", rel)
+	}
+	delete(ts.jobs, "j1") // the reservation ended meanwhile
+	other := proto.SlotRef{RepoID: "r", Index: 2}
+	if ts.adoptSlot(j, other) {
+		t.Fatal("a job without a reservation adopted a slot")
+	}
+	if _, _, rel := ex.counts(); rel != 1 {
+		t.Fatalf("%d releases, want the new slot released at once", rel)
+	}
+}

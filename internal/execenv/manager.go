@@ -48,6 +48,9 @@ type tunables struct {
 	// repairOwner replaces giving a slot's entries of other users back as
 	// root (tests; slotowner.go).
 	repairOwner func(ctx context.Context, s *slot) (ownerRepair, error)
+	// afterReplaceSlot runs in Diff once a slot has been given in place of an
+	// unusable one (tests).
+	afterReplaceSlot func(next *slot)
 	// dockerDisk replaces the measurement of the Docker disk before an
 	// image build (tests).
 	dockerDisk       func() (free, total int64, err error)
@@ -537,6 +540,12 @@ func (m *manager) Diff(ctx context.Context, ref proto.SlotRef, mf *proto.Manifes
 	for replaced := 0; ; replaced++ {
 		plan, err := m.diffSlot(ctx, ref, mf)
 		if !errors.Is(err, ErrSlotUnusable) {
+			if err != nil && replaced > 0 {
+				// The slot given in place of the unusable one is nobody's
+				// when the caller gets an error and no new ref: free it now,
+				// not at the abandoned-slot pass.
+				m.ReleaseSlot(ref)
+			}
 			return plan, err
 		}
 		// The slot holds entries kran could not make its own again
@@ -554,6 +563,9 @@ func (m *manager) Diff(ctx context.Context, ref proto.SlotRef, mf *proto.Manifes
 		next, aerr := m.replaceSlot(ctx, s)
 		if aerr != nil {
 			return plan, fmt.Errorf("%w; and no other slot could be had: %v", err, aerr)
+		}
+		if h := m.tun.afterReplaceSlot; h != nil {
+			h(next)
 		}
 		ref = m.pool.ref(next)
 	}

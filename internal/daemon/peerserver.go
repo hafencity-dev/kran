@@ -464,10 +464,10 @@ func (t *targetSide) handleSlotDiff(ps *peerSession, pc *peerConn, req rawPeerRe
 	if plan.Slot != *slot {
 		// The slot the job held was taken out of use and it got another
 		// (execenv slotowner.go): the job goes on with the new one.
-		t.mu.Lock()
-		next := plan.Slot
-		j.Slot = &next
-		t.mu.Unlock()
+		if !t.adoptSlot(j, plan.Slot) {
+			pc.fail(codeNoReservation, "reservation of job %s ended while its slot was being synced", j.ID)
+			return
+		}
 	}
 	blobs := make(map[string]int64, len(m.Entries))
 	for _, e := range m.Entries {
@@ -479,6 +479,22 @@ func (t *targetSide) handleSlotDiff(ps *peerSession, pc *peerConn, req rawPeerRe
 	j.manifest, j.blobs = m, blobs
 	t.mu.Unlock()
 	pc.respond(plan)
+}
+
+// adoptSlot makes next the slot of the job j, which was given another slot
+// while its slot.diff ran. When the job's reservation ended meanwhile (a
+// slot.release, which released the slot the job held before), nobody would
+// release next: it is released here, at once.
+func (t *targetSide) adoptSlot(j *tjob, next proto.SlotRef) bool {
+	t.mu.Lock()
+	if t.jobs[j.ID] != j || j.Slot == nil {
+		t.mu.Unlock()
+		t.d.deps.Exec.ReleaseSlot(next)
+		return false
+	}
+	j.Slot = &next
+	t.mu.Unlock()
+	return true
 }
 
 func (t *targetSide) handleBlobPut(ps *peerSession, pc *peerConn, req rawPeerRequest) {

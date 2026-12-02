@@ -966,3 +966,42 @@ func TestChownNoFollowChangesTheLinkNotItsTarget(t *testing.T) {
 		t.Fatalf("link group %d, target group %d, want the link %d and not the target", link.Gid, target.Gid, other)
 	}
 }
+
+// ---- a slot given in place must not stay busy without a holder ----
+
+// After Diff gave the job another slot, a later error of the same Diff (here
+// the new slot's own sync failing) returns no new ref: the slot is released
+// at once, not left busy until the abandoned-slot pass.
+func TestDiffReleasesTheReplacementSlotWhenItsOwnSyncFails(t *testing.T) {
+	te := newTestEnv(t)
+	files := map[string]string{"f.txt": "one"}
+	ref := te.slot(ownerRepo, files, proto.RuntimeNative)
+	te.m.ReleaseSlot(ref)
+	ref2, err := te.m.AcquireSlot(context.Background(), ownerRepo, "wt", proto.RuntimeNative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockSlot(t, te, ref2)
+	te.m.tun.repairOwner = (&repairProbe{err: errors.New("no root")}).hook
+	var replacement string
+	te.m.tun.afterReplaceSlot = func(next *slot) {
+		// The new slot's directory cannot be read: its sync fails, as a
+		// plain failure (a fresh slot is not swapped again).
+		p := te.m.pool.hostPath(next)
+		replacement = p
+		os.MkdirAll(p, 0o755)
+		os.Chmod(p, 0)
+	}
+	t.Cleanup(func() {
+		if replacement != "" {
+			os.Chmod(replacement, 0o755)
+		}
+	})
+	_, err = te.m.Diff(context.Background(), ref2, manifestOf(files))
+	if err == nil || errors.Is(err, ErrSlotUnusable) {
+		t.Fatalf("Diff: %v, want the plain failure of the new slot's sync", err)
+	}
+	if busy := te.m.pool.busySlots(); len(busy) != 0 {
+		t.Fatalf("slots still busy after the failed Diff: %v", busy)
+	}
+}
