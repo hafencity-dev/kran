@@ -18,6 +18,11 @@ import (
 // (its volumes, helper and image are named after it and removed by exact
 // name at the end), so it never meets another run's resources.
 //
+// The image these tests build has no RUN step (ownerRunnerDockerfile: a
+// pre-pulled base and COPY only), so building it starts no container process
+// and has no CPU to bound; every container these tests start is a `docker run`
+// the wrapper below bounds.
+//
 // KRAN_TEST_DOCKER_CPUS=N bounds every container these tests start (the sync
 // helper, the repair's throwaway containers, their own helpers) to N CPUs: a
 // `docker` in front of the real one in PATH adds `--cpus N` to each `docker
@@ -41,7 +46,10 @@ func ownerDockerEnv(t *testing.T, volume bool) *testEnv {
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 	ns := "kran-test-owner-" + randHex(3)
-	te := newContainerEnv(t, volume, func(o *Options, tun *tunables) { o.Namespace = ns })
+	te := newContainerEnv(t, volume, func(o *Options, tun *tunables) {
+		o.Namespace = ns
+		tun.runnerDockerfile = ownerRunnerDockerfile
+	})
 	t.Cleanup(func() {
 		if dk, _ := te.m.docker(); dk != nil {
 			dk.run(context.Background(), nil, "rmi", "--force", te.m.imageTag())
@@ -315,3 +323,8 @@ func TestHostSlotReplacedByASymlinkIsNeverRepaired(t *testing.T) {
 		t.Fatalf("the target of the slot's symlink is owned by %s after the container run", got)
 	}
 }
+
+// ownerRunnerDockerfile is testRunnerDockerfile without its `RUN apk add`
+// step: these tests start no job (no setpriv, no flock), only the sync helper
+// and root containers that run busybox tools.
+const ownerRunnerDockerfile = "FROM alpine:3.20\nCOPY kran-init /usr/local/lib/kran/init\nCOPY kran /usr/local/lib/kran/kran\nLABEL kran.runner=\"test\"\n"

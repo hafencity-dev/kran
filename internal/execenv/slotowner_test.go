@@ -1416,3 +1416,17 @@ func repoRoot(t *testing.T) string {
 		d = up
 	}
 }
+
+// The real-Docker tests' image build must stay free of container processes:
+// a RUN step would run in a container the CPU bound of the tests does not
+// reach (the build is not a `docker run`).
+func TestOwnerRunnerImageHasNoRunStep(t *testing.T) {
+	for _, line := range strings.Split(ownerRunnerDockerfile, "\n") {
+		if f := strings.Fields(line); len(f) > 0 && strings.EqualFold(f[0], "RUN") {
+			t.Fatalf("the Dockerfile has a RUN step: %q", line)
+		}
+	}
+	if !strings.HasPrefix(ownerRunnerDockerfile, "FROM ") || !strings.Contains(ownerRunnerDockerfile, "COPY kran ") {
+		t.Fatalf("the Dockerfile lost its base or its kran binary: %q", ownerRunnerDockerfile)
+	}
+}
