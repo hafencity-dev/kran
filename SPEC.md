@@ -1942,8 +1942,8 @@ applies to it. A runtime with memory of its own has a pool of its own:
   A peak saved without `held_peak` is carried whatever the file's mark: the
   build before this one took over the older peaks and saved them again
   under its own mark, so on the way 289 → 79133c2 → this build they would
-  otherwise pass for measured. The node reports what the resting ones give back with only that kept for the
-  wakes (`runtime.others_lent_measured`, never below `others_lent`). On a
+  otherwise pass for measured. The node reports what the resting ones give
+  back with only that kept for the wakes (`runtime.others_lent_measured`, never below `others_lent`). On a
   short host the scheduler takes that figure (an older node does not send
   it: `others_lent` stands). A wake this build reads puts its measured part
   back among the kept ones. On 2026-12-02 a Mac took no job for 5.5 hours
@@ -3726,7 +3726,20 @@ cache, as an older target does.
   the job's status on this node, never from the container's age; it is not
   kept on purpose (above); it was not started after its creator ended
   (`State.StartedAt`) and no process was run in it with `docker exec`
-  (`ExecIDs`), either of which says something uses it; and no container of
+  (`ExecIDs`: one running now), either of which says something uses it; it
+  was not *used* after its creator ended: the node follows the engine's
+  event stream (`/events`, from the last event it read, again after a break)
+  and keeps per container a job created the last start, restart, unpause,
+  attach, `exec_create` (not the engine's own health-check execs, told by
+  the container's health-check command) and network connect, in its state
+  directory (`left-touched.json`), forgetting containers that are gone. The
+  job's Docker proxy sees the same calls but runs inside the job's
+  container, with no way back to the daemon; the events also show calls
+  made around it. What stays unseen, and `kran trim`'s help and `kran
+  doctor` say so: use over a published port or a network address, use by a
+  native job, and anything while the node did not follow the events (before
+  this version, or while its daemon was down and the engine no longer had
+  them); and no container of
   a job that runs on the node (its own, or one it created) is on one of
   its user-defined networks, shares its network namespace either way, or
   mounts one of its named volumes. Where the node cannot read what the

@@ -609,4 +609,8 @@ func TestTrimLeftContainersCommand(t *testing.T) {
 	if code := a.Execute(context.Background(), []string{"trim"}); code != 0 || strings.Join(cl.got, ",") != "trim::false" {
 		t.Fatalf("plain trim: exit %d, sent %v", code, cl.got)
 	}
+	out.Reset()
+	if code := a.Execute(context.Background(), []string{"trim", "--help"}); code != 0 || !strings.Contains(out.String(), proto.LeftUnseen) {
+		t.Fatalf("help: %s", out.String())
+	}
 }

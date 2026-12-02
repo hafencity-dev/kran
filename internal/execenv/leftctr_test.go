@@ -30,6 +30,8 @@ type leftEngine struct {
 	refuse map[string]string
 	// slow: inspect answers 500 for these IDs (an engine under load).
 	slow map[string]bool
+	// events: what GET /events streams before it ends.
+	events []dockerEvent
 }
 
 type fakeCtr struct {
@@ -46,6 +48,7 @@ type fakeCtr struct {
 	pid           int
 	held          int64
 	statsRefusals int
+	health        []string // Config.Healthcheck.Test
 }
 
 func newLeftEngine(t *testing.T) (*leftEngine, *dockerAPI) {
@@ -98,6 +101,10 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"message": msg})
 	}
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/events":
+		for _, ev := range e.events {
+			json.NewEncoder(w).Encode(ev)
+		}
 	case r.Method == http.MethodGet && r.URL.Path == "/containers/json":
 		var f map[string][]string
 		json.Unmarshal([]byte(r.URL.Query().Get("filters")), &f)
@@ -141,7 +148,8 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"Id": c.id, "Name": "/" + c.name, "Created": c.created,
 			// Secrets a container may carry: kran never reads or repeats them.
-			"Config":          map[string]any{"Labels": c.labels, "Env": []string{"PGPASSWORD=SECRET-VALUE"}, "Cmd": []string{"postgres", "--secret=SECRET-CMD"}},
+			"Config": map[string]any{"Labels": c.labels, "Env": []string{"PGPASSWORD=SECRET-VALUE"}, "Cmd": []string{"postgres", "--secret=SECRET-CMD"},
+				"Healthcheck": map[string]any{"Test": c.health}},
 			"State":           map[string]any{"Status": state(c), "Running": c.running, "Pid": c.pid, "StartedAt": started},
 			"HostConfig":      map[string]any{"RestartPolicy": map[string]string{"Name": c.restart}, "NetworkMode": c.netMode},
 			"NetworkSettings": map[string]any{"Networks": nets},

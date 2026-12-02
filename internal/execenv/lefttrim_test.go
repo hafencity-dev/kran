@@ -81,7 +81,7 @@ func TestTrimLeftRemovesOnlyWhatJobsLeftBehind(t *testing.T) {
 		"testpg-dev":                         "kept on purpose (restart policy unless-stopped)",
 		"shared":                             "kept on purpose (kran.keep=e2e db)",
 		"restarted":                          "started again 1h0m0s after its creator ended: something uses it",
-		"exec-into":                          "a process was run in it by docker exec since it started: something uses it",
+		"exec-into":                          "a docker exec runs in it now: something uses it",
 		"on-live-net":                        "a container of a job that runs here is on its network ooha_e2e",
 		"on-live-vol":                        "a container of a job that runs here uses its volume pgdata",
 		"in-live-ns":                         "it shares the network namespace of a container of a job that runs here",
@@ -220,4 +220,60 @@ func TestTrimLeftRemovesNothingWhenItCannotReadWhatRunningJobsUse(t *testing.T) 
 	if c := byName(res)["ooha-api-test-db-test-1"]; c.Removed || c.Why != "would be removed, but what the running jobs' containers use could not be read" {
 		t.Fatalf("%+v", c)
 	}
+}
+
+func engineEvent(typ, action, id string, at time.Time, attrs map[string]string) dockerEvent {
+	var ev dockerEvent
+	ev.Type, ev.Action, ev.TimeNano = typ, action, at.UnixNano()
+	ev.Actor.ID, ev.Actor.Attributes = id, attrs
+	return ev
+}
+
+// A container used after its creator ended stays (review F3): the node
+// follows the engine's events and keeps when something last started,
+// exec'd into, attached to or connected a network to a container a job
+// created; an exec an hour ago leaves no trace in the container itself. The
+// engine's own health-check execs are not a use, and what came before the
+// creator ended does not count. The record survives a restart.
+func TestTrimLeftKeepsAContainerUsedAfterItsCreatorEnded(t *testing.T) {
+	e := leftCase(t)
+	end := e.clock.Add(-4 * day)
+	by := func(job string) map[string]string { return map[string]string{createdByLabel: job} }
+	e.eng.mu.Lock()
+	e.eng.ctrs["stop000000000001"].health = []string{"CMD-SHELL", "pg_isready -U postgres"}
+	e.eng.events = []dockerEvent{
+		engineEvent("container", "exec_create: psql -c select 1", "left000000000001", end.Add(time.Hour), by("j-left")),
+		engineEvent("container", "exec_create: /bin/sh -c pg_isready -U postgres", "stop000000000001", end.Add(2*time.Hour), by("j-stopped")),
+		engineEvent("container", "start", "stop000000000001", end.Add(-time.Hour), by("j-stopped")),
+		engineEvent("network", "connect", "net-ooha", end.Add(3*time.Hour), map[string]string{"container": "aa00000000000001", "name": "ooha"}),
+		engineEvent("container", "start", "zz-not-a-job-one", end.Add(time.Hour), map[string]string{"name": "x"}),
+	}
+	e.eng.mu.Unlock()
+	dk, _ := e.m.docker()
+	if err := e.m.followEvents(context.Background(), dk.api); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) {
+		t.Helper()
+		got := byName(e.m.TrimLeft(context.Background(), 0, true))
+		if c := got["ooha-api-test-db-test-1"]; c.Removed || c.Why != "used 1h0m0s after its creator ended (a start, exec, attach or network connect the node saw 95h0m0s ago)" {
+			t.Errorf("%s: exec an hour after: %+v", when, c)
+		}
+		if c := got["ooha-gate-run-build-0hxfnb0x7x-net"]; c.Removed || !strings.HasPrefix(c.Why, "used 3h0m0s after its creator ended") {
+			t.Errorf("%s: network connect: %+v", when, c)
+		}
+		if c := got["ooha-gate-createbuckets-1"]; !c.Removed {
+			t.Errorf("%s: health check and a start before the end: %+v", when, c)
+		}
+	}
+	check("followed")
+	if !e.m.touchedAt("zz-not-a-job-one").IsZero() {
+		t.Error("a container no job created was recorded")
+	}
+	e.m.saveTouches(true)
+	e.m.lc.mu.Lock()
+	e.m.lc.touched, e.m.lc.touchLoaded, e.m.lc.eventsAt = nil, false, time.Time{}
+	e.m.lc.mu.Unlock()
+	e.m.loadTouches()
+	check("after a restart")
 }

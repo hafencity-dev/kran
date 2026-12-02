@@ -152,7 +152,7 @@ func (m *manager) TrimLeft(ctx context.Context, olderThan time.Duration, dry boo
 		return res
 	}
 	now := m.now()
-	got, err := m.scanLeft(ctx, dk.api, now)
+	got, _, err := m.scanLeft(ctx, dk.api, now)
 	if err != nil {
 		res.Notes = append(res.Notes, fmt.Sprintf("no container was looked at: the engine did not list them: %v", err))
 		return res
@@ -180,8 +180,12 @@ func (m *manager) TrimLeft(ctx context.Context, olderThan time.Duration, dry boo
 			o.Why = "when its creator ended is not known here (its job dir is gone): remove it by hand if it is not used: docker rm -f " + c.Name
 		case c.in.State.StartedAt.After(c.ended):
 			o.Why = fmt.Sprintf("started again %s after its creator ended: something uses it", c.in.State.StartedAt.Sub(c.ended).Round(time.Second))
+		case m.touchedAt(c.in.ID).After(c.ended):
+			t := m.touchedAt(c.in.ID)
+			o.Why = fmt.Sprintf("used %s after its creator ended (a start, exec, attach or network connect the node saw %s ago)",
+				t.Sub(c.ended).Round(time.Second), now.Sub(t).Round(time.Second))
 		case len(c.in.ExecIDs) > 0:
-			o.Why = "a process was run in it by docker exec since it started: something uses it"
+			o.Why = "a docker exec runs in it now: something uses it"
 		default:
 			if w := att.why(c.in); w != "" {
 				o.Why = w

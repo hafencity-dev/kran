@@ -36,6 +36,14 @@ type leftState struct {
 	// stuck: what the engine said when the node last could not stop a
 	// container (by its ID), kept while the container exists.
 	stuck map[string]string
+	// touched: when each container was last used, from the engine's
+	// events (lefttouch.go); eventsAt the last event read.
+	touched     map[string]time.Time
+	eventsAt    time.Time
+	touchLoaded bool
+	touchDirty  bool
+	touchSaved  time.Time
+	health      map[string]string // a container's health check command line
 }
 
 // ctrInspect is the part of GET /containers/{id}/json kran reads of a
@@ -119,15 +127,17 @@ func (m *manager) creatorEnd(id string) (end time.Time, known, running bool) {
 // container's age for a bound), what each holds and whether it is kept on
 // purpose. Running creators' containers are not listed: they are that
 // job's.
-func (m *manager) scanLeft(ctx context.Context, api *dockerAPI, now time.Time) ([]leftCtr, error) {
+func (m *manager) scanLeft(ctx context.Context, api *dockerAPI, now time.Time) ([]leftCtr, map[string]bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, leftBudget)
 	defer cancel()
 	cs, err := api.containers(ctx, createdByLabel)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	listed := make(map[string]bool, len(cs))
 	var out []leftCtr
 	for _, c := range cs {
+		listed[c.ID] = true
 		job := c.Labels[createdByLabel]
 		if job == "" {
 			continue
@@ -170,7 +180,7 @@ func (m *manager) scanLeft(ctx context.Context, api *dockerAPI, now time.Time) (
 		}
 		return out[i].Name < out[j].Name
 	})
-	return out, nil
+	return out, listed, nil
 }
 
 func shortID(id string) string {
@@ -199,12 +209,15 @@ func (m *manager) readLeftContainers(ctx context.Context) {
 	if !due {
 		return
 	}
-	got, err := m.scanLeft(ctx, dk.api, now)
+	got, listed, err := m.scanLeft(ctx, dk.api, now)
 	if err != nil {
 		m.logf("reaper: cannot list the containers jobs created: %v", err)
 		return
 	}
 	m.setLeft(got, now)
+	m.lc.mu.Lock()
+	m.pruneTouches(listed)
+	m.lc.mu.Unlock()
 }
 
 // setLeft keeps, of a scan, the containers past proto.LeftAfter, and the

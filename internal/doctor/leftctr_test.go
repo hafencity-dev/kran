@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/hafencity-dev/kran/internal/client"
@@ -44,6 +45,9 @@ func TestDoctorNamesTheContainersJobsLeft(t *testing.T) {
 	wantLand := "ooha-gate-run-build-0hxfnb0x7x-net (created by job 0hxfnb0x7x, ended 4.3 days ago, holds 12 MiB, running): left behind; the engine could not stop it: could not kill container: permission denied\n" +
 		"loving_mcclintock (created by job 0hxy7bbxe0, ended at most 3.7 days ago (when is not known here; the container's age), running): left behind\n" +
 		"testpg-dev (created by job 0hsvwmcsbe, ended 2.0 days ago, holds 2.0 GiB, running): kept on purpose (restart policy unless-stopped)"
+	if !strings.HasSuffix(land.Fix, proto.LeftUnseen) {
+		t.Errorf("fix: %q", land.Fix)
+	}
 	if land.Level != Warn || land.Detail != wantLand || land.Title != "containers jobs left on lk-land-01 (2 left behind, 1 kept on purpose)" || land.Fix == "" {
 		t.Fatalf("lk-land-01: %+v\nwant detail:\n%s", land, wantLand)
 	}

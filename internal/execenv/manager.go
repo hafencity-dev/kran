@@ -977,6 +977,8 @@ func (m *manager) Run(ctx context.Context) error {
 	// The CPU share's passes (cpushare.go) run beside this loop, so a
 	// slow Docker never holds up the reaper; ctx ends both.
 	go m.shareLoop(ctx)
+	// When the containers jobs created were last used (lefttouch.go).
+	go m.touchLoop(ctx)
 	for {
 		select {
 		case <-ctx.Done():

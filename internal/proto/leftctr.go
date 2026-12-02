@@ -103,6 +103,10 @@ func (c LeftContainer) LeftWords(size func(int64) string) string {
 	return s
 }
 
+// LeftUnseen says what kran cannot see of a container's use (SPEC §6.8):
+// `kran trim --left-containers`' help and kran doctor say it.
+const LeftUnseen = "kran sees use through Docker's API (start, exec, attach, network connect); use over a published port or an address, by a native job, or while the node did not follow the engine's events is not seen: run --dry-run first."
+
 // DaysWords says a duration of hours or days: "26 hours", "4.3 days".
 func DaysWords(d time.Duration) string {
 	if d < 48*time.Hour {

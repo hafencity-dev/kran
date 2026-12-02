@@ -51,7 +51,8 @@ func (a *App) trimCommand() *cobra.Command {
 			"(default a day), not kept on purpose (a restart policy unless-stopped or always, or the label\n" +
 			"kran.keep), not started or exec'd into since, and nothing of a running job attached to it (a\n" +
 			"network, a network namespace, a named volume). The engine stops and removes it; its volumes\n" +
-			"and images stay. Where the engine cannot stop one, it says why and the way by hand.",
+			"and images stay. Where the engine cannot stop one, it says why and the way by hand.\n" +
+			proto.LeftUnseen,
 		Example:           "  kran trim --dry-run\n  kran trim --node devmac\n  kran trim --left-containers --dry-run -n lk-land-01",
 		Args:              cobra.NoArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
