@@ -109,16 +109,16 @@ func TestABlobEveryScanSeesStaysOpenable(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := testScanner(t)
-	for i := 0; i < 3*blobScansKept; i++ {
+	for i := 1; i <= 3*blobScansKept; i++ {
 		if _, err := s.Scan(ctx, ws, nil, nil); err != nil {
 			t.Fatal(err)
 		}
+		rc, _, err := s.Open(sha("package main"))
+		if err != nil {
+			t.Fatalf("after scan %d: %v", i, err)
+		}
+		rc.Close()
 	}
-	rc, _, err := s.Open(sha("package main"))
-	if err != nil {
-		t.Fatalf("after %d scans: %v", 3*blobScansKept, err)
-	}
-	rc.Close()
 }
 
 // A tree not scanned for a day (a removed worktree) is forgotten at the
