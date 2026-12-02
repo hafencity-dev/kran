@@ -90,8 +90,9 @@ const (
 	codeNoSlot        = "slot"
 	// codeSlotsBusy: every workspace slot of the job's repository stayed
 	// in use for SlotWait (SPEC §6.7): the node is full for that job, not
-	// broken. An older target answers codeNoSlot with "no free workspace
-	// slot" instead (slotsBusy).
+	// broken. A pause for the node's caches (SPEC §6.2) answers it too,
+	// with the pause's words. An older target answers codeNoSlot with "no
+	// free workspace slot" (or the pause's words) instead (slotsBusy).
 	codeSlotsBusy = "slots_busy"
 	codeDisk      = "disk_floor"
 	codeNotLinked = "not_linked"

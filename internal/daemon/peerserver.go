@@ -1141,6 +1141,13 @@ func (t *targetSide) slotAcquireAnswer(err error, stopping bool) (code, msg stri
 	switch {
 	case stopping && errors.Is(err, context.Canceled):
 		return "", "", false
+	case errors.Is(err, execenv.ErrCachePause):
+		// A pause for the node's caches (SPEC §6.2) is busy, not a failure:
+		// the job's origin places it again and the node takes no breaker
+		// count. The code is slots_busy because every origin that knows it
+		// takes it for busy; an origin that does not sees a failure, as it
+		// did for the same refusal before.
+		return codeSlotsBusy, fmt.Sprintf("acquire slot on %s: %v", t.d.self, err), true
 	case errors.Is(err, context.DeadlineExceeded):
 		return codeSlotsBusy, fmt.Sprintf("all workspace slots of this repository on %s are in use (no free one for %s)", t.d.self, t.d.t.SlotWait), true
 	}

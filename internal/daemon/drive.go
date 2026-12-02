@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hafencity-dev/kran/internal/execenv"
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/scheduler"
 	"github.com/hafencity-dev/kran/internal/workspace"
@@ -467,7 +468,10 @@ func slotsBusy(err error) bool {
 	case codeSlotsBusy:
 		return true
 	case codeNoSlot:
-		return strings.Contains(err.Error(), "no free workspace slot")
+		m := err.Error()
+		// An older target answers a pause for its caches (SPEC §6.2) as a
+		// slot failure with the pause's words: busy as well.
+		return strings.Contains(m, "no free workspace slot") || strings.Contains(m, execenv.CachePausePrefix)
 	}
 	return false
 }

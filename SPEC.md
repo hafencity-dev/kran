@@ -890,7 +890,19 @@ another directory and goes only with `--print-spec`.
   a job arrives is stopped by the job's start (the trim container removed,
   15 s at most, and awaited, 20 s at most, so 35 s at the very most whatever
   the size of the caches; the stopped pass resumes from its plan), not
-  waited for. The pause for the budget has no switch of its own. `kran doctor`
+  waited for. The pause for the budget has no switch of its own.
+  A job outside the class that is already placed and syncing when a pause
+  begins is refused at its slot request; that refusal is busy, not a
+  failure of the node: the target answers `slots_busy` with the pause's
+  words (`acquire slot on b: runtime not available: kran is trimming its
+  caches …`), the origin puts the job back in the queue (also one that may
+  run only there: `--node`, `--remote`, `--no-fallback`), counts no failure
+  and no breaker, and places it again when the pause is over. Every origin
+  that knows `slots_busy` (the code is older than every version in the mesh)
+  does the same with the answer of a node of this version; an origin also
+  takes an older node's slot failure that carries the pause's words for busy,
+  so a node of this version's pause no longer ends a pinned job of an older
+  node's. `kran doctor`
   warns when the caches stand over the budget, and says whether a trim may
   delete what is over (it pauses jobs for it) or the persistent home and
   installed binaries hold it (raise `cache_budget`). The runtime's reason

@@ -523,19 +523,25 @@ type fakeExec struct {
 	startLease      time.Duration
 	startNoHandover bool
 
-	mu           sync.Mutex
-	trims        []bool // the dry flag of each Trim (trim_test.go)
-	blobs        map[string][]byte
-	slots        map[string]bool
-	procs        map[string]*fakeProc
-	startErr     error
-	acquireGate  chan struct{} // AcquireSlot blocks until closed (nil = no wait)
-	putBlobGate  chan struct{}
-	commitStalls int // the next this many Commits wait for their context to end (a saturated disk)
-	commitCalls  int
-	putBlobErr   error         // PutBlob fails with it (disk full)
-	commitHold   time.Duration // a stalled Commit ignores its context this long (the host path commitLocal does)
-	startGate    chan struct{} // Start blocks until closed (nil = no wait); starting counts entries
+	mu          sync.Mutex
+	trims       []bool // the dry flag of each Trim (trim_test.go)
+	blobs       map[string][]byte
+	slots       map[string]bool
+	procs       map[string]*fakeProc
+	startErr    error
+	acquireGate chan struct{} // AcquireSlot blocks until closed (nil = no wait)
+	// cachePause: AcquireSlot refuses a request not marked as of the held
+	// class with the node's pause for its caches (execenv.ErrCachePause);
+	// oldCachePause does the same as an older node, which only says it in
+	// words. acquireHeld lists, per call, whether the request was marked.
+	cachePause, oldCachePause string
+	acquireHeld               []bool
+	putBlobGate               chan struct{}
+	commitStalls              int // the next this many Commits wait for their context to end (a saturated disk)
+	commitCalls               int
+	putBlobErr                error         // PutBlob fails with it (disk full)
+	commitHold                time.Duration // a stalled Commit ignores its context this long (the host path commitLocal does)
+	startGate                 chan struct{} // Start blocks until closed (nil = no wait); starting counts entries
 	// startsInFlight: Start calls that have not returned yet.
 	startsInFlight atomic.Int64
 	// endBeforeStart: Start succeeds but the job ends with this exit
@@ -602,7 +608,16 @@ func (x *fakeExec) AcquireSlot(ctx context.Context, repoID, hint string, rt prot
 	x.mu.Lock()
 	x.acquireTries++
 	gate := x.acquireGate
+	held := execenv.HeldClass(ctx)
+	x.acquireHeld = append(x.acquireHeld, held)
+	pause, oldPause := x.cachePause, x.oldCachePause
 	x.mu.Unlock()
+	if pause != "" && !held {
+		return proto.SlotRef{}, fmt.Errorf("%w: %s", execenv.ErrCachePause, pause)
+	}
+	if oldPause != "" && !held {
+		return proto.SlotRef{}, errors.New("runtime not available: " + oldPause)
+	}
 	if gate != nil {
 		select {
 		case <-gate:

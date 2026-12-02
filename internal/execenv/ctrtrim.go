@@ -3,6 +3,7 @@ package execenv
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -46,7 +47,26 @@ const (
 )
 
 // cachePausePrefix starts the container runtime's reason while it pauses.
-const cachePausePrefix = "kran is trimming its caches on the Docker disk"
+const cachePausePrefix = CachePausePrefix
+
+// CachePausePrefix starts the reason of a pause for the caches (SPEC §6.2);
+// an older node answers a slot request with it inside a generic failure,
+// which an origin recognises by it (daemon, slotsBusy).
+const CachePausePrefix = "kran is trimming its caches on the Docker disk"
+
+// ErrCachePause marks a refusal of a slot request for a pause for the caches
+// (it is also ErrRuntimeUnavailable): the node is busy for a while, not
+// broken, and the daemon answers it as busy (SPEC §6.2).
+var ErrCachePause = errors.New("new container jobs wait for a pause for the caches")
+
+// cachePauseError is the refusal: the runtime's reason with ErrRuntimeUnavailable's
+// words in front, as before, and both errors for errors.Is.
+type cachePauseError struct{ reason string }
+
+func (e *cachePauseError) Error() string { return ErrRuntimeUnavailable.Error() + ": " + e.reason }
+func (e *cachePauseError) Is(target error) bool {
+	return target == ErrRuntimeUnavailable || target == ErrCachePause
+}
 
 type cacheTrim struct {
 	mu       sync.Mutex
@@ -595,6 +615,9 @@ type heldClassKey struct{}
 func WithHeldClass(ctx context.Context) context.Context {
 	return context.WithValue(ctx, heldClassKey{}, true)
 }
+
+// HeldClass reports whether ctx was marked by WithHeldClass.
+func HeldClass(ctx context.Context) bool { return heldClass(ctx) }
 
 func heldClass(ctx context.Context) bool {
 	v, _ := ctx.Value(heldClassKey{}).(bool)
