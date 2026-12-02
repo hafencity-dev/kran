@@ -241,11 +241,11 @@ func handleApply(base string, req *applyReq, r io.Reader, w io.Writer, res *appl
 		if os.Geteuid() != 0 {
 			return errors.New("repair needs root")
 		}
-		o := repairOpts{Uid: req.Uid, Gid: req.Gid, Chown: chownNoFollow}
+		var ident *slotIdent
 		if req.Ino != 0 {
-			o.Ident = &slotIdent{Dev: req.Dev, Ino: req.Ino}
+			ident = &slotIdent{Dev: req.Dev, Ino: req.Ino}
 		}
-		rep, err := repairSlotOwner(base, sub, o)
+		rep, err := repairSlotOwner(base, sub, realRepairOpts(req.Uid, req.Gid, ident))
 		if err != nil {
 			return err
 		}

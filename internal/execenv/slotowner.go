@@ -150,7 +150,7 @@ func repairSlotOwner(base, sub string, o repairOpts) (ownerRepair, error) {
 		fd = next
 	}
 	defer unix.Close(fd)
-	w := &ownerWalk{uid: uid, gid: gid, chown: chown, rep: &rep, stat: o.Stat}
+	w := &ownerWalk{uid: uid, gid: gid, chown: chown, fchown: o.Fchown, rep: &rep, stat: o.Stat}
 	if w.stat == nil {
 		w.stat = lstatAt
 	}
@@ -201,7 +201,11 @@ type slotIdent struct{ Dev, Ino uint64 }
 type repairOpts struct {
 	Uid, Gid int
 	Chown    func(dirfd int, name string, uid, gid int) error
-	Ident    *slotIdent // nil: not checked (a slot of the volume, reached by the helper's own path)
+	// Fchown changes the directory the walk has open, by its descriptor, so
+	// a directory swapped for another after it was checked cannot receive
+	// the change (nil: by name through Chown; tests).
+	Fchown func(fd, uid, gid int) error
+	Ident  *slotIdent // nil: not checked (a slot of the volume, reached by the helper's own path)
 	// Mounts lists the mount points of this mount namespace (nil: the
 	// process's own, /proc/self/mountinfo). Stat replaces lstat (tests).
 	Mounts func() ([]string, error)
@@ -214,6 +218,7 @@ type ownerWalk struct {
 	mounts   map[string]bool // mount points below the slot, relative to it
 	stat     func(dirfd int, name string, st *unix.Stat_t) error
 	chown    func(dirfd int, name string, uid, gid int) error
+	fchown   func(fd, uid, gid int) error
 	rep      *ownerRepair
 }
 
@@ -222,6 +227,18 @@ func (w *ownerWalk) give(dirfd int, name, rel string) error {
 		if errors.Is(err, unix.ENOENT) {
 			return nil
 		}
+		return fmt.Errorf("give back %s: %w", rel, err)
+	}
+	w.rep.Changed++
+	if len(w.rep.Sample) < ownerSample {
+		w.rep.Sample = append(w.rep.Sample, rel)
+	}
+	return nil
+}
+
+// giveFd is give for a directory the walk has open.
+func (w *ownerWalk) giveFd(fd int, rel string) error {
+	if err := w.fchown(fd, w.uid, w.gid); err != nil {
 		return fmt.Errorf("give back %s: %w", rel, err)
 	}
 	w.rep.Changed++
@@ -285,9 +302,16 @@ func (w *ownerWalk) entry(dirfd int, name, rel string) error {
 		return nil // another directory than the one listed
 	}
 	if int(st.Uid) != w.uid {
-		if err := w.give(dirfd, name, rel); err != nil {
+		if w.fchown != nil {
+			if err := w.giveFd(fd, rel); err != nil {
+				return err
+			}
+		} else if err := w.give(dirfd, name, rel); err != nil {
 			return err
 		}
+	}
+	if afterOwnerOpen != nil {
+		afterOwnerOpen(rel)
 	}
 	names, err := d.Readdirnames(-1)
 	if err != nil {
@@ -308,6 +332,15 @@ func (w *ownerWalk) entry(dirfd int, name, rel string) error {
 // beforeOwnerOpen lets a test swap a directory between its stat and its
 // opening.
 var beforeOwnerOpen func(rel string)
+
+// afterOwnerOpen lets a test swap a directory after it was opened and
+// checked.
+var afterOwnerOpen func(rel string)
+
+// realRepairOpts is what the helper's repair op runs with.
+func realRepairOpts(uid, gid int, ident *slotIdent) repairOpts {
+	return repairOpts{Uid: uid, Gid: gid, Chown: chownNoFollow, Fchown: unix.Fchown, Ident: ident}
+}
 
 // slotIdentity opens the slot directory <root>/<repo>/<n> the way the walk
 // does, without following a symlink in any component below root (root is

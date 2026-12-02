@@ -1115,3 +1115,72 @@ func TestApplyResultCarriesThePermissionErrno(t *testing.T) {
 		t.Fatalf("the host's error %v does not unwrap to the errno", err)
 	}
 }
+
+// ---- a directory is changed through the descriptor it was checked by ----
+
+// A directory swapped for another one after it was opened and checked (the
+// same mount, so the device and inode checks of the opening cannot help) does
+// not receive the change: the change goes to the descriptor, which is still
+// the original.
+func TestRepairSlotOwnerChangesADirectoryThroughItsDescriptor(t *testing.T) {
+	base := t.TempDir()
+	slot := filepath.Join(base, ownerRepo, "0")
+	mkfile(t, filepath.Join(slot, "d", "f"), "f")
+	mkfile(t, filepath.Join(slot, "decoy", "g"), "g")
+	var orig unix.Stat_t
+	if err := unix.Stat(filepath.Join(slot, "d"), &orig); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	afterOwnerOpen = func(rel string) {
+		if rel != "d" || swapped {
+			return
+		}
+		swapped = true
+		// d goes away under another name and the decoy takes its name.
+		if err := os.Rename(filepath.Join(slot, "d"), filepath.Join(slot, "d.moved")); err != nil {
+			t.Error(err)
+		}
+		if err := os.Rename(filepath.Join(slot, "decoy"), filepath.Join(slot, "d")); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterOwnerOpen = nil })
+	var byFd []uint64
+	var byName []string
+	rep, err := repairSlotOwner(base, ownerRepo+"/0", repairOpts{Uid: os.Getuid() + 1, Gid: os.Getgid(),
+		Chown: func(dirfd int, name string, uid, gid int) error {
+			byName = append(byName, name)
+			return nil
+		},
+		Fchown: func(fd, uid, gid int) error {
+			var st unix.Stat_t
+			if err := unix.Fstat(fd, &st); err != nil {
+				return err
+			}
+			byFd = append(byFd, uint64(st.Ino))
+			return nil
+		}})
+	if err != nil || !swapped {
+		t.Fatalf("%+v %v swapped %v", rep, err, swapped)
+	}
+	found := false
+	for _, ino := range byFd {
+		found = found || ino == uint64(orig.Ino)
+	}
+	if !found {
+		t.Fatalf("the directory that was checked (inode %d) was not the one changed (%v)", orig.Ino, byFd)
+	}
+	for _, n := range byName {
+		if n == "d" {
+			t.Fatalf("a directory was changed by its name after it was checked")
+		}
+	}
+}
+
+// The repair op of the helper uses the descriptor.
+func TestTheHelpersRepairChangesDirectoriesByDescriptor(t *testing.T) {
+	if o := realRepairOpts(1, 1, nil); o.Fchown == nil || o.Chown == nil {
+		t.Fatalf("the helper's repair options %+v", o)
+	}
+}
