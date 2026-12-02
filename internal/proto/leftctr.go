@@ -48,18 +48,26 @@ type LeftContainer struct {
 }
 
 // UnheardWords says why a container is kept for a span the node did not
-// follow the engine's events, ending at to (open: it does not follow them
-// now) and noticed from from (zero: before it first followed them), and
-// when the watch that starts again at its end can let it go.
-func UnheardWords(from, to time.Time, open bool, after time.Duration) string {
+// follow the engine's events, ending at to (open: no event heard yet) and
+// noticed from from (zero: before it first followed them), and when the
+// watch that starts again at its end can let it go. While open, followAt is
+// when the node last (re)followed them and the engine answered (zero: it
+// does not follow them now); the engine may simply be quiet then (review
+// N5).
+func UnheardWords(from, to time.Time, open bool, followAt time.Time, after time.Duration) string {
 	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04Z") }
 	since := "before it first followed the engine's events"
 	if !from.IsZero() {
 		since = stamp(from)
 	}
+	if open && !followAt.IsZero() {
+		return "kept: no event heard yet since the last (re)follow at " + stamp(followAt) +
+			": nothing is removable until the first one (kran may have missed the engine's events since " + since +
+			"); then it is taken as unused only after " + DaysWords(after) + " heard unused"
+	}
 	if open {
 		return "kept: kran is not following the engine's events now (it may have missed them since " + since +
-			"), so a use is not known; it is taken as unused only after " + DaysWords(after) + " heard unused"
+			"): nothing is removable until it follows them again and hears a first event; then it is taken as unused only after " + DaysWords(after) + " heard unused"
 	}
 	// from is the last event the node saved or the cut it saw, not when it
 	// really stopped hearing (review N1): only to decides, and the words
