@@ -359,7 +359,7 @@ func (c *checker) checkLeftContainers() {
 		var lines []string
 		stuck := false
 		for _, rt := range n.Info.Runtimes {
-			for _, l := range rt.LeftContainers {
+			for _, l := range append(append([]proto.LeftContainer(nil), rt.RecentContainers...), rt.LeftContainers...) {
 				lines = append(lines, l.LeftWords(memWords))
 				stuck = stuck || l.Stuck != ""
 			}

@@ -53,7 +53,7 @@ func TestStatusCountsTheContainersKeptForASpanNotHeard(t *testing.T) {
 // line at once, apart from the ones left over a day ago.
 func TestStatusCountsAContainerStillRunningAfterItsJobEnded(t *testing.T) {
 	st := &proto.State{Self: "gx", Nodes: []proto.NodeState{{Info: proto.NodeInfo{Name: "mariuspc", Runtimes: []proto.Runtime{
-		{Kind: proto.RuntimeContainer, Available: true, LeftContainers: []proto.LeftContainer{
+		{Kind: proto.RuntimeContainer, Available: true, RecentContainers: []proto.LeftContainer{
 			{Name: "measure-7", CreatedBy: "0hjob", EndedS: 720, State: "running", Recent: true, CreatorState: "canceled"},
 		}}}}, Status: proto.NodeOnline}}}
 	var out bytes.Buffer

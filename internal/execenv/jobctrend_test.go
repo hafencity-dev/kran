@@ -245,9 +245,9 @@ func TestTheSupervisorEndsThemWithTheJobsContainer(t *testing.T) {
 }
 
 // A foreground container that still runs after its job ended, not kept on
-// purpose, is named at once with how its job ended; one the job only
-// started detached, one that stopped, or one kept on purpose is not (a
-// detached server waits the day like any other, review F-2).
+// purpose, is named at once with how its job ended, in a field of its own
+// (an older origin ignores it); one the job only started detached, one
+// that stopped, or one kept on purpose is not.
 func TestARunningContainerOfAJobThatJustEndedIsNamedAtOnce(t *testing.T) {
 	e := newLeftEnv(t)
 	end := e.clock.Add(-12 * time.Minute)
@@ -265,17 +265,20 @@ func TestARunningContainerOfAJobThatJustEndedIsNamedAtOnce(t *testing.T) {
 	e.eng.add(&fakeCtr{id: "kp00000000000001", name: "testpg", labels: by("j-ok"), running: true, restart: "always", created: end.Add(-time.Hour)})
 	e.m.leftScanSoon()
 	e.m.readLeftContainers(context.Background())
-	// A gap in the node's hearing is not what keeps this one: it runs.
-	e.m.lc.mu.Lock()
-	e.m.lc.listening = false
-	e.m.lc.mu.Unlock()
-	got := e.m.leftStatus()
-	if len(got) != 1 || got[0].Name != "measure-7" || !got[0].Recent || got[0].CreatorState != "canceled" || got[0].Unheard != "" {
-		t.Fatalf("named at once: %+v", got)
+	if l := e.m.leftStatus(); len(l) != 0 {
+		t.Fatalf("left over a day ago: %+v", l)
 	}
-	words := got[0].LeftWords(func(int64) string { return "40 MiB" })
+	recent := e.m.recentStatus()
+	if len(recent) != 1 || recent[0].Name != "measure-7" || !recent[0].Recent || recent[0].CreatorState != "canceled" {
+		t.Fatalf("named at once: %+v", recent)
+	}
+	words := recent[0].LeftWords(func(int64) string { return "40 MiB" })
 	if want := "measure-7 (created by job j-cancel, its job ended (canceled) 12 minutes ago, holds 40 MiB): still running after its job ended"; !strings.HasPrefix(words, want) {
 		t.Fatalf("words %q, want %q…", words, want)
+	}
+	rts := []proto.Runtime{{LeftContainers: e.m.leftStatus(), RecentContainers: recent}}
+	if behind, kept := proto.LeftCounts(rts); behind != 0 || kept != 0 || proto.LeftRecent(rts) != 1 {
+		t.Fatalf("counts: %d behind, %d kept", behind, kept)
 	}
 }
 

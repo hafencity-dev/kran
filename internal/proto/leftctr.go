@@ -71,11 +71,7 @@ func AgoWords(d time.Duration) string {
 func LeftRecent(rts []Runtime) int {
 	n := 0
 	for _, rt := range rts {
-		for _, c := range rt.LeftContainers {
-			if c.Recent {
-				n++
-			}
-		}
+		n += len(rt.RecentContainers)
 	}
 	return n
 }

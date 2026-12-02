@@ -60,7 +60,7 @@ func TestDoctorNamesTheContainersJobsLeft(t *testing.T) {
 // named with how its job ended.
 func TestDoctorNamesAContainerStillRunningAfterItsJobEnded(t *testing.T) {
 	st := &proto.State{Nodes: []proto.NodeState{
-		{Info: proto.NodeInfo{Name: "mariuspc", Runtimes: []proto.Runtime{{Kind: proto.RuntimeContainer, LeftContainers: []proto.LeftContainer{
+		{Info: proto.NodeInfo{Name: "mariuspc", Runtimes: []proto.Runtime{{Kind: proto.RuntimeContainer, RecentContainers: []proto.LeftContainer{
 			{Name: "measure-7", CreatedBy: "0hjob", EndedS: 720, State: "running", Recent: true, CreatorState: "canceled"},
 		}}}}, Status: proto.NodeOnline},
 	}}
