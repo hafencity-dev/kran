@@ -77,9 +77,13 @@ awk -F: -v OFS=: -v gid="$kr_gid" -v name="$kr_group" -v user="$kr_user" -v extr
 	kr_warn "could not add the job's group to /etc/group"
 
 # --- toolchains: mise resolves the origin's versions (a repo's own mise
-# config wins over this global one); a shim per tool binary installs that
-# tool on first use and nothing else.
-mkdir -p "$kr_lib/shims"
+# config wins over this global one). mise runs a tool by the name it is
+# started as: a link per tool binary in mise-links/ (not on any PATH) is
+# that tool's mise shim. The job's shims (on its PATH) are wrappers of
+# these links, written below; the tools are installed before the job's
+# command runs (below), and a link installs its tool on use when a later
+# step removed it.
+mkdir -p "$kr_lib/shims" "$kr_lib/mise-links"
 {
 	echo '[tools]'
 	for kr_t in ${KRAN_INIT_TOOLS:-}; do
@@ -93,7 +97,7 @@ mkdir -p "$kr_lib/shims"
 kr_mise=$(command -v mise || echo /usr/local/bin/mise)
 for kr_b in ${KRAN_INIT_SHIMS:-}; do
 	case $kr_b in '' | .* | *[!A-Za-z0-9._+-]*) continue ;; esac
-	ln -sf "$kr_mise" "$kr_lib/shims/$kr_b"
+	ln -sf "$kr_mise" "$kr_lib/mise-links/$kr_b"
 done
 
 # --- time zone: the origin's, like a local run ($TZ itself stays as is).
@@ -208,14 +212,20 @@ if [ -n "${KRAN_INIT_HOME_FRESH:-}" ] && [ "$kr_home" != / ] && [ -d "$kr_home" 
 	[ "$kr_home" = "${KRAN_ORIGIN_ROOT:-}" ] || chown "$kr_uid:$kr_gid" "$kr_home" || kr_warn "could not give the job's home to its user"
 fi
 
-# --- the job's tools where a machine keeps its own: a program that looks a
-# tool up only in fixed system directories (never on PATH, as a hardened
-# tool runner does) finds the job's toolchain in /usr/local/bin, as on the
-# origin. Each is a small wrapper that gives mise kran's settings when the
-# caller cleared its environment (they live only in the environment), then
-# runs the tool's shim. A binary of the image is never shadowed. This runs
-# after every other step as root, so no command run as root here can be
-# one of these wrappers.
+# --- the job's shims, and its tools where a machine keeps its own. Each
+# binary of the job's tools gets a small wrapper in the shims directory (the
+# first on the job's PATH), and in /usr/local/bin when the image has no
+# binary of that name: a program that looks a tool up only in fixed system
+# directories (never on PATH, as a hardened tool runner does) finds the
+# job's toolchain there, as on the origin; a binary of the image is never
+# shadowed. A wrapper gives mise kran's settings when the caller cleared its
+# environment (they live only in the environment, and in this file), then
+# runs the tool's mise link. Why the shims directory too (2026-12-02): a Go
+# test that ran the job's python3 shim with an environment of its own
+# (`cmd.Env = []string{"X=1"}`) got "No version is set for shim: python3"
+# from mise and went red on that node only. This runs after every other
+# step as root, so no command run as root here can be one of these
+# wrappers.
 kr_menv=
 for kr_n in MISE_DATA_DIR MISE_CACHE_DIR MISE_STATE_DIR MISE_GLOBAL_CONFIG_FILE MISE_TRUSTED_CONFIG_PATHS MISE_YES; do
 	eval "kr_v=\${$kr_n:-}"
@@ -232,9 +242,34 @@ done
 # caches derive from it); only mise is told where its global config root is
 # when HOME is no directory. A HOME that exists changes nothing.
 kr_homefix='[ -d "${HOME:-}" ] || { MISE_GLOBAL_CONFIG_ROOT=/; export MISE_GLOBAL_CONFIG_ROOT; }'
+# kr_wrapper NAME PASS: the wrapper of binary NAME. When mise has no version
+# of a tool for the job (none set, or a repo's config says "system") it runs
+# the next NAME on PATH that is not mise itself, and that is this wrapper,
+# under the same process (mise execs it). The wrapper then goes on along
+# PATH as mise would, past the directories in PASS (kran's own wrappers of
+# NAME); the same process back once more (the program found there runs NAME
+# again by PATH) is a loop, which ends 127 with "mise has no NAME for this
+# job". A nested call runs under a process of its own and is no loop.
+kr_wrapper() {
+	printf '#!/bin/sh\n# kran: the job toolchain'"'"'s %s (runner-init)\n%s' "$1" "$kr_menv"
+	printf '%s\n' "$kr_homefix"
+	printf 'case ${KRAN_WRAP_PID:-} in\n'
+	printf '"$$:%s:on") echo "kran: mise has no %s for this job" >&2; exit 127 ;;\n' "$1" "$1"
+	printf '"$$:%s")\n' "$1"
+	printf '\tKRAN_WRAP_PID="$$:%s:on"; export KRAN_WRAP_PID\n' "$1"
+	printf '\tset -f; kr_ifs=$IFS; IFS=:\n'
+	printf '\tfor kr_d in ${PATH:-}; do\n'
+	printf "\t\tcase \$kr_d in ''%s) continue ;; esac\n" "$2"
+	printf '\t\tif [ -f "$kr_d/%s" ] && [ -x "$kr_d/%s" ]; then IFS=$kr_ifs; exec "$kr_d/%s" "$@"; fi\n' "$1" "$1" "$1"
+	printf '\tdone\n'
+	printf '\techo "kran: mise has no %s for this job" >&2; exit 127 ;;\n' "$1"
+	printf 'esac\n'
+	printf 'KRAN_WRAP_PID="$$:%s"; export KRAN_WRAP_PID\n' "$1"
+	printf 'exec %s "$@"\n' "$kr_lib/mise-links/$1"
+}
 for kr_b in ${KRAN_INIT_SHIMS:-}; do
 	case $kr_b in '' | .* | *[!A-Za-z0-9._+-]*) continue ;; esac
-	[ -L "$kr_lib/shims/$kr_b" ] || continue
+	[ -L "$kr_lib/mise-links/$kr_b" ] || continue
 	kr_have=
 	for kr_d in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
 		if [ -e "$kr_d/$kr_b" ] || [ -L "$kr_d/$kr_b" ]; then
@@ -242,19 +277,59 @@ for kr_b in ${KRAN_INIT_SHIMS:-}; do
 			break
 		fi
 	done
+	kr_pass=" | $kr_lib/shims | $kr_lib/shims/"
+	[ -n "$kr_have" ] || kr_pass="$kr_pass | /usr/local/bin | /usr/local/bin/"
+	kr_wrapper "$kr_b" "$kr_pass" >"$kr_lib/shims/$kr_b" && chmod 0755 "$kr_lib/shims/$kr_b" ||
+		kr_warn "could not place the shim of $kr_b"
 	[ -z "$kr_have" ] || continue
-	{
-		printf '#!/bin/sh\n# kran: the job toolchain'"'"'s %s (runner-init)\n%s' "$kr_b" "$kr_menv"
-		printf '%s\n' "$kr_homefix"
-		# The same tool run again by the same process (shim, mise, this
-		# wrapper: mise found no version of it, whatever the reason) is a
-		# loop, never a nested call, which runs under a process of its own.
-		printf '[ "${KRAN_WRAP_PID:-}" = "$$:%s" ] && { echo "kran: mise has no %s for this job" >&2; exit 127; }\n' "$kr_b" "$kr_b"
-		printf 'KRAN_WRAP_PID="$$:%s"; export KRAN_WRAP_PID\n' "$kr_b"
-		printf 'exec %s "$@"\n' "$kr_lib/shims/$kr_b"
-	} >"/usr/local/bin/$kr_b" && chmod 0755 "/usr/local/bin/$kr_b" ||
+	kr_wrapper "$kr_b" "$kr_pass" >"/usr/local/bin/$kr_b" && chmod 0755 "/usr/local/bin/$kr_b" ||
 		kr_warn "could not place $kr_b in /usr/local/bin"
 done
+
+# --- the job's tools are installed before its command runs: a shim
+# installs only its own tool, and mise gives a tool's children (a `go test`
+# started through the go shim) only the installed tools on PATH, so a tool
+# the cache trim removed was found by them as its bare shim. One look per
+# tool at its install directory (no mise call, no cost when all are there);
+# what is missing is installed in one mise call as the job's user, under
+# the cache lock the job already holds (the trim never runs beside it). A
+# tool that cannot be installed is said on one line and the job runs: one
+# that never uses it must not fail, one that does tries again on use.
+kr_toolok() { # tool version: installed whole? (a version alias is a link)
+	[ -n "${MISE_DATA_DIR:-}" ] && [ -d "$MISE_DATA_DIR/installs/$1/$2" ] || return 1
+	kr_r=$2
+	if [ -L "$MISE_DATA_DIR/installs/$1/$2" ]; then
+		kr_r=$(readlink -f "$MISE_DATA_DIR/installs/$1/$2") || return 1
+	fi
+	[ ! -e "${MISE_CACHE_DIR:-/nonexistent}/$1/${kr_r##*/}/incomplete" ] && [ ! -e "${MISE_CACHE_DIR:-/nonexistent}/$1/$2/incomplete" ]
+}
+kr_missing=
+for kr_t in ${KRAN_INIT_TOOLS:-}; do
+	kr_k=${kr_t%%=*}
+	kr_v=${kr_t#*=}
+	case $kr_k in '' | *[!a-z0-9_-]*) continue ;; esac
+	case $kr_v in '' | *[!A-Za-z0-9._+-]*) continue ;; esac
+	kr_toolok "$kr_k" "$kr_v" || kr_missing="$kr_missing $kr_k@$kr_v"
+done
+if [ -n "$kr_missing" ]; then
+	kr_warn "installing${kr_missing} for this job (not on this node yet)"
+	kr_out=$(
+		cd / && eval "$kr_homefix" && kr_drop timeout 900 "$kr_mise" install $kr_missing 2>&1 </dev/null 9<&-
+	)
+	kr_rc=$?
+	for kr_t in $kr_missing; do
+		kr_k=${kr_t%%@*}
+		kr_v=${kr_t#*@}
+		kr_toolok "$kr_k" "$kr_v" && continue
+		if [ "$kr_rc" = 124 ]; then
+			kr_why="mise did not finish in 15 minutes"
+		else
+			kr_why=$(printf '%s\n' "$kr_out" | grep -F "$kr_t" | tail -n 1 | cut -c1-240)
+			[ -n "$kr_why" ] || kr_why=$(printf '%s\n' "$kr_out" | tail -n 1 | cut -c1-240)
+		fi
+		kr_warn "could not install $kr_k $kr_v for this job; a command that uses it tries again (${kr_why:-mise ended $kr_rc})"
+	done
+fi
 
 # --- fsync off (runtime.container.fsync, SPEC §6.8): the job's tree runs under
 # a seccomp filter its own user installs in `kran internal nofsync`, which
