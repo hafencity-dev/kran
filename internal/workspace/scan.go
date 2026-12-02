@@ -42,6 +42,7 @@ type scanner struct {
 	mu    sync.Mutex
 	blobs map[string]map[string]blobRef // root → hash → file
 	gens  map[string]int                // root → its scans so far (blobRef.gen)
+	last  map[string]time.Time          // root → its last scan (forgotten after blobRootIdle)
 
 	// inUse counts the scans of each hash cache file now running (from
 	// before its load to after its save, cachePrune.go): a prune never
@@ -63,6 +64,10 @@ type blobRef struct {
 // take the blobs of an earlier one's that is still being sent (2026-12-02:
 // four jobs from one tree, three ended "open blob …: file does not exist").
 const blobScansKept = 8
+
+// blobRootIdle: a tree not scanned for this long (a removed worktree) is
+// forgotten whole at the next scan of any tree (review F-5).
+const blobRootIdle = 24 * time.Hour
 
 func newScanner(cacheDir string) (Scanner, error) {
 	if cacheDir == "" {
@@ -488,6 +493,18 @@ func (s *scanner) remember(root string, entries []proto.ManifestEntry) {
 	}
 	s.gens[root]++
 	gen := s.gens[root]
+	if s.last == nil {
+		s.last = map[string]time.Time{}
+	}
+	now := s.now()
+	s.last[root] = now
+	for r, t := range s.last {
+		if now.Sub(t) > blobRootIdle {
+			delete(s.blobs, r)
+			delete(s.gens, r)
+			delete(s.last, r)
+		}
+	}
 	m := s.blobs[root]
 	if m == nil {
 		m = make(map[string]blobRef, len(entries))

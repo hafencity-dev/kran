@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -204,10 +205,43 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	}
 
 	// A file written while it is sent (a log, a build output) changed
-	// since the scan: scan again and send the difference, a few times.
+	// since the scan, or went: scan again and send the difference, a few
+	// times. A file a scan no longer lists is gone only when the next scan
+	// agrees (absent in two scans in a row): one caught in the middle of an
+	// unlink-then-create replace (an editor's save, `go build -o`) comes
+	// back, and the job must not run without it (review F-4). Until then
+	// that scan counts as the tree still moving: nothing is sent from it.
 	var plan proto.SyncPlan
 	var sent int64
+	prev := m
+	var dropped []string // the last scan no longer lists them; not yet gone
+	var gone []string    // absent in two scans in a row: sent without them
 	for attempt := 1; ; attempt++ {
+		if attempt > 1 {
+			e.phase(proto.Phase{State: proto.JobSyncing, Message: "files changed or went while sending; scanning again"})
+			// The target holds room for the job now: this scan waits for no slot.
+			next, serr := d.deps.Scanner.Scan(workspace.Urgent(pctx), spec.Workspace, spec.SyncInclude, spec.SyncExclude)
+			if serr != nil {
+				leave()
+				return fail(scanFailure(serr, node, job.Attempt))
+			}
+			listed := manifestPaths(next)
+			for _, p := range dropped {
+				if !listed[p] {
+					gone = append(gone, p)
+				}
+			}
+			dropped = droppedPaths(prev, listed)
+			prev = next
+			if len(dropped) > 0 {
+				err = fmt.Errorf("%s went from one scan to the next: %w", namesWords(dropped), workspace.ErrBlobGone)
+				if attempt == syncAttempts || pctx.Err() != nil {
+					break
+				}
+				continue // the tree still moves: scan again before sending
+			}
+			m = next
+		}
 		plan, err = d.remoteDiff(pctx, sess, rid, node, acq.Sync, m)
 		if err == nil {
 			var n int64
@@ -217,12 +251,13 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		if err == nil || attempt == syncAttempts || !workspace.BlobMoved(err) || pctx.Err() != nil {
 			break
 		}
-		e.phase(proto.Phase{State: proto.JobSyncing, Message: "files changed while sending; scanning again"})
-		// The target holds room for the job now: this scan waits for no slot.
-		if m, err = d.deps.Scanner.Scan(workspace.Urgent(pctx), spec.Workspace, spec.SyncInclude, spec.SyncExclude); err != nil {
-			leave()
-			return fail(scanFailure(err, node, job.Attempt))
+	}
+	if err == nil && len(gone) > 0 {
+		files := "1 file"
+		if len(gone) > 1 {
+			files = fmt.Sprintf("%d files", len(gone))
 		}
+		e.notice("warn", fmt.Sprintf("sent without %s that went while the tree was scanned: %s", files, namesWords(gone)))
 	}
 	if err != nil {
 		leave()
@@ -847,4 +882,34 @@ func envAllowNotice(node string, names []string) string {
 		names = names[:envAllowNoticeMax]
 	}
 	return fmt.Sprintf("%s lets in only the forwarded variables its accept.env_allow lists; the job runs there without %s%s", node, strings.Join(names, ", "), more)
+}
+
+// manifestPaths is the set of paths a manifest lists.
+func manifestPaths(m *proto.Manifest) map[string]bool {
+	out := make(map[string]bool, len(m.Entries))
+	for _, e := range m.Entries {
+		out[e.Path] = true
+	}
+	return out
+}
+
+// droppedPaths is what prev lists and listed does not, sorted.
+func droppedPaths(prev *proto.Manifest, listed map[string]bool) []string {
+	var out []string
+	for _, e := range prev.Entries {
+		if !listed[e.Path] {
+			out = append(out, e.Path)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// namesWords names paths, the first few by name: "a, b, c and 4 more".
+func namesWords(paths []string) string {
+	const shown = 3
+	if len(paths) <= shown {
+		return strings.Join(paths, ", ")
+	}
+	return strings.Join(paths[:shown], ", ") + fmt.Sprintf(" and %d more", len(paths)-shown)
 }

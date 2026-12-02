@@ -728,10 +728,12 @@ func (d *Daemon) unplaceable(e *jobEntry, reason string) {
 	}
 	// Only called when nothing of the job ran anywhere: kran run may run
 	// it, also after a remote decision (SPEC §6.1 step 8).
-	e.sendFrame(proto.FrameError, proto.APIError{Error: reason, Hint: "kran run runs it locally", RunLocally: true})
+	// The end is stored before the CLI learns it (review F-1).
 	e.update(func(j *proto.Job) { j.Local = true })
-	e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobCanceled, Fallback: true, Node: d.self,
-		Reason: reason + "; kran run ran it locally without the daemon"})
+	e.finishThen(proto.Exit{Code: proto.ExitInfra, State: proto.JobCanceled, Fallback: true, Node: d.self,
+		Reason: reason + "; kran run ran it locally without the daemon"}, func() {
+		e.sendFrame(proto.FrameError, proto.APIError{Error: reason, Hint: "kran run runs it locally", RunLocally: true})
+	})
 }
 
 func (d *Daemon) finishCanceledBeforeStart(e *jobEntry) {

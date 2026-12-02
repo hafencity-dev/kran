@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/hafencity-dev/kran/internal/proto"
 )
 
 // Several jobs from one working tree scan one after the other and each
@@ -90,5 +93,76 @@ func TestTheBlobsOfOldScansAreForgotten(t *testing.T) {
 	}
 	if _, _, err := s.Open(sha("only in the first scan")); !errors.Is(err, ErrBlobGone) {
 		t.Fatalf("after %d more scans: %v, want ErrBlobGone", blobScansKept, err)
+	}
+}
+
+// A file every scan sees stays openable however many scans there are
+// (review F-7): each scan refreshes what it saw.
+func TestABlobEveryScanSeesStaysOpenable(t *testing.T) {
+	ctx := context.Background()
+	root := newRepo(t)
+	writeFile(t, root, "main.go", "package main")
+	runGit(t, root, "add", "main.go")
+	runGit(t, root, "commit", "-qm", "init")
+	ws, err := Detect(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := testScanner(t)
+	for i := 0; i < 3*blobScansKept; i++ {
+		if _, err := s.Scan(ctx, ws, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rc, _, err := s.Open(sha("package main"))
+	if err != nil {
+		t.Fatalf("after %d scans: %v", 3*blobScansKept, err)
+	}
+	rc.Close()
+}
+
+// A tree not scanned for a day (a removed worktree) is forgotten at the
+// next scan of any tree (review F-5).
+func TestATreeNotScannedForADayIsForgotten(t *testing.T) {
+	ctx := context.Background()
+	trees := map[string]proto.Workspace{}
+	for _, name := range []string{"one", "two"} {
+		root := newRepo(t)
+		writeFile(t, root, "main.go", "package "+name)
+		runGit(t, root, "add", "main.go")
+		runGit(t, root, "commit", "-qm", "init")
+		ws, err := Detect(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trees[name] = ws
+	}
+	s := testScanner(t)
+	clock := time.Now().Add(time.Hour)
+	s.now = func() time.Time { return clock }
+	if _, err := s.Scan(ctx, trees["one"], nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(blobRootIdle)
+	if _, err := s.Scan(ctx, trees["two"], nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if rc, _, err := s.Open(sha("package one")); err != nil {
+		t.Fatalf("a day after its scan, not more: %v", err)
+	} else {
+		rc.Close()
+	}
+	clock = clock.Add(time.Second)
+	if _, err := s.Scan(ctx, trees["two"], nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Open(sha("package one")); !errors.Is(err, ErrBlobGone) {
+		t.Fatalf("more than a day after its scan: %v, want ErrBlobGone", err)
+	}
+	s.mu.Lock()
+	_, kept := s.last[trees["one"].Root]
+	s.mu.Unlock()
+	if kept {
+		t.Fatal("the tree is still remembered")
 	}
 }
