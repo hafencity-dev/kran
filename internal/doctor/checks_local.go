@@ -337,3 +337,46 @@ func (c *checker) checkShortHostWayOut() {
 			Fix: "collect them with the tool that created them, or stop them on " + n.Info.Name + "; kran stops no container a job left running"})
 	}
 }
+
+// checkLeftContainers names, for every machine, the containers jobs created
+// through kran's Docker proxy whose creators ended more than a day ago
+// (SPEC §6.8, "containers jobs leave behind"): what each holds and whether
+// it looks kept on purpose. Info when every one is kept on purpose; warn
+// when one is left behind or the engine could not stop it.
+func (c *checker) checkLeftContainers() {
+	if c.state == nil {
+		return
+	}
+	for _, n := range c.state.Nodes {
+		if c.o.Node != "" && n.Info.Name != c.o.Node {
+			continue
+		}
+		behind, kept := proto.LeftCounts(n.Info.Runtimes)
+		if behind+kept == 0 {
+			continue
+		}
+		var lines []string
+		stuck := false
+		for _, rt := range n.Info.Runtimes {
+			for _, l := range rt.LeftContainers {
+				lines = append(lines, l.LeftWords(memWords))
+				stuck = stuck || l.Stuck != ""
+			}
+		}
+		level := Info
+		if behind > 0 || stuck {
+			level = Warn
+		}
+		c.add(Result{ID: "containers.left_behind", Title: fmt.Sprintf("containers jobs left on %s (%d left behind, %d kept on purpose)", n.Info.Name, behind, kept),
+			Level: level, Node: n.Info.Name, Detail: strings.Join(lines, "\n"),
+			Fix: "`kran trim --left-containers --dry-run -n " + n.Info.Name + "` says which it would remove (left behind, creator ended over a day ago, nothing running uses them); without --dry-run it removes them. A job keeps one on purpose with a restart policy (unless-stopped, always) or the label kran.keep=<reason>"})
+	}
+}
+
+// memWords says a memory size in MiB or GiB.
+func memWords(b int64) string {
+	if b >= 1<<30 {
+		return fmt.Sprintf("%.1f GiB", float64(b)/(1<<30))
+	}
+	return fmt.Sprintf("%d MiB", b>>20)
+}

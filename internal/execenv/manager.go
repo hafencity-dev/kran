@@ -159,6 +159,7 @@ type manager struct {
 	ct  cacheTrim
 	ht  hostTrimState // the host under the VM's disk (hostbound.go)
 	dt  diskTrimState // what jobs left in Docker, when its disk nears the floor (dockerdisk.go)
+	lc  leftState     // containers jobs created whose creators ended (leftctr.go)
 
 	binMu  sync.Mutex // guards binKey, binSum
 	binKey struct {
@@ -336,6 +337,7 @@ func (m *manager) Runtimes(ctx context.Context) []proto.Runtime {
 			rts[i].HostTrim = m.hostTrimStatus()
 			rts[i].BuildCacheTrim = m.buildCacheTrimStatus()
 			rts[i].DiskHolders = m.diskHoldersStatus()
+			rts[i].LeftContainers = m.leftStatus()
 			if paused != "" && rts[i].Available {
 				rts[i].Available, rts[i].Reason, rts[i].Hold = false, paused, hold
 			}

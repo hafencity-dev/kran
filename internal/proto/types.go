@@ -169,6 +169,11 @@ type Runtime struct {
 	// disk is within the margin of the floor; the scheduler names them in
 	// the reason a job waits for disk (SPEC §6.2). Nil when not read.
 	DiskHolders []DiskHolder `json:"disk_holders,omitempty"`
+	// LeftContainers are the containers jobs created through kran's Docker
+	// proxy whose creators ended more than LeftAfter ago, as the node last
+	// read them (SPEC §6.8, "containers jobs leave behind"); nil: none, not
+	// read, or an older node.
+	LeftContainers []LeftContainer `json:"left_containers,omitempty"`
 	// Problem: a defect of the node itself (not of Docker) that keeps this
 	// runtime unavailable and that an operator fixes by hand. Reason carries
 	// the same thing as one sentence.

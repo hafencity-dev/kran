@@ -121,6 +121,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			if w := diskTrimWords(n, now); w != "" {
 				detail += " · " + w
 			}
+			if w := leftCountWords(n); w != "" {
+				detail += " · " + w
+			}
 			if b := n.BookingSummary(); b != "" {
 				detail += " · " + b
 			}
@@ -948,4 +951,16 @@ func vmDiskWords(n proto.NodeState, now time.Time) string {
 		}
 	}
 	return out
+}
+
+// leftCountWords counts the containers jobs created whose creators ended
+// over a day ago (SPEC §6.8): "3 containers jobs left over a day ago (2 left
+// behind, 1 kept on purpose; kran doctor names them)". "" when none.
+func leftCountWords(n proto.NodeState) string {
+	behind, kept := proto.LeftCounts(n.Info.Runtimes)
+	if behind+kept == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s jobs left over a day ago (%d left behind, %d kept on purpose; kran doctor names them)",
+		plural(behind+kept, "1 container", fmt.Sprintf("%d containers", behind+kept)), behind, kept)
 }

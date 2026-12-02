@@ -3645,7 +3645,8 @@ cache, as an older target does.
   Every container a job creates through kran's Docker proxy is labelled
   `kran.created_by=<job id>` (nothing is removed by it: such a server is
   often meant to outlive the job; the node shows it with the containers it
-  counts, §6.3). A container that *outlives the job* gets Docker's 0,
+  counts, §6.3, and with the containers jobs leave behind, below). A
+  container that *outlives the job* gets Docker's 0,
   never the job's score: the proxy sees only
   the create, so it decides by the restart policy there, `always` or
   `unless-stopped` (Docker starts it again after it ends, after the
@@ -3657,6 +3658,33 @@ cache, as an older target does.
   VM ended first, every time, beside lenders at 100. A container created
   before this rule keeps its score (Docker cannot change it): it is
   recreated once to get 0.
+* *Containers jobs leave behind.* kran removes no container a job created
+  through its proxy by itself: the proxy sees only the create, and a later
+  job may rely on a server an earlier one made. The node reads them every
+  10 minutes (its reaper; the Engine API: the list by `kran.created_by`,
+  one inspect and, for a running one, one stats read each, 20 s for all,
+  2 s for one) and names those whose creator ended more than a day ago
+  (`proto.LeftAfter`): name, how long ago the creator ended, the creating
+  job, what it holds now (usage less the page cache on the file LRUs) and
+  whether it is *kept on purpose*. When the creator ended is its job's
+  status time on this node; where the node no longer has the job dir
+  (pruned after 7 days) or never had it, the container's own age stands
+  for it and is said to be an upper bound. A container whose creator runs
+  on the node is that job's and is not named; kran's own (`kran.ns`) never.
+  The keep rule (`proto.KeptOnPurpose`): a restart policy of
+  `unless-stopped` or `always` (what `lk testdb` sets, and what makes the
+  proxy give it Docker's kill score, above), or a non-empty label
+  `kran.keep=<reason>`, which a job sets on the create like any label;
+  anything else is *left behind*. Names, IDs and sizes only: never a
+  container's environment or command line. The node's runtime status
+  carries them (`runtime.left_containers`, added; an older node sends
+  none), `kran status` counts them on the node's line ("3 containers jobs
+  left over a day ago (2 left behind, 1 kept on purpose; kran doctor names
+  them)"), and `kran doctor` (`containers.left_behind`) names each, warn
+  where one is left behind or the engine could not stop it, info where
+  every one is kept on purpose. On 2026-12-02 a rootless Linux node held 25
+  such containers, twelve of them sidecars of jobs that had ended four
+  days before, and six of them six to nine days old; nothing named them.
   Any other container a job creates through kran's Docker proxy (a test
   database for this job alone, a compose service it stops) gets at least
   the job's own score in its `POST
