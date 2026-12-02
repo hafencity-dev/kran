@@ -92,6 +92,7 @@ func newDiskEnv(t *testing.T, free int64, opt ...func(*Options)) *diskEnv {
 	t.Helper()
 	te := newTestEnv(t, func(o *Options, _ *tunables) {
 		o.DiskFloor = 10 * gib
+		o.BuildCacheOn = true // an engine that is not kran's own, switched on; the engine tests turn it off
 		for _, f := range opt {
 			f(o)
 		}
@@ -368,5 +369,46 @@ func TestRuntimesCarryTheDiskPass(t *testing.T) {
 	rts := m.Runtimes(context.Background())
 	if len(rts) != 1 || rts[0].BuildCacheTrim == nil || rts[0].BuildCacheTrim.Entries != 1 || len(rts[0].DiskHolders) != 1 {
 		t.Fatalf("runtimes %+v", rts)
+	}
+}
+
+// The build cache step runs only on an engine kran owns (SPEC §6.2): a
+// host's Docker, Docker Desktop and OrbStack hold other people's cache too.
+// kran's own is the lima or colima VM whose disk the node reads; an explicit
+// "on" switches the step on elsewhere, an explicit "off" beats the engine.
+func TestBuildCacheStepRunsOnlyOnAnEngineKranOwns(t *testing.T) {
+	ownVM := func(e **diskEnv) func(*Options) {
+		return func(o *Options) {
+			o.VMDisk = func() *proto.VMHostDisk {
+				return &proto.VMHostDisk{Time: (*e).clock, Files: []string{"/x/diffdisk"}, HostFree: 100 * gib, HostTotal: 900 * gib}
+			}
+		}
+	}
+	var e *diskEnv
+	for _, tc := range []struct {
+		name   string
+		opt    func(*Options)
+		prunes int
+		off    bool
+		shared bool
+	}{
+		{"a shared engine, unset", func(o *Options) { o.BuildCacheOn = false }, 0, true, true},
+		{"a shared engine, on", func(o *Options) {}, 1, false, false},
+		{"kran's own VM, unset", func(o *Options) { o.BuildCacheOn = false; ownVM(&e)(o) }, 1, false, false},
+		{"kran's own VM, off", func(o *Options) { o.BuildCacheOn = false; o.BuildCacheOff = true; ownVM(&e)(o) }, 0, true, false},
+	} {
+		e = newDiskEnv(t, 12*gib, tc.opt)
+		e.m.trimOnFloor(context.Background())
+		e.settle(t)
+		if n := e.api.count("POST /build/prune"); n != tc.prunes {
+			t.Errorf("%s: %d prunes, want %d", tc.name, n, tc.prunes)
+		}
+		st := e.m.buildCacheTrimStatus()
+		if tc.off != (st != nil && st.Off) || (st != nil && st.Shared != tc.shared) {
+			t.Errorf("%s: status %+v", tc.name, st)
+		}
+		if tc.shared && !strings.Contains(e.logText(), `not kran's own`) || tc.shared && !strings.Contains(e.logText(), `build_cache_trim = "on"`) {
+			t.Errorf("%s: the log does not say why and the setting:\n%s", tc.name, e.logText())
+		}
 	}
 }

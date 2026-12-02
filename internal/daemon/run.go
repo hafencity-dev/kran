@@ -147,7 +147,7 @@ func run(ctx context.Context, opts Options) error {
 	var ex execenv.Manager
 	if m, err := execenv.New(execenv.Options{
 		StateDir: dirs.State, NodeName: cfg.Name, Self: self, Logf: logf, Namespace: ns,
-		Container: cfg.ContainerEnabled, CacheBudget: cfg.CacheBudget, CacheTrimMargin: cfg.CacheTrimMargin, BuildCacheOff: cfg.BuildCacheOff,
+		Container: cfg.ContainerEnabled, CacheBudget: cfg.CacheBudget, CacheTrimMargin: cfg.CacheTrimMargin, BuildCacheOff: cfg.BuildCacheOff, BuildCacheOn: cfg.BuildCacheOn,
 		HeldClassBusy: func() bool {
 			if d := dref.Load(); d != nil && d.target != nil {
 				return d.target.heldClassBusy()

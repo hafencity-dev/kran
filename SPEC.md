@@ -229,7 +229,7 @@ blob_cap = ""                 # blob cache cap; "" = 20GiB (8GiB on a Mac, whose
 enabled = "auto"              # auto = when docker reachable and needed
 cache_budget = ""             # container jobs' shared caches; "" = min(20GiB, 1/4 of the Docker disk)
 cache_trim_margin = ""        # below disk_reserve + this free on the Docker disk, caches and idle workspaces are trimmed while jobs run; "" = max(5GiB, 5% of the Docker disk) (§6.2)
-build_cache_trim = "on"       # on = a node whose Docker disk comes within cache_trim_margin of the floor removes Docker's build cache nothing used for a day, once; off = never (§6.2)
+# build_cache_trim = "on"     # unset = a node whose Docker disk comes within cache_trim_margin of the floor removes the build cache nothing used for a day, once, only where the engine is kran's own (the lima/colima VM whose disk it reads); "on" = also on a host's Docker, Docker Desktop, OrbStack; "off" = never (§6.2)
 # others_window = ""          # how far back a container jobs left running is judged by what it held; "" = 10m, 1m to 1h (§6.3)
 # others_wakes = 2            # how many of those containers' largest steps back to their peaks stay counted, 0-16 (§6.3)
 host_trim_off_until = ""      # RFC 3339: no trim for the host under a Mac's VM disk until then (a measurement window); "" = on; the placement bound holds regardless (§6.2)
@@ -1058,19 +1058,28 @@ another directory and goes only with `--print-spec`.
   its own, Docker's build cache that nothing used for a day is removed (one
   call, `POST /build/prune` with `all` and `until=24h`, the API form of
   `docker builder prune --all --filter until=24h`: BuildKit's records only,
-  never an image, a volume or a container, and no global prune; BuildKit does
-  not remove a record an active build holds, which is how kran knows it
-  touches none a build uses; the removed entries and the bytes BuildKit says
-  they held are the answer). Once per episode (the disk back above the line
+  never an image, a volume or a container; it is one engine-wide prune of
+  build cache unused for a day, which is why it runs on kran's own engine
+  by default and only there, see below; `until` counts last use, read on one
+  engine version; BuildKit does not remove a record an active build holds,
+  which is how kran knows it touches none a build uses; the removed entries
+  and the bytes BuildKit says
+  they held are the answer).   they held are the answer). Once per episode (the disk back above the line
   ends it), at most once an hour across episodes, and again after a day while
   the disk stays near the floor, since a day's more unused cache may have come
   of age; never in a loop. What it freed is in the runtime's status
   (`build_cache_trim`: `at`, `entries`, `freed`, `free_before`, `free_after`,
   `error` when Docker refused, `off`), in `kran status` and in the log.
-  `runtime.container.build_cache_trim = "off"` switches the step off; the
-  default is on: what it removes is a rebuild's worth of layers nothing has
-  used for a day, and the node otherwise stays at its floor for as long as
-  that cache stays (2026-12-02, macbook-main: 21.3 GB of build cache, 16.3 GB
+  `runtime.container.build_cache_trim` unset runs the step only where the
+  engine is kran's own: the lima or colima VM whose disk the node reads (the
+  instance found by the engine's socket, §6.3; never a name), not a host's
+  Docker (rootful or rootless), Docker Desktop or OrbStack, whose build cache
+  is also other people's (gx10's is shared with the developer's builds);
+  `"on"` runs it on those too, `"off"` never. Where it does not run, the
+  runtime's status says so (`build_cache_trim.off`, `shared` when the engine is
+  the reason), `kran status` and `kran doctor` name the setting. What it
+  removes is a rebuild's worth of layers nothing has used for a day, and a
+  node otherwise stays at its floor for as long as that cache stays (2026-12-02, macbook-main: 21.3 GB of build cache, 16.3 GB
   of it unused, with the node's VM at 9.7 GiB free and two jobs waiting). It
   removes no image and no volume that jobs created: those are theirs, kran
   labels only the containers a job creates (`kran.created_by`), so it cannot

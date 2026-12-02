@@ -380,6 +380,25 @@ func TestCacheResultWarnsOverBudgetAndNearTheFloor(t *testing.T) {
 	}
 }
 
+// kran doctor says when the build cache step did not run because the engine
+// is not kran's own, and names the setting (SPEC §6.2); nothing when it ran.
+func TestBuildCacheResultNamesTheSetting(t *testing.T) {
+	r, ok := buildCacheResult("gx10", &proto.BuildCacheTrim{Off: true, Shared: true})
+	if !ok || r.Level != Warn || !strings.Contains(r.Detail, "not kran's own") || !strings.Contains(r.Fix, `runtime.container.build_cache_trim = "on"`) {
+		t.Errorf("shared: %+v", r)
+	}
+	r, ok = buildCacheResult("gx10", &proto.BuildCacheTrim{Off: true})
+	if !ok || !strings.Contains(r.Detail, `"off"`) {
+		t.Errorf("off: %+v", r)
+	}
+	if _, ok := buildCacheResult("gx10", &proto.BuildCacheTrim{Entries: 3}); ok {
+		t.Error("a step that ran is no warning")
+	}
+	if _, ok := buildCacheResult("gx10", nil); ok {
+		t.Error("no pass, no warning")
+	}
+}
+
 // A max_jobs below what a machine's CPUs and memory would take of typical
 // jobs (2 CPUs, 4 GiB) is pointed out, with the machine and the setting:
 // jobs wait for it while the machine has room. One at or above it, or none,

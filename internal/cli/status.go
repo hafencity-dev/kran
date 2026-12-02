@@ -871,7 +871,14 @@ func diskTrimWords(n proto.NodeState, now time.Time) string {
 		if w := proto.DiskHoldersWords(rt.DiskHolders, humanBytes); w != "" {
 			parts = append(parts, "disk held by "+w)
 		}
-		if t := rt.BuildCacheTrim; t != nil && !t.Off && !t.At.IsZero() && now.Sub(t.At) < 24*time.Hour {
+		if t := rt.BuildCacheTrim; t != nil && t.Off && !t.At.IsZero() && now.Sub(t.At) < 24*time.Hour {
+			// The disk is near the floor and the step did not run: say why.
+			if t.Shared {
+				parts = append(parts, `build cache not trimmed: this Docker engine is not kran's own; runtime.container.build_cache_trim = "on" switches it on`)
+			} else {
+				parts = append(parts, `build cache not trimmed: runtime.container.build_cache_trim is "off"`)
+			}
+		} else if t != nil && !t.Off && !t.At.IsZero() && now.Sub(t.At) < 24*time.Hour {
 			w := fmt.Sprintf("build cache trimmed at %s: %d %s, %s freed", t.At.Local().Format("15:04"), t.Entries, plural(t.Entries, "entry", "entries"), humanBytes(t.Freed))
 			if t.Error != "" {
 				w = fmt.Sprintf("build cache trim at %s failed: %s", t.At.Local().Format("15:04"), t.Error)

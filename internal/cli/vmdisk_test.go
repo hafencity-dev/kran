@@ -78,3 +78,20 @@ func TestStatusSaysWhatHoldsTheDiskAndWhatTheNodeFreed(t *testing.T) {
 		}
 	}
 }
+
+// When the disk is near the floor and the step did not run, kran status says
+// why and names the setting (SPEC §6.2).
+func TestStatusSaysWhyTheBuildCacheStepDidNotRun(t *testing.T) {
+	now := time.Date(2026, 12, 2, 5, 0, 0, 0, time.UTC)
+	node := func(bc *proto.BuildCacheTrim) proto.NodeState {
+		return proto.NodeState{Info: proto.NodeInfo{Name: "gx10", Runtimes: []proto.Runtime{{Kind: proto.RuntimeContainer, BuildCacheTrim: bc}}}}
+	}
+	w := diskTrimWords(node(&proto.BuildCacheTrim{At: now.Add(-time.Minute), Off: true, Shared: true}), now)
+	if !strings.Contains(w, "not kran's own") || !strings.Contains(w, `runtime.container.build_cache_trim = "on"`) {
+		t.Errorf("shared: %q", w)
+	}
+	w = diskTrimWords(node(&proto.BuildCacheTrim{At: now.Add(-time.Minute), Off: true}), now)
+	if !strings.Contains(w, `runtime.container.build_cache_trim is "off"`) {
+		t.Errorf("off: %q", w)
+	}
+}

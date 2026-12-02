@@ -25,6 +25,9 @@ func (c *checker) checkRuntimes(ctx context.Context) {
 					if rt.Caches != nil {
 						c.add(cacheResult(n.Info.Name, rt.Caches))
 					}
+					if r, ok := buildCacheResult(n.Info.Name, rt.BuildCacheTrim); ok {
+						c.add(r)
+					}
 					continue
 				}
 				lvl := Info
@@ -101,6 +104,24 @@ func cacheResult(node string, cs *proto.CacheStatus) Result {
 		r.Fix += fix
 	}
 	return r
+}
+
+// buildCacheResult says when the node's own pass for a disk near its floor
+// left Docker's build cache alone (SPEC §6.2): the engine is not kran's own,
+// or the step is switched off; and names the setting.
+func buildCacheResult(node string, t *proto.BuildCacheTrim) (Result, bool) {
+	if t == nil || !t.Off {
+		return Result{}, false
+	}
+	r := Result{ID: "runtime.container.build_cache", Title: node + " Docker build cache", Level: Warn, Node: node}
+	if t.Shared {
+		r.Detail = "the Docker disk is near the floor and its build cache is not trimmed: this Docker engine is not kran's own (a host's Docker, Docker Desktop, OrbStack), so the step is off"
+		r.Fix = `set runtime.container.build_cache_trim = "on" on ` + node + ` to let kran remove the build cache nothing used for a day there, or run ` + "`docker builder prune --filter until=24h`" + ` by hand`
+	} else {
+		r.Detail = `the Docker disk is near the floor and its build cache is not trimmed: runtime.container.build_cache_trim is "off"`
+		r.Fix = `remove the setting (or set it "on") on ` + node + ` to let kran remove the build cache nothing used for a day`
+	}
+	return r, true
 }
 
 func (c *checker) dockerHint() string {

@@ -52,6 +52,8 @@ type NodeConfig struct {
 	VMReturnOff bool
 	// BuildCacheOff: runtime.container.build_cache_trim = "off" (SPEC §6.2).
 	BuildCacheOff bool
+	// BuildCacheOn: runtime.container.build_cache_trim = "on".
+	BuildCacheOn bool
 	// HostTrimOffUntil: runtime.container.host_trim_off_until (zero: on).
 	HostTrimOffUntil time.Time
 	DiskReserve      int64 // accept.disk_reserve in bytes (0 = automatic)
@@ -220,6 +222,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 		FsyncOff:         c.Runtime.Container.Fsync == "off",
 		VMReturnOff:      c.Runtime.Container.VMReturn == "off",
 		BuildCacheOff:    c.Runtime.Container.BuildCacheTrim == "off",
+		BuildCacheOn:     c.Runtime.Container.BuildCacheTrim == "on",
 		OthersWakes:      c.Runtime.Container.OthersWakes,
 		NativeOff:        c.Runtime.Native.Enabled == "false",
 	}

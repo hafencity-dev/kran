@@ -158,6 +158,10 @@ type Options struct {
 	// does not trim Docker's build cache when its disk nears the floor
 	// (SPEC §6.2).
 	BuildCacheOff bool
+	// BuildCacheOn: build_cache_trim = "on": the step runs also on an
+	// engine that is not kran's own (unset: only on a lima or colima VM the
+	// node reads, SPEC §6.2).
+	BuildCacheOn bool
 	// CacheTrimMargin is how far above DiskReserve the Docker disk should
 	// stay: below reserve plus margin, a trim runs while jobs run (bytes;
 	// 0 = max(5 GiB, 5% of the disk)).

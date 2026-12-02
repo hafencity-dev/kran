@@ -22,14 +22,20 @@ import (
 // pass once, from the reaper, without a job being refused first: the cache
 // trim and the idle workspaces now (the passes that would have waited for
 // their period), and as a step of its own Docker's build cache that nothing
-// used for a day (buildCacheKeep; never an image, a volume or a container,
-// and no global prune). BuildKit does not remove a record an active build
-// holds, so a build that runs is not touched. The pass runs once per
+// used for a day (buildCacheKeep; never an image, a volume or a container).
+// That is one engine-wide prune of BuildKit's unused records, so it runs
+// only on an engine kran owns: the lima or colima VM whose disk the node
+// reads (vmHostDisk), or where runtime.container.build_cache_trim = "on"
+// says so; on a host's own Docker, Docker Desktop, OrbStack and any engine
+// kran did not set up it is off, since that cache is also other people's.
+// BuildKit does not remove a record an active build holds, so a build that
+// runs is not touched. The pass runs once per
 // episode (the disk back above the line ends it), at most once an hour
 // across episodes, and again after a day while the disk stays near the
 // floor, as the next day's unused cache may have become old enough. It says
 // what it freed in the runtime's status (proto.BuildCacheTrim) and the log.
-// runtime.container.build_cache_trim = "off" switches the step off.
+// runtime.container.build_cache_trim = "off" switches the step off, "on"
+// switches it on where the engine is not kran's own.
 //
 // While the disk is within the margin the node also reads what holds it, at
 // most every diskHoldersEvery, and the scheduler names the largest three in
@@ -62,6 +68,7 @@ type diskTrimState struct {
 	holders   []proto.DiskHolder
 	holdersAt time.Time
 	reading   bool // a read of the holders runs
+	ownVM     bool // the engine is a lima or colima VM kran reads (ownsEngine)
 }
 
 // floorFor is kran's floor on a Docker disk of total bytes.
@@ -224,8 +231,12 @@ func (m *manager) trimOnFloor(ctx context.Context) {
 	}
 	m.dt.mu.Unlock()
 	if pass {
-		m.logf("disk: the Docker disk on %s has %s free, within %s of kran's floor of %s: its trim pass runs now (caches and idle workspaces without waiting for their period, and Docker's build cache that nothing used for a day)",
-			m.opts.NodeName, fmtGiB(free), fmtGiB(m.trimMargin(total)), fmtGiB(m.floorFor(total)))
+		also := ""
+		if m.buildCacheOffWhy() == "" {
+			also = ", and Docker's build cache that nothing used for a day"
+		}
+		m.logf("disk: the Docker disk on %s has %s free, within %s of kran's floor of %s: its trim pass runs now (caches and idle workspaces without waiting for their period%s)",
+			m.opts.NodeName, fmtGiB(free), fmtGiB(m.trimMargin(total)), fmtGiB(m.floorFor(total)), also)
 		// The next reaper pass trims the caches and checks the idle
 		// workspaces at once instead of at their next period.
 		m.ct.mu.Lock()
@@ -236,16 +247,49 @@ func (m *manager) trimOnFloor(ctx context.Context) {
 	m.startHoldersRead(ctx, dk, false)
 }
 
+// ownsEngine reports whether the engine is kran's own: the node reads the
+// disk of the lima or colima VM that serves it (vmHostDisk: an instance
+// found by the engine's socket, never by a name), once in this daemon's life
+// (the socket does not change under it).
+func (m *manager) ownsEngine() bool {
+	m.dt.mu.Lock()
+	own := m.dt.ownVM
+	m.dt.mu.Unlock()
+	if own {
+		return true
+	}
+	if m.vmHostDisk() == nil {
+		return false
+	}
+	m.dt.mu.Lock()
+	m.dt.ownVM = true
+	m.dt.mu.Unlock()
+	return true
+}
+
+// buildCacheOffWhy says why the build cache step does not run here ("" when
+// it does): switched off, or an engine that is not kran's own with no
+// "on" (SPEC §6.2).
+func (m *manager) buildCacheOffWhy() string {
+	switch {
+	case m.opts.BuildCacheOff:
+		return `runtime.container.build_cache_trim is "off"`
+	case m.opts.BuildCacheOn || m.ownsEngine():
+		return ""
+	}
+	return `this Docker engine is not kran's own (a host's Docker, Docker Desktop, OrbStack), so its build cache is also other people's; runtime.container.build_cache_trim = "on" switches the step on`
+}
+
 // startBuildCacheTrim runs the build cache step in the background (a prune
 // of many gigabytes outlasts a reaper pass).
 func (m *manager) startBuildCacheTrim(ctx context.Context, dk *dockerEnv, freeBefore int64) {
-	if m.opts.BuildCacheOff {
+	if why := m.buildCacheOffWhy(); why != "" {
 		m.dt.mu.Lock()
-		first := m.dt.bc == nil
-		m.dt.bc = &proto.BuildCacheTrim{Off: true}
+		first := m.dt.bc == nil || !m.dt.bc.Off
+		m.dt.bc = &proto.BuildCacheTrim{At: m.now().UTC(), Off: true, Shared: m.opts.BuildCacheOff == false}
 		m.dt.mu.Unlock()
 		if first {
-			m.logf("disk: Docker's build cache on %s is not trimmed: runtime.container.build_cache_trim is \"off\"", m.opts.NodeName)
+			m.logf("disk: Docker's build cache on %s is not trimmed: %s", m.opts.NodeName, why)
 		}
 		return
 	}
@@ -324,15 +368,12 @@ func (m *manager) startHoldersRead(ctx context.Context, dk *dockerEnv, force boo
 }
 
 // buildCacheTrimStatus is the last build cache pass for the runtime's
-// status (nil: none ran, and the step is on).
+// status (nil: no pass ran since the daemon started).
 func (m *manager) buildCacheTrimStatus() *proto.BuildCacheTrim {
 	m.dt.mu.Lock()
 	defer m.dt.mu.Unlock()
-	if m.dt.bc == nil && !m.opts.BuildCacheOff {
-		return nil
-	}
 	if m.dt.bc == nil {
-		return &proto.BuildCacheTrim{Off: true}
+		return nil
 	}
 	c := *m.dt.bc
 	return &c

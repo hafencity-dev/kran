@@ -326,9 +326,12 @@ type BuildCacheTrim struct {
 	FreeBefore int64     `json:"free_before,omitempty"` // free on the Docker disk before and after (0: not read)
 	FreeAfter  int64     `json:"free_after,omitempty"`
 	Error      string    `json:"error,omitempty"` // the call failed: what Docker said
-	// Off: runtime.container.build_cache_trim = "off", so the step does
-	// not run; nothing else is set then.
-	Off bool `json:"off,omitempty"`
+	// Off: the step did not run at At (the disk was near the floor); nothing
+	// else is set then. Shared says why: the engine is not kran's own (a
+	// host's Docker, Docker Desktop, OrbStack), so the step is off unless
+	// runtime.container.build_cache_trim = "on"; unset, "off" was set.
+	Off    bool `json:"off,omitempty"`
+	Shared bool `json:"shared,omitempty"`
 }
 
 // NodeMetrics are live measurements (sampled every 2 s, published every 2 s).

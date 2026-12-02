@@ -214,11 +214,13 @@ type RuntimeConfig struct {
 		// run (what may go beside them), up to reserve plus margin, e.g.
 		// "10GiB"; "" = max(5 GiB, 5% of the Docker disk).
 		CacheTrimMargin string `toml:"cache_trim_margin,omitempty"`
-		// BuildCacheTrim is "on" (default) or "off": on, a node whose
-		// Docker disk comes within the trim margin of kran's floor removes
-		// Docker's build cache that nothing used for a day, once, as a step
-		// of its own trim pass (SPEC §6.2). Never an image, a volume or a
-		// container.
+		// BuildCacheTrim is "on", "off" or unset: a node whose Docker disk
+		// comes within the trim margin of kran's floor removes Docker's
+		// build cache that nothing used for a day, once, as a step of its
+		// own trim pass (SPEC §6.2). Never an image, a volume or a
+		// container. Unset: on only where the engine is kran's own (the
+		// lima or colima VM whose disk the node reads), off on a host's
+		// Docker, Docker Desktop, OrbStack; "on" switches it on there too.
 		BuildCacheTrim string `toml:"build_cache_trim,omitempty"`
 		// OthersWindow: how far back the containers jobs left running in a
 		// runtime with memory of its own are judged by what they held, e.g.
