@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/execenv"
@@ -77,6 +78,10 @@ func (d *Daemon) startDriver(e *jobEntry, mode driveMode) {
 	d.goLoop(func(ctx context.Context) { d.drive(ctx, e, mode) })
 }
 
+// testBeforeDrive: tests: runs as a job's driver starts, before it looks at
+// the job (holds a restored job in the window before its driver ran).
+var testBeforeDrive atomic.Pointer[func(id string)]
+
 // drive owns a job from submission to its terminal state.
 func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 	defer func() {
@@ -85,6 +90,9 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: fmt.Sprintf("kran failed: %v", r)})
 		}
 	}()
+	if h := testBeforeDrive.Load(); h != nil {
+		(*h)(e.id)
+	}
 	switch mode {
 	case driveRestoreLocal:
 		d.restoreLocal(ctx, e)
@@ -674,8 +682,10 @@ func (d *Daemon) awaitPlacement(ctx context.Context, e *jobEntry, t scheduler.Ti
 				}
 				return r.p, r.err
 			}
-			// A cancel that raced the placement wins.
-			if c, _, _ := e.canceled(); c {
+			// A cancel that raced the placement wins; taking the placement
+			// is also what ends the window of a cancel that only succeeds
+			// while the job is queued.
+			if !e.acceptPlacement() {
 				d.deps.Sched.Release(e.id, nil)
 				return r.p, context.Canceled
 			}

@@ -231,6 +231,23 @@ func (c *httpClient) Cancel(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodPost, "/api/v1/jobs/"+url.PathEscape(id)+"/cancel", nil, nil)
 }
 
+// CancelIfQueued asks the daemon's capabilities first (a fresh reading, not the
+// one taken at Dial) and sends the conditional cancel only to one that lists
+// proto.CapCancelIfQueued: an older daemon ignores the field and would cancel
+// a running job.
+func (c *httpClient) CancelIfQueued(ctx context.Context, id string) (proto.CancelResult, error) {
+	var res proto.CancelResult
+	v, err := c.Version(ctx)
+	if err != nil {
+		return res, err
+	}
+	if !v.HasCapability(proto.CapCancelIfQueued) {
+		return res, ErrCancelIfQueuedUnsupported
+	}
+	err = c.do(ctx, http.MethodPost, "/api/v1/jobs/"+url.PathEscape(id)+"/cancel", proto.CancelRequest{IfQueued: true}, &res)
+	return res, err
+}
+
 func (c *httpClient) SetPriority(ctx context.Context, id string, p proto.Priority) error {
 	return c.do(ctx, http.MethodPost, "/api/v1/jobs/"+url.PathEscape(id)+"/priority", map[string]any{"priority": p}, nil)
 }

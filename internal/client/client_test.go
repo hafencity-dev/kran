@@ -43,6 +43,10 @@ type fakeDaemon struct {
 	// two events to force a resync.
 	mu       sync.Mutex
 	logCalls int
+	// cancels: the body of every POST .../cancel, in order; cancelAnswer, when
+	// set, is what a cancel with if_queued answers (200 and this JSON).
+	cancels      []string
+	cancelAnswer *proto.CancelResult
 }
 
 func startFake(t *testing.T) *fakeDaemon {
@@ -65,6 +69,16 @@ func startFake(t *testing.T) *fakeDaemon {
 		json.NewEncoder(w).Encode(proto.APIError{Error: "no job " + r.PathValue("id"), Hint: "list jobs: kran jobs"})
 	})
 	mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		var b bytes.Buffer
+		b.ReadFrom(r.Body)
+		f.mu.Lock()
+		f.cancels = append(f.cancels, b.String())
+		ans := f.cancelAnswer
+		f.mu.Unlock()
+		if ans != nil && strings.Contains(b.String(), "if_queued") {
+			json.NewEncoder(w).Encode(ans)
+			return
+		}
 		w.WriteHeader(204)
 	})
 	mux.HandleFunc("GET /api/v1/events", func(w http.ResponseWriter, r *http.Request) {

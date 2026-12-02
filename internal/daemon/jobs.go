@@ -37,9 +37,14 @@ type jobEntry struct {
 	id    string
 	spool *spool
 
-	mu       sync.Mutex
-	job      proto.Job
-	placed   bool // the scheduler holds an allocation
+	mu     sync.Mutex
+	job    proto.Job
+	placed bool // the scheduler holds an allocation
+	// accepted: the driver took the scheduler's placement and will start
+	// the job there (set by acceptPlacement, cleared when the job is queued
+	// again). A cancel that must only succeed while the job has not started
+	// is decided against it under mu (cancelIfQueued).
+	accepted bool
 	attached int
 	attaches int // sessions ever attached (attached counts the current ones)
 	finished bool
@@ -268,6 +273,19 @@ func (t *jobTable) restore() {
 		case j.Node != "" && j.Node != d.self && (j.State == proto.JobSetup || j.State == proto.JobRunning):
 			mode = driveRestoreRemote
 		}
+		if mode != driveResubmit {
+			// The start decision was taken (a local job's record says Local
+			// from the placement on, while its state may still say queued):
+			// the entry says so from now on, not once its driver runs, so a
+			// cancel that only succeeds while the job is queued (--if-queued)
+			// that arrives as the API starts to listen cannot cancel it. A
+			// resubmitted job is queued by its record: its state moves to
+			// syncing before the first thing is sent to a target, so nothing
+			// has started anywhere and it may be canceled.
+			e.mu.Lock()
+			e.placed = true
+			e.mu.Unlock()
+		}
 		d.logf("job %s: resuming after restart (%s, %s)", j.Spec.ID, j.State, mode)
 		d.startDriver(e, mode)
 	}
@@ -364,6 +382,7 @@ func (e *jobEntry) isPlaced() bool {
 func (e *jobEntry) unplace() {
 	e.mu.Lock()
 	e.placed = false
+	e.accepted = false
 	e.mu.Unlock()
 }
 
@@ -403,13 +422,60 @@ func (e *jobEntry) sendFrame(t proto.FrameType, v any) {
 // user meant (INT for Ctrl-C); it shapes the exit code of a job that never
 // started.
 func (e *jobEntry) requestCancel(reason, sig string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.requestCancelLocked(reason, sig)
+}
+
+func (e *jobEntry) requestCancelLocked(reason, sig string) {
 	e.cancelOnce.Do(func() {
-		e.mu.Lock()
 		e.cancelReason = reason
 		e.cancelSignal = sig
-		e.mu.Unlock()
 		close(e.cancelCh)
 	})
+}
+
+// acceptPlacement is the driver's point of no return: it takes the
+// scheduler's placement unless a cancel was requested first, and from then on
+// a cancel that must only succeed while the job is queued is refused. It
+// shares mu with cancelIfQueued, so of a placement and such a cancel exactly
+// one wins, never both. False: canceled first; the caller gives the placement
+// back and the job never starts anywhere.
+func (e *jobEntry) acceptPlacement() bool {
+	if h := e.d.testBeforeAccept.Load(); h != nil {
+		(*h)(e.id)
+	}
+	e.mu.Lock()
+	ok := false
+	select {
+	case <-e.cancelCh:
+	default:
+		e.accepted = true
+		ok = true
+	}
+	e.mu.Unlock()
+	if h := e.d.testAfterAccept.Load(); h != nil {
+		(*h)(e.id)
+	}
+	return ok
+}
+
+// cancelIfQueued cancels the job only if no placement has been taken for it:
+// the state is still queued, nothing is placed and the driver has not
+// accepted a placement (acceptPlacement). Otherwise nothing changes and the
+// result names the state the job is in.
+func (e *jobEntry) cancelIfQueued(reason, sig string) proto.CancelResult {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := string(e.job.State)
+	if e.job.State == proto.JobQueued && (e.accepted || e.placed) {
+		state = proto.CancelStatePlaced
+	}
+	if e.finished || e.job.State != proto.JobQueued || e.accepted || e.placed {
+		return proto.CancelResult{State: state}
+	}
+	e.requestCancelLocked(reason, sig)
+	return proto.CancelResult{Canceled: true, State: state}
 }
 
 func (e *jobEntry) canceled() (bool, string, string) {

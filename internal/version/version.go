@@ -20,5 +20,7 @@ func Info() proto.VersionInfo {
 		BuildDate: BuildDate,
 		API:       proto.APIVersion,
 		Protocol:  fmt.Sprintf("%d.%d", proto.ProtocolMajor, proto.ProtocolMinor),
+
+		Capabilities: proto.Capabilities(),
 	}
 }

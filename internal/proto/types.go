@@ -1535,7 +1535,55 @@ type VersionInfo struct {
 	BuildDate string `json:"build_date"`
 	API       string `json:"api"`
 	Protocol  string `json:"protocol"` // "1.0"
+	// Capabilities names what a client may rely on beyond the API version
+	// where an older daemon would ignore a new request field and do
+	// something else (the Cap* constants). A daemon older than a capability
+	// does not list it, so a client that needs it refuses instead of sending
+	// the request.
+	Capabilities []string `json:"capabilities,omitempty"`
 }
+
+// CapCancelIfQueued: the daemon honors CancelRequest.IfQueued (POST
+// /api/v1/jobs/{id}/cancel). An older daemon ignores the field and cancels a
+// running job, so `kran cancel --if-queued` never sends it without this.
+const CapCancelIfQueued = "cancel.if_queued"
+
+// Capabilities is what this build's daemon lists in VersionInfo.
+func Capabilities() []string { return []string{CapCancelIfQueued} }
+
+// HasCapability reports whether the daemon that sent v lists c.
+func (v VersionInfo) HasCapability(c string) bool {
+	for _, x := range v.Capabilities {
+		if x == c {
+			return true
+		}
+	}
+	return false
+}
+
+// CancelRequest is the optional body of POST /api/v1/jobs/{id}/cancel.
+type CancelRequest struct {
+	// IfQueued cancels the job only while it has not been placed: the
+	// daemon decides under the lock that places it (see CancelResult). Only
+	// sent when set, and only to a daemon that lists CapCancelIfQueued.
+	IfQueued bool `json:"if_queued,omitempty"`
+}
+
+// CancelResult answers a cancel with IfQueued set (HTTP 200; a cancel
+// without it answers 204 as before).
+type CancelResult struct {
+	// Canceled: the job had not started and is canceled; nothing of it ran
+	// anywhere. False: nothing was changed.
+	Canceled bool `json:"canceled"`
+	// State is the job's state when the daemon decided: queued when
+	// Canceled; else the state it was in (syncing, setup, running or an end
+	// state), or "placed" for a job a node has been chosen for that has not
+	// reached syncing yet.
+	State string `json:"state"`
+}
+
+// CancelStatePlaced is CancelResult.State of a job placed but not yet syncing.
+const CancelStatePlaced = "placed"
 
 // DaemonInfo says which process serves the local API, so
 // `kran service` can tell a daemon its service manager runs from one started

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
@@ -363,15 +364,45 @@ func (d *Daemon) handleJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, publicJob(j))
 }
 
+// handleCancel cancels a job. With "if_queued" in the body it cancels only a
+// job that has not been placed (decided in cancelIfQueued, under the entry's
+// lock that acceptPlacement takes), and answers 200 with a CancelResult
+// either way; a plain cancel answers 204 as ever.
 func (d *Daemon) handleCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	// An empty body is the plain cancel, as before the option existed and as
+	// every plain caller sends it. Any other body must be exactly the one
+	// known field: a conditional cancel whose body arrived damaged or cut
+	// must never become a plain cancel, which would cancel a running job.
+	var req proto.CancelRequest
+	b, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "the cancel request's body could not be read; nothing was canceled", "")
+		return
+	}
+	if len(b) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil || dec.More() {
+			writeAPIError(w, http.StatusBadRequest, "body must be {\"if_queued\": true} or empty; nothing was canceled", "")
+			return
+		}
+	}
 	e := d.jobs.get(id)
 	if e == nil {
-		if _, ok := d.jobs.find(id); ok {
+		if j, ok := d.jobs.find(id); ok {
+			if req.IfQueued {
+				writeJSON(w, http.StatusOK, proto.CancelResult{State: string(j.State)})
+				return
+			}
 			writeAPIError(w, http.StatusConflict, "job "+id+" already ended", "")
 			return
 		}
 		writeAPIError(w, http.StatusNotFound, "no job "+id, "list jobs: kran jobs")
+		return
+	}
+	if req.IfQueued {
+		writeJSON(w, http.StatusOK, e.cancelIfQueued("canceled with kran cancel --if-queued", "TERM"))
 		return
 	}
 	e.requestCancel("canceled with kran cancel", "TERM")
