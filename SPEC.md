@@ -1924,12 +1924,37 @@ applies to it. A runtime with memory of its own has a pool of its own:
   or its host is short (*never lent*, above), or on a stale reading (below):
   there each counts at its peak.
 * *A container at rest on a short host.* One exception to "nothing is given
-  back while the host is short": where nothing of kran's runs or is booked
-  on the node, the host is short by its pressure alone (not critical, its
-  available memory above the owner's reserve and a tenth of the machine),
-  and the runtime's own reading is good and not short, the containers at
-  rest give back as on a host that is not short (the two largest parts still
-  kept for a wake). Withheld there, every resting server counted at its
+  back while the host is short": where the host is short by its pressure
+  alone (not critical, its available memory above the owner's reserve and a
+  tenth of the machine), and the runtime's own reading is good and not
+  short, the containers at rest give back as on a host that is not short
+  (the two largest parts still kept for a wake), also while kran jobs run or
+  are booked there: on a short host nothing is lent, so every job there is
+  booked at its ask and what it may still grow into comes off the live
+  figure in full; the room the servers give back hides no job's growth. The
+  room kept for the wakes there is what the node *measured* the servers
+  hold, never a peak an older kran recorded: a peak carried from a state
+  file without the `measure` mark (it counted page cache) is kept as the
+  container's count and, on a host that is not short, for its wake, as
+  before; beside it the node keeps the most this build read the container
+  hold since (`others[].measured`, `carried`; saved in the file as
+  `held_peak` and `carried` beside the old fields, the version staying 1),
+  and reports what the resting ones give back with only that kept for the
+  wakes (`runtime.others_lent_measured`, never below `others_lent`). On a
+  short host the scheduler takes that figure (an older node does not send
+  it: `others_lent` stands). A wake this build reads puts its measured part
+  back among the kept ones. On 2026-12-02 a Mac took no job for 5.5 hours
+  with a kran job running: 13.2 GiB available, a 1.0 GiB reserve, nine
+  resting servers holding 2.4 GiB under 19.2 GiB of peaks from an older
+  build, a 4 GiB and a 6 GiB job waiting. By this rule the servers count
+  their rest bookings (4.65 GiB, 2.25 GiB of it they may take again), the
+  live figure is 9.95 GiB and each job is admitted (the second beside the
+  first waits for 51 MiB until the first one's use is read). The cost,
+  named: right after an upgrade, on a short host, a pair of servers that
+  wakes before the next reading may take memory that was handed out; the
+  next reading (5 s) shows it and stops further admission; kran ends no
+  job for it. The first version of this exception asked for nothing of
+  kran's on the node, and with a job running gave nothing back. Withheld there, every resting server counted at its
   whole peak and what it might take again came off the host's live figure,
   so the node took no job at all, not even the one that would collect them
   (2026-12-02, a 48 GiB Mac at pressure level warn, 52 % free by macOS,

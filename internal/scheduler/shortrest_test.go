@@ -59,13 +59,13 @@ func TestRestingContainersGiveBackOnAHostShortByPressureAlone(t *testing.T) {
 	}
 }
 
-// Everywhere else the short host still withholds the give-back.
+// Everywhere else the short host still withholds the give-back. (A kran
+// job running there no longer withholds it: TestIncidentAReplayed.)
 func TestRestingContainersGiveNothingBackOnAShortHostOtherwise(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		mut  func(n *proto.NodeState)
 	}{
-		{"a kran job runs there", func(n *proto.NodeState) { n.Running = 1 }},
 		{"pressure critical", func(n *proto.NodeState) { n.Metrics.MemPressureLevel = proto.MemLevelCritical }},
 		{"available below the reserve", func(n *proto.NodeState) { n.Reserve.Mem = 13 * gib }},
 		{"under a tenth available", func(n *proto.NodeState) { n.Metrics.MemAvailable = 4 * gib }},
@@ -109,5 +109,75 @@ func TestTheShortHostExceptionKeepsATenthOfTheMachine(t *testing.T) {
 	}
 	if err := admitOn(t, shortMac(), "collector", 512<<20); err != nil {
 		t.Fatalf("tonight's case, the collector: %v", err)
+	}
+}
+
+// incidentA is macbook-temp in the night to 2026-12-02, as the wait reason
+// gave it for 5.5 hours: 13.2 GiB available, a 1.0 GiB reserve, nine
+// resting test database servers holding 2.4 GiB under 19.2 GiB of peaks an
+// older kran recorded, a kran job running, a 4 GiB and a 6 GiB job
+// waiting. The containers' figures are what the node reports for them
+// (metrics.TestACarriedPeakIsReMeasuredForAWake): 8909 MiB given back with
+// the two largest carried peaks kept for a wake, 14900 MiB where only what
+// it measured is kept.
+func incidentA() proto.NodeState {
+	n := shortMac()
+	n.Running = 1
+	n.Metrics.MemAvailable = 13517 * mib
+	n.Metrics.MemPressureLevel = proto.MemLevelWarn
+	rm := n.Metrics.Runtimes[proto.RuntimeContainer]
+	rm.OthersBooked, rm.OthersUsed, rm.OthersLent, rm.OthersLentMeasured = 19660*mib, 2456*mib, 8909*mib, 14900*mib
+	n.Metrics.Runtimes[proto.RuntimeContainer] = rm
+	return n
+}
+
+// Incident A through the rule (SPEC §6.3, "a container at rest on a short
+// host"): with a kran job running the resting servers give back, counted at
+// their rest bookings (4.65 GiB, 2.25 GiB of it they may take again) with
+// the room kept for a wake only what the node measured them hold; the live
+// figure is 13.2 - 1.0 - 2.25 = 9.95 GiB, and the 4 GiB and the 6 GiB job
+// are each admitted. Before: nothing given back (a job ran there), and with
+// the carried peaks kept for the wakes the 6 GiB job still waited.
+func TestIncidentAReplayed(t *testing.T) {
+	for _, mem := range []int64{4 * gib, 6 * gib} {
+		if err := admitOn(t, incidentA(), "j", mem); err != nil {
+			t.Errorf("a %d GiB job: %v", mem/gib, err)
+		}
+	}
+	// One after the other on the same node: the second waits for 51 MiB
+	// until the first one's use is read (the proposal says so; each alone
+	// is admitted, where for 5.5 hours neither was).
+	clk := &fakeClock{t0}
+	s := New(Options{Origin: "mbt", Now: clk.Now}).(*sched)
+	s.UpdateNode(incidentA())
+	if _, err := s.Admit(newJob("six", "x", 1, 6*gib, 60), proto.RuntimeContainer); err != nil {
+		t.Fatalf("the 6 GiB job first: %v", err)
+	}
+	var ae *AdmitError
+	if _, err := s.Admit(newJob("four", "x", 1, 4*gib, 60), proto.RuntimeContainer); !errors.As(err, &ae) || ae.Code != "busy" {
+		t.Fatalf("the 4 GiB job beside it: %v, want busy by 51 MiB", err)
+	}
+	// An older node, which does not report the measured figure: the
+	// carried peaks stay kept for the wakes and the 6 GiB job waits.
+	old := incidentA()
+	rm := old.Metrics.Runtimes[proto.RuntimeContainer]
+	rm.OthersLentMeasured = 0
+	old.Metrics.Runtimes[proto.RuntimeContainer] = rm
+	if err := admitOn(t, old, "j", 6*gib); !errors.As(err, &ae) || ae.Code != "busy" {
+		t.Fatalf("an older node: %v", err)
+	}
+	if err := admitOn(t, old, "j", 4*gib); err != nil {
+		t.Fatalf("an older node, the 4 GiB job: %v", err)
+	}
+}
+
+// A host that is not short is untouched: the carried peaks stay kept for
+// the wakes there (the mem-held review's B2), whatever the node measured.
+func TestTheMeasuredFigureCountsOnlyOnAShortHost(t *testing.T) {
+	m := incidentA().Metrics
+	b1, p1, _, _ := othersOf(m, proto.RuntimeContainer, true, false)
+	b2, p2, _, _ := othersOf(m, proto.RuntimeContainer, true, true)
+	if b1 != (19660-8909)*mib || p1 != (19660-8909-2456)*mib || b2 != 4760*mib || p2 != 2304*mib {
+		t.Fatalf("not short: %d/%d MiB, short: %d/%d MiB", b1/mib, p1/mib, b2/mib, p2/mib)
 	}
 }

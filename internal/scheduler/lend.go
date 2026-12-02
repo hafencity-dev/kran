@@ -235,23 +235,25 @@ func lendStop(st proto.NodeState, rt proto.RuntimeKind, vm bool) bool {
 // what it might take again came off the host's live figure: on 2026-12-02
 // a Mac at pressure level warn with 52 % free and nothing running took no
 // job for over half an hour, not even one that would have collected those
-// servers. It holds only where no job of kran's can be what presses the
-// host (its owner's own programs may be; the guard below still answers for
-// them) and nothing of a job's is lent:
-//   - no kran job is booked or running on the node, so no job's memory is
-//     in question and a job that wakes one of them is the first admitted;
+// servers, and the same Mac took none for 5.5 hours while nine of them held
+// 2.4 GiB. It holds also while kran jobs run or are booked there: on a
+// short host nothing is lent (lendStop), so every job there is booked at
+// its ask and what it may still grow into is charged in full against the
+// live figure; the room the servers give back hides no job's growth. (The
+// first version of this rule asked for no kran job on the node; with one
+// running, the usual case, it gave nothing back.) It holds where:
 //   - the host is short by its pressure alone (not critical; its available
 //     memory above the owner's reserve and a tenth of the machine), so the
 //     live figure it gives what is admitted is still real room;
 //   - the runtime's own reading is good and not short (lendStop's VM test);
-//   - the node says some of them rest (OthersLent: the 10-minute rule,
+//   - the node says some of them rest (OthersLent or OthersLentMeasured: the 10-minute rule,
 //     less the two largest parts kept for a wake, as always).
 //
 // Every job admitted there still fits the host's live memory in full (the
 // guard stays), and its own booking stays at its ask (lendStop).
-func restOnAShortHost(st proto.NodeState, allocs map[string]*allocation, rt proto.RuntimeKind) bool {
+func restOnAShortHost(st proto.NodeState, rt proto.RuntimeKind) bool {
 	m := st.Metrics
-	if len(allocs) > 0 || st.Running > 0 || m.Time.IsZero() {
+	if m.Time.IsZero() {
 		return false
 	}
 	if m.MemPressureLevel == proto.MemLevelCritical || m.MemAvailable < st.Reserve.Mem ||
@@ -259,7 +261,7 @@ func restOnAShortHost(st proto.NodeState, allocs map[string]*allocation, rt prot
 		return false
 	}
 	rm, ok := m.Runtimes[rt]
-	if !ok || rm.OthersLent <= 0 {
+	if !ok || rm.OthersLent <= 0 && rm.OthersLentMeasured <= 0 {
 		return false
 	}
 	in := rm.Inside

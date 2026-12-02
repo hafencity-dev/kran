@@ -147,6 +147,7 @@ type dockerProbe struct {
 	othersAt                 time.Time // the last stats read the sums below come from
 	othersBooked, othersUsed int64
 	othersLent               int64 // what of othersBooked the containers give back by their recent use (lentOf)
+	othersLentMeasured       int64 // the same with the wakes kept at what this build measured (lentMeasured)
 	othersList               []proto.OtherContainer
 	// What a restart keeps of them (persist.go): read from the state file
 	// at the first stats read, until each entry is used or found gone.
@@ -433,6 +434,7 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 		}
 		if fresh {
 			rm.OthersLent = d.othersLent
+			rm.OthersLentMeasured = max(d.othersLent, d.othersLentMeasured)
 		}
 		if held {
 			rm.OthersUsed = d.othersUsed
