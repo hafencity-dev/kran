@@ -44,6 +44,15 @@ type leftState struct {
 	touchDirty  bool
 	touchSaved  time.Time
 	health      map[string]string // a container's health check command line
+	// listening: the node follows the engine's events now and the span
+	// before was either heard whole or kept as a gap (leftheard.go); while
+	// false, deafFrom is when it stopped (zero: not known). gaps are the
+	// spans it did not hear, oldest first. The zero value is "not
+	// listening since a time not known": nothing is taken as unused.
+	listening bool
+	deafFrom  time.Time
+	gaps      []listenGap
+	onHeard   func() // tests: after heard
 }
 
 // ctrInspect is the part of GET /containers/{id}/json kran reads of a
@@ -233,6 +242,9 @@ func (m *manager) setLeft(got []leftCtr, now time.Time) {
 			continue
 		}
 		c.Stuck = m.lc.stuck[c.in.ID]
+		if c.Kept == "" {
+			c.Unheard = m.unheardWhyLocked(c.ended, now, proto.LeftAfter)
+		}
 		list = append(list, c.LeftContainer)
 	}
 	for id := range m.lc.stuck {

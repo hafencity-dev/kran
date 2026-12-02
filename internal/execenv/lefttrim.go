@@ -20,7 +20,9 @@ import (
 // through kran's proxy and left behind: the creator ended longer ago than
 // the bound (known from its job's status, never from the container's age),
 // not kept on purpose (proto.KeptOnPurpose), not started and not exec'd
-// into since its creator ended, and sharing no network, network namespace
+// into since its creator ended, heard unused for the bound after the last
+// span in which the node did not follow the engine's events (leftheard.go),
+// and sharing no network, network namespace
 // or named volume with a container of a job that runs on the node. Removal
 // is the engine's stop and then its remove, without the volumes; kran sends
 // no signal of its own: where the engine cannot stop one (an AppArmor
@@ -188,6 +190,12 @@ func (m *manager) TrimLeft(ctx context.Context, olderThan time.Duration, dry boo
 			o.Why = "a docker exec runs in it now: something uses it"
 		default:
 			if w := att.why(c.in); w != "" {
+				o.Why = w
+			} else if w := m.unheardWhy(c.ended, now, olderThan); w != "" {
+				// The node did not hear the engine for a span after its
+				// creator ended: a use then is not known, so it is not taken
+				// as unused until heard unused for olderThan after that span
+				// (leftheard.go).
 				o.Why = w
 			}
 		}
