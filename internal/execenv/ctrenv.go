@@ -33,7 +33,8 @@ const (
 )
 
 // ctrToolBins lists the binaries mise provides per toolchain key; a job
-// gets a shim for each, which installs that tool (only) on first use.
+// gets a shim for each (a wrapper that gives mise the job's settings), and
+// kran-init installs the job's tools before its command (SPEC §6.8).
 var ctrToolBins = map[string][]string{
 	"go":     {"go", "gofmt"},
 	"node":   {"node", "npm", "npx", "corepack"},

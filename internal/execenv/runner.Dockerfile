@@ -77,7 +77,9 @@ RUN set -eu; arch="$(uname -m)"; \
     mise --version; docker --version; docker compose version; docker buildx version
 
 # kran-init gives each job its user, then drops to it; it writes the job's
-# toolchain versions to mise.toml and a shim per tool binary to shims/.
+# toolchain versions to mise.toml, a mise link per tool binary to
+# mise-links/ and a shim (a wrapper of that link) to shims/, and installs
+# the tools that are missing.
 COPY kran-init /usr/local/lib/kran/init
 RUN chmod 0755 /usr/local/lib/kran/init && mkdir -p /usr/local/lib/kran/shims
 
