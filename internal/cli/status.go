@@ -1014,13 +1014,20 @@ func vmDiskWords(n proto.NodeState, now time.Time) string {
 // behind, 1 kept on purpose; kran doctor names them)". "" when none.
 func leftCountWords(n proto.NodeState) string {
 	behind, kept := proto.LeftCounts(n.Info.Runtimes)
+	running := ""
+	if r := proto.LeftRecent(n.Info.Runtimes); r > 0 {
+		running = plural(r, "1 container still runs after its job ended", fmt.Sprintf("%d containers still run after their job ended", r)) + " (kran doctor names them)"
+	}
 	if behind+kept == 0 {
-		return ""
+		return running
+	}
+	if running != "" {
+		running = " · " + running
 	}
 	unheard := ""
 	if u := proto.LeftUnheard(n.Info.Runtimes); u > 0 {
 		unheard = fmt.Sprintf(", %d not removable yet: kran may have missed the engine's events, or has heard none since it (re)followed them", u)
 	}
 	return fmt.Sprintf("%s jobs left over a day ago (%d left behind, %d kept on purpose%s; kran doctor names them)",
-		plural(behind+kept, "1 container", fmt.Sprintf("%d containers", behind+kept)), behind, kept, unheard)
+		plural(behind+kept, "1 container", fmt.Sprintf("%d containers", behind+kept)), behind, kept, unheard) + running
 }

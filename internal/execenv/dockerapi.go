@@ -1,6 +1,8 @@
 package execenv
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -111,10 +113,20 @@ func (i dockerInfo) rootless() bool {
 }
 
 type containerSummary struct {
-	ID     string            `json:"Id"`
-	Names  []string          `json:"Names"`
-	Labels map[string]string `json:"Labels"`
-	State  string            `json:"State"`
+	ID         string            `json:"Id"`
+	Names      []string          `json:"Names"`
+	Labels     map[string]string `json:"Labels"`
+	State      string            `json:"State"`
+	HostConfig struct {
+		NetworkMode string `json:"NetworkMode"`
+	} `json:"HostConfig"`
+	NetworkSettings struct {
+		Networks map[string]struct{} `json:"Networks"`
+	} `json:"NetworkSettings"`
+	Mounts []struct {
+		Type string `json:"Type"`
+		Name string `json:"Name"`
+	} `json:"Mounts"`
 }
 
 // containers lists containers (all states) carrying the label filter.
@@ -222,4 +234,48 @@ func (s *supervisor) dockerStats(name string) (statsSample, bool) {
 	defer cancel()
 	st, err := api.stats(ctx, name)
 	return st, err == nil
+}
+
+// archiveFile reads one file of a container (running or stopped) through
+// the engine's archive API (`docker cp`): its last limit bytes, from the
+// start of a line where the file is longer (an append-only record keeps its
+// newest lines: review of 1c278f1, R2-1); a path that is not there is an
+// error.
+func (d *dockerAPI) archiveFile(ctx context.Context, id, path string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/containers/"+url.PathEscape(id)+"/archive?path="+url.QueryEscape(path), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Transport: d.hc.Transport}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return nil, &dockerError{status: resp.StatusCode, msg: "archive " + path}
+	}
+	tr := tar.NewReader(resp.Body)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			return nil, err
+		}
+		if h.Typeflag == tar.TypeReg {
+			if h.Size <= limit {
+				return io.ReadAll(io.LimitReader(tr, limit))
+			}
+			if _, err := io.CopyN(io.Discard, tr, h.Size-limit); err != nil {
+				return nil, err
+			}
+			b, err := io.ReadAll(io.LimitReader(tr, limit))
+			if err != nil {
+				return nil, err
+			}
+			// The first line was cut: it starts after the first newline.
+			if i := bytes.IndexByte(b, '\n'); i >= 0 {
+				b = b[i+1:]
+			}
+			return b, nil
+		}
+	}
 }

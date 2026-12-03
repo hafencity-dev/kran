@@ -1,0 +1,10 @@
+# kran reads this file for every job from this repository (SPEC "`.kran.toml` in a repo").
+#
+# Every job of this repository may be started again when kran's own memory
+# lending ended it (SPEC §6.1 step 8): its jobs are builds, vets, lints and
+# tests that write only into their own workspace and temp dirs, so running
+# one twice does no harm. Machines that lend their room only to such jobs
+# (the development Mac's gate room) then take them; the origin's
+# `[submit] rerun_evicted` stays the outer bound, and `kran run
+# --no-rerun-evicted` opts one job out.
+rerun_evicted = true

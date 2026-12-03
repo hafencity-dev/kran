@@ -352,22 +352,27 @@ func (c *checker) checkLeftContainers() {
 			continue
 		}
 		behind, kept := proto.LeftCounts(n.Info.Runtimes)
-		if behind+kept == 0 {
+		recent := proto.LeftRecent(n.Info.Runtimes)
+		if behind+kept+recent == 0 {
 			continue
 		}
 		var lines []string
 		stuck := false
 		for _, rt := range n.Info.Runtimes {
-			for _, l := range rt.LeftContainers {
+			for _, l := range append(append([]proto.LeftContainer(nil), rt.RecentContainers...), rt.LeftContainers...) {
 				lines = append(lines, l.LeftWords(memWords))
 				stuck = stuck || l.Stuck != ""
 			}
 		}
 		level := Info
-		if behind > 0 || stuck {
+		if behind > 0 || stuck || recent > 0 {
 			level = Warn
 		}
-		c.add(Result{ID: "containers.left_behind", Title: fmt.Sprintf("containers jobs left on %s (%d left behind, %d kept on purpose)", n.Info.Name, behind, kept),
+		title := fmt.Sprintf("containers jobs left on %s (%d left behind, %d kept on purpose)", n.Info.Name, behind, kept)
+		if recent > 0 {
+			title += fmt.Sprintf(", %d still running after their job ended", recent)
+		}
+		c.add(Result{ID: "containers.left_behind", Title: title,
 			Level: level, Node: n.Info.Name, Detail: strings.Join(lines, "\n"),
 			Fix: "`kran trim --left-containers --dry-run -n " + n.Info.Name + "` says which it would remove (left behind, creator ended over a day ago, nothing running uses them); without --dry-run it removes them. A job keeps one on purpose with a restart policy (unless-stopped, always, on-failure) or the label kran.keep=<reason>. " + proto.LeftUnseen})
 	}

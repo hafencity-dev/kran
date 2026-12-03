@@ -59,9 +59,10 @@ type leftState struct {
 	// followAt; only its first event makes the node listening.
 	subscribed bool
 	followAt   time.Time
-	onFollow   func()               // tests: after the engine answered a follow
-	onSave     func()               // tests: at the record's write
-	listEnded  map[string]time.Time // when the creator of each listed container ended, by its short ID
+	onFollow   func()                // tests: after the engine answered a follow
+	onSave     func()                // tests: at the record's write
+	listEnded  map[string]time.Time  // when the creator of each listed container ended, by its short ID
+	recent     []proto.LeftContainer // foreground containers still running after their job ended
 	// listening: the node follows the engine's events now and the span
 	// before was either heard whole or kept as a gap (leftheard.go); while
 	// false, deafFrom is when it stopped (zero: not known). gaps are the
@@ -119,6 +120,9 @@ type leftCtr struct {
 	in       ctrInspect
 	ended    time.Time // when its creator ended; with EndedBound its creation
 	endKnown bool
+	// foreground: its creator attached to it (the job's attach record):
+	// it was the job's foreground work and was meant to end with it.
+	foreground bool
 }
 
 // creatorEnd says what the node knows of job id, the creator of a
@@ -197,6 +201,15 @@ func (m *manager) scanLeft(ctx context.Context, api *dockerAPI, now time.Time) (
 		lc.EndedS = int64(max(0, now.Sub(lc.ended)) / time.Second)
 		lc.State = in.State.Status
 		lc.Kept = proto.KeptOnPurpose(in.HostConfig.RestartPolicy.Name, in.Config.Labels)
+		if known {
+			var exit proto.Exit
+			if readJSON(filepath.Join(m.l.job(job), fileStatus), &exit) == nil {
+				lc.CreatorState = string(exit.State)
+			}
+			if b, err := os.ReadFile(filepath.Join(m.l.job(job), attachFile)); err == nil {
+				lc.foreground = parseAttaches(b).attached(in.ID, strings.TrimPrefix(in.Name, "/"))
+			}
+		}
 		if in.State.Running {
 			rctx, rcancel := context.WithTimeout(ctx, leftReadMax)
 			if st, err := api.stats(rctx, in.ID); err == nil {
@@ -259,16 +272,27 @@ func (m *manager) setLeft(got []leftCtr, now time.Time) {
 	defer m.lc.mu.Unlock()
 	exists := map[string]bool{}
 	ended := map[string]time.Time{}
-	var list []proto.LeftContainer
+	var list, recent []proto.LeftContainer
 	for _, c := range got {
 		exists[c.in.ID] = true
+		c.Stuck = m.lc.stuck[c.in.ID]
 		if now.Sub(c.ended) <= proto.LeftAfter {
+			// Its job ended less than a day ago: named at once only when it
+			// was the job's foreground work (the job attached to it), still
+			// runs and nothing keeps it on purpose (jobctrend.go). A server
+			// the job started detached waits the day like any other (review
+			// F-2); in a field of its own, which an older origin ignores
+			// (F-6).
+			if c.endKnown && c.foreground && c.in.State.Running && c.Kept == "" {
+				c.Recent = true
+				recent = append(recent, c.LeftContainer)
+			}
 			continue
 		}
-		c.Stuck = m.lc.stuck[c.in.ID]
 		ended[c.ID] = c.ended
 		list = append(list, c.LeftContainer)
 	}
+	m.lc.recent = recent
 	for id := range m.lc.stuck {
 		if !exists[id] {
 			delete(m.lc.stuck, id)
@@ -287,9 +311,25 @@ func (m *manager) leftStatus() []proto.LeftContainer {
 	now := m.now()
 	for i := range out {
 		out[i].Unheard = ""
-		if end, ok := m.lc.listEnded[out[i].ID]; ok && out[i].Kept == "" {
+		if end, ok := m.lc.listEnded[out[i].ID]; ok && out[i].Kept == "" && !out[i].Recent {
 			out[i].Unheard = m.unheardWhyLocked(end, now, proto.LeftAfter)
 		}
 	}
 	return out
+}
+
+// leftScanSoon makes the next reaper pass read the containers jobs left: a
+// job just ended, and a container of it that still runs is named at once.
+func (m *manager) leftScanSoon() {
+	m.lc.mu.Lock()
+	m.lc.at = time.Time{}
+	m.lc.mu.Unlock()
+}
+
+// recentStatus is the foreground containers that still run after their job
+// ended (proto.Runtime.RecentContainers).
+func (m *manager) recentStatus() []proto.LeftContainer {
+	m.lc.mu.Lock()
+	defer m.lc.mu.Unlock()
+	return append([]proto.LeftContainer(nil), m.lc.recent...)
 }

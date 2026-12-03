@@ -347,6 +347,7 @@ func (m *manager) Runtimes(ctx context.Context) []proto.Runtime {
 			rts[i].BuildCacheTrim = m.buildCacheTrimStatus()
 			rts[i].DiskHolders = m.diskHoldersStatus()
 			rts[i].LeftContainers = m.leftStatus()
+			rts[i].RecentContainers = m.recentStatus()
 			if paused != "" && rts[i].Available {
 				rts[i].Available, rts[i].Reason, rts[i].Hold = false, paused, hold
 			}

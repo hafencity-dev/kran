@@ -228,6 +228,7 @@ func (s *supervisor) run() int {
 		if res.code != 0 || res.err != nil || s.reason() != "" {
 			exit = s.setupExit(res)
 			exit.Usage = usage
+			s.endJobContainers() // the setup ended the job
 			s.writeStatus(exit)
 			return 0
 		}
@@ -245,6 +246,7 @@ func (s *supervisor) run() int {
 		if !s.awaitRenewal(time.Now()) {
 			exit = s.setupExit(stepResult{code: proto.ExitSignalBase + int(syscall.SIGTERM)})
 			exit.Usage = usage
+			s.endJobContainers()
 			s.writeStatus(exit)
 			return 0
 		}
@@ -262,6 +264,9 @@ func (s *supervisor) run() int {
 	usage.TmpfsPeak = s.tmpfsPeak()
 	usage.MemByAge = s.memByAge()
 	exit.Usage = usage
+	// Once, at the job's end: a foreground container a passing setup left
+	// for the main command lives until then (review F-3).
+	s.endJobContainers()
 	s.writeStatus(exit)
 	return 0
 }
@@ -1272,10 +1277,32 @@ func (s *supervisor) docker(args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
+// dockerFinishCallMax bounds each docker call of a step's end (a var:
+// tests shorten it): a hung engine must never hang a job's end (review
+// F-9). A step's end is then at most 4 calls, the attach record's read
+// (attachReadMax) and, at the job's end, the stop (jobCtrEndBudget, the
+// other jobs' records within it): 4 x 20 s + 10 s + 45 s + 10 s = 145 s.
+var dockerFinishCallMax = 20 * time.Second
+
+// dockerBounded is docker within dockerFinishCallMax; the CLI is killed at
+// the bound.
+func (s *supervisor) dockerBounded(args ...string) ([]byte, error) {
+	d := s.spec.Docker
+	if d == nil {
+		return nil, errors.New("not a container job")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dockerFinishCallMax)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, d.CLI, args...)
+	cmd.Env = d.Env
+	cmd.WaitDelay = time.Second
+	return cmd.Output()
+}
+
 // dockerFinish inspects the finished container (exit code, OOM, whether
 // it started at all) and removes it and any containers the job started.
 func (s *supervisor) dockerFinish(name string, res *stepResult) {
-	out, err := s.docker("inspect", "--format", "{{json .State}}", name)
+	out, err := s.dockerBounded("inspect", "--format", "{{json .State}}", name)
 	if err == nil {
 		var st struct {
 			ExitCode  int    `json:"ExitCode"`
@@ -1303,10 +1330,94 @@ func (s *supervisor) dockerFinish(name string, res *stepResult) {
 		// The container's /tmp goes with it (SPEC §6.8).
 		s.lookBeforeRemove()
 	}
-	s.docker("rm", "--force", "--volumes", name)
-	if ids, err := s.docker("ps", "--all", "--quiet", "--filter", "label=kran.job="+s.spec.JobID); err == nil {
+	s.keepAttachRecord(name)
+	s.dockerBounded("rm", "--force", "--volumes", name)
+	if ids, err := s.dockerBounded("ps", "--all", "--quiet", "--filter", "label=kran.job="+s.spec.JobID); err == nil {
 		if f := strings.Fields(string(ids)); len(f) > 0 {
-			s.docker(append([]string{"rm", "--force", "--volumes"}, f...)...)
+			s.dockerBounded(append([]string{"rm", "--force", "--volumes"}, f...)...)
+		}
+	}
+}
+
+// keepAttachRecord copies the step container's attach record (written by
+// kran's proxy in it) into the job dir before the container is removed.
+func (s *supervisor) keepAttachRecord(name string) {
+	d := s.spec.Docker
+	if d == nil || d.API == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), attachReadMax)
+	defer cancel()
+	b, err := newDockerAPI(d.API).archiveFile(ctx, name, ctrAttachFile, attachRecordMax)
+	if err != nil || len(b) == 0 {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(s.dir, attachFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	f.Write(b)
+	f.Close()
+}
+
+// otherAttaches reads the attach records of the node's other running jobs:
+// a native job's in its job dir, a container job's in its running container.
+func (s *supervisor) otherAttaches(api *dockerAPI) map[string]attaches {
+	out := map[string]attaches{}
+	ctx, cancel := context.WithTimeout(context.Background(), attachReadMax)
+	defer cancel()
+	jobs := filepath.Dir(s.dir)
+	if ents, err := os.ReadDir(jobs); err == nil {
+		for _, e := range ents {
+			dir := filepath.Join(jobs, e.Name())
+			if !e.IsDir() || e.Name() == s.spec.JobID || !supervisorAlive(dir) {
+				continue
+			}
+			if b, err := os.ReadFile(filepath.Join(dir, attachFile)); err == nil {
+				out[e.Name()] = parseAttaches(b)
+			}
+		}
+	}
+	cs, err := api.containersWhere(ctx, map[string][]string{"label": {"kran.job"}, "status": {"running"}})
+	if err != nil {
+		return out
+	}
+	for _, c := range cs {
+		j := c.Labels["kran.job"]
+		if j == "" || j == s.spec.JobID || c.State != "running" {
+			continue
+		}
+		if b, err := api.archiveFile(ctx, c.ID, ctrAttachFile, attachRecordMax); err == nil {
+			a := parseAttaches(b)
+			if prev, ok := out[j]; ok {
+				a.ever = append(prev.ever, a.ever...)
+				for r, n := range prev.open {
+					a.open[r] += n
+				}
+			}
+			out[j] = a
+		}
+	}
+	return out
+}
+
+// endJobContainers stops the job's foreground containers that still run,
+// before the job's end is written: a rerun never meets them (jobctrend.go).
+func (s *supervisor) endJobContainers() {
+	d := s.spec.Docker
+	if d == nil || d.API == "" {
+		return
+	}
+	api := newDockerAPI(d.API)
+	own, _ := os.ReadFile(filepath.Join(s.dir, attachFile))
+	for _, r := range endJobContainers(context.Background(), api, s.spec.JobID, s.spec.KillGrace, parseAttaches(own), s.otherAttaches(api)) {
+		switch {
+		case r.Stopped:
+			s.logf("stopped container %s (%s) the job ran in the foreground, which still ran after the job's end", r.Name, r.ID)
+		case r.Name != "":
+			s.logf("container %s (%s) the job ran in the foreground still runs after the job's end: %s", r.Name, r.ID, r.Why)
+		default:
+			s.logf("the job's foreground containers: %s", r.Why)
 		}
 	}
 }

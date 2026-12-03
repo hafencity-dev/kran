@@ -48,3 +48,21 @@ func TestStatusCountsTheContainersKeptForASpanNotHeard(t *testing.T) {
 		t.Fatalf("doctor's words: %q", w)
 	}
 }
+
+// A container that still runs after its job ended is counted on the node's
+// line at once, apart from the ones left over a day ago.
+func TestStatusCountsAContainerStillRunningAfterItsJobEnded(t *testing.T) {
+	st := &proto.State{Self: "gx", Nodes: []proto.NodeState{{Info: proto.NodeInfo{Name: "mariuspc", Runtimes: []proto.Runtime{
+		{Kind: proto.RuntimeContainer, Available: true, RecentContainers: []proto.LeftContainer{
+			{Name: "measure-7", CreatedBy: "0hjob", EndedS: 720, State: "running", Recent: true, CreatorState: "canceled"},
+		}}}}, Status: proto.NodeOnline}}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, time.Now())
+	if want := "1 container still runs after its job ended (kran doctor names them)"; !strings.Contains(out.String(), want) {
+		t.Fatalf("status:\n%s\nwant %q", out.String(), want)
+	}
+	if strings.Contains(out.String(), "left over a day ago") {
+		t.Fatalf("counted as left over a day ago:\n%s", out.String())
+	}
+}

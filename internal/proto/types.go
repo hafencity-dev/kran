@@ -174,6 +174,11 @@ type Runtime struct {
 	// read them (SPEC §6.8, "containers jobs leave behind"); nil: none, not
 	// read, or an older node.
 	LeftContainers []LeftContainer `json:"left_containers,omitempty"`
+	// RecentContainers are the job's foreground containers (it attached to
+	// them) that still run after their job ended less than LeftAfter ago,
+	// named at once (SPEC §6.8). A field of its own: an origin that does not
+	// know it ignores it, never takes them for left over a day ago.
+	RecentContainers []LeftContainer `json:"recent_containers,omitempty"`
 	// Problem: a defect of the node itself (not of Docker) that keeps this
 	// runtime unavailable and that an operator fixes by hand. Reason carries
 	// the same thing as one sentence.

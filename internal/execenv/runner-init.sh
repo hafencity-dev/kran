@@ -156,7 +156,7 @@ if [ -S "$kr_dhost" ]; then
 	kr_dsock=/run/kran/docker/docker.sock
 	if [ -x "$kr_lib/kran" ] && [ -n "${KRAN_INIT_DOCKER_MAP:-}" ] &&
 		mkdir -p /run/kran/docker && chmod 1777 /run/kran/docker; then
-		(kr_drop "$kr_lib/kran" internal docker-proxy --listen "$kr_dsock" --upstream "$kr_dhost" </dev/null >/dev/null 2>&1 9<&- &)
+		(kr_drop "$kr_lib/kran" internal docker-proxy --listen "$kr_dsock" --upstream "$kr_dhost" --record /run/kran/docker/attached </dev/null >/dev/null 2>&1 9<&- &)
 		kr_i=0
 		while [ ! -S "$kr_dsock" ] && [ $kr_i -lt 200 ]; do
 			sleep 0.01
