@@ -41,6 +41,8 @@ type scanner struct {
 
 	mu    sync.Mutex
 	blobs map[string]map[string]blobRef // root → hash → file
+	gens  map[string]int                // root → its scans so far (blobRef.gen)
+	last  map[string]time.Time          // root → its last scan (forgotten after blobRootIdle)
 
 	// inUse counts the scans of each hash cache file now running (from
 	// before its load to after its save, cachePrune.go): a prune never
@@ -53,7 +55,19 @@ type blobRef struct {
 	root, rel string // joined only when opened
 	size      int64
 	mtime     int64
+	gen       int // the root's scan that saw it last
 }
+
+// blobScansKept: a hash stays openable while one of the last this many
+// scans of its root saw it. Several jobs from one working tree scan one
+// after the other and each sends its own manifest; a later scan must not
+// take the blobs of an earlier one's that is still being sent (2026-12-02:
+// four jobs from one tree, three ended "open blob …: file does not exist").
+const blobScansKept = 8
+
+// blobRootIdle: a tree not scanned for this long (a removed worktree) is
+// forgotten whole at the next scan of any tree (review F-5).
+const blobRootIdle = 24 * time.Hour
 
 func newScanner(cacheDir string) (Scanner, error) {
 	if cacheDir == "" {
@@ -472,20 +486,56 @@ func LinkStaysInside(rel, target string) bool {
 }
 
 func (s *scanner) remember(root string, entries []proto.ManifestEntry) {
-	m := make(map[string]blobRef, len(entries))
-	for _, e := range entries {
-		if e.Kind == proto.EntryFile && e.Hash != "" {
-			m[e.Hash] = blobRef{root: root, rel: e.Path, size: e.Size, mtime: e.MTime}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gens == nil {
+		s.gens = map[string]int{}
+	}
+	s.gens[root]++
+	gen := s.gens[root]
+	if s.last == nil {
+		s.last = map[string]time.Time{}
+	}
+	now := s.now()
+	s.last[root] = now
+	for r, t := range s.last {
+		if now.Sub(t) > blobRootIdle {
+			delete(s.blobs, r)
+			delete(s.gens, r)
+			delete(s.last, r)
 		}
 	}
-	s.mu.Lock()
-	s.blobs[root] = m
-	s.mu.Unlock()
+	m := s.blobs[root]
+	if m == nil {
+		m = make(map[string]blobRef, len(entries))
+		s.blobs[root] = m
+	}
+	for _, e := range entries {
+		if e.Kind == proto.EntryFile && e.Hash != "" {
+			m[e.Hash] = blobRef{root: root, rel: e.Path, size: e.Size, mtime: e.MTime, gen: gen}
+		}
+	}
+	for h, r := range m {
+		if r.gen <= gen-blobScansKept {
+			delete(m, h)
+		}
+	}
 }
 
 // ErrBlobChanged reports that the file behind a hash changed after the scan;
 // the caller should rescan.
 var ErrBlobChanged = errors.New("file changed since scan")
+
+// ErrBlobGone reports that the file behind a hash is no longer there (it
+// was removed or renamed after the scan, or no recent scan of its tree saw
+// that content); the caller should rescan, which says whether it is gone.
+var ErrBlobGone = errors.New("file gone since scan")
+
+// BlobMoved reports whether err is a blob that changed or went since its
+// scan: the working tree moved under the sync, not a fault of any node.
+func BlobMoved(err error) bool {
+	return errors.Is(err, ErrBlobChanged) || errors.Is(err, ErrBlobGone)
+}
 
 func (s *scanner) Open(hash string) (ReadSeekCloser, int64, error) {
 	s.mu.Lock()
@@ -497,13 +547,16 @@ func (s *scanner) Open(hash string) (ReadSeekCloser, int64, error) {
 	}
 	s.mu.Unlock()
 	if len(refs) == 0 {
-		return nil, 0, fmt.Errorf("blob %s: %w", hash, os.ErrNotExist)
+		return nil, 0, fmt.Errorf("blob %s: %w", hash, ErrBlobGone)
 	}
 	var last error
 	for _, r := range refs {
 		p := filepath.Join(r.root, filepath.FromSlash(r.rel))
 		f, err := os.Open(p)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				err = fmt.Errorf("%s: %w", p, ErrBlobGone)
+			}
 			last = err
 			continue
 		}

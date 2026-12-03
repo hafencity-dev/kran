@@ -412,6 +412,9 @@ func (e *jobEntry) phase(ph proto.Phase) {
 }
 
 func (e *jobEntry) sendFrame(t proto.FrameType, v any) {
+	if h := e.d.onFrame.Load(); h != nil {
+		(*h)(e.id, t) // tests
+	}
 	b, _ := json.Marshal(v)
 	if err := e.spool.append(t, b); err != nil {
 		e.d.logf("job %s: %v", e.id, err)
@@ -596,7 +599,13 @@ func (e *jobEntry) everAttached() bool {
 
 // finish records the terminal state exactly once: spool, store, events,
 // scheduler release, estimates and stats.
-func (e *jobEntry) finish(x proto.Exit) {
+func (e *jobEntry) finish(x proto.Exit) { e.finishThen(x, nil) }
+
+// finishThen is finish with a frame to send once the job's end is stored
+// and before its exit frame: a CLI that acts on that frame (FrameError: it
+// runs the command itself and returns) must find the end stored when it
+// asks (`kran jobs` right after; review F-1).
+func (e *jobEntry) finishThen(x proto.Exit, before func()) {
 	d := e.d
 	e.mu.Lock()
 	if e.finished {
@@ -657,6 +666,9 @@ func (e *jobEntry) finish(x proto.Exit) {
 		d.deps.Sched.Release(e.id, &u)
 	}
 	d.stats.record(final) // `kran status` right after kran run sees this job
+	if before != nil {
+		before()
+	}
 	e.sendFrame(proto.FrameExit, x)
 	e.spool.finish()
 	e.spool.close() // readers keep their own handles

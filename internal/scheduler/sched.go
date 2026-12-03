@@ -615,6 +615,12 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 	} else if node != s.opts.Origin && !busy {
 		j.rejects++
 		switch {
+		case tree && te.Moved:
+			// The tree moved under the sync: nobody's fault, not the
+			// node's and not the tree's there. No breaker: the job's own
+			// exclusion and backoff bound its retries, and the other jobs
+			// of the tree are not benched on that node once it holds
+			// still (review F-6).
 		case tree:
 			// The tree's own failure: it backs off there, the node stays
 			// for every other job.
@@ -643,6 +649,10 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 			reason = fmt.Sprintf("%s failed to start the job (%s); no other machine is tried, because the cause is this machine's own", node, msg)
 		}
 		switch {
+		case tree && te.Moved:
+			// The working tree moved under the sync: the message says so
+			// and that a run will do; no node is to blame or to avoid.
+			reason = msg
 		case j.req.Prefer == proto.PreferRemote:
 			reason += "; rerun without --remote to run it here"
 		case j.noFallback:

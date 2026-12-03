@@ -174,6 +174,8 @@ type Deps struct {
 
 // Daemon is one node's daemon.
 type Daemon struct {
+	// onFrame: tests, told of each frame a job's CLI is sent, before it is.
+	onFrame atomic.Pointer[func(job string, t proto.FrameType)]
 	// originOver: the origin's final spools stay over their budget by the
 	// last day's (logged once per stretch, janitorOrigin).
 	originOver atomic.Bool

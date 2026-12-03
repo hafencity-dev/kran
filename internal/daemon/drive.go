@@ -438,7 +438,8 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 		} else if errors.As(pe.err, &tf) {
 			// Its working tree's failure, not the node's: that tree backs
 			// off there; the node stays for every other job.
-			rejectErr = &scheduler.TreeError{Root: spec.Workspace.Root, Err: pe.err}
+			var tm *treeMovedError
+			rejectErr = &scheduler.TreeError{Root: spec.Workspace.Root, Err: pe.err, Moved: errors.As(pe.err, &tm)}
 		} else {
 			d.peers.recordFailure(p.Node, pe.err)
 		}
@@ -727,10 +728,12 @@ func (d *Daemon) unplaceable(e *jobEntry, reason string) {
 	}
 	// Only called when nothing of the job ran anywhere: kran run may run
 	// it, also after a remote decision (SPEC §6.1 step 8).
-	e.sendFrame(proto.FrameError, proto.APIError{Error: reason, Hint: "kran run runs it locally", RunLocally: true})
+	// The end is stored before the CLI learns it (review F-1).
 	e.update(func(j *proto.Job) { j.Local = true })
-	e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobCanceled, Fallback: true, Node: d.self,
-		Reason: reason + "; kran run ran it locally without the daemon"})
+	e.finishThen(proto.Exit{Code: proto.ExitInfra, State: proto.JobCanceled, Fallback: true, Node: d.self,
+		Reason: reason + "; kran run ran it locally without the daemon"}, func() {
+		e.sendFrame(proto.FrameError, proto.APIError{Error: reason, Hint: "kran run runs it locally", RunLocally: true})
+	})
 }
 
 func (d *Daemon) finishCanceledBeforeStart(e *jobEntry) {

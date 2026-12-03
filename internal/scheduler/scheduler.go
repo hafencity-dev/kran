@@ -211,6 +211,10 @@ func (e *AdmitError) Error() string { return e.Reason }
 type TreeError struct {
 	Root string // the working tree (JobSpec.Workspace.Root)
 	Err  error
+	// Moved: the tree changed under the sync, scan after scan; the node is
+	// fine and a run once the tree holds still will do: the job's end says
+	// that, not "no other node can run it" (Err says what happened).
+	Moved bool
 }
 
 func (e *TreeError) Error() string { return e.Err.Error() }

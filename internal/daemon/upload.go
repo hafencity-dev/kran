@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/transport"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 const uploadWorkers = 4
@@ -237,8 +240,17 @@ func (d *Daemon) sendBlob(pc *peerConn, enc *zstd.Encoder, hash string, size int
 		return err
 	}
 	enc.Reset(frameWriter{pc})
-	if _, err := io.Copy(enc, &countingReader{r: r, n: sent}); err != nil {
+	// What is sent is hashed as it is sent: a file rewritten while it is
+	// read (same size, within its mtime's tick) would reach the target as
+	// a blob that does not match its hash, counted against the target.
+	// Here it ends this attempt as a file changed since the scan, before
+	// the blob's end, so the sync scans again (review F-3).
+	h := sha256.New()
+	if _, err := io.Copy(enc, io.TeeReader(&countingReader{r: r, n: sent}, h)); err != nil {
 		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != hash {
+		return fmt.Errorf("open blob %.12s: it read as %.12s while it was sent: %w", hash, got, workspace.ErrBlobChanged)
 	}
 	if err := enc.Close(); err != nil {
 		return err
