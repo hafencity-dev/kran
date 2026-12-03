@@ -3771,8 +3771,9 @@ cache, as an older target does.
   ask to attach too (review of 15dcf46, F-1). `docker logs -f`, a plain
   `docker start` and `compose up -d` attach nothing. A label cannot change
   after create, so the proxy keeps a record: `attach <ref>` when it passes
-  an attach on, `detach <ref>` when that connection ends. A native job's
-  record is in its job dir; kran's proxy in a container job writes
+  an attach on, `detach <ref>` when that connection ends. A native job has
+  no proxy and so no record (until native jobs get the proxy); kran's proxy
+  in a container job writes
   `/run/kran/docker/attached` in the job's container, and the supervisor
   copies it into the job dir through the engine (the archive API, as
   `docker cp`) before it
@@ -3823,13 +3824,25 @@ cache, as an older target does.
     foreground work and is not stopped.
   - *Another job's hold.* Only the records of jobs running on the same node
     are read: a client attached from elsewhere (another machine, a shell
-    outside kran) is not seen, and the stop ends its stream. A container
-    job's record is read through the engine (10 s for all); one the engine
-    does not serve in time counts as no hold.
+    outside kran) is not seen, and the stop ends its stream. Nor is a use
+    that is no attach: another job or a client using the container through
+    a published port or the host network, or following it with `docker
+    logs -f`, is no hold, and the stop ends that use (review F-7). A
+    container job's record is read through the engine (10 s for all); one
+    the engine does not serve in time counts as no hold.
   - *Names.* An attach is matched to a container by the ref the client
     sent: its id, an id prefix of at least 4 characters, or its name at
     the job's end. A container renamed after the attach is not matched. A
-    record is read up to 1 MiB.
+    record is read up to 1 MiB, its newest part (from a whole line): a
+    record past that (about 7,000 foreground runs in one job) loses its
+    oldest attaches, so a foreground container started that early and
+    still running at the end is not stopped (review of 1c278f1, R2-1).
+  - *The record is the job's.* kran's proxy runs as the job's user and the
+    record lies in the job's reach (`/run/kran/docker`, mode 1777), so a job
+    can forge or erase it. That changes only which of its own containers
+    are stopped, or keeps another job's container running (a forged open
+    attach); it can never make kran stop a container of another job, which
+    must carry the job's own `kran.created_by` (R2-4).
   - *A supervisor that never ends.* A supervisor killed with KILL (or a
     machine that crashes) writes no end: nothing is stopped and nothing is
     named at once. The node then knows no end for the job and takes the
