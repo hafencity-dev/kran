@@ -2,6 +2,7 @@ package execenv
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -236,8 +237,10 @@ func (s *supervisor) dockerStats(name string) (statsSample, bool) {
 }
 
 // archiveFile reads one file of a container (running or stopped) through
-// the engine's archive API (`docker cp`), at most limit bytes; a path that
-// is not there is an error.
+// the engine's archive API (`docker cp`): its last limit bytes, from the
+// start of a line where the file is longer (an append-only record keeps its
+// newest lines: review of 1c278f1, R2-1); a path that is not there is an
+// error.
 func (d *dockerAPI) archiveFile(ctx context.Context, id, path string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/containers/"+url.PathEscape(id)+"/archive?path="+url.QueryEscape(path), nil)
 	if err != nil {
@@ -258,7 +261,21 @@ func (d *dockerAPI) archiveFile(ctx context.Context, id, path string, limit int6
 			return nil, err
 		}
 		if h.Typeflag == tar.TypeReg {
-			return io.ReadAll(io.LimitReader(tr, limit))
+			if h.Size <= limit {
+				return io.ReadAll(io.LimitReader(tr, limit))
+			}
+			if _, err := io.CopyN(io.Discard, tr, h.Size-limit); err != nil {
+				return nil, err
+			}
+			b, err := io.ReadAll(io.LimitReader(tr, limit))
+			if err != nil {
+				return nil, err
+			}
+			// The first line was cut: it starts after the first newline.
+			if i := bytes.IndexByte(b, '\n'); i >= 0 {
+				b = b[i+1:]
+			}
+			return b, nil
 		}
 	}
 }

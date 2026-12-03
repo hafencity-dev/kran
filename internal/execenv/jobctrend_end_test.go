@@ -149,3 +149,42 @@ func TestTheEndOfAJobStaysWithinItsBudget(t *testing.T) {
 		}
 	}
 }
+
+// A record longer than its bound keeps its newest lines: a loop of 8,000
+// foreground runs (each an attach and a detach, 144 bytes) writes more than
+// 1 MiB, and the container still running at the job's end is the last
+// attach. The copy out of the job's container keeps the last MiB from a
+// whole line, so that container is stopped (review of 1c278f1, R2-1: the
+// first MiB was kept, and it ran on unnamed).
+func TestALongRecordKeepsItsNewestAttaches(t *testing.T) {
+	e := newLeftEnv(t)
+	e.eng.add(&fakeCtr{id: "fg90000000000001", name: "measure-8001", labels: map[string]string{createdByLabel: "j-long"}, running: true})
+	var rec strings.Builder
+	for i := 0; i < 8000; i++ {
+		id := fmt.Sprintf("%064x", i)
+		rec.WriteString("attach " + id + "\ndetach " + id + "\n")
+	}
+	rec.WriteString("attach fg90000000000001\n")
+	if rec.Len() <= attachRecordMax {
+		t.Fatalf("the record is %d bytes, not over the bound", rec.Len())
+	}
+	e.eng.mu.Lock()
+	e.eng.archive = map[string]map[string]string{"kran-job-j-long": {ctrAttachFile: rec.String()}}
+	e.eng.mu.Unlock()
+	dir := e.m.l.job("j-long")
+	os.MkdirAll(dir, 0o700)
+	var logged []string
+	s := &supervisor{dir: dir, spec: superSpec{JobID: "j-long", KillGrace: time.Second, Docker: &dockerStep{CLI: "true", API: e.m.dk.api.sock}},
+		logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}
+	s.keepAttachRecord("kran-job-j-long")
+	b, _ := os.ReadFile(filepath.Join(dir, attachFile))
+	if len(b) > attachRecordMax || !strings.HasPrefix(string(b), "attach ") && !strings.HasPrefix(string(b), "detach ") {
+		t.Fatalf("the copy: %d bytes, starting %q", len(b), b[:min(len(b), 20)])
+	}
+	s.endJobContainers()
+	e.eng.mu.Lock()
+	defer e.eng.mu.Unlock()
+	if e.eng.ctrs["fg90000000000001"].running {
+		t.Fatalf("the newest attach's container still runs; stops %v; log %q", e.eng.stops, logged)
+	}
+}
