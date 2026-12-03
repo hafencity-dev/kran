@@ -113,6 +113,7 @@ func TestRunnerInitWrapperSurvivesMissingHome(t *testing.T) {
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "mise")
 	script := `#!/bin/sh
+[ "$(basename "$0")" != mise ] || exit 1 # mise which: no version
 if [ -n "${FAKE_LOOP:-}" ]; then exec /usr/local/bin/$(basename "$0") "$@"; fi
 if [ -n "${FAKE_NEST:-}" ]; then FAKE_NEST= /usr/local/bin/$(basename "$0") nested; echo "outer rc=$?"; exit 0; fi
 if [ ! -d "$HOME" ] && [ -z "${MISE_GLOBAL_CONFIG_ROOT:-}" ]; then sleep 60; fi
@@ -126,7 +127,9 @@ echo "ran as $(basename "$0") home=$HOME root=${MISE_GLOBAL_CONFIG_ROOT:-none}${
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	check := `for h in /nonexistent/x /tmp ""; do echo "[$h]"; env -i HOME="$h" timeout 10 /usr/local/bin/kranfaketool; echo "rc=$?"; done; echo "[unset]"; env -i timeout 10 /usr/local/bin/kranfaketool; echo "rc=$?"; echo "[loop]"; env -i HOME=/tmp FAKE_LOOP=1 timeout 10 /usr/local/bin/kranfaketool; echo "rc=$?"; echo "[nest]"; env -i HOME=/tmp FAKE_NEST=1 timeout 10 /usr/local/bin/kranfaketool; echo "rc=$?"`
+	// One stream: Docker carries stdout and stderr apart, so their order
+	// in one string is not kept (review of f5cd6a5, F-7).
+	check := `exec 2>&1; for h in /nonexistent/x /tmp ""; do echo "[$h]"; env -i HOME="$h" timeout 10 /usr/local/bin/kranfaketool; echo "rc=$?"; done; echo "[unset]"; env -i timeout 10 /usr/local/bin/kranfaketool; echo "rc=$?"; echo "[loop]"; env -i HOME=/tmp FAKE_LOOP=1 timeout 10 /usr/local/bin/kranfaketool; echo "rc=$?"; echo "[nest]"; env -i HOME=/tmp FAKE_NEST=1 timeout 10 /usr/local/bin/kranfaketool; echo "rc=$?"`
 	args := []string{"run", "--rm", "--pull", "never", "--network", "none", "--label", "kran.ns=kran-test",
 		"--user", "0", "--entrypoint", "/bin/sh", "-v", initPath + ":/kr-init:ro", "-v", fake + ":/usr/local/bin/mise:ro",
 		"-e", "KRAN_INIT_UID=1000", "-e", "KRAN_INIT_GID=1000", "-e", "KRAN_INIT_SHIMS=kranfaketool",

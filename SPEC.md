@@ -3301,14 +3301,28 @@ cache, as an older target does.
   `.nvmrc`/`.node-version`, `.python-version`, `go.mod`, `packageManager`,
   `engines`; a pin the origin's version satisfies keeps that exact version).
   The repo's own mise config, read by mise itself, wins over the global one.
-  **Every tool of that config is installed before the job's command runs**:
-  kran-init looks at each tool's install directory in `kran-tools` (no mise
-  call; nothing more when all are there: measured 2026-12-02 on two nodes,
-  a job naming five installed tools starts within the noise of before, at
-  most about 0.03 s later) and installs what is missing (a version the cache
-  trim removed, a half install with mise's `incomplete` marker) in one `mise
-  install` as the job's user, bounded to 15 minutes, under the cache lock
-  the job holds from then on (§6.2: the trim never runs beside it). A tool
+  **A tool of that config the cache trim removed is installed again before
+  the job's command runs**: kran-init looks at each tool's install
+  directory in `kran-tools` (no mise call; nothing more when all are there:
+  measured 2026-12-02 on two nodes, a job naming five installed tools
+  starts within the noise of before, at most about 0.03 s later). A tool
+  whose `installs/<tool>/` directory exists was installed on this node
+  before (the trim removes versions, never that directory); one of those
+  whose version is missing (removed by the trim, or a half install with
+  mise's `incomplete` marker) is installed in one `mise install` as the
+  job's user, under the cache lock the job holds from then on (§6.2: the
+  trim never runs beside it). A tool never installed on the node is left
+  to its first use, through its shim: a job that needs none of the tools
+  never pays a cold install (review of f5cd6a5: measured cold, the origin's
+  eight tools took 285 s, 280 s of it rust, and 2.2 GB, also for a job that
+  used none). mise's output is passed on line by line (`kran: mise: …`) and
+  a line says each minute the install is silent (`kran: still installing …
+  (60 s)`), so a placed job is never silent long enough for the land gate's
+  cancel of a silent job (10 minutes); the install is bounded to 15
+  minutes, TERM then KILL 30 s after to mise's whole process group. Without
+  the cache lock (a full trim held it longer than the job waits) nothing
+  is installed: the trim may run beside, so every tool installs on first
+  use instead. The wait for the lock says itself each minute too. A tool
   that cannot be installed is said on one line (`kran: could not install
   python 3.11 for this job; a command that uses it tries again (<mise's
   line>)`) and the job runs: a job that never uses it must not fail. A job
@@ -3316,8 +3330,10 @@ cache, as an older target does.
   installs only its own tool, and mise gives a tool's children (a `go test`
   started through the go shim) only the installed tools on `PATH`, so a Go
   test on a node where the trim had removed python found python3 only as
-  its bare shim. The cost: a tool of the origin that no job on the node uses
-  is installed again by the first job after each trim that removed it.
+  its bare shim. Not covered: a tool never installed on the node is
+  installed by the first command that uses it, during that command (mise's
+  progress line on its stderr, about 10 s for python), so a timing- or
+  output-comparing test can still go red there once.
   `PATH` starts with a shim for each binary of those tools only (`node`,
   `npm`, `go`, `python3`, …); a shim runs the tool from the volume (~10 ms),
   and installs its version first if it is missing all the same (mise locks
@@ -3337,7 +3353,19 @@ cache, as an older target does.
   the wrapper; the wrapper then goes on along `PATH` past kran's own
   wrappers, as mise did past its links (`system` python is the image's
   `/usr/bin/python3`), and ends 127 with "mise has no <tool> for this job"
-  when that program runs the tool by `PATH` again in the same process. mise's own shim directory is not on `PATH`, so
+  when that program runs the tool by `PATH` again in the same process. The
+  same process back in the wrapper is also the real tool, which mise
+  started in it, running its own name by `PATH` with the shims ahead of
+  its install (review of f5cd6a5, F-1: a python that re-execs `python3`
+  got the image's 3.13 instead of the job's 3.12 without a word), so the
+  wrapper first asks `mise which <tool>` and runs what it names when that
+  is a real program (not kran's wrapper, not mise); only otherwise does it
+  go on along `PATH`. Kran's wrappers are skipped under any spelling of
+  their directory (`kran//shims`, `shims/.`: the same file, F-5). Note
+  (F-6): in that case mise reads the job's config once more; a call with a
+  cleared environment in a tree whose config says `system`, with no such
+  program, fails after mise's read (3-11 s measured) where it failed at
+  once before. mise's own shim directory is not on `PATH`, so
   a tool neither the origin nor the repo has is "not found", never "No
   version is set". Pinned tools kran has no shims for run via `mise exec
   tool@ver --`. Caches in volume `kran-cache` (GOCACHE, GOMODCACHE, pnpm
