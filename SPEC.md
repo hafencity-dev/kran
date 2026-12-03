@@ -4360,7 +4360,12 @@ held room to jobs outside the class while no job of the class needs it
   take and what it keeps for one more (`hold_loans.beside`: `room`, `kept`,
   `class_at_once`); `kran status`: `… beside the class's running job it
   lends 6.8 cpus, 11.5 GiB more of the held room, keeping none for a second
-  one (class_at_once = 1: a second ends loans as the first does)`. A waiting
+  one (class_at_once = 1: a second ends loans as the first does)`. Short
+  probes of the class are jobs of it: under `class_at_once = 1` a probe
+  arriving beside a running walls job ends a loan (on devmac about twice a
+  week, by the week measured; the loan starts again and its hold-eviction
+  count rises). Only 1 or 2 are accepted (an explicit 0 is refused), and 1
+  only with `lend_to_restartable` (it would do nothing without it). A waiting
   job's reason names the kept room and the setting that lends it. The key
   pins the machine to this version or newer (an older daemon refuses an
   unknown key and does not start): remove it before going back. Every connected linked

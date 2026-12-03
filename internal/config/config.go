@@ -134,10 +134,11 @@ type HoldConfig struct {
 	LendMaxRun        string `toml:"lend_max_run"`
 	LendAfterQuiet    string `toml:"lend_after_quiet"`
 	// ClassAtOnce is how many jobs of the class run here at once (SPEC
-	// §6.12): 0 (unset) or 2 keeps room for one more side of the class
+	// §6.12): nil (unset) or 2 keeps room for one more side of the class
 	// from loans while one runs; 1 lends all the held room a running job
-	// of the class leaves.
-	ClassAtOnce int `toml:"class_at_once,omitempty"`
+	// of the class leaves. A pointer, so an explicit 0 is told from unset
+	// (and refused).
+	ClassAtOnce *int `toml:"class_at_once,omitempty"`
 	// PreferElsewhere: while a job of the class runs here, a job outside
 	// it goes to another machine where it fits as well; it still runs
 	// here when it fits nowhere else (SPEC §6.12). Off by default.
@@ -156,7 +157,7 @@ func (h HoldConfig) Lend() *proto.HoldLend {
 	if d, err := time.ParseDuration(h.LendAfterQuiet); err == nil && h.LendAfterQuiet != "" {
 		l.Quiet = d.Seconds()
 	}
-	if h.ClassAtOnce == 1 {
+	if h.ClassAtOnce != nil && *h.ClassAtOnce == 1 {
 		l.ClassAtOnce = 1
 	}
 	return l
@@ -469,8 +470,14 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("accept.hold.for: %q is not a term; use \"key\", \"key=value\" (a job label) or \"owner:<kind or id>\"", t))
 			}
 		}
-		if h.ClassAtOnce < 0 || h.ClassAtOnce > proto.DefaultHoldClassAtOnce {
-			errs = append(errs, fmt.Errorf("accept.hold.class_at_once = %d: use 1 (the class runs one job at a time here: all the held room a running one leaves is lent) or 2 (room for one more is kept from loans, the default)", h.ClassAtOnce))
+		// class_at_once: 1 or 2 only (an explicit 0 is not "unset"), and
+		// 1 only where the hold lends: without lend_to_restartable it would
+		// do nothing, and its owner expects loans beside the class.
+		if n := h.ClassAtOnce; n != nil && *n != 1 && *n != proto.DefaultHoldClassAtOnce {
+			errs = append(errs, fmt.Errorf("accept.hold.class_at_once = %d: use 1 (the class runs one job at a time here: all the held room a running one leaves is lent) or 2 (room for one more is kept from loans, the default), or remove the line", *n))
+		}
+		if n := h.ClassAtOnce; n != nil && *n == 1 && !h.LendToRestartable {
+			errs = append(errs, errors.New("accept.hold.class_at_once = 1 does nothing while the hold lends nothing: set lend_to_restartable = true as well, or remove the line"))
 		}
 		for _, d := range []struct{ key, v string }{{"accept.hold.lend_max_run", h.LendMaxRun}, {"accept.hold.lend_after_quiet", h.LendAfterQuiet}} {
 			if d.v == "" {
