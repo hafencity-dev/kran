@@ -2,8 +2,10 @@ package execenv
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -36,6 +38,11 @@ func (e *captureEngine) serve(w http.ResponseWriter, r *http.Request) {
 	if m := capVersioned.FindStringSubmatch(p); m != nil {
 		p = m[1]
 	}
+	// The body is read before any answer, as dockerd decodes it first: an
+	// answer sent before the body was read made the proxy's write of the
+	// rest fail (review of 1c278f1, R2-2).
+	body, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	e.mu.Lock()
 	e.calls = append(e.calls, r.Method+" "+p+"?"+r.URL.RawQuery)
 	e.mu.Unlock()
@@ -240,14 +247,7 @@ func TestTheRealCLIsAttachesAreWhatMarksForeground(t *testing.T) {
 		before := len(eng.snapshot())
 		var outs []string
 		for _, a := range s.args {
-			out := run(a...)
-			if strings.Contains(out, ": EOF") {
-				// Seen with Compose against this fake now and then: the
-				// connection ended before an answer. Once more, and said.
-				t.Logf("%s: %q ended with EOF; once more", s.name, a)
-				out = run(a...)
-			}
-			outs = append(outs, out)
+			outs = append(outs, run(a...))
 		}
 		calls := eng.snapshot()[before:]
 		var created []string

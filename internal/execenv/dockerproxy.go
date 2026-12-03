@@ -768,6 +768,11 @@ func proxyDockerConnRec(c net.Conn, upstream string, maps []dockerMap, score int
 		defer rec.note("detach", ref)
 	}
 	if err := req.Write(up); err != nil {
+		// The engine may have answered before it read the whole body (an
+		// error: a wrong API version, an authz plugin's denial, an unknown
+		// route) and closed: that answer is in the socket, and the client
+		// gets it instead of an EOF (review of 1c278f1, R2-2).
+		passEarlyAnswer(c, up, req)
 		return
 	}
 	if rewritesResponse(maps, req) {
@@ -791,6 +796,23 @@ func proxyDockerConnRec(c net.Conn, upstream string, maps []dockerMap, score int
 		}
 	}()
 	io.Copy(c, up)
+}
+
+// earlyAnswerWait bounds the read of an answer the engine sent before the
+// proxy's write of the request failed.
+const earlyAnswerWait = 2 * time.Second
+
+// passEarlyAnswer passes on an answer the engine sent before the request was
+// written whole; nothing when there is none.
+func passEarlyAnswer(c, up net.Conn, req *http.Request) {
+	up.SetReadDeadline(time.Now().Add(earlyAnswerWait))
+	resp, err := http.ReadResponse(bufio.NewReader(up), req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	resp.Close = true
+	resp.Write(c)
 }
 
 func proxyError(c net.Conn, code int, msg string) {
