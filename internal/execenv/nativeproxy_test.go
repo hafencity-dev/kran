@@ -73,12 +73,44 @@ func TestANativeJobGetsItsOwnDockerSocketUnlessItNamesOne(t *testing.T) {
 		env  map[string]string
 		vars []string
 	}{
-		"DOCKER_HOST":       {nil, []string{"DOCKER_HOST=unix:///run/user/1000/docker.sock"}},
+		"DOCKER_HOST":       {nil, []string{"DOCKER_HOST=tcp://127.0.0.1:2375"}},
 		"DOCKER_CONTEXT":    {nil, []string{"DOCKER_CONTEXT=rootless"}},
 		"KRAN_DOCKER_PROXY": {map[string]string{"KRAN_DOCKER_PROXY": "off"}, nil},
 	} {
 		if nd := e.m.nativeDockerFor(req(c.env), c.vars, dir); nd != nil {
 			t.Errorf("%s: %+v, want none", name, nd)
+		}
+	}
+	// A DOCKER_HOST that is no engine of this host is not the job's own
+	// (review of eeecbf2, N-1): an outer native job's socket, which a
+	// nested `kran run` forwards, or a unix socket that is not here.
+	outer := filepath.Join(e.m.l.jobsDir(), "outer", "docker.sock")
+	os.MkdirAll(filepath.Dir(outer), 0o700)
+	oln, err := net.Listen("unix", outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oln.Close()
+	for name, v := range map[string]string{
+		"an outer job's socket": "DOCKER_HOST=unix://" + outer,
+		"a socket not here":     "DOCKER_HOST=unix:///nonexistent/kran-test/docker.sock",
+		"a file, not a socket":  "DOCKER_HOST=unix://" + filepath.Join(dir, "plain"),
+	} {
+		os.WriteFile(filepath.Join(dir, "plain"), nil, 0o600)
+		if nd := e.m.nativeDockerFor(req(nil), []string{v}, dir); nd == nil {
+			t.Errorf("%s (%s): no socket of its own", name, v)
+		}
+	}
+	// An engine of this host the job names stays its own.
+	own := filepath.Join(t.TempDir(), "engine.sock")
+	eln, err := net.Listen("unix", own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eln.Close()
+	for _, v := range []string{"DOCKER_HOST=unix://" + own, "DOCKER_HOST=tcp://127.0.0.1:2375"} {
+		if nd := e.m.nativeDockerFor(req(nil), []string{v}, dir); nd != nil {
+			t.Errorf("%s: %+v, want none", v, nd)
 		}
 	}
 	e.m.rtMu.Lock()
@@ -238,6 +270,20 @@ func TestANativeJobsForegroundContainerEndsWithIt(t *testing.T) {
 		out, errOut := output(t, p)
 		t.Fatalf("the job ended before its create reached the engine: %+v\n%s\n%s", x, out, errOut)
 	}
+	// The cancel comes once its attach reached the engine (the proxy notes
+	// it before it passes it on): before that the container is not yet the
+	// job's foreground work, and is rightly left running.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		e.eng.mu.Lock()
+		n := len(e.eng.attaches)
+		e.eng.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the job's attach did not reach the engine in 10 s")
+		}
+	}
 	p.Signal("TERM")
 	exit := <-ended
 	e.eng.mu.Lock()
@@ -268,5 +314,58 @@ func TestANativeJobSaysSoWhenItsSocketCannotBeServed(t *testing.T) {
 	if exit.Code != 0 || out != "host=none\n" ||
 		!strings.HasPrefix(errOut, "kran: the job's own Docker socket could not be served (") || !strings.Contains(errOut, "do not end with the job\n") {
 		t.Fatalf("exit %+v out %q err %q", exit, out, errOut)
+	}
+}
+
+// The job's socket is the job's alone: 0600, its owner's (review of
+// eeecbf2, N-6).
+func TestANativeJobsSocketIsItsOwnersAlone(t *testing.T) {
+	_, api := newLeftEngine(t)
+	dir := t.TempDir()
+	s := &supervisor{dir: dir, spec: superSpec{JobID: "j1", NativeDocker: &nativeDocker{Listen: filepath.Join(dir, "docker.sock"), Upstream: api.sock}}, logf: t.Logf}
+	if note := s.startNativeDocker(); note != "" {
+		t.Fatal(note)
+	}
+	defer s.nativeLn.Close()
+	fi, err := os.Stat(filepath.Join(dir, "docker.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the job's socket: %v", fi.Mode())
+	}
+}
+
+// A native job's record longer than its bound keeps its newest lines: the
+// container still running at the end is its last attach after 8,000
+// foreground runs (review of eeecbf2, N-2, as R2-1 for container jobs).
+func TestANativeJobsLongRecordKeepsItsNewestAttaches(t *testing.T) {
+	e := newLeftEnv(t)
+	e.eng.add(&fakeCtr{id: "fg90000000000001", name: "measure-8001", labels: map[string]string{createdByLabel: "j-long"}, running: true})
+	dir := filepath.Join(t.TempDir(), "j-long")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var rec strings.Builder
+	for i := 0; i < 8000; i++ {
+		id := fmt.Sprintf("%064x", i)
+		rec.WriteString("attach " + id + "\ndetach " + id + "\n")
+	}
+	rec.WriteString("attach fg90000000000001\n")
+	os.WriteFile(filepath.Join(dir, attachFile), []byte(rec.String()), 0o600)
+	if b, err := readAttachRecord(filepath.Join(dir, attachFile)); err != nil || len(b) > attachRecordMax || !strings.HasPrefix(string(b), "attach ") && !strings.HasPrefix(string(b), "detach ") {
+		t.Fatalf("read %d bytes (%v), starting %q", len(b), err, b[:min(len(b), 20)])
+	}
+	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "docker.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	s := &supervisor{dir: dir, spec: superSpec{JobID: "j-long", KillGrace: time.Second, NativeDocker: &nativeDocker{Upstream: e.m.dk.api.sock}}, logf: t.Logf, nativeLn: ln}
+	s.endJobContainers()
+	e.eng.mu.Lock()
+	defer e.eng.mu.Unlock()
+	if e.eng.ctrs["fg90000000000001"].running {
+		t.Fatalf("the newest attach's container still runs; stops %v", e.eng.stops)
 	}
 }

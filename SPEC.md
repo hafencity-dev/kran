@@ -3853,15 +3853,28 @@ cache, as an older target does.
 * *A native job's own Docker socket.* A native job's docker CLI reached the
   engine directly, so the rule above could not see its containers. Now the
   native job's supervisor serves kran's proxy on `jobs/<id>/docker.sock`
-  (0600), upstream the engine kran itself uses, and hands it to the job as
+  (0600), upstream the engine kran itself uses (kran's resolution: the
+  daemon's `DOCKER_HOST`, then its context, then the well-known sockets;
+  not the job CLI's, so on a node whose kran unit sets a `DOCKER_HOST` its
+  jobs did not, native jobs move to kran's engine: review of eeecbf2, N-4),
+  and hands it to the job as
   `DOCKER_HOST` (`DOCKER_CONTEXT` cleared); testcontainers' reaper gets the
   engine's own socket (`TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE`, unless the
   job set one), as it must outlive the job's socket. The record and the end
   rule above apply: the proxy writes the job's record in its job dir
   (`jobs/<id>/attached`), where the end reads it and the node's other jobs
-  read it as this job's holds. It is not given to a job that names its own engine
-  (`DOCKER_HOST` or `DOCKER_CONTEXT` in its environment) or asks for none
-  (`KRAN_DOCKER_PROXY=off`, forwarded with `--env`). It fails open: where the
+  read it as this job's holds (its newest 1 MiB, from a whole line, as a
+  container job's: N-2). Labelled, a native job's containers also enter
+  the naming of containers left over a day and `kran trim
+  --left-containers` (only when asked; kept ones excluded), as container
+  jobs' always did: a detached one without a restart policy (a `run -d`
+  qdrant) is named a day after its job (N-3). It is not given to a job
+  that names its own engine (`DOCKER_HOST` naming an engine of this host,
+  or `DOCKER_CONTEXT`, in its environment) or asks for none
+  (`KRAN_DOCKER_PROXY=off`, forwarded with `--env`). A `DOCKER_HOST` that
+  is no engine of this host does not count: a socket under kran's jobs
+  dir (an outer native job's, which a nested `kran run` forwards) or a
+  unix socket that is not here; the job gets its own socket (N-1). It fails open: where the
   socket cannot be served the job runs as before and its stderr says so on
   one line; a request the proxy cannot read or label (two spellings of
   `Labels`, a bind of the container path's `/kran/tmp`) goes on as the job

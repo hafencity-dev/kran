@@ -1384,7 +1384,7 @@ func (s *supervisor) otherAttaches(api *dockerAPI) map[string]attaches {
 			if !e.IsDir() || e.Name() == s.spec.JobID || !supervisorAlive(dir) {
 				continue
 			}
-			if b, err := os.ReadFile(filepath.Join(dir, attachFile)); err == nil {
+			if b, err := readAttachRecord(filepath.Join(dir, attachFile)); err == nil {
 				out[e.Name()] = parseAttaches(b)
 			}
 		}
@@ -1424,7 +1424,7 @@ func (s *supervisor) endJobContainers() {
 	default:
 		return
 	}
-	own, _ := os.ReadFile(filepath.Join(s.dir, attachFile))
+	own, _ := readAttachRecord(filepath.Join(s.dir, attachFile))
 	for _, r := range endJobContainers(context.Background(), api, s.spec.JobID, s.spec.KillGrace, parseAttaches(own), s.otherAttaches(api)) {
 		switch {
 		case r.Stopped:

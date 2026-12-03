@@ -39,13 +39,20 @@ type nativeDocker struct {
 }
 
 // nativeDockerFor says whether a native job gets its own socket: kran knows
-// a local engine, and the job named none of its own nor asked for none.
+// a local engine, and the job named none of its own nor asked for none. A
+// DOCKER_HOST that is no engine of this host does not count as the job's
+// own (review of eeecbf2, N-1): a socket in kran's jobs dir (the one a
+// native job gives its children, which a nested `kran run` forwards: its
+// containers would be the outer job's), or a unix socket that is not here.
 func (m *manager) nativeDockerFor(req *StartRequest, env []string, dir string) *nativeDocker {
 	if strings.EqualFold(req.Spec.Env["KRAN_DOCKER_PROXY"], "off") {
 		return nil
 	}
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "DOCKER_HOST=") || strings.HasPrefix(kv, "DOCKER_CONTEXT=") {
+		if v, ok := strings.CutPrefix(kv, "DOCKER_HOST="); ok && !m.strayDockerHost(v) {
+			return nil
+		}
+		if strings.HasPrefix(kv, "DOCKER_CONTEXT=") {
 			return nil
 		}
 	}
@@ -57,6 +64,21 @@ func (m *manager) nativeDockerFor(req *StartRequest, env []string, dir string) *
 		dir = m.tun.nativeSockDir
 	}
 	return &nativeDocker{Listen: filepath.Join(dir, "docker.sock"), Upstream: dk.sock, HostSocket: dk.hostSocket()}
+}
+
+// strayDockerHost: v (a DOCKER_HOST) names no engine of this host: a unix
+// socket under kran's jobs dir, or one that is not a socket here.
+func (m *manager) strayDockerHost(v string) bool {
+	p, ok := strings.CutPrefix(v, "unix://")
+	if !ok || p == "" {
+		return false
+	}
+	p = filepath.Clean(p)
+	if strings.HasPrefix(p, filepath.Clean(m.l.jobsDir())+string(filepath.Separator)) {
+		return true
+	}
+	fi, err := os.Stat(p)
+	return err != nil || fi.Mode()&os.ModeSocket == 0
 }
 
 // startNativeDocker serves the job's socket and points the job's
