@@ -598,7 +598,7 @@ func (m *manager) cacheStatus() *proto.CacheStatus {
 	}
 	cs := &proto.CacheStatus{Used: r.After, Budget: r.Budget, DiskFree: r.Free, DiskTotal: r.Total,
 		Reserve: r.Reserve, Reclaimed: r.Reclaimed, At: m.ct.reportAt.UTC(),
-		Deletable: r.Deletable, Scanned: r.Scanned}
+		Deletable: r.Deletable, Scanned: r.Scanned, ScratchRemoved: r.ScratchRemoved, ScratchBytes: r.ScratchBytes}
 	if r.Total > 0 {
 		cs.Floor, cs.Margin = m.floorFor(r.Total), m.trimMargin(r.Total)
 	}

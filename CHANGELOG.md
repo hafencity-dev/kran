@@ -4,6 +4,12 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A job's scratch in the shared container home goes a day after its last change (SPEC §6.8)
+- On 2026-12-03 a review's mutation run, cut at its bound before its own cleanup, left its scratch (`rv-lrb-m5Gwi2`, 1.2 GB) at the top of the shared container home on lk-land-01, where nothing removed it: the full cache pass deleted only the home's `.cache/*` and `.npm/_cacache`, so it counted against the cache budget for good. A census of two nodes' homes the same day: 3.6 and 6.6 GB of dot entries (tool caches and state, reused on purpose), and two job scratch folders, both of that day.
+- Now a full cache pass (never a live one, so never beside a running container job) removes a top-level folder of the shared home that is no dot entry, owned by the jobs' user, quiet for 24 hours, not on kran's job `PATH` (`go`) and without `.kran-keep`. The trim's report counts them (`caches.scratch_removed`, `scratch_bytes`, added; an older node sends none), and `kran doctor` says so beside what the trim reclaimed. Dot entries stay as before. SPEC says that `$HOME` is shared and persistent and scratch belongs in `$TMPDIR`; docs/config.md suggests `fresh_home_for` for review and mutation runs.
+- Not at a job's end: every job writes there as the same user at once, so no write can be told as one job's.
+- Tests: `TestTrimRemovesJobScratchFromTheSharedHome`, `TestHomeOnPathComesFromTheJobsPath`, `TestCacheResult`.
+
 ### A working tree that moves under the sync is scanned again, and its failure is the tree's (SPEC §6.1)
 - On 2026-12-02 four jobs submitted at once from one working tree, which the caller was writing into, ended as kran failures (125): one "sync: open blob …: file changed since scan" and three "sync: open blob …: file does not exist", each with "and no other node can run it; rerun without --remote".
 - The three were kran's own race: every scan replaced the origin's map of a tree's blobs, so a later job's scan took the blobs of an earlier job still sending them. Now the origin keeps what the last 8 scans of a tree saw (each blob checked against its file's size and time when opened, as before).
