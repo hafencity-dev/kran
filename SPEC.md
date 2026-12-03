@@ -1045,7 +1045,7 @@ another directory and goes only with `--print-spec`.
   cache and npx dir, the uv and pip caches as a whole, mise's download
   cache, cargo's registry and git checkouts (never `cargo/bin`), the
   persistent home's `.cache/*` and `.npm/_cacache` (never anything else in
-  the home), and mise installs per tool version (with the version aliases
+  the home but jobs' scratch, below), and mise installs per tool version (with the version aliases
   pointing at them). Each is renamed into a trash directory first and
   deleted there, so an interrupted trim never leaves half an entry where a
   tool looks. A job killed while mise installs a tool version leaves a half
@@ -3399,7 +3399,24 @@ cache, as an older target does.
   a tool neither the origin nor the repo has is "not found", never "No
   version is set". Pinned tools kran has no shims for run via `mise exec
   tool@ver --`. Caches in volume `kran-cache` (GOCACHE, GOMODCACHE, pnpm
-  store, npm cache, uv cache, mise), trimmed to a budget (§6.2). Job = `docker run --rm --init --network
+  store, npm cache, uv cache, mise), trimmed to a budget (§6.2). **A
+  container job's `$HOME` is shared and persistent:** one folder of
+  `kran-cache` per machine, the same for every container job there, kept
+  after the job; its dot entries are the tools' caches and state that jobs
+  reuse on purpose. A job's scratch belongs in `$TMPDIR` (the job's own,
+  removed with it) or under its workspace, never in `$HOME`. A folder a
+  job leaves at the top of the shared home whose name is no dot entry (its
+  scratch: on 2026-12-03 a review's mutation run that was cut before its
+  own cleanup left 1.2 GB) is removed by a full cache pass (only while no
+  container job holds the cache lock; never a live pass) when nothing in
+  it changed for 24 hours, it is owned by the jobs' user (never root's:
+  the folders Docker makes for a workspace mounted under `$HOME`), it is
+  not one kran puts on the job's `PATH` (`go`: `~/go/bin`) and it holds no
+  `.kran-keep`. The trim's report counts them (`caches.scratch_removed`,
+  `scratch_bytes`; `kran doctor` names them). A job's end does not remove
+  them: every job writes there as the same user at the same time, so no
+  write is any one job's. A job that must hand such a folder to a later
+  one across a day keeps it with `.kran-keep`. Job = `docker run --rm --init --network
   host --name kran-job-<id> --label kran.job=<id> [--memory <cap>] <CPU arguments, below>
   --shm-size <cap/2, 2 GiB uncapped> [--tmpfs /kran/tmp:rw,exec,nosuid,nodev,mode=1777,size=<n>] --ulimit nofile=65536:524288 (not on
   rootless Docker) -v <Docker's socket>:/run/kran/docker-host.sock -e …

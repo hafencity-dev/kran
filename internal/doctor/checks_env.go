@@ -71,6 +71,9 @@ func cacheResult(node string, cs *proto.CacheStatus) Result {
 	if cs.Reclaimed > 0 {
 		r.Detail += fmt.Sprintf("; the last trim reclaimed %s", gib(cs.Reclaimed))
 	}
+	if cs.ScratchRemoved > 0 {
+		r.Detail += fmt.Sprintf(", %d jobs' scratch folders (%s) of the shared home among it (quiet for a day; scratch belongs in $TMPDIR)", cs.ScratchRemoved, gib(cs.ScratchBytes))
+	}
 	floor := proto.DiskFloor(cs.DiskTotal)
 	if cs.Floor > 0 {
 		floor = cs.Floor

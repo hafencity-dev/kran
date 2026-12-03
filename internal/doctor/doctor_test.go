@@ -348,6 +348,13 @@ func TestCacheResult(t *testing.T) {
 	if ok.Level != OK || !strings.Contains(ok.Detail, "12.0 GiB of 20.0 GiB budget") || !strings.Contains(ok.Detail, "reclaimed 3.0 GiB") || !strings.Contains(ok.Detail, "keeps 25.0 GiB free") {
 		t.Errorf("%+v", ok)
 	}
+	if strings.Contains(ok.Detail, "scratch") {
+		t.Errorf("no scratch removed, but said: %+v", ok)
+	}
+	sc := cacheResult("lk-land-01", &proto.CacheStatus{Used: 12 << 30, Budget: 20 << 30, DiskFree: 40 << 30, DiskTotal: 100 << 30, Reclaimed: 2 << 30, ScratchRemoved: 1, ScratchBytes: 1 << 30})
+	if !strings.Contains(sc.Detail, "reclaimed 2.0 GiB, 1 jobs' scratch folders (1.0 GiB) of the shared home among it") {
+		t.Errorf("%+v", sc)
+	}
 	low := cacheResult("devmac", &proto.CacheStatus{Used: 12 << 30, Budget: 20 << 30, DiskFree: 5 << 30, DiskTotal: 100 << 30})
 	if low.Level != Warn || low.Fix == "" {
 		t.Errorf("%+v", low)

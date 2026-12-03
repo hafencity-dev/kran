@@ -117,6 +117,10 @@ type cacheReport struct {
 	// whatever a pass does is After less Deletable.
 	Deletable int64 `json:"deletable,omitempty"`
 	Scanned   bool  `json:"scanned,omitempty"`
+	// ScratchRemoved and ScratchBytes: the jobs' scratch folders the pass
+	// removed from the shared home, and their bytes (homeScratch).
+	ScratchRemoved int   `json:"scratch_removed,omitempty"`
+	ScratchBytes   int64 `json:"scratch_bytes,omitempty"`
 }
 
 // unitsSize is the bytes of all the entries a pass may delete.
@@ -138,6 +142,11 @@ type cacheUnit struct {
 	last time.Time // latest access or change of a file in it
 	mise bool      // a mise install: its version symlinks go with it
 	gone bool      // removed in this trim
+	// scratch: a top-level folder of the shared home that is no dot entry
+	// (homeScratch); uid is its owner, keep that it holds scratchKeepFile.
+	scratch bool
+	uid     uint32
+	keep    bool
 	// members: the paths that go together when the unit does, for a Go
 	// module version (its extracted directory and its cache/download
 	// files); empty: just path.
@@ -322,6 +331,43 @@ func cacheUnitDepth(tools bool, parts []string) int {
 	return 0
 }
 
+// The jobs' scratch in the shared home (SPEC §6.8, "the persistent
+// home"). A container job's $HOME is one folder of the cache volume,
+// shared by every container job on the node and kept; its dot entries are
+// the tools' caches and state that jobs reuse on purpose. A job that makes
+// its scratch at the top of $HOME (a folder whose name is no dot entry)
+// and is cut before its own cleanup leaves it there for good: on
+// 2026-12-03 a review's mutation run left 1.2 GB. No job's writes can be
+// told from another's there (one uid, one folder, jobs at once), so a job's
+// end cannot remove "what it made"; the full pass, which runs only while no
+// job holds the cache lock, removes such a folder once nothing in it has
+// changed for scratchQuiet, it is owned by the jobs' user (never root: the
+// folders Docker makes for a workspace mounted under $HOME), it is not one
+// kran puts on the job's PATH (homeOnPath: ~/go/bin, where `go install`
+// puts what a setup step installs) and it holds no scratchKeepFile.
+const (
+	scratchQuiet    = 24 * time.Hour
+	scratchKeepFile = ".kran-keep"
+)
+
+// homeOnPath: the top-level entries of a container job's home that kran
+// puts on its PATH (ctrPathFor).
+var homeOnPath = func() map[string]bool {
+	m := map[string]bool{}
+	for _, d := range strings.Split(ctrPathFor("/h", false), ":") {
+		if r, ok := strings.CutPrefix(d, "/h/"); ok {
+			m[strings.Split(r, "/")[0]] = true
+		}
+	}
+	return m
+}()
+
+// homeScratch: parts (relative to the cache root) lie in a top-level
+// folder of the shared home that is no dot entry and not on kran's PATH.
+func homeScratch(parts []string) bool {
+	return len(parts) >= 2 && parts[0] == "home" && !strings.HasPrefix(parts[1], ".") && !homeOnPath[parts[1]]
+}
+
 // cacheScan walks root: total bytes (hard links once) and its units.
 func cacheScan(root string, tools bool, seen map[[2]uint64]bool) (int64, map[string]*cacheUnit, error) {
 	onCacheScan(root)
@@ -352,6 +398,31 @@ func cacheScan(root string, tools bool, seen map[[2]uint64]bool) (int64, map[str
 			return nil
 		}
 		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if !tools && homeScratch(parts) {
+			key := filepath.Join(root, "home", parts[1])
+			u := units[key]
+			if u == nil {
+				u = &cacheUnit{path: key, root: root, scratch: true}
+				units[key] = u
+			}
+			u.size += size
+			switch {
+			case len(parts) == 2:
+				u.uid = st.Uid
+			case len(parts) == 3 && parts[2] == scratchKeepFile:
+				u.keep = true
+			}
+			// A change anywhere in it: a file's mtime or atime, a folder's
+			// mtime (an entry made or removed; listing changes only atime).
+			t := time.Unix(st.Mtim.Unix())
+			if at := time.Unix(st.Atim.Unix()); !d.IsDir() && at.After(t) {
+				t = at
+			}
+			if t.After(u.last) {
+				u.last = t
+			}
+			return nil
+		}
 		if !tools {
 			if gk, extracted, ok := goModVersionKey(parts); ok {
 				if !extracted && d.IsDir() {
@@ -453,6 +524,42 @@ type cacheTrimOpts struct {
 	// it frees up to (the reserve plus the trim margin, SPEC §6.2); 0 or
 	// less than the reserve: the reserve.
 	Aim int64
+	// JobUID is the uid the jobs run as, whose scratch a full pass removes
+	// (0: this process's).
+	JobUID uint32
+}
+
+// takeScratch moves the home's scratch folders out of units (they are no
+// cache entries and never go by the LRU).
+func takeScratch(units map[string]*cacheUnit) []*cacheUnit {
+	var out []*cacheUnit
+	for k, u := range units {
+		if u.scratch {
+			out = append(out, u)
+			delete(units, k)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].path < out[j].path })
+	return out
+}
+
+// removeScratch removes the scratch folders a full pass may (homeScratch's
+// rule): the number and the bytes it removed.
+func removeScratch(o cacheTrimOpts, list []*cacheUnit) (n int, bytes int64) {
+	uid := o.JobUID
+	if uid == 0 {
+		uid = uint32(os.Getuid())
+	}
+	for _, u := range list {
+		if o.Live || u.uid == 0 || u.uid != uid || u.keep || o.Now().Sub(u.last) < scratchQuiet {
+			continue
+		}
+		if err := removeCacheUnit(u); err == nil {
+			n++
+			bytes += u.size
+		}
+	}
+	return n, bytes
 }
 
 // heldBack: a file last used at last stays, because it was used too
@@ -545,6 +652,13 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 	if err != nil {
 		return rep, err
 	}
+	// The jobs' scratch in the shared home goes whatever the budget, in a
+	// full pass only (homeScratch).
+	usedBefore := used
+	if n, b := removeScratch(o, takeScratch(units)); n > 0 {
+		rep.ScratchRemoved, rep.ScratchBytes = n, b
+		used -= b
+	}
 	// Before a live pass drops what it may not delete: the figure is what a
 	// full pass could take, which the daemon weighs a pause for the budget by.
 	rep.Deletable, rep.Scanned = unitsSize(units), true
@@ -555,7 +669,8 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 			}
 		}
 	}
-	rep.Used, rep.After = used, used
+	rep.Used, rep.After = usedBefore, used
+	rep.Reclaimed = usedBefore - used
 	// short: below the floor, where even entries used just now go;
 	// tight: below the reserve the disk should keep free.
 	short, tight := free < rep.Floor, free < rep.Reserve
@@ -578,6 +693,7 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 		if used, units, err = scanCaches(o); err != nil {
 			return rep, err
 		}
+		takeScratch(units) // removed above, or kept by the rule
 		rep.Deletable = unitsSize(units)
 		if free, _, err = o.DiskSpace(o.Cache); err == nil {
 			short, tight = free < rep.Floor && !o.Live, free < aim
@@ -623,12 +739,12 @@ func trimCaches(ctx context.Context, o cacheTrimOpts) (cacheReport, error) {
 		dropTrimPlan(o)
 	}
 	rep.After = max(cur, 0)
-	rep.Reclaimed = used - rep.After
-	rep.Deletable = max(0, rep.Deletable-rep.Reclaimed)
+	rep.Deletable = max(0, rep.Deletable-(used-rep.After))
+	rep.Reclaimed = rep.Used - rep.After
 	if f, _, err := o.DiskSpace(o.Cache); err == nil {
 		rep.Free = f
 	}
-	rep.Futile = !o.Live && rep.Free < rep.Reserve && deletable-rep.Reclaimed <= 0
+	rep.Futile = !o.Live && rep.Free < rep.Reserve && deletable-(used-rep.After) <= 0
 	return rep, nil
 }
 

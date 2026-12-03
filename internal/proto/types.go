@@ -295,6 +295,11 @@ type CacheStatus struct {
 	// "the floor margin"); 0 from an older node.
 	Floor  int64 `json:"floor,omitempty"`
 	Margin int64 `json:"margin,omitempty"`
+	// ScratchRemoved and ScratchBytes: the jobs' scratch folders the last
+	// trim removed from the shared home (a top-level folder no dot entry,
+	// quiet for a day, SPEC §6.8); 0 from an older node.
+	ScratchRemoved int   `json:"scratch_removed,omitempty"`
+	ScratchBytes   int64 `json:"scratch_bytes,omitempty"`
 }
 
 // DiskHoldersMax is how many holders a runtime names.
