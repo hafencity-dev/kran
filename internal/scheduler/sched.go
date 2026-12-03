@@ -894,6 +894,13 @@ func (s *sched) Snapshot() Snapshot {
 		if name == s.opts.Origin && (holdLend(v.e.st) != nil || len(v.loans) > 0) {
 			open, why := s.holdLendState(now)
 			snap.HoldLoans = &proto.HoldLoans{Open: open, Why: why, Jobs: v.loansReport(), CountsUse: true}
+			if room, kept, ok := v.loanRoomNow(); ok && open && (v.classUse.CPUs > 0 || v.classUse.Mem > 0) {
+				n := proto.DefaultHoldClassAtOnce
+				if !holdLend(v.e.st).KeepsSide() {
+					n = 1
+				}
+				snap.HoldLoans.Beside = &proto.HoldBeside{Room: room, Kept: kept, ClassAtOnce: n}
+			}
 		}
 		var use proto.Resources
 		for _, a := range v.e.allocs {

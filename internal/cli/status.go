@@ -297,8 +297,19 @@ func holdLoanWords(n proto.NodeState) string {
 		}
 	case !h.Open && h.Why != "":
 		parts = append(parts, "held room not lent: "+h.Why)
-	case h.Open:
+	case h.Open && h.Beside == nil:
 		parts = append(parts, "held room lent to jobs that may be started again while the class is away")
+	}
+	if b := h.Beside; b != nil && h.Open {
+		// Beside a running job of the class (SPEC §6.12): what a new loan
+		// may still take, and why not more.
+		lends := fmt.Sprintf("beside the class's running job it lends %s cpus, %s more of the held room", fmtCPUs(b.Room.CPUs), humanBytes(b.Room.Mem))
+		if b.Kept.CPUs > 0 || b.Kept.Mem > 0 {
+			lends += fmt.Sprintf(" and keeps %s cpus, %s for one more job of the class (class_at_once = %d)", fmtCPUs(b.Kept.CPUs), humanBytes(b.Kept.Mem), b.ClassAtOnce)
+		} else {
+			lends += fmt.Sprintf(", keeping none for a second one (class_at_once = %d: a second ends loans as the first does)", b.ClassAtOnce)
+		}
+		parts = append(parts, lends)
 	}
 	if h.EvictedToday > 0 {
 		parts = append(parts, fmt.Sprintf("%d %s for the held class today", h.EvictedToday, plural(h.EvictedToday, "job ended", "jobs ended")))

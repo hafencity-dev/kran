@@ -34,18 +34,20 @@ func TestLoadPartialKeepsDefaults(t *testing.T) {
 
 func TestLoadErrorsAreHelpful(t *testing.T) {
 	cases := map[string]string{
-		"name = \"Bad Name\"\n":                                  "try \"bad-name\"",
-		"[submit]\nprefer = \"sometimes\"":                       "auto, local or remote",
-		"[accept]\nreserve_mem = \"lots\"":                       "invalid size",
-		"nme = \"x\"\n":                                          "unknown field",
-		"name = = 1":                                             "config.toml:1",
-		"[accept]\nrefuse = [\"has space\"]":                     "accept.refuse: \"has space\" is not a term",
-		"[accept]\ntake = [\"owner:\"]":                          "accept.take: \"owner:\" is not a term",
-		"[accept]\npause_from = [\"Not A Name\"]":                "accept.pause_from: \"Not A Name\" is not a machine name",
-		"[accept.hold]\ncpus = 4\n":                              "accept.hold.for is empty",
-		"[accept]\ncpu_cap = \"none\"":                           "accept.cpu_cap = \"none\": use \"share\"",
-		"[accept.hold]\nfor = [\"class=ci\"]\n":                  "accept.hold holds nothing",
-		"[accept.hold]\ncpus = 4\nmem = \"lots\"\nfor = [\"x\"]": "accept.hold.mem",
+		"name = \"Bad Name\"\n":                                      "try \"bad-name\"",
+		"[submit]\nprefer = \"sometimes\"":                           "auto, local or remote",
+		"[accept]\nreserve_mem = \"lots\"":                           "invalid size",
+		"nme = \"x\"\n":                                              "unknown field",
+		"name = = 1":                                                 "config.toml:1",
+		"[accept]\nrefuse = [\"has space\"]":                         "accept.refuse: \"has space\" is not a term",
+		"[accept]\ntake = [\"owner:\"]":                              "accept.take: \"owner:\" is not a term",
+		"[accept]\npause_from = [\"Not A Name\"]":                    "accept.pause_from: \"Not A Name\" is not a machine name",
+		"[accept.hold]\ncpus = 4\n":                                  "accept.hold.for is empty",
+		"[accept]\ncpu_cap = \"none\"":                               "accept.cpu_cap = \"none\": use \"share\"",
+		"[accept.hold]\nfor = [\"class=ci\"]\n":                      "accept.hold holds nothing",
+		"[accept.hold]\ncpus = 4\nmem = \"lots\"\nfor = [\"x\"]":     "accept.hold.mem",
+		"[accept.hold]\ncpus = 4\nfor = [\"x\"]\nclass_at_once = 3":  "accept.hold.class_at_once = 3: use 1",
+		"[accept.hold]\ncpus = 4\nfor = [\"x\"]\nclass_at_once = -1": "accept.hold.class_at_once = -1: use 1",
 	}
 	for body, want := range cases {
 		p := filepath.Join(t.TempDir(), "config.toml")
@@ -245,6 +247,23 @@ func TestHeldRoomKeysLoad(t *testing.T) {
 	h := c.Accept.Hold
 	if !h.Set() || h.CPUs != 12 || h.MemBytes() != 10<<30 || len(h.For) != 2 {
 		t.Fatalf("%+v", h)
+	}
+}
+
+// TestHoldClassAtOnceLoads: accept.hold.class_at_once = 1 travels in the
+// hold's lending rule; unset or 2, the rule keeps room for one more side of
+// the class (SPEC §6.12).
+func TestHoldClassAtOnceLoads(t *testing.T) {
+	for body, keeps := range map[string]bool{"": true, "class_at_once = 2\n": true, "class_at_once = 1\n": false} {
+		p := filepath.Join(t.TempDir(), "config.toml")
+		os.WriteFile(p, []byte("[accept.hold]\ncpus = 12\nfor = [\"class=ci\"]\nlend_to_restartable = true\n"+body), 0o600)
+		c, err := Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l := c.Accept.Hold.Lend(); l == nil || l.KeepsSide() != keeps {
+			t.Fatalf("%q: %+v, want keeps a side %v", body, l, keeps)
+		}
 	}
 }
 
