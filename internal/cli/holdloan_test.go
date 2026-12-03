@@ -41,3 +41,25 @@ func TestStatusShowsHoldLoans(t *testing.T) {
 		}
 	}
 }
+
+// Beside a running job of the class, kran status says what a new loan may
+// still take of the held room and what it keeps for one more job of the
+// class, with the setting that decides it (SPEC §6.12).
+func TestStatusShowsWhatIsLentBesideTheClass(t *testing.T) {
+	gib := int64(1) << 30
+	for _, tc := range []struct {
+		b    proto.HoldBeside
+		want string
+	}{
+		{proto.HoldBeside{Room: proto.Resources{CPUs: 6.8, Mem: 11 * gib}, ClassAtOnce: 1},
+			"beside the class's running job it lends 6.8 cpus, 11.0 GiB more of the held room, keeping none for a second one (class_at_once = 1: a second ends loans as the first does)"},
+		{proto.HoldBeside{Kept: proto.Resources{CPUs: 8, Mem: 12 * gib}, ClassAtOnce: 2},
+			"beside the class's running job it lends 0 cpus, 0 B more of the held room and keeps 8 cpus, 12.0 GiB for one more job of the class (class_at_once = 2)"},
+	} {
+		b := tc.b
+		got := holdLoanWords(proto.NodeState{HoldLoans: &proto.HoldLoans{Open: true, Beside: &b}})
+		if got != tc.want {
+			t.Fatalf("got  %q\nwant %q", got, tc.want)
+		}
+	}
+}

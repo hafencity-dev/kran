@@ -213,6 +213,7 @@ cpus = 0                      # CPUs every other job must leave free
 mem = ""                      # memory every other job must leave free, e.g. "10GiB"
 for = []                      # the class: the same terms as refuse/take
 prefer_elsewhere = false      # true: while a job of the class is booked here, jobs outside it go to another machine where they fit (here only when they fit nowhere else)
+# class_at_once = 2           # with lend_to_restartable: 1 = the class runs one job at a time here, so all the held room a running one leaves is lent (a second ends loans); 2 = room for one more is kept from loans (§6.12); setting it pins this machine to this version or newer
 [submit]
 prefer = "auto"               # auto | local | remote
 # scans_at_once = 2           # working trees scanned at once for jobs placed elsewhere (§6.7), read at daemon start; setting it pins this machine to this version or newer (see below), so it stays commented out and kran never writes it
@@ -4511,7 +4512,38 @@ held room to jobs outside the class while no job of the class needs it
   (as much as the running ones book, at most half the hold; a docs side
   beside walls), is lent to jobs that may be started again; a new class job
   ends them as any other time. Held whole for what cannot start, devmac's VM
-  stood idle beside waiting jobs on 2026-11-27. Every connected linked
+  stood idle beside waiting jobs on 2026-11-27.
+* `class_at_once` (1 or 2; unset: 2) says how many jobs of the class the
+  machine expects to run at once. 2 keeps the room for one more side from
+  loans while one runs, as above. 1 keeps none: while a job of the class
+  runs, the whole held room it leaves (`hold − class bookings − loan
+  bookings`) is lent, and a second job of the class ends loans at once as
+  the first does after a quiet time (admitted in the same call, its command
+  started once the loans it ended are gone). Lends still go only to jobs
+  that may be started again, within `lend_max_run`, and never beyond what
+  is left of the held room. The setting travels in the hold's lending rule
+  (`lend.class_at_once`, omitted for 2); an origin older than this keeps the
+  side, so it places fewer loans than the machine admits, never more. Why
+  (2026-12-03, devmac, `MEASURE` of the week before): the land gate ran one
+  job at a time for 99.91 % of the 86.6 hours it ran there (two at once for
+  4.7 minutes: a walls and a docs job that arrived in the same second, and
+  two 1-second probes), while the kept side (8 CPUs, 12 GiB beside walls of
+  a 16-CPU, 24 GiB hold) left a loan 0 GiB on average and ten jobs that may
+  be started again waited 2–22 minutes; none of the 106 loans ended for the
+  class that week was ended by a class job that came beside a running one.
+  While a job of the class runs, the machine says what a new loan may still
+  take and what it keeps for one more (`hold_loans.beside`: `room`, `kept`,
+  `class_at_once`); `kran status`: `… beside the class's running job it
+  lends 6.8 cpus, 11.5 GiB more of the held room, keeping none for a second
+  one (class_at_once = 1: a second ends loans as the first does)`. Short
+  probes of the class are jobs of it: under `class_at_once = 1` a probe
+  arriving beside a running walls job ends a loan (on devmac about twice a
+  week, by the week measured; the loan starts again and its hold-eviction
+  count rises). Only 1 or 2 are accepted (an explicit 0 is refused), and 1
+  only with `lend_to_restartable` (it would do nothing without it). A waiting
+  job's reason names the kept room and the setting that lends it. The key
+  pins the machine to this version or newer (an older daemon refuses an
+  unknown key and does not start): remove it before going back. Every connected linked
   machine must also say `knows_hold_loans`. A job
   that kept running over a restart or an upgrade of the daemon is judged by
   its facts (labels, pin, owner: the node's record of it keeps them since

@@ -1151,6 +1151,20 @@ type HoldLoans struct {
 	// loans use given back, on the host as well as in its VM (SPEC §6.12);
 	// false: an older node, which gives back only their bookings there.
 	CountsUse bool `json:"counts_use,omitempty"`
+	// Beside: while a job of the class runs there, what a new loan may
+	// still take of the held room (Room) and the room kept from loans for
+	// one more job of the class (Kept, zero where its hold says
+	// class_at_once = 1), SPEC §6.12. nil while no job of the class runs,
+	// or from an older node.
+	Beside *HoldBeside `json:"beside,omitempty"`
+}
+
+// HoldBeside is what a node lends of its held room beside a running job
+// of its class, and what it keeps for one more (SPEC §6.12).
+type HoldBeside struct {
+	Room        Resources `json:"room"`
+	Kept        Resources `json:"kept"`
+	ClassAtOnce int       `json:"class_at_once"`
 }
 
 // HoldLoan is one job on a node's held room: its ID there, its booking and

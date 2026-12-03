@@ -45,12 +45,26 @@ type AcceptHold struct {
 type HoldLend struct {
 	MaxRun float64 `json:"max_run_s"`
 	Quiet  float64 `json:"quiet_s"`
+	// ClassAtOnce is how many jobs of the class the machine expects to run
+	// at once (accept.hold.class_at_once, SPEC §6.12). 2 (also 0: unset, or
+	// a node older than this) keeps room for one more side of the class from
+	// loans while a job of the class runs; 1 lends all the held room a
+	// running job of the class leaves: a second one ends loans as the
+	// first does.
+	ClassAtOnce int `json:"class_at_once,omitempty"`
 }
+
+// KeepsSide reports whether, while a job of the class runs, room for one
+// more side of the class is kept from loans (SPEC §6.12).
+func (l *HoldLend) KeepsSide() bool { return l == nil || l.ClassAtOnce != 1 }
 
 // Defaults of [accept.hold] lend_max_run and lend_after_quiet (SPEC §6.12).
 const (
 	DefaultHoldLendMaxRun = 10 * 60
 	DefaultHoldLendQuiet  = 3 * 60
+	// DefaultHoldClassAtOnce is accept.hold.class_at_once unset: room for
+	// one more side of the class is kept from loans while one runs.
+	DefaultHoldClassAtOnce = 2
 )
 
 // AcceptJob is what a rule judges a job by.

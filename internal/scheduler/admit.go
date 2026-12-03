@@ -127,7 +127,8 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 		case !loanable(job.Spec.MayBorrow(), job.Spec.Req.HoldEvicted, est.Duration, holdLend(st)):
 			ak.loanWhy = "; this job is not one it lends that room to (it must be one that may be started again, estimated to end within the rule's bound, and ended there for the class fewer than 2 times)"
 		case !withinHold(book, v.loanRoom(held, st.AcceptRule.HeldFrom(facts)), st.AcceptRule.HeldFrom(facts)):
-			ak.loanWhy = beyondLoanRoom(book, v.loanRoom(held, st.AcceptRule.HeldFrom(facts)), st.AcceptRule.HeldFrom(facts))
+			hold := st.AcceptRule.HeldFrom(facts)
+			ak.loanWhy = beyondLoanRoom(book, v.loanRoom(held, hold), hold, v.sideReserve(hold))
 		case v.fits(rv, book.CPUs, book.Mem, free, false):
 			loan, held, ak = true, proto.Resources{}, free
 			reason = "admitted on held room, lent until a job of the class needs it"

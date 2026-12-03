@@ -526,7 +526,7 @@ func loanWords(j *sjob, c *cand) string {
 	case !st.HoldLoans.Open && st.HoldLoans.Why != "":
 		return "; it lends that room to no job now: " + st.HoldLoans.Why
 	case st.HoldLoans.Open && !c.v.self:
-		return beyondLoanRoom(proto.Resources{CPUs: c.cpu, Mem: c.mem}, c.v.loanRoom(c.held, c.hold), c.hold)
+		return beyondLoanRoom(proto.Resources{CPUs: c.cpu, Mem: c.mem}, c.v.loanRoom(c.held, c.hold), c.hold, c.v.sideReserve(c.hold))
 	}
 	return ""
 }
@@ -534,8 +534,9 @@ func loanWords(j *sjob, c *cand) string {
 // beyondLoanRoom names each dimension in which a job of own exceeds what
 // is left of the held room for a loan (withinHold), "" when none does: the
 // reason names the one that decides, CPUs too (2026-12-01: a job estimated
-// at 4.3 CPUs against a 4-CPU hold waited with a sentence about memory).
-func beyondLoanRoom(own, room, hold proto.Resources) string {
+// at 4.3 CPUs against a 4-CPU hold waited with a sentence about memory),
+// and the room kept for one more side of the class where some is (side).
+func beyondLoanRoom(own, room, hold, side proto.Resources) string {
 	var over []string
 	if hold.CPUs > 0 && own.CPUs > room.CPUs+1e-9 {
 		over = append(over, fmt.Sprintf("%s CPUs where a loan may take %s", fmtNum(own.CPUs), fmtNum(nonNeg(room.CPUs))))
@@ -546,8 +547,12 @@ func beyondLoanRoom(own, room, hold proto.Resources) string {
 	if len(over) == 0 {
 		return ""
 	}
-	return "; it lends that room, but this job counts " + strings.Join(over, ", and ") +
-		" (a loan never takes more than the held room: what is left of it, after what one more job of the class would take)"
+	why := " (a loan never takes more than the held room: what is left of it)"
+	if side.CPUs > 0 || side.Mem > 0 {
+		why = fmt.Sprintf(" (a loan never takes more than the held room: what is left of it, after what one more job of the class would take: %s CPUs, %s kept; accept.hold.class_at_once = 1 lends it)",
+			fmtNum(side.CPUs), fmtBytes(side.Mem))
+	}
+	return "; it lends that room, but this job counts " + strings.Join(over, ", and ") + why
 }
 
 // loansNamed names the loans of a view for a reason: "2 jobs on its held
@@ -642,12 +647,30 @@ func (v *nodeView) twins() []*nodeView {
 // what one more side of the class would take, as much as the running ones
 // book (a docs side beside walls), at most half the hold (it serves at
 // least two sides). Nothing while no class job runs: then the whole hold
-// lends, as before (SPEC §6.12).
+// lends, as before; nothing where the hold says its class runs one job at
+// a time (class_at_once = 1): a second one ends loans as the first does
+// (SPEC §6.12). On devmac the land gate ran one job at a time 99.9 % of
+// the 86.6 hours it ran in the week to 2026-12-03, and the kept room
+// (8 CPUs, 12 GiB beside walls) left nothing to lend.
 func (v *nodeView) sideReserve(hold proto.Resources) proto.Resources {
-	if v.classUse == (proto.Resources{}) {
+	if v.classUse == (proto.Resources{}) || !holdLend(v.e.st).KeepsSide() {
 		return proto.Resources{}
 	}
 	return proto.Resources{CPUs: math.Min(v.classUse.CPUs, hold.CPUs/2), Mem: min(v.classUse.Mem, hold.Mem/2)}
+}
+
+// loanRoomNow is what a loan may take of the node's held room now and the
+// room kept from loans for one more side of the class (SPEC §6.12): the
+// figures `kran status` says beside the hold. ok is false where the node
+// holds nothing.
+func (v *nodeView) loanRoomNow() (room, kept proto.Resources, ok bool) {
+	r := v.e.st.AcceptRule
+	if r == nil || r.Hold == nil {
+		return proto.Resources{}, proto.Resources{}, false
+	}
+	hold := proto.Resources{CPUs: r.Hold.CPUs, Mem: r.Hold.Mem}
+	held := proto.Resources{CPUs: math.Max(0, hold.CPUs-v.classUse.CPUs-v.loanUse.CPUs), Mem: max(0, hold.Mem-v.classUse.Mem-v.loanUse.Mem)}
+	return v.loanRoom(held, hold), v.sideReserve(hold), true
 }
 
 // loanRoom is what is left of the held room for a loan: the held room
