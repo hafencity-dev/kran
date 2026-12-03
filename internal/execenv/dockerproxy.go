@@ -733,12 +733,39 @@ func serveDockerProxyRec(ln net.Listener, upstream string, maps []dockerMap, sco
 // to ask opens a new connection, whose first request is parsed again.
 // Upgraded connections (attach, exec) carry no further requests.
 func proxyDockerConn(c net.Conn, upstream string, maps []dockerMap, score int, job, cpuset, parent string) {
-	proxyDockerConnRec(c, upstream, maps, score, job, cpuset, parent, nil)
+	proxyDockerConnWith(c, upstream, maps, score, job, cpuset, parent, nil, nil)
 }
 
 // proxyDockerConnRec is proxyDockerConn that notes an attach stream it
 // passes on in rec, and its end.
 func proxyDockerConnRec(c net.Conn, upstream string, maps []dockerMap, score int, job, cpuset, parent string, rec *attachRecord) {
+	proxyDockerConnWith(c, upstream, maps, score, job, cpuset, parent, rec, nil)
+}
+
+// serveDockerProxyNative serves a native job's own Docker socket: what the
+// job creates is labelled with it and its attaches go into rec (the job
+// dir's record), so its foreground containers end with it (jobctrend.go).
+// It never refuses what the engine would take: a create it cannot read or
+// label goes on as the job sent it, and unmarked is told (SPEC §6.8).
+func serveDockerProxyNative(ln net.Listener, upstream, job string, rec *attachRecord, unmarked func(error)) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
+			return
+		}
+		go proxyDockerConnWith(c, upstream, nil, 0, job, "", "", rec, unmarked)
+	}
+}
+
+// proxyDockerConnWith is proxyDockerConnRec; with unmarked (a native job's
+// proxy) a request kran cannot rewrite is passed on as it came, never
+// refused.
+func proxyDockerConnWith(c net.Conn, upstream string, maps []dockerMap, score int, job, cpuset, parent string, rec *attachRecord, unmarked func(error)) {
 	defer c.Close()
 	// A request kran cannot handle must not end the job's proxy (and with
 	// it the job's Docker): it ends this connection only.
@@ -754,9 +781,25 @@ func proxyDockerConnRec(c net.Conn, upstream string, maps []dockerMap, score int
 		return
 	}
 	defer up.Close()
+	var orig []byte
+	var origBody io.ReadCloser
+	if unmarked != nil && req.Method == http.MethodPost && req.Body != nil && (createContainerRe.MatchString(req.URL.Path) || createVolumeRe.MatchString(req.URL.Path)) {
+		// Kept to be passed on unchanged should the rewrite fail.
+		origBody = req.Body
+		orig, _ = io.ReadAll(io.LimitReader(origBody, maxRewriteBody+1))
+		req.Body = io.NopCloser(io.MultiReader(bytes.NewReader(orig), origBody))
+	}
+	contentLength := req.ContentLength
 	if err := rewriteRequestSet(maps, score, job, cpuset, parent, req); err != nil {
-		proxyError(c, http.StatusBadRequest, "kran: "+err.Error())
-		return
+		if unmarked == nil {
+			proxyError(c, http.StatusBadRequest, "kran: "+err.Error())
+			return
+		}
+		unmarked(err)
+		if origBody != nil {
+			req.Body = io.NopCloser(io.MultiReader(bytes.NewReader(orig), origBody))
+			req.ContentLength = contentLength
+		}
 	}
 	// One request per connection, also with an Upgrade header: where
 	// Docker upgrades it hijacks the connection and the stream belongs to

@@ -53,6 +53,8 @@ func TestMain(m *testing.M) {
 
 func helper(mode string, args []string) int {
 	switch mode {
+	case "dockerrun": // a foreground `docker run`: create attached through DOCKER_HOST, then wait
+		return helperDockerRun(args)
 	case "sleeper": // write pid, then sleep
 		os.WriteFile(args[0], []byte(strconv.Itoa(os.Getpid())), 0o644)
 		time.Sleep(time.Hour)

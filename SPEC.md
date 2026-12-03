@@ -3862,9 +3862,9 @@ cache, as an older target does.
   ask to attach too (review of 15dcf46, F-1). `docker logs -f`, a plain
   `docker start` and `compose up -d` attach nothing. A label cannot change
   after create, so the proxy keeps a record: `attach <ref>` when it passes
-  an attach on, `detach <ref>` when that connection ends. A native job has
-  no proxy and so no record (until native jobs get the proxy); kran's proxy
-  in a container job writes
+  an attach on, `detach <ref>` when that connection ends. A native job's
+  proxy (its own socket, below) writes the record in its job dir; kran's
+  proxy in a container job writes
   `/run/kran/docker/attached` in the job's container, and the supervisor
   copies it into the job dir through the engine (the archive API, as
   `docker cp`) before it
@@ -3905,10 +3905,12 @@ cache, as an older target does.
   0.1.12-359 does not know it and ignores it, and so never shows such a
   container as left over a day ago (review F-6).
   Not covered (review F-8):
-  - *Native jobs.* A native job's docker CLI reaches the engine without
-    kran's proxy: its containers carry no `kran.created_by`, so kran
-    neither records, stops nor names them, at once or after a day. (A
-    later change gives native jobs the proxy.)
+  - *Native jobs without their socket.* A native job whose own socket
+    could not be served, that names its own engine (`DOCKER_HOST`,
+    `DOCKER_CONTEXT`) or asks for none (`KRAN_DOCKER_PROXY=off`) reaches
+    the engine without kran's proxy: its containers carry no
+    `kran.created_by`, so kran neither records, stops nor names them, at
+    once or after a day.
   - *What bypasses the proxy.* An attach made past the job's proxy (a tool
     that dials the engine's socket by path, a `DOCKER_HOST` or `--context`
     the job sets) is not recorded; the container is then not the job's
@@ -3939,6 +3941,38 @@ cache, as an older target does.
     named at once. The node then knows no end for the job and takes the
     container's creation for it: the container is named a day after it was
     created, within the reaper's 10 minutes (review F-10).
+* *A native job's own Docker socket.* A native job's docker CLI reached the
+  engine directly, so the rule above could not see its containers. Now the
+  native job's supervisor serves kran's proxy on `jobs/<id>/docker.sock`
+  (0600), upstream the engine kran itself uses (kran's resolution: the
+  daemon's `DOCKER_HOST`, then its context, then the well-known sockets;
+  not the job CLI's, so on a node whose kran unit sets a `DOCKER_HOST` its
+  jobs did not, native jobs move to kran's engine: review of eeecbf2, N-4),
+  and hands it to the job as
+  `DOCKER_HOST` (`DOCKER_CONTEXT` cleared); testcontainers' reaper gets the
+  engine's own socket (`TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE`, unless the
+  job set one), as it must outlive the job's socket. The record and the end
+  rule above apply: the proxy writes the job's record in its job dir
+  (`jobs/<id>/attached`), where the end reads it and the node's other jobs
+  read it as this job's holds (its newest 1 MiB, from a whole line, as a
+  container job's: N-2). Labelled, a native job's containers also enter
+  the naming of containers left over a day and `kran trim
+  --left-containers` (only when asked; kept ones excluded), as container
+  jobs' always did: a detached one without a restart policy (a `run -d`
+  qdrant) is named a day after its job (N-3). It is not given to a job
+  that names its own engine (`DOCKER_HOST` naming an engine of this host,
+  or `DOCKER_CONTEXT`, in its environment) or asks for none
+  (`KRAN_DOCKER_PROXY=off`, forwarded with `--env`). A `DOCKER_HOST` that
+  is no engine of this host does not count: a socket under kran's jobs
+  dir (an outer native job's, which a nested `kran run` forwards) or a
+  unix socket that is not here; the job gets its own socket (N-1). It fails open: where the
+  socket cannot be served the job runs as before and its stderr says so on
+  one line; a request the proxy cannot read or label (two spellings of
+  `Labels`, a bind of the container path's `/kran/tmp`) goes on as the job
+  sent it, unlabelled: a native job's socket never refuses what the engine
+  would take. Not covered: a command that dials the engine past the socket
+  (its own `DOCKER_HOST`, `--context`, a tool that opens
+  `/var/run/docker.sock` by path).
 * *Containers jobs leave behind.* kran removes no other container a job
   created through its proxy by itself: the proxy sees only the create, and
   a later job may rely on a server an earlier one made. The node reads them every

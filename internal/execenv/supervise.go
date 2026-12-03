@@ -63,12 +63,16 @@ type supervisor struct {
 	// HandoverTTL after a hand-over mark), for the reason.
 	lostAfter atomic.Int64
 	logf      func(string, ...any)
-	lockF     *os.File
-	spool     *spoolWriter
-	evMu      sync.Mutex
-	evF       *os.File
-	ln        net.Listener
-	cg        *jobCgroup
+	// nativeLn serves a native job's own Docker socket; nativeNote is the
+	// line the job's stderr gets when it could not (nativeproxy.go).
+	nativeLn   net.Listener
+	nativeNote string
+	lockF      *os.File
+	spool      *spoolWriter
+	evMu       sync.Mutex
+	evF        *os.File
+	ln         net.Listener
+	cg         *jobCgroup
 
 	mu         sync.Mutex
 	cmd        *exec.Cmd     // running step, nil between steps
@@ -210,6 +214,10 @@ func (s *supervisor) run() int {
 		return 1
 	}
 
+	s.nativeNote = s.startNativeDocker()
+	if s.nativeLn != nil {
+		defer s.nativeLn.Close()
+	}
 	ev := event{Ev: "ready", PID: os.Getpid()}
 	if s.cg != nil {
 		ev.Cgroup = filepath.Dir(s.cg.dir)
@@ -491,6 +499,9 @@ func (s *supervisor) runStep(setup bool) stepResult {
 		s.event(event{Ev: "phase", State: proto.JobRunning, PID: cmd.Process.Pid, Container: name})
 	}
 	openGate()
+	if !setup && s.nativeNote != "" {
+		s.spool.write(proto.FrameStderr, []byte(s.nativeNote))
+	}
 
 	werr := cmd.Wait()
 	close(exited)
@@ -1373,7 +1384,7 @@ func (s *supervisor) otherAttaches(api *dockerAPI) map[string]attaches {
 			if !e.IsDir() || e.Name() == s.spec.JobID || !supervisorAlive(dir) {
 				continue
 			}
-			if b, err := os.ReadFile(filepath.Join(dir, attachFile)); err == nil {
+			if b, err := readAttachRecord(filepath.Join(dir, attachFile)); err == nil {
 				out[e.Name()] = parseAttaches(b)
 			}
 		}
@@ -1404,12 +1415,16 @@ func (s *supervisor) otherAttaches(api *dockerAPI) map[string]attaches {
 // endJobContainers stops the job's foreground containers that still run,
 // before the job's end is written: a rerun never meets them (jobctrend.go).
 func (s *supervisor) endJobContainers() {
-	d := s.spec.Docker
-	if d == nil || d.API == "" {
+	var api *dockerAPI
+	switch {
+	case s.spec.Docker != nil && s.spec.Docker.API != "":
+		api = newDockerAPI(s.spec.Docker.API)
+	case s.spec.NativeDocker != nil && s.nativeLn != nil:
+		api = newDockerAPI(s.spec.NativeDocker.Upstream)
+	default:
 		return
 	}
-	api := newDockerAPI(d.API)
-	own, _ := os.ReadFile(filepath.Join(s.dir, attachFile))
+	own, _ := readAttachRecord(filepath.Join(s.dir, attachFile))
 	for _, r := range endJobContainers(context.Background(), api, s.spec.JobID, s.spec.KillGrace, parseAttaches(own), s.otherAttaches(api)) {
 		switch {
 		case r.Stopped:

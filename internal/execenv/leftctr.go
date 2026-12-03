@@ -166,6 +166,7 @@ func (m *manager) scanLeft(ctx context.Context, api *dockerAPI, now time.Time) (
 		return nil, nil, err
 	}
 	listed := make(map[string]bool, len(cs))
+	records := map[string]attaches{} // each job's attach record, read once
 	var out []leftCtr
 	for _, c := range cs {
 		listed[c.ID] = true
@@ -206,9 +207,13 @@ func (m *manager) scanLeft(ctx context.Context, api *dockerAPI, now time.Time) (
 			if readJSON(filepath.Join(m.l.job(job), fileStatus), &exit) == nil {
 				lc.CreatorState = string(exit.State)
 			}
-			if b, err := os.ReadFile(filepath.Join(m.l.job(job), attachFile)); err == nil {
-				lc.foreground = parseAttaches(b).attached(in.ID, strings.TrimPrefix(in.Name, "/"))
+			a, ok := records[job]
+			if !ok { // once per job and scan, not per container
+				b, _ := readAttachRecord(filepath.Join(m.l.job(job), attachFile))
+				a = parseAttaches(b)
+				records[job] = a
 			}
+			lc.foreground = a.attached(in.ID, strings.TrimPrefix(in.Name, "/"))
 		}
 		if in.State.Running {
 			rctx, rcancel := context.WithTimeout(ctx, leftReadMax)

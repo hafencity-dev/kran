@@ -1,9 +1,12 @@
 package execenv
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -54,6 +57,35 @@ var jobCtrEndBudget = 45 * time.Second
 type attaches struct {
 	ever []string
 	open map[string]int
+}
+
+// readAttachRecord reads a record in a job dir: its newest attachRecordMax
+// bytes, from a whole line (as archiveFile for a container's; review of
+// eeecbf2, N-2: a native job's record grows by 144 bytes a foreground run).
+func readAttachRecord(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if fi.Size() <= attachRecordMax {
+		return io.ReadAll(io.LimitReader(f, attachRecordMax))
+	}
+	if _, err := f.Seek(fi.Size()-attachRecordMax, io.SeekStart); err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, attachRecordMax))
+	if err != nil {
+		return nil, err
+	}
+	if i := bytes.IndexByte(b, '\n'); i >= 0 {
+		b = b[i+1:]
+	}
+	return b, nil
 }
 
 func parseAttaches(b []byte) attaches {

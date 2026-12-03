@@ -79,6 +79,8 @@ type superSpec struct {
 	// CtlPath is the control socket (stdin, resize, signals).
 	CtlPath string      `json:"ctl_path"`
 	Docker  *dockerStep `json:"docker,omitempty"`
+	// NativeDocker: a native job's own Docker socket (nativeproxy.go).
+	NativeDocker *nativeDocker `json:"native_docker,omitempty"`
 	// Slot is recorded so a restarted daemon knows which slot the job holds.
 	Slot proto.SlotRef `json:"slot"`
 	// DiskPaths are host paths on the disks the job writes to; DiskExec,
