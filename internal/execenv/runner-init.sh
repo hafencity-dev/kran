@@ -179,7 +179,9 @@ fi
 # a shorter one (tests); never longer.
 kr_cap() {
 	eval "kr_c=\${$1:-}"
-	case $kr_c in '' | *[!0-9]* | 0) kr_c=$2 ;; esac
+	case $kr_c in '' | *[!0-9]*) kr_c=$2 ;; esac
+	kr_c=${kr_c#"${kr_c%%[!0]*}"} # base 10: a leading zero is no octal
+	[ -n "$kr_c" ] || kr_c=$2
 	[ "$kr_c" -le "$2" ] || kr_c=$2
 	echo "$kr_c"
 }
@@ -281,7 +283,12 @@ kr_homefix='[ -d "${HOME:-}" ] || { MISE_GLOBAL_CONFIG_ROOT=/; export MISE_GLOBA
 # of f5cd6a5, F-1: a python that execs "python3" got the image's 3.13
 # instead of the job's 3.12). So the wrapper first asks mise which NAME
 # the job has and runs that when it is a real program (not one of kran's
-# wrappers in OWN, not mise); otherwise it goes on along PATH as mise
+# wrappers in OWN, not mise). When mise names none (`mise which` never
+# installs: a tree the tool changed into pins a version not on the node,
+# review of 41e93ec, R2-1), it runs mise once more (state :m), which
+# installs that version and runs it, or falls back to "system" and so to
+# this wrapper again; back in state :m it asks `mise which` once more and
+# otherwise goes on along PATH as mise
 # would, past the directories in PASS and any file that is one of OWN
 # under another spelling (kran//shims, F-5); the same process back once
 # more after that is a loop, which ends 127 with "mise has no NAME for this
@@ -291,11 +298,13 @@ kr_wrapper() {
 	printf '%s\n' "$kr_homefix"
 	printf 'case ${KRAN_WRAP_PID:-} in\n'
 	printf '"$$:%s:on") echo "kran: mise has no %s for this job" >&2; exit 127 ;;\n' "$1" "$1"
-	printf '"$$:%s")\n' "$1"
+	printf '"$$:%s" | "$$:%s:m")\n' "$1" "$1"
+	printf '\tkr_st=$KRAN_WRAP_PID\n'
 	printf '\tKRAN_WRAP_PID="$$:%s:on"; export KRAN_WRAP_PID\n' "$1"
 	printf '\tkr_own() { for kr_o in %s; do [ "$1" -ef "$kr_o" ] && return 0; done; [ "$1" -ef %s ]; }\n' "$3" "$kr_mise"
 	printf '\tkr_w=$(%s which %s 2>/dev/null </dev/null) || kr_w=\n' "$kr_mise" "$1"
 	printf '\tcase $kr_w in /*) if [ -f "$kr_w" ] && [ -x "$kr_w" ] && ! kr_own "$kr_w"; then unset KRAN_WRAP_PID; exec "$kr_w" "$@"; fi ;; esac\n'
+	printf '\tif [ "$kr_st" = "$$:%s" ]; then KRAN_WRAP_PID="$$:%s:m"; export KRAN_WRAP_PID; exec %s "$@"; fi\n' "$1" "$1" "$kr_lib/mise-links/$1"
 	printf '\tset -f; kr_ifs=$IFS; IFS=:\n'
 	printf '\tfor kr_d in ${PATH:-}; do\n'
 	printf "\t\tcase \$kr_d in ''%s) continue ;; esac\n" "$2"

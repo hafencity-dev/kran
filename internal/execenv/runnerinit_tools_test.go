@@ -171,6 +171,41 @@ chmod 755 /opt/inst/bin/python3`
 	}
 }
 
+// TestRunnerInitShimRunsAPinNotYetInstalled (KRAN_TEST_DOCKER=1): the
+// tool changes into a tree that pins a version this node has not installed
+// and runs its own name again by PATH in the same process. `mise which`
+// installs nothing and fails there, so the wrapper runs mise once more,
+// which installs the pinned version and runs it, as the released 359 did
+// (review of 41e93ec, R2-1, probe [k9]: the image's 3.13 ran instead).
+func TestRunnerInitShimRunsAPinNotYetInstalled(t *testing.T) {
+	// The fake mise resolves the version from ./.pin (else "default"); as
+	// a shim it installs that version when it is missing, then runs it;
+	// `mise which` names only an installed one.
+	fake := `#!/bin/sh
+n=$(basename "$0")
+v=default; [ -f .pin ] && v=$(cat .pin)
+if [ "$n" = mise ]; then
+  [ "$1" = which ] && [ -x "/tmp/inst/$v/$2" ] && { echo "/tmp/inst/$v/$2"; exit 0; }
+  exit 1
+fi
+if [ ! -x "/tmp/inst/$v/$n" ]; then
+  mkdir -p "/tmp/inst/$v" && printf '#!/bin/sh\necho "python %s"\n' "$v" >"/tmp/inst/$v/$n" && chmod 755 "/tmp/inst/$v/$n"
+fi
+exec "/tmp/inst/$v/$n" "$@"
+`
+	prep := `mkdir -p /tmp/inst/default /w && echo 3.10 >/w/.pin && chmod -R 777 /tmp/inst && cat >/tmp/inst/default/python3 <<'EOF'
+#!/bin/sh
+if [ -z "${AGAIN:-}" ]; then cd /w && AGAIN=1 PATH=/usr/local/lib/kran/shims:/usr/bin:/bin exec python3 -c 'print("the image python")'; fi
+echo "python default, again"
+EOF
+chmod 755 /tmp/inst/default/python3`
+	check := `echo "[pin]"; timeout 10 python3; echo "rc=$?"`
+	s := runInitWithFakeMise(t, fake, append([]string{"KRAN_INIT_SHIMS=python3"}, initMiseEnv...), prep, check)
+	if want := "[pin]\npython 3.10\nrc=0\n"; !strings.Contains(s, want) {
+		t.Errorf("output lacks %q:\n%s", want, s)
+	}
+}
+
 // fakeMiseInstall is a mise whose `install tool@version …` says each tool
 // it fetches, makes each install directory
 // (MISE_DATA_DIR/installs/<tool>/<version>), fails the tools named in
@@ -248,6 +283,10 @@ for d in /tmp/kt/mise/installs/*/*; do [ -d "$d" ] && echo "have ${d#/tmp/kt/mis
 			want: []string{"kran: waiting for the shared caches (the cache trim holds them; at most 3 s)", "kran: still waiting for the shared caches (1 s)",
 				"kran: not installing python@3.12 node@24.8.0 now", "cmd: \n", "ran"},
 			not: []string{"have python", "kran: installing"}},
+		{name: "bounds read in base 10", prep: trimmed + " && " + lockHeld,
+			env:  []string{tools, "KRAN_INIT_LOCK_MAX=08", "KRAN_INIT_BEAT=08"},
+			want: []string{"kran: waiting for the shared caches (the cache trim holds them; at most 8 s)", "kran: not installing", "ran"},
+			not:  []string{"Illegal number"}},
 		{name: "a hung install is cut", prep: trimmed,
 			env:  []string{tools, "FAKE_HANG=1", "KRAN_INIT_INSTALL_MAX=2"},
 			want: []string{"kran: could not install python 3.12 for this job; a command that uses it tries again (mise did not finish in 2 s)", "ran"},

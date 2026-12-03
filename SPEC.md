@@ -3319,7 +3319,10 @@ cache, as an older target does.
   a line says each minute the install is silent (`kran: still installing …
   (60 s)`), so a placed job is never silent long enough for the land gate's
   cancel of a silent job (10 minutes); the install is bounded to 15
-  minutes, TERM then KILL 30 s after to mise's whole process group. Without
+  minutes, TERM then KILL 30 s after to mise's whole process group. Not
+  covered: a process of the install that leaves that group (`setsid`) and
+  keeps mise's output pipe open keeps kran-init reading until it closes it;
+  no mise backend in use does that. Without
   the cache lock (a full trim held it longer than the job waits) nothing
   is installed: the trim may run beside, so every tool installs on first
   use instead. The wait for the lock says itself each minute too. A tool
@@ -3359,8 +3362,12 @@ cache, as an older target does.
   its install (review of f5cd6a5, F-1: a python that re-execs `python3`
   got the image's 3.13 instead of the job's 3.12 without a word), so the
   wrapper first asks `mise which <tool>` and runs what it names when that
-  is a real program (not kran's wrapper, not mise); only otherwise does it
-  go on along `PATH`. Kran's wrappers are skipped under any spelling of
+  is a real program (not kran's wrapper, not mise). `mise which` installs
+  nothing: where the tool changed into a tree that pins a version not
+  installed on the node, it fails, so the wrapper runs mise once more,
+  which installs that version and runs it (or falls back to `system`, and
+  so to the wrapper again), as kran 0.1.12-359 did (review of 41e93ec,
+  R2-1); only after that does it go on along `PATH`. Kran's wrappers are skipped under any spelling of
   their directory (`kran//shims`, `shims/.`: the same file, F-5). Note
   (F-6): in that case mise reads the job's config once more; a call with a
   cleared environment in a tree whose config says `system`, with no such
