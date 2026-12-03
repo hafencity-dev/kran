@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -57,6 +59,10 @@ type leftEngine struct {
 	// path; attaches: every attach asked, "<ref>?<query>".
 	archive  map[string]map[string]string
 	attaches []string
+	// creates: every create body the engine got, as it got it; created is
+	// told each new container's name (non-blocking).
+	creates []string
+	created chan string
 }
 
 type fakeCtr struct {
@@ -264,6 +270,24 @@ func (e *leftEngine) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	case len(parts) == 3 && parts[0] == "containers" && r.Method == http.MethodGet && parts[2] == "logs":
 		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
+		b, _ := io.ReadAll(r.Body)
+		e.creates = append(e.creates, string(b))
+		var body struct{ Labels map[string]string }
+		json.Unmarshal(b, &body)
+		id := fmt.Sprintf("created%09d", len(e.creates))
+		e.ctrs[id] = &fakeCtr{id: id, name: r.URL.Query().Get("name"), labels: body.Labels, running: true}
+		if e.ctrs[id].labels == nil {
+			e.ctrs[id].labels = map[string]string{}
+		}
+		if e.created != nil {
+			select {
+			case e.created <- e.ctrs[id].name:
+			default:
+			}
+		}
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(map[string]string{"Id": id})
 	default:
 		e.t.Errorf("unexpected engine request %s %s", r.Method, r.URL.RequestURI())
 		http.NotFound(w, r)
@@ -291,7 +315,7 @@ func newLeftEnv(t *testing.T) *leftEnv {
 	e := &leftEnv{m: te.m, eng: eng, clock: time.Date(2026, 12, 2, 7, 0, 0, 0, time.UTC)}
 	e.m.now = func() time.Time { return e.clock }
 	e.m.rtMu.Lock()
-	e.m.dk = &dockerEnv{api: api}
+	e.m.dk = &dockerEnv{api: api, sock: api.sock}
 	e.m.rtMu.Unlock()
 	e.listening()
 	return e

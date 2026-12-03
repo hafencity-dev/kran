@@ -866,6 +866,7 @@ func (m *manager) nativeSpec(spec *superSpec, req *StartRequest, s *slot, dir st
 		return fmt.Errorf("job tmp: %w", err)
 	}
 	spec.Env = nativeEnv(he, req, m.opts.NodeName, root, tmp, tp)
+	spec.NativeDocker = m.nativeDockerFor(req, spec.Env, dir)
 	spec.Argv = nativeArgv(leadingCdToSlot(req.Spec.Argv, req.Spec.Shell, req.Spec.Workspace.Root, root), he.path, tp, he.mise)
 	rel := path.Clean("/" + req.Spec.Workspace.Rel)[1:]
 	spec.Dir = filepath.Join(root, filepath.FromSlash(rel))
