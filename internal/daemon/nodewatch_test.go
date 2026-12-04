@@ -295,3 +295,163 @@ func TestNodeWatchInADaemonMesh(t *testing.T) {
 		t.Fatalf("a: want one link-down line, got %d:\n%s", n, a.logs.all())
 	}
 }
+
+// While Docker is down the container runtime's arch is the daemon's own, not
+// Docker's: the drop is still one runtime going down and the recovery one
+// coming back, not a "first reading" and silence.
+func TestNodeWatchKeyIgnoresArch(t *testing.T) {
+	r := newWatchRig()
+	r.w.observe(containerState(true, ""), nil) // arm64, as Docker reports
+	r.advance(time.Minute)
+	down := containerState(false, "Docker is not running")
+	down.Info.Runtimes[1].Arch = "amd64" // the fallback while Docker is down
+	r.w.observe(down, nil)
+	r.advance(time.Minute)
+	r.w.observe(containerState(true, ""), nil)
+	got := r.log()
+	if len(got) != 2 ||
+		got[0] != "nodes: devmac: runtime container/linux available true -> false: Docker is not running (was available for 1m0s)" ||
+		got[1] != "nodes: devmac: runtime container/linux available false -> true (was unavailable for 1m0s: Docker is not running)" {
+		t.Fatalf("lines: %q", got)
+	}
+}
+
+// A runtime the node stops listing (a Linux node leaves a container runtime
+// it never used out while Docker is down) is logged as gone, once, and its
+// return once; nothing is said while it stays away.
+func TestNodeWatchRuntimeLeavesAndReturns(t *testing.T) {
+	r := newWatchRig()
+	r.w.observe(containerState(true, ""), nil)
+	r.advance(5 * time.Minute)
+	gone := containerState(true, "")
+	gone.Info.Runtimes = gone.Info.Runtimes[:1] // native only
+	r.polls(gone, 40)
+	got := r.log()
+	if len(got) != 1 || got[0] != "nodes: devmac: runtime container/linux no longer reported (was available for 5m3s)" {
+		t.Fatalf("leaving: %q", got)
+	}
+	r.advance(10 * time.Minute)
+	r.polls(containerState(true, ""), 1)
+	got = r.log()
+	if len(got) != 2 || !regexp.MustCompile(`^nodes: devmac: runtime container/linux reported again, available true \(was not reported for 1[0-9]m[0-9]+s\)$`).MatchString(got[1]) {
+		t.Fatalf("return: %q", got)
+	}
+	r.polls(containerState(true, ""), 40)
+	if n := len(r.log()); n != 2 {
+		t.Fatalf("polls after the return logged: %q", r.log())
+	}
+	// It returns unavailable: that is said with the reason.
+	r.polls(gone, 1)
+	r.polls(containerState(false, "VM stopped"), 1)
+	got = r.log()
+	if len(got) != 4 || !strings.Contains(got[3], "reported again, available false: VM stopped (was not reported for ") {
+		t.Fatalf("return unavailable: %q", got)
+	}
+}
+
+// A reason is cut to about 300 characters, in the line and in the status.
+func TestNodeWatchCapsTheReason(t *testing.T) {
+	r := newWatchRig()
+	r.w.observe(containerState(true, ""), nil)
+	long := strings.Repeat("ü docker says a lot\n", 100)
+	r.w.observe(containerState(false, long), nil)
+	got := r.log()
+	if len(got) != 1 {
+		t.Fatalf("lines: %q", got)
+	}
+	reason := strings.TrimSuffix(strings.TrimPrefix(got[0], "nodes: devmac: runtime container/linux available true -> false: "), " (was available for 0s)")
+	if n := len([]rune(reason)); n != maxWhy || !strings.HasSuffix(reason, "…") || strings.Contains(reason, "\n") {
+		t.Fatalf("reason has %d runes: %q", n, reason)
+	}
+	var ns proto.NodeState
+	r.w.annotate(&ns)
+	ns = containerState(true, "")
+	r.w.annotate(&ns)
+	if len([]rune(ns.RuntimeChanged.Why)) > maxWhy+150 {
+		t.Fatalf("why is %d runes", len([]rune(ns.RuntimeChanged.Why)))
+	}
+}
+
+// An unlinked node is forgotten: linked again, it starts from a first
+// reading (and a last change of the old link is not shown).
+func TestNodeWatchForgetsAnUnlinkedNode(t *testing.T) {
+	r := newWatchRig()
+	r.w.observe(containerState(true, ""), nil)
+	r.advance(time.Minute)
+	r.w.observe(containerState(false, "stopped"), nil)
+	r.w.forget("devmac")
+	if rc, lc := r.w.last("devmac"); rc != nil || lc != nil {
+		t.Fatalf("still known: %+v %+v", rc, lc)
+	}
+	r.advance(time.Hour)
+	r.w.observe(containerState(true, ""), nil) // baseline: no "false -> true" for 1h
+	if got := r.log(); len(got) != 1 {
+		t.Fatalf("lines: %q", got)
+	}
+}
+
+// Unlinking a peer in a running daemon drops what the watch knows of it.
+func TestNodeWatchForgetsAPeerUnlinkedInADaemon(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	b.start()
+	d := a.start()
+	c.waitOnline("a", "b")
+	waitFor(t, 5*time.Second, "b is watched", func() bool { return d.watch.knows("b") })
+	a.peers.set(nil)
+	waitFor(t, 10*time.Second, "b is forgotten", func() bool { return !d.watch.knows("b") })
+}
+
+func (w *nodeWatch) knows(node string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.nodes[node]
+	return ok
+}
+
+// Pushes of one peer run concurrently. A snapshot taken before the link went
+// down that reaches the watch after the one taken once it was down must not
+// log "not connected -> connected (0s)" and the drop a second time: the
+// watch reads the snapshots in the order they were taken.
+func TestNodeWatchPushesAreReadInSnapshotOrder(t *testing.T) {
+	c := newCluster(t, "a")
+	a := c.nodes["a"]
+	a.logs = &logCapture{}
+	d := a.start()
+	var mu sync.Mutex
+	connected, calls := true, 0
+	entered, release := make(chan struct{}), make(chan struct{})
+	p := &peer{m: d.peers, cfg: PeerConfig{Name: "x", Addresses: []string{"x.lan:1"}}}
+	p.snap = func() proto.NodeState {
+		mu.Lock()
+		calls++
+		n := calls
+		ns := containerState(true, "")
+		ns.Info.Name = "x"
+		if !connected {
+			ns.Status, ns.Reason, ns.Link = proto.NodeOffline, "connection lost", proto.LinkInfo{}
+		}
+		mu.Unlock()
+		if n == 2 { // the older snapshot stalls after it was taken
+			close(entered)
+			<-release
+		}
+		return ns
+	}
+	p.push(false) // baseline: connected
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); p.push(false) }() // snapshot: connected, stalled
+	<-entered
+	mu.Lock()
+	connected = false
+	mu.Unlock()
+	wg.Add(1)
+	go func() { defer wg.Done(); p.push(false) }() // snapshot: not connected
+	time.Sleep(200 * time.Millisecond)             // without the ordering this one has been read by now
+	close(release)
+	wg.Wait()
+	if n := a.logs.count("nodes: x: link"); n != 1 || a.logs.count("nodes: x: link connected -> not connected, address 100.64.0.7:47946") != 1 {
+		t.Fatalf("want exactly one line, the drop; log:\n%s", a.logs.all())
+	}
+}

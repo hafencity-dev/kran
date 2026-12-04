@@ -41,9 +41,14 @@ type watchedNode struct {
 }
 
 type watchedRuntime struct {
+	label     string // "runtime container/linux"
 	available bool
 	reason    string // the latest reason read; the line of a recovery quotes it
 	since     time.Time
+	// gone: the node's list of runtimes no longer has it (a Linux node
+	// leaves a container runtime it never used out of the list while
+	// Docker is down); since is when it left.
+	gone bool
 }
 
 type watchedLink struct {
@@ -64,9 +69,11 @@ func (w *nodeWatch) observe(ns proto.NodeState, addrs []string) {
 	if name == "" {
 		return
 	}
-	now := w.now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// Read under the lock: readings of one node arrive in the order they
+	// take it, so a duration is never negative.
+	now := w.now()
 	n := w.nodes[name]
 	if n == nil {
 		n = &watchedNode{runtimes: map[string]*watchedRuntime{}}
@@ -80,19 +87,29 @@ func (w *nodeWatch) observe(ns proto.NodeState, addrs []string) {
 
 func (w *nodeWatch) observeRuntimes(n *watchedNode, ns proto.NodeState, now time.Time) {
 	name := ns.Info.Name
+	if len(ns.Info.Runtimes) == 0 {
+		return // no status yet: nothing is said about the runtimes
+	}
 	seen := map[string]bool{}
 	for _, rt := range ns.Info.Runtimes {
-		key := fmt.Sprintf("%s/%s/%s", rt.Kind, rt.OS, rt.Arch)
+		// By kind and OS, not arch: while Docker is down the container
+		// runtime's arch falls back to the daemon's own, so a key with it
+		// would read the drop as a new runtime and the recovery as another.
+		key := fmt.Sprintf("%s/%s", rt.Kind, rt.OS)
 		seen[key] = true
 		reason := oneLine(rt.Reason)
 		st := n.runtimes[key]
-		label := fmt.Sprintf("runtime %s/%s", rt.Kind, rt.OS)
+		label := "runtime " + key
 		switch {
 		case st == nil:
-			n.runtimes[key] = &watchedRuntime{available: rt.Available, reason: reason, since: now}
+			n.runtimes[key] = &watchedRuntime{label: label, available: rt.Available, reason: reason, since: now}
 			if !rt.Available {
 				w.runtimeChange(n, name, now, "%s available false on first reading%s", label, because(reason))
 			}
+		case st.gone:
+			was := now.Sub(st.since)
+			st.gone, st.available, st.reason, st.since = false, rt.Available, reason, now
+			w.runtimeChange(n, name, now, "%s reported again, available %v%s (was not reported for %s)", label, rt.Available, because(reason), dur(was))
 		case st.available != rt.Available:
 			was := now.Sub(st.since)
 			prev := st.reason
@@ -108,10 +125,17 @@ func (w *nodeWatch) observeRuntimes(n *watchedNode, ns proto.NodeState, now time
 			st.reason = reason
 		}
 	}
-	for key := range n.runtimes {
-		if !seen[key] && len(ns.Info.Runtimes) > 0 {
-			delete(n.runtimes, key) // no longer reported: a new reading starts over
+	for key, st := range n.runtimes {
+		if seen[key] || st.gone {
+			continue
 		}
+		state := "unavailable"
+		if st.available {
+			state = "available"
+		}
+		was := now.Sub(st.since)
+		st.gone, st.since = true, now
+		w.runtimeChange(n, name, now, "%s no longer reported (was %s for %s)", st.label, state, dur(was))
 	}
 }
 
@@ -174,6 +198,14 @@ func (w *nodeWatch) last(node string) (runtime, link *proto.StateChange) {
 	return n.lastRuntime, n.lastLink
 }
 
+// forget drops everything known of a node (a peer that was unlinked): a
+// node linked again later starts from a first reading.
+func (w *nodeWatch) forget(node string) {
+	w.mu.Lock()
+	delete(w.nodes, node)
+	w.mu.Unlock()
+}
+
 // annotate sets NodeState.RuntimeChanged and LinkChanged.
 func (w *nodeWatch) annotate(ns *proto.NodeState) {
 	ns.RuntimeChanged, ns.LinkChanged = w.last(ns.Info.Name)
@@ -187,8 +219,16 @@ func because(reason string) string {
 	return ": " + reason
 }
 
+// maxWhy bounds a reason in a log line and in NodeState (a Docker error
+// can run to a whole paragraph).
+const maxWhy = 300
+
 func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > maxWhy {
+		s = string(r[:maxWhy-1]) + "…"
+	}
+	return s
 }
 
 // dur is a duration as the log shows it ("16m35s", "3h12m5s", "250ms").

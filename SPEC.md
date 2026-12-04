@@ -129,7 +129,10 @@ targets linux/darwin × arm64/amd64.
   for its own runtimes. A state that holds writes nothing however often it
   is read, and a changed reason alone is no change. A first reading is a
   baseline, except a runtime unavailable at the first reading, which says
-  so once. The last change of each kind is in the node's state
+  so once. A runtime the node stops listing is logged as `no longer
+  reported (was available for <d>)` and, when it returns, `reported again`.
+  A reason is cut at 300 characters, and a node that is unlinked is
+  forgotten. The last change of each kind is in the node's state
   (`runtime_changed`, `link_changed`: `at` and `why`, the line's sentence)
   until the daemon restarts; an older kran has neither field.
 

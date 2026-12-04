@@ -42,6 +42,11 @@ type peer struct {
 	cancel context.CancelFunc
 	kick   chan struct{}
 
+	// pushMu orders push's snapshot and its reading by the node watch.
+	pushMu sync.Mutex
+	// snap: tests replace the snapshot (nil: nodeState).
+	snap func() proto.NodeState
+
 	mu            sync.Mutex
 	out, in       transport.Session
 	outRun, inRun time.Time // the peer daemon's start time each session's hello gave
@@ -187,6 +192,7 @@ func (m *peerManager) reload() {
 		if !still {
 			m.d.deps.Sched.RemoveNode(p.cfg.Name)
 			m.d.history.remove(p.cfg.Name)
+			m.d.watch.forget(p.cfg.Name)
 			m.d.logf("peers: %s removed", p.cfg.Name)
 		} else if in != nil {
 			defer m.attachInbound(p.cfg.Name, in, run)
@@ -818,6 +824,13 @@ func (p *peer) subscribe(s transport.Session) {
 	}
 }
 
+func (p *peer) snapshot() proto.NodeState {
+	if p.snap != nil {
+		return p.snap()
+	}
+	return p.nodeState()
+}
+
 // nodeState is this peer as the scheduler and the UI see it.
 func (p *peer) nodeState() proto.NodeState {
 	d := p.m.d
@@ -908,9 +921,15 @@ func (p *peer) nodeState() proto.NodeState {
 // changed, to the UI. Metrics alone go out throttled.
 func (p *peer) push(force bool) {
 	d := p.m.d
-	ns := p.nodeState()
+	// One push at a time takes the snapshot and shows it to the watch: pushes
+	// of a peer run concurrently (poll, session end, failure, status), and
+	// an older snapshot that reached the watch second would log a state
+	// that is already over, and the change back.
+	p.pushMu.Lock()
+	ns := p.snapshot()
 	d.watch.observe(ns, p.cfg.Addresses)
 	d.watch.annotate(&ns)
+	p.pushMu.Unlock()
 	d.deps.Sched.UpdateNode(ns)
 	sig := fmt.Sprintf("%s|%s|%v|%v|%d", ns.Status, ns.Reason, ns.Link.Connected, ns.Accepts, ns.Running)
 	p.mu.Lock()
