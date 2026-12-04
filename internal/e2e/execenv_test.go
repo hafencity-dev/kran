@@ -101,6 +101,13 @@ func startNode(t *testing.T, net *transport.MemNetwork, log *logSink, name, peer
 	timing.MetricsEvery = 200 * time.Millisecond
 	timing.BackoffMin = 50 * time.Millisecond
 	timing.BackoffMax = 300 * time.Millisecond
+	// daemon.Run (the function the binary calls) starts the prober; New+Run
+	// of a Daemon does not, and a node takes no job before its first reading
+	// (SPEC §6.3), so the harness runs it as the binary does.
+	prober := metrics.New(metrics.Options{StateDir: dirs.State})
+	pctx, pcancel := context.WithCancel(context.Background())
+	pdone := make(chan struct{})
+	go func() { defer close(pdone); prober.Run(pctx) }()
 	d, err := daemon.New(daemon.Deps{
 		Config: daemon.NodeConfig{Name: name, ID: name + "-id", Prefer: "auto",
 			Accept: daemon.AcceptConfig{Enabled: true, ReserveCPUs: 1, ReserveMem: 1 << 30, Nice: 10}},
@@ -108,7 +115,7 @@ func startNode(t *testing.T, net *transport.MemNetwork, log *logSink, name, peer
 		Store:   st,
 		Sched:   scheduler.New(scheduler.Options{Origin: name, Speed: est.Speed, Logf: log.logf(name + " sched")}),
 		Est:     est,
-		Prober:  metrics.New(metrics.Options{StateDir: dirs.State}),
+		Prober:  prober,
 		Exec:    ex,
 		Scanner: sc,
 		Peers:   staticPeers{{Name: peer, ID: peer + "-id", Addresses: []string{"mem"}, Direction: "both"}},
@@ -133,6 +140,8 @@ func startNode(t *testing.T, net *transport.MemNetwork, log *logSink, name, peer
 			t.Errorf("%s did not stop", name)
 		}
 		net.Cut(name)
+		pcancel()
+		<-pdone
 		sc.Close()
 		st.Close()
 	}
