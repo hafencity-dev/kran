@@ -746,6 +746,12 @@ type NodeState struct {
 	// running an older kran.
 	DrainedBy string    `json:"drained_by,omitempty"`
 	DrainedAt time.Time `json:"drained_at,omitempty"`
+	// RuntimeChanged and LinkChanged: the last time this daemon saw one of
+	// the node's runtimes become available or unavailable, or its link come
+	// up or go down, and the sentence it logged for it ("nodes: <node>: ...").
+	// Absent: nothing changed since this daemon started, or an older kran.
+	RuntimeChanged *StateChange `json:"runtime_changed,omitempty"`
+	LinkChanged    *StateChange `json:"link_changed,omitempty"`
 	// Via names the linked machine this one is seen through (it is not
 	// linked with the answering machine itself): its figures are that
 	// machine's view, nothing is placed on it from here, and a drain or
@@ -977,6 +983,14 @@ type DrainResult struct {
 	// could not say (Unknown: not answering, or older).
 	HeldBy  []string `json:"held_by,omitempty"`
 	Unknown []string `json:"unknown,omitempty"`
+}
+
+// StateChange is the last change of one kind (NodeState.RuntimeChanged,
+// NodeState.LinkChanged) as the daemon saw it: when, and the sentence it
+// logged (what changed, why, how long the state before had lasted).
+type StateChange struct {
+	At  time.Time `json:"at"`
+	Why string    `json:"why"`
 }
 
 type LinkInfo struct {

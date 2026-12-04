@@ -180,6 +180,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 	} else if r := snap.Unavailable[d.self]; r != "" {
 		ns.Reason = r
 	}
+	d.watch.annotate(&ns)
 	return ns
 }
 
@@ -231,6 +232,8 @@ func (d *Daemon) selfLoop(ctx context.Context) {
 		d.target.sampleLive()
 		d.ioGate.observeSample(d.now(), d.deps.Prober.Sample(), 3*d.t.MetricsEvery)
 		ns := d.selfNodeState(d.deps.Sched.Snapshot())
+		d.watch.observe(ns, nil)
+		d.watch.annotate(&ns)
 		d.deps.Sched.UpdateNode(ns)
 		d.history.add(d.self, ns.Metrics)
 		sig := fmt.Sprintf("%s|%s|%d", ns.Status, ns.Reason, ns.Running)

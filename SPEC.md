@@ -119,6 +119,19 @@ targets linux/darwin × arm64/amd64.
   a different error, the reconnect with the number of failed attempts)
   and otherwise a summary every 10 minutes ("still unreachable after N
   attempts").
+* **Node state changes**: the daemon logs every change of a node's runtime
+  availability and of its link as one line, `nodes: <node>: runtime
+  <kind>/<os> available true -> false: <reason> (was available for <d>)`,
+  `... available false -> true (was unavailable for <d>: <reason>)`, `link
+  connected -> not connected, address <a>[: <reason>] (was connected for
+  <d>)` and `link not connected -> connected, address <a> (was not
+  connected for <d>[: <reason>])`, for linked machines as it reads them and
+  for its own runtimes. A state that holds writes nothing however often it
+  is read, and a changed reason alone is no change. A first reading is a
+  baseline, except a runtime unavailable at the first reading, which says
+  so once. The last change of each kind is in the node's state
+  (`runtime_changed`, `link_changed`: `at` and `why`, the line's sentence)
+  until the daemon restarts; an older kran has neither field.
 
 ### Package layout
 

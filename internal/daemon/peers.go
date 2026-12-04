@@ -900,6 +900,7 @@ func (p *peer) nodeState() proto.NodeState {
 		ns.Link.Address = s.RemoteAddr()
 		ns.Link.RTTMillis = float64(s.RTT().Microseconds()) / 1000
 	}
+	d.watch.annotate(&ns)
 	return ns
 }
 
@@ -908,6 +909,8 @@ func (p *peer) nodeState() proto.NodeState {
 func (p *peer) push(force bool) {
 	d := p.m.d
 	ns := p.nodeState()
+	d.watch.observe(ns, p.cfg.Addresses)
+	d.watch.annotate(&ns)
 	d.deps.Sched.UpdateNode(ns)
 	sig := fmt.Sprintf("%s|%s|%v|%v|%d", ns.Status, ns.Reason, ns.Link.Connected, ns.Accepts, ns.Running)
 	p.mu.Lock()

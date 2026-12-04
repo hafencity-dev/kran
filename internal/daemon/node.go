@@ -209,6 +209,7 @@ type Daemon struct {
 	ids    idGen
 	jobs   *jobTable
 	peers  *peerManager
+	watch  *nodeWatch // one log line per change of a node's runtime or link (nodewatch.go)
 	target *targetSide
 	// manifests: what this origin synced where (peer protocol 1.1).
 	manifests *originManifests
@@ -316,6 +317,7 @@ func New(deps Deps) (*Daemon, error) {
 	d.target = newTargetSide(d)
 	d.manifests = newOriginManifests()
 	d.peers = newPeerManager(d)
+	d.watch = newNodeWatch(d.logf, d.now)
 	d.mesh = &meshView{seen: map[string]*viaEntry{}, sigs: map[string]string{}}
 	d.unixHandler = d.routes(true)
 	d.tcpHandler = d.routes(false)
