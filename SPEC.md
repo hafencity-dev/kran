@@ -427,7 +427,10 @@ another directory and goes only with `--print-spec`.
    job directory and containers (`<ns>-job-<id>`, `<ns>-job-<id>-setup`),
    by the job's exact ID, and starts it; an attempt that may still run (not
    ended, no status, or a live supervisor) is never replaced, and the start
-   fails with `job <id> already exists on <node>`. After `running` starts, an
+   fails with `job <id> already exists on <node>`. A supervisor writes the
+   status last and lets go of its lock only when its process exits, so a
+   start that finds the status beside a held lock waits up to 2 s for it
+   before it refuses. After `running` starts, an
    infrastructure failure ends the job with exit 125 and a clear message;
    no automatic re-run (the one exception is kran's own memory lending, step 8).
 7. Ctrl-C in the CLI → `signal{INT}` forwarded; a second Ctrl-C within 2 s

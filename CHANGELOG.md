@@ -4,6 +4,12 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### A job started again at once on the same machine no longer meets its ending supervisor
+- The supervisor writes a job's status last, but holds the job's lock until its process has exited. A start of the same job in that moment (the origin trying again right after a failed setup) was refused with `job … already exists`: the test of it failed 4 runs of 10 without `-race` and with `-race` too.
+- Now a start that finds the status beside a held lock looks again, with pauses that double from 5 ms to 250 ms, for at most 2 s before it refuses. An attempt without a status is refused at once, as before.
+- The in-process tests of `internal/e2e` run their daemons with the host prober again, as the binary does: without it a node had no host reading and took no job, so four tests had been red since 39cc19e.
+- Tests: `TestStartAgainWaitsForTheEndedSupervisorToLetGo`, `TestStartRefusesAnEndedAttemptWhoseLockStaysHeld`.
+
 ### The daemon log says when a node's runtime or link changed
 - Measured on 2026-12-03 (23:07:27Z to 23:24:02Z): devmac stopped being a placement candidate for 16 min 35 s, its container runtime read `available=false`, and the land gate lost about 23 min on "devmac: no runtime for linux". Colima logged no error and running jobs kept running, but the daemon log had no line for it, so nobody could say afterwards whether devmac's own Docker probe or the link had flipped.
 - The daemon now writes one line per change, never one per poll: `nodes: devmac: runtime container/linux available true -> false: <reason> (was available for 3h14m0s)`, the recovery with `was unavailable for 16m35s: <reason>`, and for the link `link connected -> not connected, address <a>: <reason> (was connected for ...)` and back. Every node's own daemon logs its own runtimes the same way, so the two logs show on which side a flip began. `kran status --json` carries the last change per node as `runtime_changed` and `link_changed` (`at`, `why`); an older kran leaves both out and an older reader ignores them.

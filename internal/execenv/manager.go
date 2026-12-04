@@ -1089,11 +1089,49 @@ func hashString(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// retireWait bounds the wait for the supervisor of an ended attempt to
+// exit; the pauses between two looks at its lock double from
+// retirePauseMin up to retirePauseMax.
+const (
+	retireWait     = 2 * time.Second
+	retirePauseMin = 5 * time.Millisecond
+	retirePauseMax = 250 * time.Millisecond
+)
+
+// supervisorExited reports that the attempt in dir wrote its status and
+// its supervisor released the job's lock. The status is the supervisor's
+// last write, but the lock goes only when its process has exited, so for a
+// moment an ended attempt still looks alive, and a start that follows at
+// once is given that moment. Without a status the attempt may still run:
+// no wait. The status is read again at every look, so a directory another
+// start made meanwhile is never taken for the ended one.
+func supervisorExited(ctx context.Context, dir string) bool {
+	deadline := time.Now().Add(retireWait)
+	for pause := retirePauseMin; ; pause = min(2*pause, retirePauseMax) {
+		if _, err := os.Stat(filepath.Join(dir, fileStatus)); err != nil {
+			return false
+		}
+		if !supervisorAlive(dir) {
+			return true
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(min(pause, left)):
+		}
+	}
+}
+
 // retireEnded removes what an earlier attempt of job id left on this node,
 // when that attempt has ended: its record, its job directory and its
 // containers, each by the job's exact id. It reports false (nothing
 // removed) while the attempt may still run: tracked and not done, or its
-// directory without a status or with a live supervisor. A start that
+// directory without a status, or with a supervisor that still holds the
+// job's lock after retireWait (supervisorExited). A start that
 // failed (its setup, say) keeps its directory for the origin to read, and
 // the next start of the same job on this node collided with it ("job …
 // already exists").
@@ -1104,7 +1142,7 @@ func (m *manager) retireEnded(ctx context.Context, id string, prev *jobState) bo
 	dir := m.l.job(id)
 	var spec superSpec
 	if _, err := os.Lstat(dir); err == nil {
-		if _, err := os.Stat(filepath.Join(dir, fileStatus)); err != nil || supervisorAlive(dir) {
+		if !supervisorExited(ctx, dir) {
 			return false
 		}
 		readJSON(filepath.Join(dir, fileSpec), &spec)
