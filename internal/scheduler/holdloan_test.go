@@ -185,7 +185,7 @@ func TestFinalLoanWhileTheClassIsIdle(t *testing.T) {
 	// 14 CPUs: 16 − 6 (the final loan) = 10 × 1.25 even with l1 ended:
 	// refused, and l1 is not ended for nothing.
 	ae := admitErr(t, s, newJob("ci", "z", 14, 4*gib, 600, classJob()))
-	if ae.Code != "busy" || !strings.Contains(ae.Reason, "it waits for job twice (the class may end it from 12:14:00Z) on a final loan of the held room: ended there 2 times for the class before") {
+	if ae.Code != "busy" || !strings.Contains(ae.Reason, "it waits for job twice (the class may end it from 12:05:00Z) on a final loan of the held room: ended there 2 times for the class before") {
 		t.Fatalf("the class's job: %+v", ae)
 	}
 	if ev := s.EndHoldLoans(); len(ev) != 0 {
@@ -322,7 +322,7 @@ func TestFinalLoanAtTheOrigin(t *testing.T) {
 	}
 	// 14 CPUs: 16 − 6 = 10 × 1.25 = 12.5 with the final loan there.
 	pending(t, o.Submit(newJob("ci", "z", 14, 4*gib, 600, remoteOnly(), classJob())))
-	if r := reason(o, "ci"); !strings.Contains(r, "it waits for job w (the class may end it from 12:10:00Z) on a final loan of the held room") {
+	if r := reason(o, "ci"); !strings.Contains(r, "it waits for job w (the class may end it from 12:01:00Z) on a final loan of the held room") {
 		t.Fatalf("the class's job: %q", r)
 	}
 	// A job never ended for the class still sees the room the class may
@@ -358,7 +358,7 @@ func TestFinalLoanOfAnotherOriginStaysForTheClass(t *testing.T) {
 	// A final loan: its room is taken, and the class waits for it.
 	o, _ = lendingOrigin(t, true, busy(true))
 	pending(t, o.Submit(newJob("ci", "z", 2, 28*gib, 600, remoteOnly(), classJob())))
-	if r := reason(o, "ci"); !strings.Contains(r, "it waits for job x (the class may end it from 12:08:00Z) on a final loan of the held room") {
+	if r := reason(o, "ci"); !strings.Contains(r, "it waits for job x (the class may end it from 12:01:00Z) on a final loan of the held room") {
 		t.Fatalf("the class's job: %q", r)
 	}
 	// Past lend_max_run (by a report not read again since): an ordinary
@@ -1103,5 +1103,99 @@ func TestHoldLoanOriginLendsBesideARunningClassJob(t *testing.T) {
 	// A new class job still gets its room at once.
 	if ci := placed(t, s.Submit(newJob("ci", "z", 12, 8*gib, 600, remoteOnly(), classJob()))); ci.Node != "devmac" || ci.HoldLoan {
 		t.Fatalf("class job: %+v", ci)
+	}
+}
+
+// TestFinalLoanYieldsToAnArrivingClassJob: a final loan is protected for
+// lend_max_run, but only until lend_yield_grace after a job of the class
+// came and waits for its room (devmac, 2026-12-05: the land gate's walls
+// waited behind a final loan for 27 minutes and ran elsewhere). Until
+// then the refusal names the real end; then the class's job takes the room
+// and the loan ends. The cap and the idle rule are unchanged.
+func TestFinalLoanYieldsToAnArrivingClassJob(t *testing.T) {
+	s, clk := lendingNode(t, lendingHold())
+	clk.Advance(4 * time.Minute)
+	if _, err := s.Admit(loanJob("twice", 6, 300, twice()), proto.RuntimeContainer); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(2 * time.Minute) // the loan runs 2 min (12:06); the class's job comes
+	ae := admitErr(t, s, newJob("ci", "z", 14, 4*gib, 600, classJob()))
+	if !strings.Contains(ae.Reason, "it waits for job twice (the class may end it from 12:07:00Z) on a final loan of the held room") {
+		t.Fatalf("on arrival: %q, want the end named at arrival + 1m, not lend_max_run (12:14)", ae.Reason)
+	}
+	clk.Advance(30 * time.Second)
+	ae = admitErr(t, s, newJob("ci", "z", 14, 4*gib, 600, classJob()))
+	if !strings.Contains(ae.Reason, "(the class may end it from 12:07:00Z)") {
+		t.Fatalf("within the grace: %q", ae.Reason)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 0 {
+		t.Fatalf("evictions %+v, want none within the grace", ev)
+	}
+	clk.Advance(31 * time.Second) // 12:07:01: not lend_max_run (12:14)
+	if _, err := s.Admit(newJob("ci", "z", 14, 4*gib, 600, classJob()), proto.RuntimeContainer); err != nil {
+		t.Fatalf("the class's job after the grace: %v", err)
+	}
+	ev := s.EndHoldLoans()
+	if len(ev) != 1 || ev[0].Job != "twice" || !strings.Contains(ev[0].Why, "it was on a final loan") {
+		t.Fatalf("evictions %+v, want the final loan ended for the class", ev)
+	}
+}
+
+// TestFinalLoanWithoutAnArrivalKeepsLendMaxRun: no job of the class comes:
+// the final loan is protected for all of lend_max_run, as before.
+func TestFinalLoanWithoutAnArrivalKeepsLendMaxRun(t *testing.T) {
+	s, clk := lendingNode(t, lendingHold())
+	clk.Advance(4 * time.Minute)
+	if _, err := s.Admit(loanJob("twice", 6, 300, twice()), proto.RuntimeContainer); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(9*time.Minute + 59*time.Second)
+	if h := s.Snapshot().HoldLoans; len(h.Final) != 1 || !h.Final[0].Until.Equal(t0.Add(14*time.Minute)) {
+		t.Fatalf("hold loans %+v, want the final loan until 12:14", h)
+	}
+	if ev := s.EndHoldLoans(); len(ev) != 0 {
+		t.Fatalf("evictions %+v, want none before lend_max_run", ev)
+	}
+	// The cap still holds: a class job arriving at 12:13:59 may end it from
+	// 12:14:00 (lend_max_run), not from 12:14:59 (arrival + grace).
+	ae := admitErr(t, s, newJob("ci", "z", 14, 4*gib, 600, classJob()))
+	if !strings.Contains(ae.Reason, "(the class may end it from 12:14:00Z)") {
+		t.Fatalf("late arrival: %q", ae.Reason)
+	}
+}
+
+// TestFinalLoanYieldsAtTheOriginToo: the origin of a class job that waits
+// for a final loan of another origin on the holding node counts the same
+// end: arrival + grace, named in the reason, and it places the job there
+// then (the node ends the loan when it admits it).
+func TestFinalLoanYieldsAtTheOriginToo(t *testing.T) {
+	until := t0.Add(10 * time.Minute)
+	loan := proto.HoldLoan{Job: "x", Booked: proto.Resources{CPUs: 6, Mem: 4 * gib}, Asked: proto.Resources{CPUs: 6, Mem: 4 * gib}, VM: true, Until: until}
+	o, clk := lendingOrigin(t, true, func(n *proto.NodeState) {
+		n.Allocated = proto.Resources{CPUs: 6, Mem: 4 * gib}
+		n.AllocatedJobs = []string{"x"}
+		n.Running = 1
+		n.HoldLoans.Final = []proto.HoldLoan{loan}
+		n.Metrics.Runtimes = map[proto.RuntimeKind]proto.RuntimeMetrics{proto.RuntimeContainer: {MemAvailable: 27 * gib}}
+	})
+	tk := o.Submit(newJob("ci", "z", 2, 28*gib, 600, remoteOnly(), classJob()))
+	pending(t, tk)
+	if r := reason(o, "ci"); !strings.Contains(r, "it waits for job x (the class may end it from 12:01:00Z) on a final loan of the held room") {
+		t.Fatalf("the class's job: %q", r)
+	}
+	clk.Advance(61 * time.Second)
+	o.UpdateNode(func() proto.NodeState {
+		dm := devmac(clk.t)
+		dm.AcceptRule = &proto.AcceptRule{Hold: lendingHold()}
+		dm.KnowsHoldLoans = true
+		dm.HoldLoans = &proto.HoldLoans{Open: true, Final: []proto.HoldLoan{loan}}
+		dm.Allocated = proto.Resources{CPUs: 6, Mem: 4 * gib}
+		dm.AllocatedJobs = []string{"x"}
+		dm.Running = 1
+		dm.Metrics.Runtimes = map[proto.RuntimeKind]proto.RuntimeMetrics{proto.RuntimeContainer: {MemAvailable: 27 * gib}}
+		return dm
+	}())
+	if pl := placed(t, tk); pl.Node != "devmac" {
+		t.Fatalf("after the grace, long before lend_max_run: %+v", pl)
 	}
 }

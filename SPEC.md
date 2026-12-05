@@ -4728,7 +4728,12 @@ held room to jobs outside the class while no job of the class needs it
   for the class (`Requirements.HoldEvicted`) is lent the held room only
   while the class is idle there, on a final loan: the class does not end
   it before `lend_max_run` has passed since it was placed, whatever its
-  estimate, and may end it as any loan from then on. Idle: the machine
+  estimate, and may end it as any loan from then on; a job of the class
+  that comes and waits for its room shortens that to `lend_yield_grace`
+  (default 1 min) after its arrival, if that is earlier (its origin's
+  queue time, sent as `waited_s` at admission, else the machine's first
+  refusal of it; the origin's own queue counts the same), and every text
+  names that real end. Idle: the machine
   lends now (`hold_loans.open`), no final loan runs there (one at a time),
   no job of the class runs there, none waits in its own queue, none was
   refused there for room (`busy`, `max_jobs`) within `lend_after_quiet` (a

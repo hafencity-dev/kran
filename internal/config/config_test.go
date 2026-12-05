@@ -567,3 +567,19 @@ func TestOthersSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestHoldLendYieldGrace(t *testing.T) {
+	h := HoldConfig{LendToRestartable: true}
+	if g := h.Lend().Grace(); g != 60 {
+		t.Fatalf("default grace %v, want 60 s", g)
+	}
+	h.LendYieldGrace = "90s"
+	if g := h.Lend().Grace(); g != 90 {
+		t.Fatalf("grace %v, want 90 s", g)
+	}
+	p := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(p, []byte("[accept]\n[accept.hold]\ncpus = 4\nmem = \"8GiB\"\nfor = [\"class=ci\"]\nlend_to_restartable = true\nlend_yield_grace = \"0s\"\n"), 0o600)
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "lend_yield_grace") {
+		t.Fatalf("a zero grace: %v, want it refused", err)
+	}
+}

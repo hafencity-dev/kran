@@ -371,6 +371,9 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 	job := j.asJob()
 	job.Estimate.Duration = b.Duration
 	job.Spec.Workspace.RepoID = b.RepoID
+	if b.WaitedS > 0 {
+		job.QueuedAt = d.now().Add(-time.Duration(b.WaitedS * float64(time.Second)))
+	}
 	pl, err := d.deps.Sched.Admit(job, b.Runtime)
 	if err != nil {
 		var ae *scheduler.AdmitError

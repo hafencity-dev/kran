@@ -45,7 +45,12 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (_ Placement, err 
 		// already are never touched (SPEC §6.3).
 		return Placement{}, &AdmitError{Code: "busy", Reason: self + ": " + w}
 	}
+	// A job of the hold class that waits for room is the arrival a final
+	// loan here yields to, lend_yield_grace after it (SPEC §6.12): when
+	// its origin says it queued, else when this node first refused it.
+	s.admitArrival = s.classArrival(job, now)
 	v := s.view(self, now)
+	s.admitArrival = time.Time{}
 	// A job of the hold class counts the loans as gone, the job count too
 	// (accept.max_jobs): judged once its victims are chosen, below.
 	classBesideLoans := inHoldClass(st, proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner}) && len(v.endable()) > 0
@@ -210,8 +215,38 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (_ Placement, err 
 	}
 	e.allocs[id] = a
 	s.foreign[id] = a
+	delete(s.classSeen, id)
 	s.dispatch(now) // queue reasons now see less room
 	return pl, nil
+}
+
+// classArrival is when a job of this node's hold class that is being
+// admitted began to wait for room (zero: it is not of the class): its
+// origin's queue time where it says one, else when this node first saw it,
+// remembered across its retries. Callers hold s.mu.
+func (s *sched) classArrival(job *proto.Job, now time.Time) time.Time {
+	e := s.nodes[s.opts.Origin]
+	if e == nil || !inHoldClass(e.st, proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner}) {
+		return time.Time{}
+	}
+	id := job.Spec.ID
+	for k, t := range s.classSeen {
+		if now.Sub(t) > time.Hour {
+			delete(s.classSeen, k)
+		}
+	}
+	at, ok := s.classSeen[id]
+	if !ok {
+		at = now
+	}
+	if q := job.QueuedAt; !q.IsZero() && q.Before(at) {
+		at = q
+	}
+	if s.classSeen == nil {
+		s.classSeen = map[string]time.Time{}
+	}
+	s.classSeen[id] = at
+	return at
 }
 
 // noteClassRefusal records when this node's admission refused a job of its
