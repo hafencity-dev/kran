@@ -243,6 +243,11 @@ func (s *sched) finalLoanState(now time.Time) (bool, string) {
 	return true, ""
 }
 
+// finalReported reports whether a final loan the node reports with until
+// is still one the class may not end: a report without until (zero) never
+// is, so no report keeps the class out for good.
+func finalReported(until, now time.Time) bool { return !until.IsZero() && now.Before(until) }
+
 // collectLoans fills v.loans and v.loanUse: this scheduler's own loans
 // there and those the node reports that are not its own. A final loan is
 // final (the class waits for it) only until lend_max_run after it was
@@ -274,13 +279,20 @@ func (v *nodeView) collectLoans(now time.Time) {
 			repo: a.repo, rt: a.rt, used: loanUsed(a, r.Used)}
 		switch {
 		case a.finalLoan:
+			// Its clock started at placement here; the node's starts at
+			// its admission, after the workspace scan: the later of the
+			// two, once the node reports it, so a job of the class is not
+			// sent there to be refused while the node still keeps it.
 			l.until = finalUntil(a, v.e.st)
+			if r.final && r.Until.After(l.until) {
+				l.until = r.Until
+			}
 			l.final = now.Before(l.until)
 		case r.final:
 			// Placed here before a restart that lost the word: the
-			// node's report says until when.
+			// node's report says until when (none: not final).
 			l.until = r.Until
-			l.final = r.Until.IsZero() || now.Before(r.Until)
+			l.final = finalReported(r.Until, now)
 		}
 		if isReported && !r.Ending.IsZero() {
 			l.ending = r.Ending
@@ -292,7 +304,7 @@ func (v *nodeView) collectLoans(now time.Time) {
 			continue
 		}
 		v.loans = append(v.loans, loanRec{id: id, booked: r.Booked, asked: r.Asked, vm: r.VM && v.vm != nil, ending: r.Ending,
-			repo: r.Repo, rt: r.Runtime, used: loanUsed(nil, r.Used), final: r.final && (r.Until.IsZero() || now.Before(r.Until)), until: r.Until})
+			repo: r.Repo, rt: r.Runtime, used: loanUsed(nil, r.Used), final: r.final && finalReported(r.Until, now), until: r.Until})
 	}
 	sort.Slice(v.loans, func(i, k int) bool { return v.loans[i].id < v.loans[k].id })
 	v.loanUse = proto.Resources{}

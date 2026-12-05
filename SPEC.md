@@ -4760,7 +4760,12 @@ held room to jobs outside the class while no job of the class needs it
   placed, and it gets no other"). The machine reports final loans apart
   from its loans while the class may not end them (`hold_loans.final`,
   each with `until`, from when it may), then among its loans; an origin
-  reading a report older than `until` counts it as a loan from `until` on.
+  reading a report older than `until` counts it as a loan from `until` on,
+  and one reported without `until` as a loan at once. For its own final
+  loan an origin counts from its placement until the machine reports it,
+  then the later of that and the machine's `until` (the machine counts
+  from its admission, after the workspace scan), so it does not send a job
+  of the class there to be refused while the machine still keeps it out.
   An older origin counts a final loan's room as taken, never as the
   class's; an older machine reports no `final_open`, and no origin places
   such a job there: it waits outside the hold as before. A restored final

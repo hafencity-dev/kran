@@ -368,6 +368,54 @@ func TestFinalLoanOfAnotherOriginStaysForTheClass(t *testing.T) {
 	if pl := placed(t, o.Submit(newJob("ci", "z", 2, 28*gib, 600, remoteOnly(), classJob()))); pl.Node != "devmac" {
 		t.Fatalf("past the final loan's lend_max_run: %+v", pl)
 	}
+	// A report without until keeps no one out for good: a loan as any
+	// other.
+	until = time.Time{}
+	o, _ = lendingOrigin(t, true, busy(true))
+	if pl := placed(t, o.Submit(newJob("ci", "z", 2, 28*gib, 600, remoteOnly(), classJob()))); pl.Node != "devmac" {
+		t.Fatalf("a final loan reported without until: %+v", pl)
+	}
+}
+
+// TestFinalLoanOwnClockYieldsToTheNodes: an origin's own final loan counts
+// from its placement there, the node's from its admission after the
+// workspace scan; once the node reports it, the later end holds, so a job
+// of the class is not sent there to be refused while the node keeps it.
+func TestFinalLoanOwnClockYieldsToTheNodes(t *testing.T) {
+	o, clk := lendingOrigin(t, true, func(n *proto.NodeState) { n.HoldLoans.FinalOpen = true })
+	if pl := placed(t, o.Submit(newJob("w", "x", 6, gib, 300, remoteOnly(), rerun(), twice()))); !pl.HoldLoan {
+		t.Fatalf("the final loan: %+v", pl)
+	}
+	nodeUntil := t0.Add(10*time.Minute + 30*time.Second) // admitted 30 s after placement
+	report := func(final bool) {
+		dm := devmac(clk.t)
+		dm.AcceptRule = &proto.AcceptRule{Hold: lendingHold()}
+		dm.KnowsHoldLoans = true
+		dm.Allocated = proto.Resources{CPUs: 6, Mem: gib}
+		dm.AllocatedJobs = []string{"w"}
+		dm.Running = 1
+		l := proto.HoldLoan{Job: "w", Booked: proto.Resources{CPUs: 6, Mem: gib}, Asked: proto.Resources{CPUs: 6, Mem: gib}, VM: true}
+		dm.HoldLoans = &proto.HoldLoans{Open: true}
+		if final {
+			l.Until = nodeUntil
+			dm.HoldLoans.Final = []proto.HoldLoan{l}
+		} else {
+			dm.HoldLoans.Jobs = []proto.HoldLoan{l}
+		}
+		o.UpdateNode(dm)
+	}
+	clk.Advance(10*time.Minute + 10*time.Second) // past its own clock, not the node's
+	report(true)
+	tk := o.Submit(newJob("ci", "z", 14, 4*gib, 600, remoteOnly(), classJob()))
+	pending(t, tk)
+	if r := reason(o, "ci"); !strings.Contains(r, "it waits for job w (the class may end it from 12:10:30Z) on a final loan of the held room") {
+		t.Fatalf("the class's job: %q", r)
+	}
+	clk.Advance(30 * time.Second) // the node's end: it reports a loan now
+	report(false)
+	if pl := placed(t, tk); pl.Node != "devmac" {
+		t.Fatalf("after the node's end: %+v", pl)
+	}
 }
 
 // TestFinalLoanSurvivesARestart: a final loan restored after a restart of
