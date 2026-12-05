@@ -167,7 +167,12 @@ type allocation struct {
 	// lent until a job of the class needs it (SPEC §6.12); ending: since
 	// when the node ends it for the class (zero: it does not).
 	holdLoan bool
-	ending   time.Time
+	// finalLoan: a loan of a job its node ended proto.MaxHoldEvictions
+	// times for the class, placed while no job of the class ran or waited
+	// there: not ended for the class; the class's next job waits for it
+	// (SPEC §6.12).
+	finalLoan bool
+	ending    time.Time
 	// endWhy is why it is ended; endTold: EndHoldLoans returned it.
 	endWhy  string
 	endTold bool
@@ -257,6 +262,14 @@ type sched struct {
 	// (the scheduler's start counts as an end): the held room is lent again
 	// only a quiet time after it (SPEC §6.12).
 	classQuiet time.Time
+	// classRefused: when this node's admission last refused a job of its
+	// hold class (zero: never): such a job may still wait for it, so no
+	// final loan is taken within the quiet time after it (SPEC §6.12).
+	classRefused time.Time
+	// finalEnded: when a final loan here last ended (zero: never): a job
+	// of the class waiting at an origin this node does not hear from gets
+	// the room first, for a quiet time (SPEC §6.12).
+	finalEnded time.Time
 	seq        uint64
 	vnow       float64 // system virtual time
 	// syncCost learns seconds of sync+setup per repo\x00node.
@@ -558,6 +571,9 @@ func (s *sched) freeAlloc(a *allocation) {
 		// The held room is lent again only a quiet time after the class's
 		// last job here (SPEC §6.12).
 		s.classQuiet = s.opts.Now()
+	}
+	if a.finalLoan && a.node == s.opts.Origin {
+		s.finalEnded = s.opts.Now()
 	}
 	if n := s.nodes[a.node]; n != nil {
 		delete(n.allocs, a.job)
@@ -906,7 +922,9 @@ func (s *sched) Snapshot() Snapshot {
 		}
 		if name == s.opts.Origin && (holdLend(v.e.st) != nil || len(v.loans) > 0) {
 			open, why := s.holdLendState(now)
-			snap.HoldLoans = &proto.HoldLoans{Open: open, Why: why, Jobs: v.loansReport(), CountsUse: true}
+			jobs, final := v.loansReport()
+			snap.HoldLoans = &proto.HoldLoans{Open: open, Why: why, Jobs: jobs, Final: final, CountsUse: true}
+			snap.HoldLoans.FinalOpen, snap.HoldLoans.FinalWhy = s.finalLoanState(now)
 			if room, kept, ok := v.loanRoomNow(); ok && open && (v.classUse.CPUs > 0 || v.classUse.Mem > 0) {
 				n := proto.DefaultHoldClassAtOnce
 				if !holdLend(v.e.st).KeepsSide() {

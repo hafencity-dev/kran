@@ -63,3 +63,23 @@ func TestStatusShowsWhatIsLentBesideTheClass(t *testing.T) {
 		}
 	}
 }
+
+// A final loan (SPEC §6.12) is named apart from the loans the class ends:
+// a job of the class waits for it, until its estimated end.
+func TestStatusShowsAFinalLoan(t *testing.T) {
+	gib := int64(1) << 30
+	hold := &proto.AcceptRule{Hold: &proto.AcceptHold{CPUs: 16, Mem: 24 * gib, For: []string{"class=ci"}, Lend: &proto.HoldLend{MaxRun: 600, Quiet: 180}}}
+	until := time.Date(2026, 12, 5, 21, 4, 5, 0, time.UTC)
+	st := &proto.State{Self: "here", Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "here"}, Self: true, Status: proto.NodeOnline},
+		{Info: proto.NodeInfo{Name: "box"}, Status: proto.NodeOnline, AcceptRule: hold,
+			HoldLoans: &proto.HoldLoans{Open: true, Final: []proto.HoldLoan{{Job: "w", Booked: proto.Resources{CPUs: 6, Mem: 12 * gib}, Until: until}}}},
+	}}
+	var out bytes.Buffer
+	a := &App{Out: &out, Err: &out}
+	a.printStatus(st, time.Now())
+	want := "job w on a final loan of the held room (ended there 2 times for the class before; not ended again, estimated to end at 21:04:05Z)"
+	if got := out.String(); !strings.Contains(got, want) {
+		t.Fatalf("status lacks %q:\n%s", want, got)
+	}
+}

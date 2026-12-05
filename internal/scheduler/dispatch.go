@@ -807,18 +807,27 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 	}
 	pl.Kept = keptOn(c.v.e.st, j.req.Firm, c.holdClass) && !pl.Borrows
 	pl.UnderReserve = c.underReserveMem
+	end := now.Add(time.Duration((c.overhead + c.run) * float64(time.Second)))
+	final := c.loan && finalLoan(j.req.HoldEvicted)
 	if c.loan {
 		// On the held room until a job of the class needs it: first in
 		// the kill order, like a job on lent memory (SPEC §6.12).
 		pl.HoldLoan, pl.Borrows, pl.Kept = true, true, false
-		pl.Reason += fmt.Sprintf("; on room %s holds for jobs with %s, lent until one of them needs it",
-			c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "))
+		if final {
+			// Ended there twice for the class, while no job of it runs or
+			// waits there: not ended again, the class waits for it.
+			pl.Reason += fmt.Sprintf("; on room %s holds for jobs with %s, %s",
+				c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "), finalLoanWords(j.req.HoldEvicted, end, holdLend(c.v.e.st).MaxRun))
+		} else {
+			pl.Reason += fmt.Sprintf("; on room %s holds for jobs with %s, lent until one of them needs it",
+				c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "))
+		}
 	}
 	a := &allocation{
 		job: j.id, node: c.v.name, rt: c.rt.rt.Kind, vm: c.rt.vm, vmKnown: true, res: res, book: book, firm: j.req.Firm, at: now,
 		learnedMem: j.est.LearnedMem, memCurve: j.est.MemCurve, holdClass: c.holdClass, noMemLend: c.noMemLend, borrows: pl.Borrows,
-		facts: j.accept, noDocker: j.req.NoDocker, rid: ridOf(j), holdLoan: c.loan,
-		end:  now.Add(time.Duration((c.overhead + c.run) * float64(time.Second))),
+		facts: j.accept, noDocker: j.req.NoDocker, rid: ridOf(j), holdLoan: c.loan, finalLoan: final,
+		end:  end,
 		repo: j.repo, root: j.root, pl: pl, passed: c.passes, passedFirst: c.passFirst, mayRerun: j.mayBorrow,
 	}
 	if c.holdClass && c.v.self && c.v.base != nil {
@@ -839,9 +848,9 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 	c.v.e.allocs[j.id] = a
 	// The node's view and the view its hold class is judged against
 	// (holdloan.go) both take the job, except a loan, which the class
-	// does not see.
+	// does not see; a final loan it sees, as it waits for it.
 	for _, w := range []*nodeView{c.v, c.v.base, c.v.class} {
-		if w == nil || (c.loan && w.base != nil) {
+		if w == nil || (c.loan && !final && w.base != nil) {
 			continue
 		}
 		w.allocs = append(w.allocs, a)
@@ -850,9 +859,15 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		w.running++
 	}
 	if c.loan {
-		c.v.loans = append(c.v.loans, loanRec{id: a.reportID(), booked: book, asked: res, vm: c.rt.vm && c.v.vm != nil, at: now, a: a})
+		l := loanRec{id: a.reportID(), booked: book, asked: res, vm: c.rt.vm && c.v.vm != nil, at: now, a: a, final: final, until: end}
+		c.v.loans = append(c.v.loans, l)
 		c.v.loanUse.CPUs += book.CPUs
 		c.v.loanUse.Mem += book.Mem
+		if final && c.v.class != nil {
+			c.v.class.loans = append(c.v.class.loans, l)
+			c.v.class.loanUse.CPUs += book.CPUs
+			c.v.class.loanUse.Mem += book.Mem
+		}
 	}
 	j.alloc = a
 	j.requeued = false
@@ -988,6 +1003,7 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		running, limit int
 		noSlot         string
 		holdText       string // the room the node keeps from this job (SPEC §6.12)
+		final          string // the final loans a job of the class waits for (SPEC §6.12)
 	}
 	var shorts []short
 	seen := map[string]bool{}
@@ -1026,10 +1042,12 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 			sh.mem, sh.cpu, sh.freeMem, sh.freeCPU, sh.note = x.mem, x.cpu, x.freeMem, x.freeCPU, x.note
 			if c.outside {
 				// The room it may not use is named (SPEC §6.12).
-				sh.holdText = c.v.e.st.AcceptRule.Hold.Back() + loanWords(j, c)
+				sh.holdText = c.v.e.st.AcceptRule.Hold.Back() + s.loanWords(j, c)
 			} else if c.holdClass {
-				// A job of the class names the loans it was judged without.
+				// A job of the class names the loans it was judged without,
+				// and the final loans it waits for.
 				sh.note += classLoansNote(c)
+				sh.final = finalLoansNote(c.v)
 			}
 		}
 		anyMem = anyMem || sh.mem
@@ -1087,6 +1105,10 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 			parts = append(parts, fmt.Sprintf("%s has %s free", sh.label, fmtCPUs(nonNeg(sh.freeCPU))))
 		default:
 			parts = append(parts, fmt.Sprintf("%s has %s free%s", sh.label, fmtBytes(sh.freeMem), sh.note))
+		}
+		if sh.final != "" {
+			// What it waits for there, whatever the unit it is short of.
+			parts[len(parts)-1] += sh.final
 		}
 	}
 	onlyMarkers := true

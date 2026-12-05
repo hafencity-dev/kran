@@ -1120,7 +1120,9 @@ type Requirements struct {
 	HoldLoan bool `json:"hold_loan,omitempty"`
 	// HoldEvicted: how often a node ended the job to give the room it holds
 	// for a class to a job of that class. At MaxHoldEvictions the job is
-	// never placed in held room again.
+	// placed in held room only on a final loan: while no job of the class
+	// runs or waits there, and then it is not ended for the class again
+	// (HoldLoans.FinalOpen, SPEC §6.12).
 	HoldEvicted int `json:"hold_evicted,omitempty"`
 	// UnderReserveOK: the kran run that sent the job runs one placed under
 	// its machine's reserve in a scope of its own (LocalEnvelope.
@@ -1189,7 +1191,9 @@ const (
 func (s JobSpec) Restartable() bool { return s.Req.RerunEvicted && !s.Stdin }
 
 // MaxHoldEvictions: a job a node ended this often for the class it holds
-// room for is not placed in held room again (SPEC §6.12).
+// room for is not lent held room again while a job of the class runs or
+// waits there; while none does, it may run there on a final loan, which
+// is not ended for the class (SPEC §6.12).
 const MaxHoldEvictions = 2
 
 // HoldLoans is NodeState.HoldLoans.
@@ -1212,6 +1216,19 @@ type HoldLoans struct {
 	// class_at_once = 1), SPEC §6.12. nil while no job of the class runs,
 	// or from an older node.
 	Beside *HoldBeside `json:"beside,omitempty"`
+	// FinalOpen: the node takes, now, a job it ended MaxHoldEvictions
+	// times for its class on a final loan of its held room, which is not
+	// ended for the class: it lends (Open), no job of the class runs there,
+	// waits in its own queue, or was refused there within the hold's quiet
+	// time (SPEC §6.12). FinalWhy says why not; both empty: an older node,
+	// which never takes such a job there.
+	FinalOpen bool   `json:"final_open,omitempty"`
+	FinalWhy  string `json:"final_why,omitempty"`
+	// Final are the final loans running (or starting) there: inside the
+	// held room like Jobs, but a job of the class waits for them (each
+	// with Until, its estimated end). Apart from Jobs, so an older origin
+	// counts them as taken room, never as room its class may have.
+	Final []HoldLoan `json:"final,omitempty"`
 }
 
 // HoldBeside is what a node lends of its held room beside a running job
@@ -1239,6 +1256,9 @@ type HoldLoan struct {
 	// (0: no reading, or an older node): what it gives back when it ends,
 	// so a job of the class is judged with it free (SPEC §6.12).
 	Used int64 `json:"used,omitempty"`
+	// Until: for a final loan (HoldLoans.Final), when it is estimated to
+	// end: how long a job of the class waits for it.
+	Until time.Time `json:"until,omitzero"`
 }
 
 // LentTotal is what the loans booked together.

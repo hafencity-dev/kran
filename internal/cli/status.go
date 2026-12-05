@@ -311,6 +311,14 @@ func holdLoanWords(n proto.NodeState) string {
 		}
 		parts = append(parts, lends)
 	}
+	for _, l := range h.Final {
+		// A final loan (SPEC §6.12): the class waits for it.
+		w := fmt.Sprintf("job %s on a final loan of the held room (ended there %d times for the class before; not ended again", l.Job, proto.MaxHoldEvictions)
+		if !l.Until.IsZero() {
+			w += ", estimated to end at " + l.Until.UTC().Format("15:04:05Z")
+		}
+		parts = append(parts, w+")")
+	}
 	if h.EvictedToday > 0 {
 		parts = append(parts, fmt.Sprintf("%d %s for the held class today", h.EvictedToday, plural(h.EvictedToday, "job ended", "jobs ended")))
 	}

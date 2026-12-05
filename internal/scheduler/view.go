@@ -1138,8 +1138,10 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		v.host.cpuPenalty = math.Max(0, nonKran-st.Reserve.CPUs)
 	}
 	v.collectLoans()
-	if len(v.loans) > 0 {
-		v.class = v.without(func(loanRec) bool { return true })
+	if len(v.endable()) > 0 {
+		// A final loan stays in the class's view: the class waits for it
+		// (SPEC §6.12).
+		v.class = v.without(notFinal)
 		v.class.base = v
 	}
 	return v

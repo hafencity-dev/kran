@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -14,9 +15,10 @@ import (
 // here. It never queues: the origin re-places the job when this fails.
 // Starving local jobs keep their holds, so a busy peer cannot starve this
 // node's own queue.
-func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error) {
+func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (_ Placement, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.noteClassRefusal(job, err) }()
 	now := s.opts.Now()
 	self := s.opts.Origin
 	id := job.Spec.ID
@@ -46,7 +48,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	v := s.view(self, now)
 	// A job of the hold class counts the loans as gone, the job count too
 	// (accept.max_jobs): judged once its victims are chosen, below.
-	classBesideLoans := inHoldClass(st, proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner}) && len(v.loans) > 0
+	classBesideLoans := inHoldClass(st, proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner}) && len(v.endable()) > 0
 	if lim := st.MaxJobs; lim > 0 && v.running >= lim && !classBesideLoans {
 		return Placement{}, &AdmitError{Code: "max_jobs", Reason: fmt.Sprintf("%s: at its limit of %d jobs (its accept.max_jobs)", self, lim)}
 	}
@@ -88,35 +90,41 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	// Held room lent to other jobs (SPEC §6.12): a job of the class is
 	// judged without the loans, and those it needs end at once, newest
 	// first; a job its origin placed on loan may take the held room while
-	// this node lends it and the job is one it lends to.
+	// this node lends it and the job is one it lends to. A final loan is
+	// never ended for the class: a job of the class waits for it.
 	var victims []loanRec
-	loan := false
+	loan, final := false, false
 	loansGone := "" // a job of the class judged with every loan ended: they are named
 	switch {
-	case holdClass && len(v.loans) > 0 && res.Mem <= v.capMem(rv):
+	case holdClass && len(v.endable()) > 0 && res.Mem <= v.capMem(rv):
 		if vs, rest, ok := v.classVictims(rv, book.CPUs, book.Mem, ak, job.Spec.Workspace.RepoID); ok {
 			victims, v = vs, rest
 		} else {
 			// It does not fit even with every loan ended: refused below
 			// by the figures without them, and none ends (SPEC §6.12).
-			loansGone = "; counted with the " + loansNamed(v.loans) + " ended"
-			v = rest.without(func(loanRec) bool { return true })
+			loansGone = "; counted with the " + loansNamed(v.endable()) + " ended"
+			v = rest.without(notFinal)
 		}
-	case holdClass && len(v.loans) > 0:
+	case holdClass && len(v.endable()) > 0:
 		// Larger than this node: it runs alone, so every loan ends (review
 		// R11); whether other jobs run is judged below.
-		for _, l := range v.loans {
+		for _, l := range v.endable() {
 			if l.ending.IsZero() {
 				victims = append(victims, l)
 			}
 		}
-		v = v.without(func(loanRec) bool { return true })
+		v = v.without(notFinal)
+	}
+	if holdClass {
+		// What it waits for that no admission ends (SPEC §6.12).
+		loansGone += finalLoansNote(v)
 	}
 	if lim := st.MaxJobs; lim > 0 && v.running >= lim {
 		return Placement{}, &AdmitError{Code: "max_jobs", Reason: fmt.Sprintf("%s: at its limit of %d jobs (its accept.max_jobs)", self, lim)}
 	}
 	if outside && job.Spec.Req.HoldLoan && holdLend(st) != nil && res.Mem <= v.capMem(rv) && !v.fits(rv, book.CPUs+held.CPUs, book.Mem+held.Mem, ak, false) {
 		open, why := s.holdLendState(now)
+		finalOpen, finalWhy := s.finalLoanState(now)
 		free := ak
 		free.held = proto.Resources{}
 		switch {
@@ -124,14 +132,20 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 			if why != "" {
 				ak.loanWhy = "; it lends that room to no job now: " + why
 			}
-		case !loanable(job.Spec.MayBorrow(), job.Spec.Req.HoldEvicted, est.Duration, holdLend(st)):
-			ak.loanWhy = "; this job is not one it lends that room to (it must be one that may be started again, estimated to end within the rule's bound, and ended there for the class fewer than 2 times)"
+		case !loanable(job.Spec.MayBorrow(), est.Duration, holdLend(st)):
+			ak.loanWhy = "; this job is not one it lends that room to (it must be one that may be started again and estimated to end within the rule's bound)"
+		case finalLoan(job.Spec.Req.HoldEvicted) && !finalOpen:
+			ak.loanWhy = finalWaitWords(job.Spec.Req.HoldEvicted, finalWhy)
 		case !withinHold(book, v.loanRoom(held, st.AcceptRule.HeldFrom(facts)), st.AcceptRule.HeldFrom(facts)):
 			hold := st.AcceptRule.HeldFrom(facts)
 			ak.loanWhy = beyondLoanRoom(book, v.loanRoom(held, hold), hold, v.sideReserve(hold))
 		case v.fits(rv, book.CPUs, book.Mem, free, false):
 			loan, held, ak = true, proto.Resources{}, free
 			reason = "admitted on held room, lent until a job of the class needs it"
+			if finalLoan(job.Spec.Req.HoldEvicted) {
+				final = true
+				reason = "admitted on held room, " + finalLoanWords(job.Spec.Req.HoldEvicted, now.Add(time.Duration(est.Duration*float64(time.Second))), holdLend(st).MaxRun)
+			}
 		}
 	}
 	switch {
@@ -188,7 +202,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	a := &allocation{
 		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, book: book, firm: job.Spec.Req.Firm, at: now,
 		learnedMem: est.LearnedMem, memCurve: est.MemCurve, holdClass: holdClass, noMemLend: noMemLend, borrows: pl.Borrows, holdLoan: loan,
-		facts: facts, noDocker: job.Spec.Req.NoDocker,
+		finalLoan: final, facts: facts, noDocker: job.Spec.Req.NoDocker,
 		end:     now.Add(time.Duration(est.Duration * float64(time.Second))),
 		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl, mayRerun: job.Spec.MayBorrow(),
 	}
@@ -196,6 +210,20 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (Placement, error)
 	s.foreign[id] = a
 	s.dispatch(now) // queue reasons now see less room
 	return pl, nil
+}
+
+// noteClassRefusal records when this node's admission refused a job of its
+// hold class for room (busy, max_jobs): it may wait for the room at its
+// origin, so no final loan takes the held room for a quiet time after it
+// (SPEC §6.12). Callers hold s.mu.
+func (s *sched) noteClassRefusal(job *proto.Job, err error) {
+	var ae *AdmitError
+	if !errors.As(err, &ae) || (ae.Code != "busy" && ae.Code != "max_jobs") {
+		return
+	}
+	if e := s.nodes[s.opts.Origin]; e != nil && inHoldClass(e.st, proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner}) {
+		s.classRefused = s.opts.Now()
+	}
 }
 
 // foreignPrio is the priority of a job another origin offers, as Submit

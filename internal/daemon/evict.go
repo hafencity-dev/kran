@@ -130,8 +130,9 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 // (Exit.HoldEvicted, SPEC §6.12): queued again in front, its kran run
 // attached, one notice saying so, as for memory (rerunEvicted). Only a job
 // that may be started again is ever lent held room; it is not made firm,
-// and after proto.MaxHoldEvictions such ends it is never lent held room
-// again.
+// and after proto.MaxHoldEvictions such ends it is lent held room only on
+// a final loan (while no job of the class runs or waits there), which is
+// not ended for the class.
 func (d *Daemon) rerunHoldEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool) {
 	job := e.snapshot()
 	attempt := max(1, job.Attempt)
@@ -172,7 +173,7 @@ func (d *Daemon) rerunHoldEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, 
 	})
 	msg := fmt.Sprintf("%s (kran's doing, not the command's); attempt %d starts", strings.TrimSuffix(why, "; kran's doing, not the command's"), next)
 	if job.Spec.Req.HoldEvicted+1 >= proto.MaxHoldEvictions {
-		msg += fmt.Sprintf(", and after %d such ends it waits for room outside any held room", proto.MaxHoldEvictions)
+		msg += fmt.Sprintf(", and after %d such ends it takes held room only while no job of the class runs or waits there, and is then not ended for the class again", proto.MaxHoldEvictions)
 	}
 	d.logf("job %s: %s", e.id, msg)
 	e.notice(noticeRerun, msg)

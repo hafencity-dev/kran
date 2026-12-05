@@ -4590,7 +4590,8 @@ held room to jobs outside the class while no job of the class needs it
 * Who borrows: another machine's job (never one the machine's own CLI runs)
   that may be started again (`JobSpec.MayBorrow`: `rerun_evicted`, no stdin,
   not `--firm`), estimated to end within `lend_max_run` (default 10 min),
-  ended for the class fewer than `proto.MaxHoldEvictions` (2) times, that
+  ended for the class fewer than `proto.MaxHoldEvictions` (2) times (one
+  ended that often borrows only on a final loan, below), that
   fits nowhere without a loan, and that fits inside what is left of the
   held room in every dimension the hold holds: a loan never takes more than
   the held room (the loans together stay within it). Its origin places it
@@ -4723,6 +4724,58 @@ held room to jobs outside the class while no job of the class needs it
   says `Evicted` with `HoldEvicted` and why; the origin starts the job again
   in front of its queue (attempt + 1, `Requirements.HoldEvicted` + 1, not
   made firm; these ends do not use up `MaxEvictionRestarts`).
+* Final loans: a job the machine ended `proto.MaxHoldEvictions` (2) times
+  for the class (`Requirements.HoldEvicted`) is lent the held room only
+  while the class is idle there, and then it is not ended for the class
+  again. Idle: the machine lends now (`hold_loans.open`), no job of the
+  class runs there, none waits in its own queue, and none was refused
+  there for room (`busy`, `max_jobs`) within `lend_after_quiet` (a refused
+  job of another origin may still wait for the room; the machine sees
+  nothing else of other origins' queues), and no final loan ended there
+  within it (below); the origin adds that no job of
+  the class is booked there by its view and none waits in its own queue
+  that may run there. The machine says whether it takes one now
+  (`hold_loans.final_open`, else `final_why`), and its admission judges it
+  again; every other rule of a loan holds (`lend_max_run`, inside what is
+  left of the held room, first in the kill order). A final loan counts
+  inside the held room as a loan does, but a job of the class is judged
+  with it there, by every scheduler and by the machine's admission: no job
+  of the class ends it, nor a linked machine that does not know loans, nor
+  a hold that stopped lending; a job of the class that does not fit beside
+  it waits, and its reason names it and its estimated end ("it waits for
+  job w (estimated to end at 21:04:05Z) on a final loan of the held
+  room"). The machine reports final loans apart from its loans
+  (`hold_loans.final`, each with `until`, its estimated end), so an older
+  origin counts their room as taken, never as the class's; an older
+  machine reports no `final_open`, and no origin places such a job there:
+  it waits outside the hold as before. A restored final loan stays final
+  (the machine's record keeps `hold_loan` and `hold_evicted`).
+  Why final, not "lent once more": a job lent again on the same terms
+  would be ended again by the next job of the class and wait outside the
+  hold once more, so it is never sure to finish; a final loan finishes.
+  What it costs the class: a job of the class that comes while one runs
+  waits for it until its estimated end, at most `lend_max_run` after it
+  started by its estimate (default 10 min); no new final loan starts there
+  while the machine or the placing origin sees a job of the class waiting
+  (refused there, or in either queue). A job of the class at a third
+  origin whose own view keeps it from asking is not seen; so for
+  `lend_after_quiet` after a final loan ends, the machine takes no new one
+  (`final_why` says until when), and such a job gets the room first: the
+  class waits for one final loan at a time, never a chain of them. The
+  cost to a job ended twice: on a machine where final loans follow one
+  another, it may wait that quiet time. Why (2026-12-05, devmac, a hold of 16 CPUs and 24 GiB for
+  `lkland=gate`): two `--rerun-evicted` jobs of 6 CPUs and 12 GiB, each
+  ended there twice for the class, waited 1h40m+ for room outside the hold
+  that never came, also while no job of the class ran or waited there.
+  The reasons: placed, "on room devmac holds for jobs with lkland=gate, a
+  final loan: it was ended there 2 times for the class and no job of the
+  class runs or waits there, so it is not ended again; a job of the class
+  that comes waits for it until its estimated end at 21:04:05Z (within
+  lend_max_run, 10m, by its estimate)"; waiting, "this job was ended there
+  2 times for the class, so it takes that room only while no job of the
+  class runs or waits there, and is then not ended again; now: job ci of
+  the class waits for it here". `kran status` names each final loan and
+  its estimated end.
 * Versions: an older origin never asks for a loan (the machine holds the
   room from it as before); an older machine says no `hold.lend`, so no
   origin asks it. The use a loan gives back for the class
@@ -4742,7 +4795,8 @@ held room to jobs outside the class while no job of the class needs it
   its held room (a, b) ended").
 * What others see: `hold_loans` (`open`, `why`, `counts_use`, each loan's
   job, booking, ask, use, VM and since when it is being ended,
-  `evicted_today`); `kran status`:
+  `evicted_today`, `final_open`, `final_why`, the final loans with
+  `until`); `kran status`:
   `… · 10 cpus, 16.0 GiB of the held room lent to 3 jobs that may be started
   again (ended when the class needs it) · 2 jobs ended for the held class
   today`, or `held room not lent: <why>`.

@@ -37,8 +37,9 @@ func (s *sched) Restore(job *proto.Job, pl Placement) {
 	a := &allocation{job: id, node: pl.Node, rt: pl.Runtime, res: pl.Alloc, book: pl.Alloc, firm: job.Spec.Req.Firm, at: now, end: end,
 		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl,
 		restored: true, learnedMem: est.LearnedMem, memCurve: est.MemCurve, borrows: pl.Borrows, holdLoan: pl.HoldLoan,
-		facts:    proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner},
-		noDocker: job.Spec.Req.NoDocker}
+		finalLoan: pl.HoldLoan && finalLoan(job.Spec.Req.HoldEvicted),
+		facts:     proto.AcceptJob{Node: job.Spec.Req.Node, Labels: job.Spec.Labels, Owner: job.Spec.Owner},
+		noDocker:  job.Spec.Req.NoDocker}
 	if job.Attempt > 1 {
 		// A restarted attempt: its node lists it by its attempt's ID.
 		a.rid = proto.AttemptJobID(id, job.Attempt)
