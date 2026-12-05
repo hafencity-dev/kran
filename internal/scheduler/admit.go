@@ -134,8 +134,10 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (_ Placement, err 
 			}
 		case !loanable(job.Spec.MayBorrow(), est.Duration, holdLend(st)):
 			ak.loanWhy = "; this job is not one it lends that room to (it must be one that may be started again and estimated to end within the rule's bound)"
+		case holdBarred(job.Spec.Req, holdLend(st)) != "":
+			ak.loanWhy = holdBarred(job.Spec.Req, holdLend(st))
 		case finalLoan(job.Spec.Req.HoldEvicted) && !finalOpen:
-			ak.loanWhy = finalWaitWords(job.Spec.Req.HoldEvicted, finalWhy)
+			ak.loanWhy = finalWaitWords(job.Spec.Req.HoldEvicted, finalWhy, holdLend(st).MaxRun)
 		case !withinHold(book, v.loanRoom(held, st.AcceptRule.HeldFrom(facts)), st.AcceptRule.HeldFrom(facts)):
 			hold := st.AcceptRule.HeldFrom(facts)
 			ak.loanWhy = beyondLoanRoom(book, v.loanRoom(held, hold), hold, v.sideReserve(hold))
@@ -144,7 +146,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (_ Placement, err 
 			reason = "admitted on held room, lent until a job of the class needs it"
 			if finalLoan(job.Spec.Req.HoldEvicted) {
 				final = true
-				reason = "admitted on held room, " + finalLoanWords(job.Spec.Req.HoldEvicted, now.Add(time.Duration(est.Duration*float64(time.Second))), holdLend(st).MaxRun)
+				reason = "admitted on held room, " + finalLoanWords(job.Spec.Req.HoldEvicted, now.Add(finalMaxRun(st)), holdLend(st).MaxRun)
 			}
 		}
 	}
@@ -192,8 +194,8 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (_ Placement, err 
 	for _, l := range victims {
 		if l.a != nil {
 			l.a.ending = now
-			l.a.endWhy = fmt.Sprintf("%s ended it to give the room it holds for jobs with %s to one of them (job %s); kran's doing, not the command's",
-				self, strings.Join(st.AcceptRule.Hold.For, " or "), id)
+			l.a.endWhy = fmt.Sprintf("%s ended it to give the room it holds for jobs with %s to one of them (job %s)%s; kran's doing, not the command's",
+				self, strings.Join(st.AcceptRule.Hold.For, " or "), id, finalEndWhy(l.a, st))
 		}
 	}
 	if len(victims) > 0 {
@@ -202,7 +204,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (_ Placement, err 
 	a := &allocation{
 		job: id, node: self, rt: kind, vm: rv.vm, vmKnown: true, res: res, book: book, firm: job.Spec.Req.Firm, at: now,
 		learnedMem: est.LearnedMem, memCurve: est.MemCurve, holdClass: holdClass, noMemLend: noMemLend, borrows: pl.Borrows, holdLoan: loan,
-		finalLoan: final, facts: facts, noDocker: job.Spec.Req.NoDocker,
+		finalLoan: final, finalFrom: now, facts: facts, noDocker: job.Spec.Req.NoDocker,
 		end:     now.Add(time.Duration(est.Duration * float64(time.Second))),
 		foreign: true, repo: job.Spec.Workspace.RepoID, pl: pl, mayRerun: job.Spec.MayBorrow(),
 	}

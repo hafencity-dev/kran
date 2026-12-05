@@ -198,6 +198,10 @@ type admitBody struct {
 	// held room.
 	HoldLoan    bool `json:"hold_loan,omitempty"`
 	HoldEvicted int  `json:"hold_evicted,omitempty"`
+	// HoldEvictedRan: the longest run of an attempt a node ended for its
+	// class (proto.Requirements.HoldEvictedRan); an older origin sends
+	// none, and sends no job ended that often on loan.
+	HoldEvictedRan float64 `json:"hold_evicted_ran,omitempty"`
 	// Priority: the job's queue priority (proto.JobSpec.Priority). A node
 	// in a memory squeeze ends only a low-priority job that may be started
 	// again (SPEC §6.3). An older origin sends none: its jobs are never

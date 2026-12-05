@@ -457,7 +457,7 @@ func (j *sjob) shapeKey() string {
 	fmt.Fprintf(&b, "|m:%d:%v:%t:%t", j.est.LearnedMem, j.est.MemCurve, j.req.Firm, j.mayBorrow)
 	// What a loan of held room judges (SPEC §6.12): the estimated run
 	// against the bound, and the ends for the class so far.
-	fmt.Fprintf(&b, "|hl:%g:%d", j.est.Duration, j.req.HoldEvicted)
+	fmt.Fprintf(&b, "|hl:%g:%d:%g", j.est.Duration, j.req.HoldEvicted, j.req.HoldEvictedRan)
 	if len(j.accept.Labels) > 0 {
 		keys := make([]string, 0, len(j.accept.Labels))
 		for k := range j.accept.Labels {
@@ -809,6 +809,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 	pl.UnderReserve = c.underReserveMem
 	end := now.Add(time.Duration((c.overhead + c.run) * float64(time.Second)))
 	final := c.loan && finalLoan(j.req.HoldEvicted)
+	until := now.Add(finalMaxRun(c.v.e.st)) // the class may end a final loan from then
 	if c.loan {
 		// On the held room until a job of the class needs it: first in
 		// the kill order, like a job on lent memory (SPEC §6.12).
@@ -817,7 +818,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 			// Ended there twice for the class, while no job of it runs or
 			// waits there: not ended again, the class waits for it.
 			pl.Reason += fmt.Sprintf("; on room %s holds for jobs with %s, %s",
-				c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "), finalLoanWords(j.req.HoldEvicted, end, holdLend(c.v.e.st).MaxRun))
+				c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "), finalLoanWords(j.req.HoldEvicted, until, holdLend(c.v.e.st).MaxRun))
 		} else {
 			pl.Reason += fmt.Sprintf("; on room %s holds for jobs with %s, lent until one of them needs it",
 				c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "))
@@ -826,7 +827,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 	a := &allocation{
 		job: j.id, node: c.v.name, rt: c.rt.rt.Kind, vm: c.rt.vm, vmKnown: true, res: res, book: book, firm: j.req.Firm, at: now,
 		learnedMem: j.est.LearnedMem, memCurve: j.est.MemCurve, holdClass: c.holdClass, noMemLend: c.noMemLend, borrows: pl.Borrows,
-		facts: j.accept, noDocker: j.req.NoDocker, rid: ridOf(j), holdLoan: c.loan, finalLoan: final,
+		facts: j.accept, noDocker: j.req.NoDocker, rid: ridOf(j), holdLoan: c.loan, finalLoan: final, finalFrom: now,
 		end:  end,
 		repo: j.repo, root: j.root, pl: pl, passed: c.passes, passedFirst: c.passFirst, mayRerun: j.mayBorrow,
 	}
@@ -839,8 +840,8 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 			for _, l := range victims {
 				if l.a != nil && l.ending.IsZero() {
 					l.a.ending = now
-					l.a.endWhy = fmt.Sprintf("%s ended it to give the room it holds for jobs with %s to one of them (job %s); kran's doing, not the command's",
-						c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "), j.id)
+					l.a.endWhy = fmt.Sprintf("%s ended it to give the room it holds for jobs with %s to one of them (job %s)%s; kran's doing, not the command's",
+						c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "), j.id, finalEndWhy(l.a, c.v.e.st))
 				}
 			}
 		}
@@ -859,7 +860,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 		w.running++
 	}
 	if c.loan {
-		l := loanRec{id: a.reportID(), booked: book, asked: res, vm: c.rt.vm && c.v.vm != nil, at: now, a: a, final: final, until: end}
+		l := loanRec{id: a.reportID(), booked: book, asked: res, vm: c.rt.vm && c.v.vm != nil, at: now, a: a, final: final, until: until}
 		c.v.loans = append(c.v.loans, l)
 		c.v.loanUse.CPUs += book.CPUs
 		c.v.loanUse.Mem += book.Mem

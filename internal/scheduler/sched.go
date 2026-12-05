@@ -172,6 +172,9 @@ type allocation struct {
 	// there: not ended for the class; the class's next job waits for it
 	// (SPEC §6.12).
 	finalLoan bool
+	// finalFrom: when the final loan was placed (lend_max_run after it,
+	// the class may end it).
+	finalFrom time.Time
 	ending    time.Time
 	// endWhy is why it is ended; endTold: EndHoldLoans returned it.
 	endWhy  string

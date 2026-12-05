@@ -78,7 +78,7 @@ func TestStatusShowsAFinalLoan(t *testing.T) {
 	var out bytes.Buffer
 	a := &App{Out: &out, Err: &out}
 	a.printStatus(st, time.Now())
-	want := "job w on a final loan of the held room (ended there 2 times for the class before; not ended again, estimated to end at 21:04:05Z)"
+	want := "job w on a final loan of the held room (ended there 2 times for the class before; the class may end it from 21:04:05Z)"
 	if got := out.String(); !strings.Contains(got, want) {
 		t.Fatalf("status lacks %q:\n%s", want, got)
 	}

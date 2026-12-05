@@ -168,8 +168,8 @@ func TestFinalLoanWhileTheClassIsIdle(t *testing.T) {
 	if err != nil || !pl.HoldLoan {
 		t.Fatalf("the twice-ended job: %+v %v, want it on the held room", pl, err)
 	}
-	for _, w := range []string{"a final loan: it was ended there 2 times for the class and no job of the class runs or waits there, so it is not ended again",
-		"until its estimated end at 12:09:00Z (within lend_max_run, 10m, by its estimate)"} {
+	for _, w := range []string{"a final loan: it was ended there 2 times for the class and no job of the class runs or waits there, so a job of the class that comes waits for it",
+		"the class may end it from 12:14:00Z (lend_max_run, 10m, after it was placed)"} {
 		if !strings.Contains(pl.Reason, w) {
 			t.Fatalf("reason %q, want %q", pl.Reason, w)
 		}
@@ -179,13 +179,13 @@ func TestFinalLoanWhileTheClassIsIdle(t *testing.T) {
 		t.Fatalf("an ordinary loan beside it: %+v %v", pl, err)
 	}
 	h := s.Snapshot().HoldLoans
-	if len(h.Jobs) != 1 || h.Jobs[0].Job != "l1" || len(h.Final) != 1 || h.Final[0].Job != "twice" || !h.Final[0].Until.Equal(t0.Add(9*time.Minute)) {
-		t.Fatalf("hold loans %+v, want l1 a loan and twice a final loan until 12:09", h)
+	if len(h.Jobs) != 1 || h.Jobs[0].Job != "l1" || len(h.Final) != 1 || h.Final[0].Job != "twice" || !h.Final[0].Until.Equal(t0.Add(14*time.Minute)) {
+		t.Fatalf("hold loans %+v, want l1 a loan and twice a final loan until 12:14", h)
 	}
 	// 14 CPUs: 16 − 6 (the final loan) = 10 × 1.25 even with l1 ended:
 	// refused, and l1 is not ended for nothing.
 	ae := admitErr(t, s, newJob("ci", "z", 14, 4*gib, 600, classJob()))
-	if ae.Code != "busy" || !strings.Contains(ae.Reason, "it waits for job twice (estimated to end at 12:09:00Z) on a final loan of the held room: ended there 2 times for the class before") {
+	if ae.Code != "busy" || !strings.Contains(ae.Reason, "it waits for job twice (the class may end it from 12:14:00Z) on a final loan of the held room: ended there 2 times for the class before") {
 		t.Fatalf("the class's job: %+v", ae)
 	}
 	if ev := s.EndHoldLoans(); len(ev) != 0 {
@@ -198,9 +198,15 @@ func TestFinalLoanWhileTheClassIsIdle(t *testing.T) {
 	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "l1" {
 		t.Fatalf("evictions %+v, want l1 only", ev)
 	}
-	// While the class runs, no new final loan: the job waits outside.
+	// One final loan at a time: the next one waits outside.
 	if ae := admitErr(t, s, loanJob("twice2", 2, 300, twice())); !strings.Contains(ae.Reason,
-		"this job was ended there 2 times for the class, so it takes that room only while no job of the class runs or waits there, and is then not ended again; now: job ci2 of the class runs there") {
+		"this job was ended there 2 times for the class, so it takes that room only while no job of the class runs or waits there, and the class may then end it only after lend_max_run (10m); now: job twice runs there on a final loan (one at a time)") {
+		t.Fatalf("beside a final loan: %q", ae.Reason)
+	}
+	s.Release("twice", nil)
+	clk.Advance(4 * time.Minute)
+	// While the class runs, no new final loan either.
+	if ae := admitErr(t, s, loanJob("twice2", 2, 300, twice())); !strings.Contains(ae.Reason, "now: job ci2 of the class runs there") {
 		t.Fatalf("while the class runs: %q", ae.Reason)
 	}
 	if ev := s.EndHoldLoans(); len(ev) != 0 {
@@ -229,7 +235,7 @@ func TestFinalLoanNotWhileTheClassWaits(t *testing.T) {
 		t.Fatalf("hold loans %+v: lending stays open, final loans closed", h)
 	}
 	ae := admitErr(t, s, loanJob("twice", 6, 300, twice()))
-	if !strings.Contains(ae.Reason, "and is then not ended again; now: a job of the class was refused there") || !strings.Contains(ae.Reason, "takes one again at 12:07:00Z") {
+	if !strings.Contains(ae.Reason, "only after lend_max_run (10m); now: a job of the class was refused there") || !strings.Contains(ae.Reason, "takes one again at 12:07:00Z") {
 		t.Fatalf("the twice-ended job: %q", ae.Reason)
 	}
 	// A job never ended for the class is lent the room as before.
@@ -276,7 +282,7 @@ func TestFinalLoanAtTheOrigin(t *testing.T) {
 	// The class waits at devmac (its own word): the job waits outside.
 	o, _ := lendingOrigin(t, true, func(n *proto.NodeState) { n.HoldLoans.FinalWhy = "job y of the class waits for it there" })
 	pending(t, o.Submit(newJob("w", "x", 6, gib, 300, remoteOnly(), rerun(), twice())))
-	if r := reason(o, "w"); !strings.Contains(r, "this job was ended there 2 times for the class, so it takes that room only while no job of the class runs or waits there, and is then not ended again; now: job y of the class waits for it there") {
+	if r := reason(o, "w"); !strings.Contains(r, "this job was ended there 2 times for the class, so it takes that room only while no job of the class runs or waits there, and the class may then end it only after lend_max_run (10m); now: job y of the class waits for it there") {
 		t.Fatalf("reason %q", r)
 	}
 
@@ -311,12 +317,12 @@ func TestFinalLoanAtTheOrigin(t *testing.T) {
 	o, _ = lendingOrigin(t, true, func(n *proto.NodeState) { n.HoldLoans.FinalOpen = true })
 	pl := placed(t, o.Submit(newJob("w", "x", 6, gib, 300, remoteOnly(), rerun(), twice())))
 	if pl.Node != "devmac" || !pl.HoldLoan || !strings.Contains(pl.Reason, "on room devmac holds for jobs with class=ci, a final loan: it was ended there 2 times for the class") ||
-		!strings.Contains(pl.Reason, "a job of the class that comes waits for it until its estimated end at 12:0") {
+		!strings.Contains(pl.Reason, "a job of the class that comes waits for it; the class may end it from 12:10:00Z (lend_max_run, 10m, after it was placed)") {
 		t.Fatalf("the twice-ended job: %+v", pl)
 	}
 	// 14 CPUs: 16 − 6 = 10 × 1.25 = 12.5 with the final loan there.
 	pending(t, o.Submit(newJob("ci", "z", 14, 4*gib, 600, remoteOnly(), classJob())))
-	if r := reason(o, "ci"); !strings.Contains(r, "it waits for job w (estimated to end at 12:0") || !strings.Contains(r, "on a final loan of the held room") {
+	if r := reason(o, "ci"); !strings.Contains(r, "it waits for job w (the class may end it from 12:10:00Z) on a final loan of the held room") {
 		t.Fatalf("the class's job: %q", r)
 	}
 	// A job never ended for the class still sees the room the class may
@@ -352,18 +358,28 @@ func TestFinalLoanOfAnotherOriginStaysForTheClass(t *testing.T) {
 	// A final loan: its room is taken, and the class waits for it.
 	o, _ = lendingOrigin(t, true, busy(true))
 	pending(t, o.Submit(newJob("ci", "z", 2, 28*gib, 600, remoteOnly(), classJob())))
-	if r := reason(o, "ci"); !strings.Contains(r, "it waits for job x (estimated to end at 12:08:00Z) on a final loan of the held room") {
+	if r := reason(o, "ci"); !strings.Contains(r, "it waits for job x (the class may end it from 12:08:00Z) on a final loan of the held room") {
 		t.Fatalf("the class's job: %q", r)
+	}
+	// Past lend_max_run (by a report not read again since): an ordinary
+	// loan, which the class may end.
+	until = t0.Add(-time.Second)
+	o, _ = lendingOrigin(t, true, busy(true))
+	if pl := placed(t, o.Submit(newJob("ci", "z", 2, 28*gib, 600, remoteOnly(), classJob()))); pl.Node != "devmac" {
+		t.Fatalf("past the final loan's lend_max_run: %+v", pl)
 	}
 }
 
 // TestFinalLoanSurvivesARestart: a final loan restored after a restart of
-// the node's daemon stays final: no job of the class, no older linked
-// machine and no hold that stopped lending ends it.
+// the node's daemon stays final until lend_max_run after its admission:
+// no older linked machine ends it before, and it does after.
 func TestFinalLoanSurvivesARestart(t *testing.T) {
-	s, _ := lendingNode(t, lendingHold())
+	s, clk := lendingNode(t, lendingHold())
 	j := loanJob("twice", 6, 300, twice())
-	s.Restore(j, Placement{JobID: "twice", Node: "devmac", Runtime: proto.RuntimeContainer, Alloc: proto.Resources{CPUs: 6, Mem: gib}, HoldLoan: true})
+	// Admitted 5 minutes before the restart: its lend_max_run counts from
+	// then (the record keeps it), not from the restart.
+	s.Restore(j, Placement{JobID: "twice", Node: "devmac", Runtime: proto.RuntimeContainer, Alloc: proto.Resources{CPUs: 6, Mem: gib}, HoldLoan: true,
+		HoldFrom: t0.Add(-5 * time.Minute)})
 	if h := s.Snapshot().HoldLoans; h == nil || len(h.Final) != 1 || len(h.Jobs) != 0 {
 		t.Fatalf("hold loans %+v, want the final loan", h)
 	}
@@ -372,6 +388,90 @@ func TestFinalLoanSurvivesARestart(t *testing.T) {
 	s.UpdateNode(peer)
 	if ev := s.EndHoldLoans(); len(ev) != 0 {
 		t.Fatalf("evictions %+v, want none", ev)
+	}
+	// From lend_max_run after it was placed it is a loan as any other:
+	// the older linked machine ends it.
+	clk.Advance(5 * time.Minute)
+	if ev := s.EndHoldLoans(); len(ev) != 1 || ev[0].Job != "twice" {
+		t.Fatalf("evictions %+v, want the final loan past lend_max_run", ev)
+	}
+}
+
+// TestFinalLoanOverrunsAndTheClassEndsIt: the class waits for a final
+// loan only until lend_max_run after it was placed, whatever its estimate
+// says; a job of the class that comes later ends it at once, the reason
+// says so, and a job ended on a final loan gets no held room again.
+func TestFinalLoanOverrunsAndTheClassEndsIt(t *testing.T) {
+	s, clk := lendingNode(t, lendingHold())
+	clk.Advance(4 * time.Minute)
+	if _, err := s.Admit(loanJob("twice", 6, 300, twice()), proto.RuntimeContainer); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(9*time.Minute + 59*time.Second) // estimated 5m; it still runs
+	if ae := admitErr(t, s, newJob("ci", "z", 14, 4*gib, 600, classJob())); !strings.Contains(ae.Reason, "it waits for job twice (the class may end it from 12:14:00Z)") {
+		t.Fatalf("before lend_max_run: %q", ae.Reason)
+	}
+	clk.Advance(time.Second)
+	if h := s.Snapshot().HoldLoans; len(h.Final) != 0 || len(h.Jobs) != 1 || h.Jobs[0].Job != "twice" {
+		t.Fatalf("hold loans %+v, want twice an ordinary loan from 12:14", h)
+	}
+	if _, err := s.Admit(newJob("ci", "z", 14, 4*gib, 600, classJob()), proto.RuntimeContainer); err != nil {
+		t.Fatalf("the class's job at 12:14: %v", err)
+	}
+	ev := s.EndHoldLoans()
+	if len(ev) != 1 || ev[0].Job != "twice" || !strings.Contains(ev[0].Why, "it was on a final loan, which the class may end from lend_max_run (10m) after it was placed, and it gets no other") {
+		t.Fatalf("evictions %+v", ev)
+	}
+	// Started again (ended 3 times now): no held room, on no terms.
+	s.Release("ci", nil)
+	s.Release("twice", nil)
+	clk.Advance(4 * time.Minute)
+	thrice := withReq(func(r *proto.Requirements) { r.HoldEvicted = proto.MaxHoldEvictions + 1 })
+	if ae := admitErr(t, s, loanJob("twice", 6, 300, thrice)); !strings.Contains(ae.Reason,
+		"this job was ended there 3 times for the class, the last time on a final loan after lend_max_run, so it waits for room outside the hold") {
+		t.Fatalf("ended on a final loan: %q", ae.Reason)
+	}
+	o, _ := lendingOrigin(t, true, func(n *proto.NodeState) { n.HoldLoans.FinalOpen = true })
+	pending(t, o.Submit(newJob("w", "x", 6, gib, 300, remoteOnly(), rerun(), thrice)))
+	if r := reason(o, "w"); !strings.Contains(r, "the last time on a final loan after lend_max_run, so it waits for room outside the hold") {
+		t.Fatalf("reason %q", r)
+	}
+}
+
+// TestNoFinalLoanAfterALongAttempt: a job whose attempt ended for the
+// class had run lend_max_run or longer gets no final loan (its estimate,
+// which leaves out ended attempts, does not bound it); one that ran less
+// does.
+func TestNoFinalLoanAfterALongAttempt(t *testing.T) {
+	ran := func(sec float64) jobOpt {
+		return withReq(func(r *proto.Requirements) { r.HoldEvicted, r.HoldEvictedRan = proto.MaxHoldEvictions, sec })
+	}
+	s, clk := lendingNode(t, lendingHold())
+	clk.Advance(4 * time.Minute)
+	if ae := admitErr(t, s, loanJob("long", 6, 300, ran(600))); !strings.Contains(ae.Reason,
+		"this job was ended there 2 times for the class after an attempt had run 10m, not less than lend_max_run (10m), so it waits for room outside the hold") {
+		t.Fatalf("a long attempt: %q", ae.Reason)
+	}
+	if pl, err := s.Admit(loanJob("short", 6, 300, ran(599)), proto.RuntimeContainer); err != nil || !strings.Contains(pl.Reason, "a final loan") {
+		t.Fatalf("a shorter attempt: %+v %v", pl, err)
+	}
+	o, _ := lendingOrigin(t, true, func(n *proto.NodeState) { n.HoldLoans.FinalOpen = true })
+	pending(t, o.Submit(newJob("w", "x", 6, gib, 300, remoteOnly(), rerun(), ran(900))))
+	if r := reason(o, "w"); !strings.Contains(r, "after an attempt had run 15m, not less than lend_max_run (10m)") {
+		t.Fatalf("reason %q", r)
+	}
+}
+
+// TestFinalLoansOneAtATimeAtTheOrigin: an origin places no second final
+// loan on a machine where one of its own runs.
+func TestFinalLoansOneAtATimeAtTheOrigin(t *testing.T) {
+	o, _ := lendingOrigin(t, true, func(n *proto.NodeState) { n.HoldLoans.FinalOpen = true })
+	if pl := placed(t, o.Submit(newJob("w1", "x", 6, gib, 300, remoteOnly(), rerun(), twice()))); !pl.HoldLoan {
+		t.Fatalf("the first: %+v", pl)
+	}
+	pending(t, o.Submit(newJob("w2", "y", 6, gib, 300, remoteOnly(), rerun(), twice())))
+	if r := reason(o, "w2"); !strings.Contains(r, "now: job w1 runs there on a final loan (one at a time)") {
+		t.Fatalf("reason %q", r)
 	}
 }
 

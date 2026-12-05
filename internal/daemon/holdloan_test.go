@@ -125,6 +125,11 @@ func runClassAndCheckTheLoan(t *testing.T, ctx context.Context, a, b *testNode, 
 	if j.Attempt != 2 || j.Spec.Req.HoldEvicted != 1 || j.Spec.Req.Firm || len(j.Evicted) != 1 || !reflect.DeepEqual(j.EvictedBy, []string{proto.EndHold}) {
 		t.Fatalf("the loan's record: attempt %d, hold evictions %d, firm %v, evicted %q", j.Attempt, j.Spec.Req.HoldEvicted, j.Spec.Req.Firm, j.Evicted)
 	}
+	// How long the ended attempt ran is kept: one that ran lend_max_run or
+	// longer gets no final loan (SPEC §6.12).
+	if j.Spec.Req.HoldEvictedRan <= 0 {
+		t.Fatalf("the loan's record keeps no run of the ended attempt: %v", j.Spec.Req.HoldEvictedRan)
+	}
 	// An end for the held room is no end for lent memory: the curve stays.
 	a.est.mu.Lock()
 	told := len(a.est.evicted)

@@ -1078,7 +1078,7 @@ func (t *targetSide) streamJob(pc *peerConn, j *tjob, proc execenv.Process, offs
 		t.mu.Lock()
 		if j.holdEnd != "" {
 			// Ended for the class this node holds room for (SPEC §6.12).
-			ex = j.holdExit(ex)
+			ex = j.holdExit(ex, d.now())
 		} else if j.squeezeEnd != "" {
 			// Ended in a memory squeeze (SPEC §6.3).
 			ex = j.squeezeExit(ex)

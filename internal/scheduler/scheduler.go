@@ -105,6 +105,9 @@ type Placement struct {
 	// of, lent to it until a job of the class needs it (SPEC §6.12). It is
 	// first in the kill order too (Borrows).
 	HoldLoan bool
+	// HoldFrom: for Restore, when the node admitted a loan (zero: unknown,
+	// the restore's time): a final loan's lend_max_run counts from it.
+	HoldFrom time.Time
 	// UnderReserve: a small origin-only job started under the origin's
 	// owner memory reserve (SPEC §6.3): it runs with a cap of its own
 	// (proto.SmallHereCap, at most what keeps the host above half the

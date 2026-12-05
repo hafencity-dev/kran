@@ -158,7 +158,8 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		Duration: job.Estimate.Duration, RepoID: spec.Workspace.RepoID, Owner: spec.Owner, Argv: spec.Argv,
 		Facts: true, Labels: admitLabels(d, spec.Labels), Node: spec.Req.Node,
 		Firm: spec.Req.Firm, LearnedMem: job.Estimate.LearnedMem, MemCurve: job.Estimate.MemCurve, NoDocker: spec.Req.NoDocker, Rerun: spec.MayBorrow(),
-		HoldLoan: p.HoldLoan, HoldEvicted: spec.Req.HoldEvicted, Priority: spec.Priority}, nil)
+		HoldLoan: p.HoldLoan, HoldEvicted: spec.Req.HoldEvicted,
+		HoldEvictedRan: spec.Req.HoldEvictedRan, Priority: spec.Priority}, nil)
 	cancel()
 	if peerCode(err) == codeJobStarted {
 		// Restarted before we persisted the start: it runs; follow it.

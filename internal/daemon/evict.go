@@ -131,8 +131,11 @@ func (d *Daemon) rerunEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool
 // attached, one notice saying so, as for memory (rerunEvicted). Only a job
 // that may be started again is ever lent held room; it is not made firm,
 // and after proto.MaxHoldEvictions such ends it is lent held room only on
-// a final loan (while no job of the class runs or waits there), which is
-// not ended for the class.
+// a final loan (while no job of the class runs or waits there), which the
+// class ends only from lend_max_run after it was placed; once ended on a
+// final loan, it gets no held room again. The longest run of an attempt
+// ended so is kept (Requirements.HoldEvictedRan): one that ran
+// lend_max_run or longer gets no final loan.
 func (d *Daemon) rerunHoldEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, bool) {
 	job := e.snapshot()
 	attempt := max(1, job.Attempt)
@@ -166,14 +169,18 @@ func (d *Daemon) rerunHoldEvicted(e *jobEntry, x proto.Exit) (scheduler.Ticket, 
 		j.Evicted = append(j.Evicted, why)
 		j.EvictedBy = append(j.EvictedBy, proto.EndHold)
 		j.Spec.Req.HoldEvicted++
+		j.Spec.Req.HoldEvictedRan = max(j.Spec.Req.HoldEvictedRan, x.Usage.WallSeconds)
 		j.State = proto.JobQueued
 		j.Reason = "queued again in front: " + why
 		j.Live, j.Booked, j.Phase = nil, nil, nil
 		j.Node, j.Runtime, j.Local = "", "", false
 	})
 	msg := fmt.Sprintf("%s (kran's doing, not the command's); attempt %d starts", strings.TrimSuffix(why, "; kran's doing, not the command's"), next)
-	if job.Spec.Req.HoldEvicted+1 >= proto.MaxHoldEvictions {
-		msg += fmt.Sprintf(", and after %d such ends it takes held room only while no job of the class runs or waits there, and is then not ended for the class again", proto.MaxHoldEvictions)
+	switch n := job.Spec.Req.HoldEvicted + 1; {
+	case n == proto.MaxHoldEvictions:
+		msg += fmt.Sprintf(", and after %d such ends it takes held room only while no job of the class runs or waits there, and the class may then end it only after lend_max_run", n)
+	case n > proto.MaxHoldEvictions:
+		msg += ", and since it was ended on a final loan it waits for room outside the hold from now on"
 	}
 	d.logf("job %s: %s", e.id, msg)
 	e.notice(noticeRerun, msg)
