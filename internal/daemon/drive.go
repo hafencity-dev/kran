@@ -726,6 +726,15 @@ func (d *Daemon) unplaceable(e *jobEntry, reason string) {
 		e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: reason})
 		return
 	}
+	if spec.Req.NeedsLoopbackRefusal() && !d.loopback.Load().RefusesClosedPorts() {
+		// kran run would run it on this machine, which the need excludes
+		// (SPEC §6.14). The scheduler's reason may already say so.
+		if !strings.Contains(reason, "--needs "+proto.NeedLoopbackRefusal) {
+			reason += "; not running it here either: closed 127.0.0.1 ports do not refuse on this machine (--needs " + proto.NeedLoopbackRefusal + ")"
+		}
+		e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: reason})
+		return
+	}
 	// Only called when nothing of the job ran anywhere: kran run may run
 	// it, also after a remote decision (SPEC §6.1 step 8).
 	// The end is stored before the CLI learns it (review F-1).

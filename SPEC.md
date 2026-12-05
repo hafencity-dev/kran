@@ -303,7 +303,8 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
 `-q/--quiet`, `--json-events` (machine-readable progress on stderr),
 `--priority high|normal|low`, `--label k=v`, `--no-fallback`,
 `--rerun-evicted` / `--no-rerun-evicted` (override `[submit] rerun_evicted`
-for this job, step 8).
+for this job, step 8), `--needs NEED` (repeatable; what a machine must offer
+to take the job: `loopback-refusal`, §6.3, §6.14).
 
 1. CLI resolves cwd, workspace (git toplevel; else, where no repository is
    claimed, cwd: §6.7), owner (§6.4), env (§6.5), tty info, flags +
@@ -316,7 +317,7 @@ running anything: no daemon is asked and nothing is placed. It holds the
 command, its directory relative to the tree, whether the tree has a
 `.kran.toml` and the rule that matched (its place and fields), the job's
 requirements (sizes, os policy, prefer, node pin, gpu, firm,
-`rerun_evicted`, no-docker, toolchains, kept-here and why), priority,
+`rerun_evicted`, no-docker, toolchains, needs, kept-here and why), priority,
 labels, the setup and where it came from (`.kran.toml` or kran's
 detection), the sync includes and excludes, the environment `.kran.toml`
 sets (names and values: the tree's own content) and the names forwarded
@@ -1239,6 +1240,23 @@ Eligibility filters, each failing filter gives a reason string:
 * OS: `same` → target runtime OS == origin OS (a darwin node offers
   `container` runtime = linux when Docker is reachable); `any` → any;
 * GPU: `--gpu` → node has an NVIDIA GPU (or Apple GPU if origin is darwin);
+* needs: `--needs loopback-refusal` → the node's `loopback_refusal.state`
+  is not `hangs` (§6.14). A node with no reading (not probed yet, an older
+  daemon) is eligible, as before. A skipped node is named in the job's
+  reason (`pc: closed 127.0.0.1 ports do not refuse there (--needs
+  loopback-refusal)`), also after a reason that waits for room elsewhere
+  (there, like other nodes out for a passing reason, at most two are named).
+  When every machine the job's flags allow reads `hangs`, the job fails at
+  submit with that reason; the origin's daemon then does not hand it back to
+  `kran run` to run here when its own machine reads `hangs` (exit 125). A
+  `kran run` that runs the job here on its own (no daemon, an older one)
+  reads this machine first (the §6.14 probe, each connect bounded by 2 s) and
+  does not run it where 127.0.0.1 hangs (exit 125, nothing ran). A daemon
+  places by a need only when `GET /api/v1/version` lists `needs.<need>`
+  (`proto.NeedCapability`); `kran run` sends a job with a need to no other
+  daemon (an older one would ignore the field) and runs it here under the
+  same rule, or exits 125 with `--remote`/`--no-fallback`. An unknown need
+  is a usage error (exit 2);
 * toolchains required by the workspace exist on the runtime, or the runtime
   can provide them (container runtime installs via mise; native via mise if
   present) — else reason `missing toolchain node@24`;
@@ -4835,9 +4853,16 @@ the connect there would be described the same way.
 The probe reads the daemon's own network. On a Mac that is the host's, not
 the Linux VM its container jobs run in.
 
+**Placing by it.** Only a job that asks, `kran run --needs
+loopback-refusal`, is placed by the reading: never on a machine whose
+127.0.0.1 `state` is `hangs`; every other machine, including one with no
+reading, is placed on as usual (§6.3). Every other job is placed as if
+there were no reading.
+
 **What kran does not do.** It changes no route, firewall rule or network
 setting, on the machine or in a job, it does not repair the fault, and no
-scheduling decision rests on the reading. The owner of an affected WSL
+scheduling decision rests on the reading except a job's own `--needs
+loopback-refusal`. The owner of an affected WSL
 machine has these cures; kran neither applies nor recommends one:
 
 * A routing rule in the distribution, as root, that sends 127.0.0.0/8 back

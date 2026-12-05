@@ -11,8 +11,8 @@ const (
 
 // LoopbackRefusal is how a closed port on a node's own loopback answered
 // the daemon's probe (NodeState.LoopbackRefusal, SPEC §6.14): State and MS
-// are 127.0.0.1's, IPv6 is ::1's. It is a reading only: no scheduling
-// decision rests on it.
+// are 127.0.0.1's, IPv6 is ::1's. Only a job that asks for it (kran run
+// --needs loopback-refusal) is placed by it: never where State is "hangs".
 type LoopbackRefusal struct {
 	State string          `json:"state"`
 	MS    float64         `json:"ms"` // how long the answer, or the wait for one, took

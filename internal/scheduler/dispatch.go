@@ -679,12 +679,13 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, starving bool,
 
 // otherReasons lists nodes that are out for a temporary reason (status,
 // failures, disk) after a resource reason: they are why the job does not
-// simply go there. Permanent mismatches (no GPU, wrong OS) are left out.
+// simply go there. Permanent mismatches (no GPU, wrong OS) are left out;
+// a machine the job's --needs skips is named, as the caller asked for it.
 func otherReasons(whys []*ineligible) string {
 	var parts []string
 	for _, w := range whys {
 		switch w.kind {
-		case whyStatus, whyBreaker, whyDisk, whyFailed, whyIO:
+		case whyStatus, whyBreaker, whyDisk, whyFailed, whyIO, whyNeeds:
 			if len(parts) < 2 {
 				parts = append(parts, w.reason)
 			}

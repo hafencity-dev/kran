@@ -453,6 +453,9 @@ func (s *sched) validate(j *sjob) error {
 			return &UnplaceableError{Reason: "no node has " + s.gpuWord()}
 		}
 	}
+	if why := s.needsNowhere(j); why != "" {
+		return &UnplaceableError{Reason: why}
+	}
 	return nil
 }
 
@@ -680,7 +683,7 @@ func (s *sched) canStillRun(j *sjob, now time.Time) bool {
 		if j.originOnlyNow && name == s.opts.Origin && !s.couldEverRunHere(j, now) {
 			continue // it would wait here for ever
 		}
-		if s.policyAllows(j, name) && (name == s.opts.Origin || !s.remoteHeld(j, now)) {
+		if s.policyAllows(j, name) && s.needsMet(j, name) && (name == s.opts.Origin || !s.remoteHeld(j, now)) {
 			return true
 		}
 	}
@@ -688,13 +691,13 @@ func (s *sched) canStillRun(j *sjob, now time.Time) bool {
 }
 
 // couldEverRunHere reports whether the origin lacks nothing the job needs
-// for good (a GPU, a runtime of its OS, a toolchain).
+// for good (a GPU, a runtime of its OS, a toolchain, what it --needs).
 func (s *sched) couldEverRunHere(j *sjob, now time.Time) bool {
 	if s.nodes[s.opts.Origin] == nil {
 		return false
 	}
 	_, why := s.eligible(j, s.view(s.opts.Origin, now), now)
-	return why == nil || why.kind != whyGPU && why.kind != whyRuntime && why.kind != whyToolchain
+	return why == nil || why.kind != whyGPU && why.kind != whyRuntime && why.kind != whyToolchain && why.kind != whyNeeds
 }
 
 func (s *sched) tripBreaker(n *nodeEntry, msg string, now time.Time) {

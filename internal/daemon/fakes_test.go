@@ -32,6 +32,11 @@ import (
 
 type placeFunc func(job *proto.Job, nodes map[string]proto.NodeState, rejected map[string]bool) (scheduler.Placement, string, bool)
 
+// unplaceablePrefix: a placeFunc that answers not ok with a reason that
+// starts so resolves the job's ticket as the real scheduler does for a job
+// that can run nowhere (scheduler.UnplaceableError, the rest the reason).
+const unplaceablePrefix = "unplaceable: "
+
 type fakeSched struct {
 	mu       sync.Mutex
 	origin   string
@@ -263,6 +268,11 @@ func (s *fakeSched) Kick() {
 	var keep []*fticket
 	for _, t := range s.queue {
 		p, reason, ok := s.place(&t.job, nodes, t.rejected)
+		if why, cut := strings.CutPrefix(reason, unplaceablePrefix); !ok && cut {
+			t.err = &scheduler.UnplaceableError{Reason: why}
+			close(t.done)
+			continue
+		}
 		if !ok {
 			if reason != t.reason {
 				t.reason = reason

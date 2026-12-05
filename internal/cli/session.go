@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/client"
+	"github.com/hafencity-dev/kran/internal/loopback"
 	"github.com/hafencity-dev/kran/internal/proto"
 )
 
@@ -68,6 +69,10 @@ type runner struct {
 	// unknownNode explains a --node pin naming no linked machine, from
 	// peers.toml (used when no daemon answers); nil skips the check.
 	unknownNode func(node string) string
+	// loopback reads how a closed loopback port answers here, for a job
+	// that --needs loopback-refusal and runs here without the daemon's
+	// placement (nil: loopback.Prober{}.Probe).
+	loopback func(context.Context) proto.LoopbackRefusal
 
 	// session state
 	cl       client.Client
@@ -244,6 +249,12 @@ func (r *runner) Run(ctx context.Context) int {
 	if v.API != proto.APIVersion {
 		return r.noSession(ctx, fmt.Sprintf("daemon %s speaks API %s, this kran speaks %s — running locally (update: kran upgrade)", v.Version, v.API, proto.APIVersion), nil)
 	}
+	for _, n := range r.spec.Req.Needs {
+		if !v.HasCapability(proto.NeedCapability(n)) {
+			// It would ignore the need and place the job anywhere.
+			return r.noSession(ctx, fmt.Sprintf("the daemon here runs kran %s, which does not know --needs %s — running locally (restart it on the installed kran: kran service restart)", v.Version, n), nil)
+		}
+	}
 	usage, notice := pinnedNode(ctx, cl, r.spec.Req.Node)
 	if usage != "" {
 		r.sayAlways("%s", usage)
@@ -292,11 +303,37 @@ func (r *runner) noSession(ctx context.Context, why string, cause error) int {
 		r.event("exit", map[string]any{"code": proto.ExitInfra, "state": proto.JobInfraErr})
 		return proto.ExitInfra
 	}
+	if refused := r.hereRefusesClosedPorts(ctx); refused != "" {
+		msg := strings.SplitN(why, " — ", 2)[0]
+		r.sayAlways("%s; %s, and --needs loopback-refusal keeps the job off such a machine, so it did not run here either", msg, refused)
+		r.event("exit", map[string]any{"code": proto.ExitInfra, "state": proto.JobInfraErr})
+		return proto.ExitInfra
+	}
 	r.event("fallback", map[string]any{"reason": why})
 	if !r.flags.JSONEvents { // the fallback event already carries the reason
 		r.say("%s", why)
 	}
 	return r.standalone(ctx)
+}
+
+// hereRefusesClosedPorts applies --needs loopback-refusal to this machine
+// when kran run runs the job here on its own (SPEC §6.14): it reads how a
+// closed loopback port answers here and returns the words that say it does
+// not refuse ("" when it refuses, could not be read, or the job does not
+// need it). A run placed by the daemon was judged by its scheduler.
+func (r *runner) hereRefusesClosedPorts(ctx context.Context) string {
+	if !r.spec.Req.NeedsLoopbackRefusal() {
+		return ""
+	}
+	read := r.loopback
+	if read == nil {
+		read = loopback.Prober{}.Probe
+	}
+	reading := read(ctx)
+	if reading.RefusesClosedPorts() {
+		return ""
+	}
+	return reading.Words("here")
 }
 
 // localEnvelope is the memory guard used without a daemon decision: cap the

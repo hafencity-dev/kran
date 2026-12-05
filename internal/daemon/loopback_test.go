@@ -370,3 +370,42 @@ func TestDaemonProbesLoopbackByDefault(t *testing.T) {
 		t.Fatalf("probe set %t, every %s", d.deps.LoopbackProbe != nil, d.t.LoopbackEvery)
 	}
 }
+
+// A job that needs a refusal and can be placed nowhere is not handed back
+// to kran run to run here when this machine's closed ports hang: it ends
+// as kran's failure with the reason (SPEC §6.14). Without the need, kran
+// run runs it here as before.
+func TestUnplaceableJobThatNeedsARefusalDoesNotFallBackToAHangingMachine(t *testing.T) {
+	c := newCluster(t, "a")
+	n := c.nodes["a"]
+	n.loopbackProbe = probeHangs
+	n.place = func(*proto.Job, map[string]proto.NodeState, map[string]bool) (scheduler.Placement, string, bool) {
+		return scheduler.Placement{}, unplaceablePrefix + "no node has an NVIDIA GPU", false
+	}
+	n.start()
+	waitFor(t, waitCeiling, "the reading", func() bool { return peerReading(n, "a").Reading() == proto.LoopbackHangs })
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+
+	ctx, cancel := testContext(30 * time.Second)
+	defer cancel()
+	spec := shSpec(ws, "echo ran")
+	spec.Req.Needs = []string{proto.NeedLoopbackRefusal}
+	res := &cliResult{}
+	if err := runCLIInto(ctx, n.sock(), spec, cliOpts{}, res); err != nil || res.exit == nil {
+		t.Fatalf("%v %+v", err, res.exit)
+	}
+	want := "no node has an NVIDIA GPU; not running it here either: closed 127.0.0.1 ports do not refuse on this machine (--needs loopback-refusal)"
+	if res.exit.Code != proto.ExitInfra || res.exit.State != proto.JobInfraErr || res.exit.Fallback || res.exit.Reason != want {
+		t.Fatalf("exit %+v, want 125 with %q", res.exit, want)
+	}
+	if strings.Contains(res.out(), "ran") {
+		t.Fatalf("it ran: %q", res.out())
+	}
+
+	res = &cliResult{}
+	// The error frame is what has kran run run it here (RunLocally).
+	err := runCLIInto(ctx, n.sock(), shSpec(ws, "echo ran"), cliOpts{}, res)
+	if err == nil || err.Error() != "no node has an NVIDIA GPU" || res.exit != nil {
+		t.Fatalf("without the need: %v %+v, want the error frame", err, res.exit)
+	}
+}

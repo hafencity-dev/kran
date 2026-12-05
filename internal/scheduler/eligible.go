@@ -24,6 +24,7 @@ const (
 	whyToolchain                // missing toolchain
 	whyDisk                     // disk floor
 	whyIO                       // sustained I/O pressure above the node's limit
+	whyNeeds                    // lacks what the job --needs (a refusal of closed loopback ports)
 	whyUnknown                  // node state not known yet
 )
 
@@ -188,6 +189,9 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 	if j.req.GPU && !s.gpuMatch(v.e) {
 		return no(whyGPU, "no %s", strings.TrimPrefix(strings.TrimPrefix(s.gpuWord(), "a "), "an "))
 	}
+	if !s.needsMet(j, name) {
+		return no(whyNeeds, "%s", loopbackNeedWords)
+	}
 
 	// Runtimes: the job's OS policy, then toolchains.
 	want := s.originOS()
@@ -272,6 +276,50 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 		return ok[a].rt.Kind == proto.RuntimeNative && ok[b].rt.Kind != proto.RuntimeNative
 	})
 	return ok, nil
+}
+
+// loopbackNeedWords is why a machine whose closed 127.0.0.1 ports do not
+// refuse is skipped for a job that needs a refusal, after "<machine>: ".
+const loopbackNeedWords = "closed 127.0.0.1 ports do not refuse there (--needs loopback-refusal)"
+
+// needsMet reports whether the machine offers what the job --needs, as far
+// as its last reading says (SPEC §6.3, §6.14): only a reading of "hangs"
+// fails loopback-refusal; a machine not read yet, or an older one that
+// does not read it, is placed on as before.
+func (s *sched) needsMet(j *sjob, name string) bool {
+	if !j.req.NeedsLoopbackRefusal() {
+		return true
+	}
+	e := s.nodes[name]
+	return e == nil || e.st.LoopbackRefusal.RefusesClosedPorts()
+}
+
+// needsNowhere says why a job that --needs a refusal can run nowhere: every
+// machine its flags allow reads "hangs". "" while any allowed machine
+// refuses or has no reading (the job may wait for it as for any machine).
+func (s *sched) needsNowhere(j *sjob) string {
+	if !j.req.NeedsLoopbackRefusal() {
+		return ""
+	}
+	var hang []string
+	for _, name := range s.nodeNames() {
+		if !s.policyAllows(j, name) {
+			continue
+		}
+		if s.needsMet(j, name) {
+			return ""
+		}
+		hang = append(hang, name)
+	}
+	if len(hang) == 0 {
+		return ""
+	}
+	which := "the only machine"
+	if len(hang) > 1 {
+		which = "the only machines"
+	}
+	return fmt.Sprintf("closed 127.0.0.1 ports do not refuse on %s, %s the job's flags allow, and --needs loopback-refusal keeps it off such a machine",
+		strings.Join(hang, ", "), which)
 }
 
 func (s *sched) hasNvidia(e *nodeEntry) bool {

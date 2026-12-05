@@ -34,6 +34,13 @@ starting with "kran:".
 A job that runs on another machine works on a synced copy of your files: files
 it creates stay there. Use --local when you need them here.
 
+--needs loopback-refusal keeps the job off every machine where a connect to a
+closed 127.0.0.1 port is not refused but hangs (kran status and kran doctor
+name such a machine; WSL's mirrored networking does it). Every other machine
+is placed on as usual, including one whose reading is not known yet (just
+started, or on an older kran). Run here without a daemon, the job reads this
+machine first and does not run where closed ports hang.
+
 Exit codes: the command's own; 125 kran failed after the command started (or
 --remote/--no-fallback could not be honored); 126 not executable; 127 not
 found; 128+n killed by signal n; 2 usage error.`,
@@ -42,6 +49,7 @@ found; 128+n killed by signal n; 2 usage error.`,
   kran run --sh 'pnpm install && pnpm build | tail -n 20'
   kran run --mem 12G --cpus 8 -- cargo test
   kran run -n devmac -- docker build .    # pin a machine
+  kran run --needs loopback-refusal -- go test ./...   # never where closed ports hang
   kran run --local -- ./build.sh          # keep the output files here
   kran run --json-events -- make test     # progress as JSON lines on stderr`,
 		Args:                  cobra.ArbitraryArgs,
@@ -61,6 +69,7 @@ found; 128+n killed by signal n; 2 usage error.`,
 	fs.BoolVarP(&f.Remote, "remote", "r", false, "never run here: exit 125 if no other machine can take the job")
 	fs.StringVarP(&f.Node, "node", "n", "", "run on this machine (a name from kran status)")
 	fs.BoolVar(&f.GPU, "gpu", false, "needs a GPU")
+	fs.StringArrayVar(&f.Needs, "needs", nil, "place the job only where the machine offers this (repeatable); loopback-refusal: never where a connect to a closed 127.0.0.1 port hangs instead of being refused (a machine not read yet counts as refusing)")
 	fs.Float64Var(&f.CPUs, "cpus", 0, "CPU cores to reserve (default: learned estimate)")
 	fs.StringVar(&f.Mem, "mem", "", "memory to reserve, e.g. 6G (default: learned estimate)")
 	fs.BoolVar(&f.AnyOS, "any-os", false, "allow running natively on a different OS than this one")

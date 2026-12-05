@@ -4,6 +4,12 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### `kran run --needs loopback-refusal` keeps a job off a machine whose closed loopback ports hang (SPEC §6.3, §6.14)
+- On a WSL machine with mirrored networking a connect to a closed 127.0.0.1 port is not refused but hangs for about two minutes; kran reads that (`loopback_refusal.state = "hangs"`) and says so, but a job could be kept off such a machine only by pinning it to another one with `-n`, which gives up placement across the rest of the mesh. Go tests that expect a refusal ran into 45-minute limits there.
+- With `--needs loopback-refusal` the scheduler never places the job on a machine whose reading is `hangs`, the origin included; every other machine is placed on as usual, including one with no reading yet or on an older kran. The reason names the skipped machine: `pc: closed 127.0.0.1 ports do not refuse there (--needs loopback-refusal)`. A job whose flags allow only such machines fails at submit with that reason, and the origin's daemon does not hand it back to `kran run` to run on its own hanging machine.
+- `kran run` running the job here on its own (no daemon, or an older one) reads this machine first and does not run the job where closed ports hang (exit 125, nothing ran). It sends a job with a need only to a daemon that lists `needs.loopback-refusal` in its version's capabilities; an older daemon would ignore the field, so the job then runs here under the same rule (or exits 125 with `--remote`/`--no-fallback`). Without `--needs` nothing changes, and the job's JSON is what an older kran sent.
+- Tests: `TestNeedsLoopbackRefusalSkipsOnlyTheHangingMachine`, `TestNeedsLoopbackRefusalFromAHangingOrigin`, `TestRunParsesNeeds`, `TestNeedsLoopbackRefusalHereWithoutTheDaemon`, `TestNeedsGoOnlyToADaemonThatKnowsThem`, `TestUnplaceableJobThatNeedsARefusalDoesNotFallBackToAHangingMachine`.
+
 ### A job started again at once on the same machine no longer meets its ending supervisor
 - The supervisor writes a job's status last, but holds the job's lock until its process has exited. A start of the same job in that moment (the origin trying again right after a failed setup) was refused with `job … already exists`: the test of it failed 4 runs of 10 without `-race` and with `-race` too.
 - Now a start that finds the status beside a held lock looks again, with pauses that double from 5 ms to 250 ms, for at most 2 s before it refuses. An attempt without a status is refused at once, as before.

@@ -34,6 +34,9 @@ type RunFlags struct {
 	Tmpfs            string
 	CPUs             float64
 	Labels, ExtraEnv []string
+	// Needs is --needs: what a machine must offer to take the job
+	// (proto.KnownNeeds).
+	Needs []string
 }
 
 // SpecInput is everything BuildSpec needs, injectable for tests.
@@ -199,6 +202,14 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	}
 	if f.Firm {
 		req.Firm = true
+	}
+	for _, n := range f.Needs {
+		if !slices.Contains(proto.KnownNeeds, n) {
+			return spec, usagef("--needs %q: kran knows %s", n, strings.Join(proto.KnownNeeds, ", "))
+		}
+		if !req.Has(n) {
+			req.Needs = append(req.Needs, n)
+		}
 	}
 	if f.CPUs > 0 {
 		req.CPUs = f.CPUs

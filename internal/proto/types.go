@@ -1128,7 +1128,43 @@ type Requirements struct {
 	// job is never placed there: it would run inside kran.slice, whose
 	// limit keeps the whole reserve.
 	UnderReserveOK bool `json:"under_reserve_ok,omitempty"`
+	// Needs names what a machine must offer for the job to be placed
+	// there (kran run --needs, the Need* constants; SPEC §6.3). A machine
+	// whose reading of it is not known counts as offering it. An older
+	// daemon ignores the field, so kran run sends it only to one that
+	// lists the need's capability (NeedCapability).
+	Needs []string `json:"needs,omitempty"`
 }
+
+// NeedLoopbackRefusal: a connect to a closed 127.0.0.1 port is refused at
+// once there. The job is never placed on a machine whose reading is
+// "hangs" (SPEC §6.14); any other reading, none yet and an older node's
+// count as refusing.
+const NeedLoopbackRefusal = "loopback-refusal"
+
+// KnownNeeds are the values kran run --needs takes.
+var KnownNeeds = []string{NeedLoopbackRefusal}
+
+// NeedCapability is the capability a daemon lists when it places by need.
+func NeedCapability(need string) string { return "needs." + need }
+
+// Has reports whether the job needs need.
+func (r Requirements) Has(need string) bool {
+	for _, n := range r.Needs {
+		if n == need {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsLoopbackRefusal reports whether the job may run only where a
+// closed 127.0.0.1 port is refused.
+func (r Requirements) NeedsLoopbackRefusal() bool { return r.Has(NeedLoopbackRefusal) }
+
+// RefusesClosedPorts is the rule of NeedLoopbackRefusal for one reading:
+// only "hangs" fails it; nil (not read yet, an older node) passes.
+func (r *LoopbackRefusal) RefusesClosedPorts() bool { return r.Reading() != LoopbackHangs }
 
 // A small job that may run only on its origin (--local, or origin-only)
 // may start there under the owner's reserve (SPEC §6.3, "Small
@@ -1587,7 +1623,9 @@ type VersionInfo struct {
 const CapCancelIfQueued = "cancel.if_queued"
 
 // Capabilities is what this build's daemon lists in VersionInfo.
-func Capabilities() []string { return []string{CapCancelIfQueued} }
+func Capabilities() []string {
+	return []string{CapCancelIfQueued, NeedCapability(NeedLoopbackRefusal)}
+}
 
 // HasCapability reports whether the daemon that sent v lists c.
 func (v VersionInfo) HasCapability(c string) bool {
