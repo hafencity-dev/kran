@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -412,4 +413,33 @@ func TestHoldLoansSurviveARestartAndEndForTheClass(t *testing.T) {
 		return b.daemon().target.get(id) != nil && h != nil && len(h.Jobs) == 1 && h.Jobs[0].Job == id
 	})
 	runClassAndCheckTheLoan(t, ctx, a, b, ws, done)
+}
+
+// TestWaitedSBecomesTheQueueTime (review F5): what an origin says of how
+// long a class job waited is the queue time the target's scheduler judges a
+// final loan's yield by; nothing, a negative or a NaN figure says none, and
+// an absurd one is bounded (it cannot overflow into the far past).
+func TestWaitedSBecomesTheQueueTime(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		in   float64
+		want time.Time
+	}{
+		{90, now.Add(-90 * time.Second)},
+		{0, time.Time{}},
+		{-5, time.Time{}},
+		{math.NaN(), time.Time{}},
+		{1e10, now.Add(-maxWaitedS * time.Second)},
+		{math.Inf(1), now.Add(-maxWaitedS * time.Second)},
+	} {
+		if got := queuedAtFromWaited(now, c.in); !got.Equal(c.want) {
+			t.Errorf("waited_s %v: %v, want %v", c.in, got, c.want)
+		}
+	}
+	if got := waitedSince(now, now.Add(-2*time.Minute)); got != 120 {
+		t.Fatalf("waitedSince = %v, want 120", got)
+	}
+	if got := waitedSince(now, time.Time{}); got != 0 {
+		t.Fatalf("waitedSince of no queue time = %v, want 0", got)
+	}
 }

@@ -54,16 +54,10 @@ type HoldLend struct {
 	ClassAtOnce int `json:"class_at_once,omitempty"`
 	// YieldGrace: a final loan is protected for MaxRun, but only until
 	// this many seconds after a job of the class came and waits for its
-	// room (lend_yield_grace). Zero (an older node's rule): the default.
+	// room (lend_yield_grace). A node of this version always sends it; zero
+	// or missing (an older node): the node does not yield, and an origin
+	// counts its final loans until lend_max_run only.
 	YieldGrace float64 `json:"yield_grace_s,omitempty"`
-}
-
-// Grace is the rule's yield grace in seconds, the default where unset.
-func (l *HoldLend) Grace() float64 {
-	if l == nil || l.YieldGrace <= 0 {
-		return DefaultHoldLendYieldGrace
-	}
-	return l.YieldGrace
 }
 
 // KeepsSide reports whether, while a job of the class runs, room for one

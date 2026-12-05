@@ -154,7 +154,7 @@ func (h HoldConfig) Lend() *proto.HoldLend {
 	if !h.LendToRestartable {
 		return nil
 	}
-	l := &proto.HoldLend{MaxRun: proto.DefaultHoldLendMaxRun, Quiet: proto.DefaultHoldLendQuiet}
+	l := &proto.HoldLend{MaxRun: proto.DefaultHoldLendMaxRun, Quiet: proto.DefaultHoldLendQuiet, YieldGrace: proto.DefaultHoldLendYieldGrace}
 	if d, err := time.ParseDuration(h.LendMaxRun); err == nil && h.LendMaxRun != "" {
 		l.MaxRun = d.Seconds()
 	}

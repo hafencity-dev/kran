@@ -570,11 +570,11 @@ func TestOthersSettings(t *testing.T) {
 
 func TestHoldLendYieldGrace(t *testing.T) {
 	h := HoldConfig{LendToRestartable: true}
-	if g := h.Lend().Grace(); g != 60 {
+	if g := h.Lend().YieldGrace; g != 60 {
 		t.Fatalf("default grace %v, want 60 s", g)
 	}
 	h.LendYieldGrace = "90s"
-	if g := h.Lend().Grace(); g != 90 {
+	if g := h.Lend().YieldGrace; g != 90 {
 		t.Fatalf("grace %v, want 90 s", g)
 	}
 	p := filepath.Join(t.TempDir(), "config.toml")

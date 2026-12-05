@@ -323,6 +323,30 @@ func (j *tjob) asJob() *proto.Job {
 	}
 }
 
+// maxWaitedS bounds an origin's waited_s (seconds): a day is far beyond any
+// wait that matters, and a huge or hostile figure cannot overflow the
+// duration (the loan's grace counts from its placement in any case,
+// scheduler.yielded).
+const maxWaitedS = 24 * 3600
+
+// waitedSince is the waited_s an origin sends for a job queued at queuedAt
+// (0: none known).
+func waitedSince(now, queuedAt time.Time) float64 {
+	if queuedAt.IsZero() {
+		return 0
+	}
+	return max(0, now.Sub(queuedAt).Seconds())
+}
+
+// queuedAtFromWaited is the queue time an origin's waited_s says (zero when
+// it says none: absent, negative, NaN).
+func queuedAtFromWaited(now time.Time, waitedS float64) time.Time {
+	if !(waitedS > 0) {
+		return time.Time{}
+	}
+	return now.Add(-time.Duration(min(waitedS, maxWaitedS) * float64(time.Second)))
+}
+
 // admit reserves resources for a job another origin wants to run here.
 // The scheduler decides (Admit is serialized there, so two origins cannot
 // overbook this node); this table adds the reservation TTL, slots and the
@@ -371,9 +395,7 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 	job := j.asJob()
 	job.Estimate.Duration = b.Duration
 	job.Spec.Workspace.RepoID = b.RepoID
-	if b.WaitedS > 0 {
-		job.QueuedAt = d.now().Add(-time.Duration(b.WaitedS * float64(time.Second)))
-	}
+	job.QueuedAt = queuedAtFromWaited(d.now(), b.WaitedS)
 	pl, err := d.deps.Sched.Admit(job, b.Runtime)
 	if err != nil {
 		var ae *scheduler.AdmitError

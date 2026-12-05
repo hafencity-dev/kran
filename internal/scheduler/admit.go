@@ -48,7 +48,8 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (_ Placement, err 
 	// A job of the hold class that waits for room is the arrival a final
 	// loan here yields to, lend_yield_grace after it (SPEC §6.12): when
 	// its origin says it queued, else when this node first refused it.
-	s.admitArrival = s.classArrival(job, now)
+	arrival := s.classArrival(job, now)
+	s.admitArrival = arrival
 	v := s.view(self, now)
 	s.admitArrival = time.Time{}
 	// A job of the hold class counts the loans as gone, the job count too
@@ -142,7 +143,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (_ Placement, err 
 		case holdBarred(job.Spec.Req, holdLend(st)) != "":
 			ak.loanWhy = holdBarred(job.Spec.Req, holdLend(st))
 		case finalLoan(job.Spec.Req.HoldEvicted) && !finalOpen:
-			ak.loanWhy = finalWaitWords(job.Spec.Req.HoldEvicted, finalWhy, holdLend(st).MaxRun)
+			ak.loanWhy = finalWaitWords(job.Spec.Req.HoldEvicted, finalWhy, holdLend(st))
 		case !withinHold(book, v.loanRoom(held, st.AcceptRule.HeldFrom(facts)), st.AcceptRule.HeldFrom(facts)):
 			hold := st.AcceptRule.HeldFrom(facts)
 			ak.loanWhy = beyondLoanRoom(book, v.loanRoom(held, hold), hold, v.sideReserve(hold))
@@ -200,7 +201,7 @@ func (s *sched) Admit(job *proto.Job, kind proto.RuntimeKind) (_ Placement, err 
 		if l.a != nil {
 			l.a.ending = now
 			l.a.endWhy = fmt.Sprintf("%s ended it to give the room it holds for jobs with %s to one of them (job %s)%s; kran's doing, not the command's",
-				self, strings.Join(st.AcceptRule.Hold.For, " or "), id, finalEndWhy(l.a, st))
+				self, strings.Join(st.AcceptRule.Hold.For, " or "), id, finalEndWhy(l.a, st, arrival))
 		}
 	}
 	if len(victims) > 0 {
@@ -239,7 +240,7 @@ func (s *sched) classArrival(job *proto.Job, now time.Time) time.Time {
 	if !ok {
 		at = now
 	}
-	if q := job.QueuedAt; !q.IsZero() && q.Before(at) {
+	if q := job.QueuedAt; !q.IsZero() && q.Before(at) { // a time in the future is no earlier arrival
 		at = q
 	}
 	if s.classSeen == nil {

@@ -4732,8 +4732,12 @@ held room to jobs outside the class while no job of the class needs it
   that comes and waits for its room shortens that to `lend_yield_grace`
   (default 1 min) after its arrival, if that is earlier (its origin's
   queue time, sent as `waited_s` at admission, else the machine's first
-  refusal of it; the origin's own queue counts the same), and every text
-  names that real end. Idle: the machine
+  refusal of it; the origin judges each class job by its own arrival, the
+  one it sends), counted from the arrival or the loan's placement, whichever
+  is later, and never past `lend_max_run`; a node always sends
+  `yield_grace_s` in its rule, and an origin treats a missing or zero one
+  as a node that does not yield (an older kran), so the upgrade order does
+  not matter; every text names that real end. Idle: the machine
   lends now (`hold_loans.open`), no final loan runs there (one at a time),
   no job of the class runs there, none waits in its own queue, none was
   refused there for room (`busy`, `max_jobs`) within `lend_after_quiet` (a
