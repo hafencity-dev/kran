@@ -74,6 +74,12 @@ const (
 	// or an image (SPEC §6.2). Who may is accept.pause_from, as for a
 	// drain. An older peer answers code bad_request (unknown method).
 	PeerNodeTrim = "node.trim"
+	// PeerNodeLoopback asks the peer to read its closed loopback ports
+	// again now (no body; it answers its LoopbackRefusal, SPEC §6.14),
+	// bounded by LoopbackRecheck: the origin asks before it fails a job
+	// that --needs loopback-refusal on the peer's last reading. An older
+	// peer answers code bad_request (unknown method).
+	PeerNodeLoopback = "node.loopback"
 	// PeerNodeTrimLeft asks the peer to remove the containers jobs left
 	// behind there (body TrimLeftRequest; it answers a TrimLeftResult; SPEC
 	// §6.8). Who may is accept.pause_from, as for a drain. An older peer

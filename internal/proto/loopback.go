@@ -9,6 +9,10 @@ const (
 	LoopbackUnknown = "unknown" // anything else, no reading yet, or an older node
 )
 
+// LoopbackRecheck bounds a reading taken on demand (PeerNodeLoopback, the
+// origin's own): the probe's two connects of at most 2 s each, and room.
+const LoopbackRecheck = 10 * time.Second
+
 // LoopbackRefusal is how a closed port on a node's own loopback answered
 // the daemon's probe (NodeState.LoopbackRefusal, SPEC §6.14): State and MS
 // are 127.0.0.1's, IPv6 is ::1's. Only a job that asks for it (kran run

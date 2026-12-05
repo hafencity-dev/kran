@@ -409,3 +409,111 @@ func TestUnplaceableJobThatNeedsARefusalDoesNotFallBackToAHangingMachine(t *test
 		t.Fatalf("without the need: %v %+v, want the error frame", err, res.exit)
 	}
 }
+
+// readingsThen is a probe that reads first, then rest on every later call,
+// and counts its calls.
+func readingsThen(first, rest proto.LoopbackRefusal, calls *atomic.Int32) func(context.Context) proto.LoopbackRefusal {
+	return func(context.Context) proto.LoopbackRefusal {
+		if calls.Add(1) == 1 {
+			return first
+		}
+		return rest
+	}
+}
+
+func refusingReading() proto.LoopbackRefusal {
+	return proto.LoopbackRefusal{State: proto.LoopbackOK, MS: 0.1, IPv6: proto.LoopbackReading{State: proto.LoopbackOK},
+		At: time.Date(2026, 1, 2, 3, 34, 5, 0, time.UTC)}
+}
+
+// Before a job that --needs a refusal fails because this machine, the only
+// one its flags allow, read "hangs", the daemon reads it once more, on
+// demand: one bad reading does not refuse such jobs until the next regular
+// probe, 30 minutes later. Only a machine that still hangs fails it, and it
+// is read again once (SPEC §6.14).
+func TestNeedsLoopbackRefusalReadsTheMachineAgainBeforeFailing(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		then  proto.LoopbackRefusal
+		code  int
+		out   string
+		calls int32
+	}{
+		{"refuses now", refusingReading(), 0, "ran\n", 2},
+		{"still hangs", hangingReading(), proto.ExitInfra, "", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := newCluster(t, "a").nodes["a"]
+			n.real = true
+			var calls atomic.Int32
+			n.loopbackProbe = readingsThen(hangingReading(), c.then, &calls)
+			n.start()
+			waitFor(t, waitCeiling, "the first reading", func() bool { return peerReading(n, "a").Reading() == proto.LoopbackHangs })
+			n.daemon().publishSelf() // the scheduler has it, whatever the loop's timing
+			ctx, cancel := testContext(30 * time.Second)
+			defer cancel()
+			spec := shSpec(workspaceDir(t, map[string]string{"f": "x"}), "echo ran")
+			spec.Req.Prefer = proto.PreferLocal
+			spec.Req.Needs = []string{proto.NeedLoopbackRefusal}
+			res := &cliResult{}
+			err := runCLIInto(ctx, n.sock(), spec, cliOpts{}, res)
+			if err != nil || res.exit == nil || res.exit.Code != c.code || res.out() != c.out {
+				t.Fatalf("%v exit %+v out %q", err, res.exit, res.out())
+			}
+			if c.code == proto.ExitInfra && !strings.Contains(res.exit.Reason, "closed 127.0.0.1 ports do not refuse on a, the only machine") {
+				t.Fatalf("reason %q", res.exit.Reason)
+			}
+			if got := calls.Load(); got != c.calls {
+				t.Fatalf("probed %d times, want %d (start, one reading again)", got, c.calls)
+			}
+			if r := peerReading(n, "a").Reading(); r != c.then.State {
+				t.Fatalf("the machine's reading %s, want the new one %s", r, c.then.State)
+			}
+		})
+	}
+}
+
+// The same for a linked machine: the origin asks it to read again
+// (node.loopback) and places the job there when it now refuses; a peer on
+// an older kran, which does not know the method, keeps its reading and the
+// job fails as before (SPEC §6.14).
+func TestNeedsLoopbackRefusalAsksAPeerToReadAgain(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		t.Run(map[bool]string{false: "current", true: "older"}[older], func(t *testing.T) {
+			c := newCluster(t, "a", "b")
+			a, b := c.nodes["a"], c.nodes["b"]
+			a.real, b.real = true, true
+			var calls atomic.Int32
+			b.loopbackProbe = readingsThen(hangingReading(), refusingReading(), &calls)
+			if older {
+				b.methodsOff = map[string]bool{proto.PeerNodeLoopback: true}
+			}
+			b.start()
+			a.start()
+			waitFor(t, waitCeiling, "b's hang as a sees it", func() bool { return peerReading(a, "b").Reading() == proto.LoopbackHangs })
+			a.daemon().peers.get("b").push(false) // a's scheduler has it, whatever the push's timing
+			ctx, cancel := testContext(30 * time.Second)
+			defer cancel()
+			spec := shSpec(workspaceDir(t, map[string]string{"f": "x"}), "echo ran")
+			spec.Req.Node = "b"
+			spec.Req.Needs = []string{proto.NeedLoopbackRefusal}
+			res := &cliResult{}
+			err := runCLIInto(ctx, a.sock(), spec, cliOpts{}, res)
+			if older {
+				// Failed on b's reading; a refuses, so kran run would run
+				// it there (the error frame).
+				if err == nil || !strings.HasPrefix(err.Error(), "closed 127.0.0.1 ports do not refuse on b, the only machine") ||
+					res.exit != nil || res.out() != "" || calls.Load() != 1 {
+					t.Fatalf("%v exit %+v out %q probes %d", err, res.exit, res.out(), calls.Load())
+				}
+				return
+			}
+			if err != nil || res.exit == nil || res.exit.Code != 0 || res.exit.Node != "b" || res.out() != "ran\n" || calls.Load() != 2 {
+				t.Fatalf("%v exit %+v out %q probes %d", err, res.exit, res.out(), calls.Load())
+			}
+			if r := peerReading(a, "b").Reading(); r != proto.LoopbackOK {
+				t.Fatalf("b as a sees it: %s", r)
+			}
+		})
+	}
+}

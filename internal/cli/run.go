@@ -42,8 +42,9 @@ started, or on an older kran). Run here without a daemon, the job reads this
 machine first and does not run where closed ports hang.
 
 Exit codes: the command's own; 125 kran failed after the command started (or
---remote/--no-fallback could not be honored); 126 not executable; 127 not
-found; 128+n killed by signal n; 2 usage error.`,
+--remote/--no-fallback could not be honored, or a --needs the mesh cannot
+honour; nothing ran); 126 not executable; 127 not found; 128+n killed by
+signal n; 2 usage error.`,
 		Example: `  kran run -- go test ./...
   kran run go build ./...                 # -- is optional
   kran run --sh 'pnpm install && pnpm build | tail -n 20'

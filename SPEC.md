@@ -1246,8 +1246,13 @@ Eligibility filters, each failing filter gives a reason string:
   reason (`pc: closed 127.0.0.1 ports do not refuse there (--needs
   loopback-refusal)`), also after a reason that waits for room elsewhere
   (there, like other nodes out for a passing reason, at most two are named).
-  When every machine the job's flags allow reads `hangs`, the job fails at
-  submit with that reason; the origin's daemon then does not hand it back to
+  When every machine the job's flags allow reads `hangs`, the origin's daemon
+  first reads them once more, on demand (its own probe; a peer through
+  `node.loopback`, §8.3), each bounded by `proto.LoopbackRecheck`, so that
+  one bad reading cannot refuse such jobs until the next regular probe. If
+  one now reads otherwise the job is submitted again; a machine that cannot
+  be asked (offline, an older kran, past the bound) keeps its reading. Only
+  then does the job fail with that reason; the origin's daemon does not hand it back to
   `kran run` to run here when its own machine reads `hangs` (exit 125). A
   `kran run` that runs the job here on its own (no daemon, an older one)
   reads this machine first (the §6.14 probe, each connect bounded by 2 s) and
@@ -4857,7 +4862,9 @@ the Linux VM its container jobs run in.
 loopback-refusal`, is placed by the reading: never on a machine whose
 127.0.0.1 `state` is `hangs`; every other machine, including one with no
 reading, is placed on as usual (§6.3). Every other job is placed as if
-there were no reading.
+there were no reading. A new reading of the daemon's own machine goes to
+its scheduler at once. Before such a job fails because every machine it may
+use reads `hangs`, those machines are read once more on demand (§6.3).
 
 **What kran does not do.** It changes no route, firewall rule or network
 setting, on the machine or in a job, it does not repair the fault, and no
@@ -4937,7 +4944,9 @@ target side delegates to `execenv.Manager` (§10). Methods: `hello`,
 `metrics.subscribe`, `slot.acquire`, `slot.diff`, `blob.put`, `slot.commit`,
 `job.start`, `job.attach`, `job.heartbeat`, `job.signal`, `job.resize`,
 `job.cancel`, `slot.release`, `mesh.peers`, `node.drain` (§6.9),
-`mesh.nodes`, `mesh.drain`, `mesh.jobs` (§6.10), `node.restarting` (§6.2). Version negotiation in `hello`
+`mesh.nodes`, `mesh.drain`, `mesh.jobs` (§6.10), `node.restarting` (§6.2),
+`node.loopback` (a closed-port reading taken now, §6.14; any linked machine
+may ask; an older peer answers unknown method). Version negotiation in `hello`
 (major must match; minor may differ).
 
 Workspace sync (protocol 1.1, `internal/daemon/syncproto.go`): a 1.1

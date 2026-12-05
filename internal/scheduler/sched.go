@@ -453,8 +453,8 @@ func (s *sched) validate(j *sjob) error {
 			return &UnplaceableError{Reason: "no node has " + s.gpuWord()}
 		}
 	}
-	if why := s.needsNowhere(j); why != "" {
-		return &UnplaceableError{Reason: why}
+	if why, hang := s.needsNowhere(j); why != "" {
+		return &UnplaceableError{Reason: why, Hanging: hang}
 	}
 	return nil
 }

@@ -74,6 +74,10 @@ type peer struct {
 	// helloLease: the lease (seconds) the peer's hello published; 0 for a
 	// kran that publishes none.
 	helloLease float64
+	// loopbackAsked: the closed-port reading the peer answered when asked
+	// on demand (proto.PeerNodeLoopback); it stands until the peer's state
+	// carries one as new.
+	loopbackAsked *proto.LoopbackRefusal
 }
 
 type awayNote struct {
@@ -899,6 +903,9 @@ func (p *peer) nodeState() proto.NodeState {
 	ns.HoldLoans, ns.KnowsHoldLoans = st.HoldLoans, st.KnowsHoldLoans
 	ns.ReserveBy, ns.ReserveAt = st.ReserveBy, st.ReserveAt
 	ns.LoopbackRefusal = st.LoopbackRefusal
+	if a := p.loopbackAsked; a != nil && (st.LoopbackRefusal == nil || st.LoopbackRefusal.At.Before(a.At)) {
+		ns.LoopbackRefusal = a
+	}
 	for _, g := range st.Guests {
 		if g.Origin != d.self {
 			ns.Guests = append(ns.Guests, g)

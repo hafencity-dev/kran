@@ -215,6 +215,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket) {
 	var lastFail *prestartError
 	var w startWaits
+	rechecked := false
 	for {
 		p, err := d.awaitPlacement(ctx, e, ticket)
 		if err != nil {
@@ -223,6 +224,17 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			}
 			var ue *scheduler.UnplaceableError
 			if errors.As(err, &ue) {
+				// A job that --needs a refusal, refused on the last
+				// readings alone: read those machines once more first.
+				if len(ue.Hanging) > 0 && !rechecked {
+					rechecked = true
+					if d.recheckLoopback(ctx, ue.Hanging) {
+						j := e.snapshot()
+						ticket = d.deps.Sched.Submit(&j)
+						d.publishQueue()
+						continue
+					}
+				}
 				d.unplaceable(e, ue.Reason)
 				return
 			}

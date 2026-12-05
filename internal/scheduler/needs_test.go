@@ -1,6 +1,8 @@
 package scheduler
 
 import (
+	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/hafencity-dev/kran/internal/proto"
@@ -102,6 +104,12 @@ func TestNeedsLoopbackRefusalFromAHangingOrigin(t *testing.T) {
 			}))))
 			if err.Error() != c.want {
 				t.Fatalf("err\n got %q\nwant %q", err, c.want)
+			}
+			// The daemon reads these machines once more before it gives
+			// the job up.
+			var ue *UnplaceableError
+			if !errors.As(err, &ue) || !reflect.DeepEqual(ue.Hanging, []string{"pc"}) {
+				t.Fatalf("hanging machines %+v", ue)
 			}
 		})
 	}

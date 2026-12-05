@@ -189,7 +189,13 @@ var ErrCanceled = errors.New("scheduler: job canceled")
 // UnplaceableError resolves a ticket whose job can never be placed with the
 // given flags (e.g. --node of an unknown node, --remote after every remote
 // node failed). Reason is a user-facing sentence.
-type UnplaceableError struct{ Reason string }
+type UnplaceableError struct {
+	Reason string
+	// Hanging: the job fails only because it --needs loopback-refusal and
+	// these machines, all its flags allow, read "hangs" (SPEC §6.14). The
+	// daemon reads them once more before it gives the job up.
+	Hanging []string
+}
 
 func (e *UnplaceableError) Error() string { return e.Reason }
 

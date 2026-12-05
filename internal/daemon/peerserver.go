@@ -135,6 +135,8 @@ func (d *Daemon) servePeerStream(ps *peerSession, c net.Conn) {
 		d.handleMeshReserve(ps, pc, req)
 	case proto.PeerNodeTrim:
 		d.handleNodeTrim(ps, pc, req)
+	case proto.PeerNodeLoopback:
+		d.handleNodeLoopback(pc)
 	case proto.PeerNodeTrimLeft:
 		d.handleNodeTrimLeft(ps, pc, req)
 	case proto.PeerClock:

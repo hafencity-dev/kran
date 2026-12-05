@@ -295,11 +295,12 @@ func (s *sched) needsMet(j *sjob, name string) bool {
 }
 
 // needsNowhere says why a job that --needs a refusal can run nowhere: every
-// machine its flags allow reads "hangs". "" while any allowed machine
-// refuses or has no reading (the job may wait for it as for any machine).
-func (s *sched) needsNowhere(j *sjob) string {
+// machine its flags allow reads "hangs", which it also returns. "" while any
+// allowed machine refuses or has no reading (the job may wait for it as for
+// any machine).
+func (s *sched) needsNowhere(j *sjob) (string, []string) {
 	if !j.req.NeedsLoopbackRefusal() {
-		return ""
+		return "", nil
 	}
 	var hang []string
 	for _, name := range s.nodeNames() {
@@ -307,19 +308,19 @@ func (s *sched) needsNowhere(j *sjob) string {
 			continue
 		}
 		if s.needsMet(j, name) {
-			return ""
+			return "", nil
 		}
 		hang = append(hang, name)
 	}
 	if len(hang) == 0 {
-		return ""
+		return "", nil
 	}
 	which := "the only machine"
 	if len(hang) > 1 {
 		which = "the only machines"
 	}
 	return fmt.Sprintf("closed 127.0.0.1 ports do not refuse on %s, %s the job's flags allow, and --needs loopback-refusal keeps it off such a machine",
-		strings.Join(hang, ", "), which)
+		strings.Join(hang, ", "), which), hang
 }
 
 func (s *sched) hasNvidia(e *nodeEntry) bool {
