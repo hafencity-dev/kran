@@ -3002,6 +3002,52 @@ cache, as an older target does.
   setup container (0.5 to 2 s more in a Mac's VM). A target treats a
   `go mod download` sent by an older origin the same way. Output streamed
   as phase `setup`.
+* **Go module preflight.** The step above is the auto-detected setup: a
+  project's own setup (`.kran.toml` `[setup]`, sent in the spec) replaces
+  it, it needs a root `go.sum`, and it fills with the job's `GOPROXY`, which
+  is `off` for repos whose scripts run offline. A node's module cache that
+  kran trimmed between two such setups was refilled only at the next key
+  change (2026-12-06: "module lookup disabled" on a graph a build needed).
+  So a Go job also gets a check that runs **inside the job itself**, before
+  its command, in the same container or process (no setup container, no wait
+  for a heartbeat), also when the origin sent its own setup and after it.
+  It is a Go job when argv has a Go tool (`go`, `gotestsum`,
+  `golangci-lint`, `staticcheck`, `govulncheck`), or its env has
+  `GOPROXY=off`, or its command is any program that is not a JS or Python
+  tool nor a trivial command (`make`, a script: a repo's own scripts run `go`
+  inside), in a tree with a `go.sum` next to a `go.mod`; `go mod download` as
+  the command needs none. `KRAN_GO_PREFLIGHT=0` in the job's env opts out,
+  `=1` opts in. When the auto-detected Go setup above runs for a job whose
+  `GOPROXY` is not `off`, the preflight is left out (the setup filled the
+  cache).
+  For every such module (each `go.sum` with a `go.mod`, at most 6
+  directories deep, not under `vendor`, `testdata`, `node_modules`, `.git`;
+  a module with `vendor/modules.txt` is skipped, it needs nothing from the
+  cache) it runs offline (`GOPROXY=off`, `GOFLAGS=-mod=readonly`) both `go
+  mod download -json`, which fails on a missing `.zip`, `.info` or `.mod` of
+  what a build needs, and `go list -m -json all`, which needs the `.info` and
+  `.mod` of every module of the graph, also those that provide no package
+  and which `go mod download` leaves out (Go 1.27.3). A pass of both is silent.
+  Only a module-lookup error ("lookup disabled", `GOPROXY=off`) makes it
+  fill: `go mod download`, then `go list -m -json all`, online. The fill keeps
+  the job's `GOPROXY` unless it is `off` or empty, then the node's own
+  default applies; the job's `GOFLAGS` are dropped. Any other offline error is
+  left to the job. `go mod download` runs in `-mod=mod` whatever `GOFLAGS`
+  say and may rewrite `go.mod` and `go.sum`: the preflight snapshots both
+  and puts them back if they changed. There is no stamp, no key and no slot
+  state: the cache is checked before every Go job, so a trim between two jobs
+  costs one fill and no red run. Cost per job on a warm cache: two short
+  `go` calls per module, about 0.5 s for the 6 modules of a real checkout
+  (measured end to end, the script included), and nothing else; a miss adds
+  the download. The whole preflight is bounded to 120 s; a timeout names its
+  cause in a `kran: go module preflight:` line. A failed fill (no proxy
+  reachable) is remembered in `<GOMODCACHE>/.kran-preflight-failed` and not
+  tried again for 5 minutes, by any job of the node, so a node without
+  network costs one try, not 120 s per job. It never fails the job on its own: the
+  command runs whatever the preflight did. Stated limit: it runs in the
+  job's own cgroup, so a memory cap the preflight reaches is the job's cap
+  (the OOM accounting of the whole job applies); the `go` calls run with
+  `GOMEMLIMIT` 512 MiB to keep them small.
 
 ### 6.8 Runtimes and toolchains (`internal/execenv`)
 

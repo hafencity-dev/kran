@@ -1040,3 +1040,71 @@ func TestRunningPhaseBeforeOutput(t *testing.T) {
 		waitExit(t, p, 20*time.Second)
 	}
 }
+
+// fakeGoOnPath puts a fake `go` first in the node's PATH: its offline
+// checks pass only while $FAKE_CACHE/ok exists, an online call creates it
+// and is logged to $FAKE_CACHE.log.
+func fakeGoOnPath(t *testing.T, te *testEnv) string {
+	t.Helper()
+	bin, cache := t.TempDir(), t.TempDir()
+	script := `#!/bin/sh
+[ "$1" = env ] && { echo "$FAKE_CACHE"; exit 0; }
+if [ "$GOPROXY" = off ]; then
+  [ -e "$FAKE_CACHE/ok" ] && exit 0
+  echo '{"Error": "module lookup disabled by GOPROXY=off"}'; echo "go: module lookup disabled by GOPROXY=off" >&2; exit 1
+fi
+case "$1" in version) exit 0 ;; esac
+echo "fill $1 $2" >> "$FAKE_CACHE/log"; : > "$FAKE_CACHE/ok"
+`
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	te.m.env.path = bin + ":" + te.m.env.path
+	return cache
+}
+
+// TestGoPreflightRefillsAfterTrimDespiteOriginSetup is the 2026-12-06
+// failure: a project's own [setup], keyed on go.sum, replaces kran's Go
+// setup and runs once per key change; the node trimmed its module cache
+// after it. The next Go job must fill the cache again, inside the job.
+func TestGoPreflightRefillsAfterTrimDespiteOriginSetup(t *testing.T) {
+	te := newTestEnv(t)
+	ref := te.slot(testRepo, map[string]string{"sub/go.sum": "x", "sub/go.mod": "module s\n", "lock": "v1"}, proto.RuntimeNative)
+	cache := fakeGoOnPath(t, te)
+	run := func(opts ...jobOpt) string {
+		opts = append([]jobOpt{withSetup("echo setup >> setup-runs", "lock"), withEnv("FAKE_CACHE", cache), withEnv("GOPROXY", "off")}, opts...)
+		p := te.start(ref, sh("go version; wc -l < setup-runs"), opts...)
+		if exit := waitExit(t, p, 30*time.Second); exit.Code != 0 {
+			t.Fatalf("exit %+v", exit)
+		}
+		out, errOut := output(t, p)
+		return out + errOut
+	}
+	out := run()
+	if !strings.Contains(out, "filled the cache for 1 module") {
+		t.Fatalf("first job did not fill: %q", out)
+	}
+	// The trim empties the node's cache; the setup's key has not changed.
+	os.Remove(filepath.Join(cache, "ok"))
+	os.Remove(filepath.Join(cache, "log"))
+	out = run()
+	if !strings.Contains(out, "filled the cache for 1 module") || !strings.Contains(out, "1\n") {
+		t.Fatalf("after the trim the job did not refill (or the keyed setup ran again): %q", out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(cache, "log")); !strings.Contains(string(b), "fill mod download") {
+		t.Fatalf("fake go log: %q", b)
+	}
+	// A warm cache: silent, no fill.
+	os.Remove(filepath.Join(cache, "log"))
+	if out = run(); strings.Contains(out, "kran: go module preflight") {
+		t.Fatalf("warm cache said something: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "log")); err == nil {
+		t.Fatal("warm cache filled")
+	}
+	// The opt-out.
+	os.Remove(filepath.Join(cache, "ok"))
+	if out = run(withEnv("KRAN_GO_PREFLIGHT", "0")); strings.Contains(out, "go module preflight") {
+		t.Fatalf("opt-out ignored: %q", out)
+	}
+}

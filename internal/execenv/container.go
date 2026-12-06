@@ -24,6 +24,7 @@ import (
 	"github.com/hafencity-dev/kran/internal/oomscore"
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/version"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 //go:embed runner.Dockerfile
@@ -956,10 +957,15 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	}
 	argv := containerArgv(req.Spec.Argv)
 	run = append(run, "--workdir", cwd, m.imageTag())
-	run = append(run, wrap(argv)...)
+	jobArgv := argv
+	st := m.setupFor(req, s, hostRootOf(m, s))
+	if script := m.goPreflightFor(req, s, hostRootOf(m, s), root, st); script != "" {
+		jobArgv = workspace.GoPreflightArgv(argv, script)
+	}
+	run = append(run, wrap(jobArgv)...)
 
 	step := &dockerStep{CLI: dk.cli, Env: cliEnv, Name: name, RunArgs: run, API: dk.sock}
-	if st := m.setupFor(req, s, hostRootOf(m, s)); st != nil {
+	if st != nil {
 		step.SetupName = name + "-setup"
 		sa := common(step.SetupName)
 		if m.opts.FsyncOff {

@@ -870,13 +870,19 @@ func (m *manager) nativeSpec(spec *superSpec, req *StartRequest, s *slot, dir st
 	}
 	spec.Env = nativeEnv(he, req, m.opts.NodeName, root, tmp, tp)
 	spec.NativeDocker = m.nativeDockerFor(req, spec.Env, dir)
-	spec.Argv = nativeArgv(leadingCdToSlot(req.Spec.Argv, req.Spec.Shell, req.Spec.Workspace.Root, root), he.path, tp, he.mise)
+	argv := leadingCdToSlot(req.Spec.Argv, req.Spec.Shell, req.Spec.Workspace.Root, root)
+	st := m.setupFor(req, s, root)
+	if script := m.goPreflightFor(req, s, root, root, st); script != "" {
+		// Inside the tool environment (mise) the job runs in, before its command.
+		argv = workspace.GoPreflightArgv(nativeArgv(argv, he.path, tp, ""), script)
+	}
+	spec.Argv = nativeArgv(argv, he.path, tp, he.mise)
 	rel := path.Clean("/" + req.Spec.Workspace.Rel)[1:]
 	spec.Dir = filepath.Join(root, filepath.FromSlash(rel))
 	if err := os.MkdirAll(spec.Dir, 0o755); err != nil {
 		return fmt.Errorf("job dir in slot: %w", err)
 	}
-	if st := m.setupFor(req, s, root); st != nil {
+	if st != nil {
 		st.Argv = []string{"/bin/sh", "-c", st.Run}
 		st.Dir = root
 		if len(tp.mise) > 0 && he.mise != "" {
@@ -885,6 +891,37 @@ func (m *manager) nativeSpec(spec *superSpec, req *StartRequest, s *slot, dir st
 		spec.Setup = st
 	}
 	return nil
+}
+
+// goPreflightFor returns the Go module preflight script for req, or "": the
+// job is a Go job (workspace.NeedsGoPreflight) in a tree with go.sum files
+// and its setup is not already the auto-detected Go one (which runs
+// before every Go job and fills with the job's proxy). It runs inside the job
+// itself, so a project's own setup, which replaces the auto-detected one, does
+// not take it away. root is the slot's path as the job sees it.
+func (m *manager) goPreflightFor(req *StartRequest, s *slot, hostRoot, root string, st *setupStep) string {
+	if !workspace.NeedsGoPreflight(req.Spec.Argv, req.Spec.Env) {
+		return ""
+	}
+	var sums []string
+	if mf := m.pool.manifestOf(s); mf != nil {
+		paths := make([]string, 0, len(mf.Entries))
+		for _, e := range mf.Entries {
+			if e.Kind == proto.EntryFile {
+				paths = append(paths, e.Path)
+			}
+		}
+		sums = workspace.GoSumsFrom(paths)
+	} else if hostRoot != "" {
+		sums = workspace.GoSumsIn(hostRoot)
+	}
+	if len(sums) == 0 {
+		return ""
+	}
+	if st != nil && workspace.IsGoSetup(st.Run) && req.Spec.Env["GOPROXY"] != "off" {
+		return ""
+	}
+	return workspace.GoPreflightScript(root, sums, workspace.GoPreflightBudget)
 }
 
 // setupFor decides whether the project setup must run in this slot: the
