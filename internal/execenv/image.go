@@ -517,6 +517,7 @@ func (m *manager) pruneImages(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list runner images: %w", err)
 	}
+	m.pruneRootlessImages(ctx, dk, string(out))
 	stale := staleRunnerImages(string(out), m.ns+"-runner", m.imageTag())
 	m.img.mu.Lock()
 	building := m.img.building != nil

@@ -661,3 +661,40 @@ func TestDoctorWarnsOverClosedPortsThatDoNotRefuse(t *testing.T) {
 		t.Errorf("kran doctor box: %d warnings", n)
 	}
 }
+
+// kran doctor names each machine whose owner opted in to --needs
+// rootless-engine with its probe's reading: "ok" passes, "blocked" warns
+// with the failed check, "unknown" is said; a machine without a reading
+// (not opted in, an older kran) and an offline one are not named (SPEC
+// §6.15).
+func TestDoctorShowsTheRootlessEngineReading(t *testing.T) {
+	st := &proto.State{Nodes: []proto.NodeState{
+		{Info: proto.NodeInfo{Name: "me"}, Self: true, Status: proto.NodeOnline},
+		{Info: proto.NodeInfo{Name: "pc"}, Status: proto.NodeOnline, RootlessEngine: &proto.RootlessEngine{State: proto.RootlessOK}},
+		{Info: proto.NodeInfo{Name: "mac"}, Status: proto.NodeOnline, RootlessEngine: &proto.RootlessEngine{State: proto.RootlessBlocked, Why: "procfs: mount failed"}},
+		{Info: proto.NodeInfo{Name: "new"}, Status: proto.NodeOnline, RootlessEngine: &proto.RootlessEngine{State: proto.RootlessUnknown}},
+		{Info: proto.NodeInfo{Name: "gone"}, Status: proto.NodeOffline, RootlessEngine: &proto.RootlessEngine{State: proto.RootlessOK}},
+	}}
+	o := baseOpts(t)
+	o.Dial = func(context.Context) (client.Client, error) {
+		return &fakeClient{ver: version.Info(), st: st}, nil
+	}
+	got := map[string]Result{}
+	for _, r := range Run(context.Background(), o) {
+		if r.ID == "rootless.engine" {
+			got[r.Node] = r
+		}
+	}
+	if len(got) != 3 {
+		t.Fatalf("%+v, want pc, mac and new", got)
+	}
+	if r := got["pc"]; r.Level != OK || r.Detail != "offers a rootless container engine to jobs (--needs rootless-engine)" {
+		t.Errorf("pc: %+v", r)
+	}
+	if r := got["mac"]; r.Level != Warn || r.Detail != "a rootless container engine cannot start in a job there: procfs: mount failed" || r.Fix == "" {
+		t.Errorf("mac: %+v", r)
+	}
+	if r := got["new"]; r.Level != Info || r.Detail != "its rootless-engine reading is not taken yet" {
+		t.Errorf("new: %+v", r)
+	}
+}

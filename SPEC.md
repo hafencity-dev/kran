@@ -224,6 +224,7 @@ pinned_only = false           # true: take only jobs that name this machine (kra
 refuse = []                   # never take a job that matches one of these: "key", "key=value" (labels), "owner:<kind|id>"
 take = []                     # when set, take only jobs that match one of these (same terms)
 env_allow = []                # when set, other machines' jobs get only these forwarded variables (names or "PREFIX*"), plus kran's own (§6.5)
+# rootless_engine = false     # true: offer --needs rootless-engine once this machine's probe of the class's container reads ok (§6.15); setting it pins this machine to this version or newer
 [accept.hold]                 # room kept back for a class of jobs (§6.12); absent: none
 cpus = 0                      # CPUs every other job must leave free
 mem = ""                      # memory every other job must leave free, e.g. "10GiB"
@@ -304,7 +305,8 @@ Flags: `-l/--local`, `-r/--remote`, `-n/--node NAME`, `--gpu`, `--cpus N`,
 `--priority high|normal|low`, `--label k=v`, `--no-fallback`,
 `--rerun-evicted` / `--no-rerun-evicted` (override `[submit] rerun_evicted`
 for this job, step 8), `--needs NEED` (repeatable; what a machine must offer
-to take the job: `loopback-refusal`, §6.3, §6.14).
+to take the job: `loopback-refusal`, §6.3, §6.14; `rootless-engine`, §6.3,
+§6.15, which implies `--no-docker` and is a usage error with `--local`).
 
 1. CLI resolves cwd, workspace (git toplevel; else, where no repository is
    claimed, cwd: §6.7), owner (§6.4), env (§6.5), tty info, flags +
@@ -1262,6 +1264,24 @@ Eligibility filters, each failing filter gives a reason string:
   daemon (an older one would ignore the field) and runs it here under the
   same rule, or exits 125 with `--remote`/`--no-fallback`. An unknown need
   is a usage error (exit 2);
+* needs: `--needs rootless-engine` → the node's `rootless_engine.state` is
+  `ok` (§6.15), and the job is placed in its container runtime only. Unlike
+  loopback-refusal, a node without a reading does not offer it: an older
+  daemon (which ignores `needs` and sends no `rootless_engine`), one whose
+  owner did not opt in (`accept.rootless_engine`), one that reads `blocked`
+  or `unknown`, and the origin's own machine (a job there runs as the
+  caller's process, not in kran's container). Each skipped node is named
+  (`mariuspc: a rootless container engine cannot start in a job there:
+  procfs: … (--needs rootless-engine)`). The job waits while a node its
+  flags allow reads `unknown` or has sent no state yet since this daemon
+  started; when none may offer it, it fails at once with every node named
+  (`no machine the job's flags allow offers --needs rootless-engine (…)`),
+  exit 125, and is never handed back to `kran run`: `kran run` runs no job
+  of the class here, with or without a daemon, an older daemon or one that
+  gives the job back (exit 125, nothing ran). The node itself refuses the
+  job at admission unless its own reading is `ok` and the job is placed in
+  its container runtime (the peer admission carries `needs`), and its
+  executor refuses one without the owner's opt-in;
 * toolchains required by the workspace exist on the runtime, or the runtime
   can provide them (container runtime installs via mise; native via mise if
   present) — else reason `missing toolchain node@24`;
@@ -5012,6 +5032,177 @@ machine has these cures; kran neither applies nor recommends one:
   and a link to the machine's mirrored address then needs port forwarding
   or a new address.
 
+### 6.15 A rootless container engine in a job (`--needs rootless-engine`)
+
+Some jobs must start containers of their own: an image build, a test that
+brings up a service, a runtime under test. The Docker socket a container
+job gets (§6.8, §9) does that, but it is root-equivalent on the node, and a
+job that must not have it (`--no-docker`) could start nothing: every
+node's job container blocks user namespaces, which a rootless engine needs.
+Measured on 2026-12-06 (one read-only job per node): on the Colima VMs
+(devmac, the MacBooks, mini) Docker's default seccomp profile and AppArmor's
+`docker-default` with Ubuntu's `apparmor_restrict_unprivileged_userns`
+block them; gx10 and lk-land-01 restrict them host-wide; on mariuspc (WSL2,
+no LSM enabled, user namespaces open) only Docker's default seccomp profile
+does.
+
+**The class.** `kran run --needs rootless-engine` puts a job in a class of
+its own. Its container differs from every other container job's in exactly
+these ways, and every other job's `docker run` stays byte for byte what it
+was (`TestNormalJobDockerArgsGolden` holds them to the arguments of the
+build before the class, 2cc2de8):
+
+* **Its seccomp profile** (`--security-opt seccomp=<file>`), not Docker's
+  built-in one and never `unconfined`: Docker's default profile, embedded
+  (moby/profiles `seccomp/v0.1.0`, what Docker 29.2.1 builds in) and pinned
+  by sha256 (a profile that does not hash to the pin is never used), with
+  `unshare`, `clone`, `clone3`, `setns`, `mount`, `umount2`, `pivot_root`,
+  `chroot`, the mount API (`open_tree`, `move_mount`, `fsopen`, `fsconfig`,
+  `fsmount`, `fspick`, `mount_setattr`), `sethostname` and `setdomainname`
+  taken out of every rule they were in and allowed by one rule without an
+  argument filter. Docker allows them only to a container with
+  `CAP_SYS_ADMIN` (`chroot`: `CAP_SYS_CHROOT`; `clone`: without namespace
+  flags; `clone3`: not at all). The kernel still checks each against the
+  caller's capabilities in the user namespace that owns what it changes: in
+  the container's own namespaces, where the job has no capability, they
+  fail as before; they succeed only in a user namespace the job made. Every
+  one was needed for `podman run` (2026-12-06, one at a time: without
+  `chroot` the image layer does not unpack, without the mount API crun
+  cannot `open_tree` `/sys`, without `sethostname` the container's UTS
+  namespace fails). Every other rule is Docker's (`TestRootlessSeccompProfile`):
+  `keyctl`, `bpf`, `perf_event_open`, module loading, `kexec`, `ptrace` and
+  the rest stay barred. The daemon writes the profile once into its state
+  directory under a name of its content; the docker CLI reads it there and
+  hands it to the engine, so a Docker VM needs no file.
+* **No `no-new-privileges`.** newuidmap and newgidmap must map the job's
+  subordinate ids into the user namespaces it makes, which needs
+  `CAP_SETUID`/`CAP_SETGID` in the container's namespace: a privilege the
+  kernel grants on exec only without no_new_privs. The class's image
+  carries them as file capabilities (`cap_setuid=ep`, `cap_setgid=ep`), not
+  setuid root, and has no setuid or setgid bit and no other file capability
+  anywhere: a setuid-root newuidmap would not work anyway (root without
+  `CAP_DAC_OVERRIDE` cannot open the job's `/proc/<pid>/uid_map`, which the
+  job's user owns), and a job may gain nothing else. The bounding set stays
+  SETUID, SETGID and KILL, so neither helper, nor anything, can gain more.
+* **`--device /dev/net/tun`**: pasta, the engine's network, makes its tap
+  device there (without it: "Failed to open() /dev/net/tun").
+* **`--security-opt systempaths=unconfined`**: Docker masks parts of the
+  container's `/proc` (`kcore`, `keys`, `timer_list`, …) and mounts
+  `/proc/sys`, `/proc/sysrq-trigger` and others read-only, and the kernel
+  refuses a new procfs mount for a pid namespace while the visible one is
+  partly covered ("mount `proc` to `proc`: Operation not permitted",
+  measured); a nested container gets its own pid namespace and so its own
+  procfs. This is the class's one weakening that is not inside a user
+  namespace: `/proc/sys` and `/proc/sysrq-trigger` are writable for a
+  process with uid 0 in the container's (the init) user namespace. In the
+  class only kran-init runs with it, before it drops to the job's uid; the
+  job cannot get uid 0 back (no setuid file, and the two helpers' file
+  capabilities are theirs alone), and root inside a user namespace the job
+  made is not uid 0 to the kernel's sysctl check. The masked files are
+  readable only to that root.
+* **Its image** (`<ns>-rootless:<version>`, `runner-rootless.Dockerfile`):
+  this version's runner image plus podman with crun, conmon and netavark,
+  pasta (passt) and uidmap, without another network stack
+  (containernetworking-plugins, iptables), with the setuid bits and file
+  capabilities as above; about 110 MB over the runner image (measured on
+  arm64). Built only on a node whose owner opted in, when its probe first
+  runs or its first job of the class starts, so no other node pays for it
+  and every other job's image is the runner image as before. Its own
+  repository, so the runner image's pruning (§6.8) never mistakes it for an
+  older runner image; the reaper removes the class's images of other kran
+  versions (an older kran does not know the class, so an older one is no
+  way back).
+* **No Docker socket**: `--needs rootless-engine` implies `--no-docker`,
+  also against a `.kran.toml` that sets `docker = true`, and the executor
+  never mounts the socket into a job of the class. There is no need that
+  asks for Docker, so no combination is refused; a socket and an engine of
+  the job's own together would defeat the class.
+* **kran-init** (`KRAN_INIT_ROOTLESS=<first id>`, set for the class only)
+  writes `/etc/subuid` and `/etc/subgid` for the job's user (65536 ids from
+  100000, or from 200000 when the user's own id falls in that range: each
+  container has its own `/etc`, so jobs never clash), and the engine's
+  configuration: storage (`overlay`) under `/tmp/kran-engine/storage`, the
+  job's own ext4 volume (§6.8) that goes with the container, no cgroups of
+  its own (`cgroups = "disabled"`, `cgroup_manager = "cgroupfs"`), no
+  keyring (`keyctl` stays barred) and events to a file.
+
+AppArmor is left as it is: on mariuspc no LSM is enabled; elsewhere
+`docker-default` denies the mounts and the probe reads `blocked` (below).
+kran never changes a sysctl, an AppArmor profile, the Docker daemon or its
+socket for the class, and never passes `--privileged`, `CAP_SYS_ADMIN`, an
+ambient capability, `--userns`, the host's pid or ipc namespace or another
+device.
+
+**Cgroups.** The engine's containers get no cgroup of their own: they stay
+in the job's container's cgroup, so kran's memory and CPU caps (§6.6, §6.8)
+cover them, their use is the job's, and they end with the job's container.
+Nothing is created through kran's Docker proxy, so nothing is left behind
+there either (§6.8, "containers jobs leave").
+
+**Fsync off.** The fsync-off filter (§6.8) sets no_new_privs on the job's
+process to install itself, which would stop newuidmap: a job of the class
+keeps fsync on, and on a node with `fsync = "off"` it says so at its start
+(`kran: fsync stays on in this job: a --needs rootless-engine job keeps it
+on …`). On mariuspc WSL's init holds the one seccomp listener, so the filter
+was never installed there anyway.
+
+**Opt-in and probe.** A node offers the class only when its owner sets
+`[accept] rootless_engine = true` (off by default; an older kran refuses the
+key, so a node with it set cannot be rolled back before the line is
+removed) and its daemon's probe reads `ok`. Without the opt-in the daemon
+probes nothing, builds nothing and sends no reading, and its executor
+refuses a job of the class whatever an origin placed. With it, the daemon
+probes once at start (which a `kran upgrade` is), on a goroutine nothing
+waits for, and again every 2 minutes while the reading is `unknown` (the
+runner image is still being built, Docker does not answer, the class's
+image could not be built); `ok` and `blocked` stand until the daemon starts
+again. The probe is one throw-away container of the class's image with the
+class's options (the same capability, profile, device and `systempaths`
+arguments as a job of it), kran-init with the node's user and the class's
+subordinate ids, 1 CPU and 512 MiB, and a script run as the job's user that
+says `ok` or `fail <what it said>` for each check: `userns` (`unshare
+--user`), `newuidmap` (both helpers in the image), `mapwrite` (`unshare
+--map-root-user`: a uid map write), `subids` (`unshare --map-auto`: a map of
+the subordinate ids through newuidmap), `procfs` (a new pid namespace with
+its own procfs), `overlay` (an overlay mount on the job's `/tmp` in a user
+namespace), `tun` and `engine` (`podman --version`). Every check `ok` reads
+`ok`; the first that failed reads `blocked` with it (`procfs: unshare:
+cannot change root filesystem propagation: Permission denied`); a container
+that did not start reads `blocked` with Docker's error; a check the probe
+did not report reads `unknown`.
+
+`NodeState.rootless_engine` carries the reading: `state` (`ok`, `blocked`,
+`unknown`), `why` and `at` (the node's clock). It is absent from a node
+that did not opt in and from an older node; both mean the node does not
+offer the need. `kran status` adds it to the node's line (`offers a
+rootless container engine to jobs (--needs rootless-engine)`, `a rootless
+container engine cannot start in a job there: …`, `its rootless-engine
+reading is not taken yet`), and `kran doctor` reports it per node that sent
+one (`ok`; a warning for `blocked`; `unknown` as information).
+
+**Placing by it** is §6.3's `needs` rule for rootless-engine: only on a
+node that reads `ok`, in its container runtime, never on the origin, never
+by `kran run` on its own, and checked again by the node at admission.
+
+**Which node.** mariuspc, the only one where nothing outside the job's
+container blocks user namespaces. Its WSL2 distribution is the class's blast
+radius, not the Windows host; its closed loopback ports hang (§6.14), which
+a rootless engine's own network should be tested against. Every other node
+must not opt in: on the Colima VMs and on gx10 and lk-land-01 AppArmor
+blocks the class (the probe reads `blocked` there), and lifting that is a
+VM- or host-wide change kran does not make.
+
+**What was measured, and where.** On gx10 (Docker 29.2.1, kernel 6.17,
+arm64), through kran's own container path with this version's kran-init and
+the class's image built by the executor: the probe reads `blocked` at
+`procfs` (AppArmor `docker-default`, as expected there), and a job of the
+class gets everything above but podman cannot mount its storage. With the
+same arguments and only the host's already-loaded `podman` AppArmor profile
+(unconfined, with `userns`) in place of `docker-default`, standing in for a
+machine without an LSM, every check reads `ok` and `podman run --rm alpine
+true` exits 0 as the job's user, the nested container in the job's cgroup.
+Not measured on mariuspc's kernel (x86_64, WSL2) before its owner opts in.
+
 ## 7. Public types (`internal/proto`)
 
 See `internal/proto/*.go` — the source of truth. JSON field names are
@@ -5119,6 +5310,25 @@ is a no-op.
   SETGID and KILL, under `no-new-privileges`; it writes only the
   container's own `/etc` and image files, never the mounted volumes, and the
   job's process has no capabilities and cannot regain any.
+* **The `--needs rootless-engine` class weakens its own container, and only
+  it, on a node whose owner opted in (§6.15).** What is weakened: Docker's
+  seccomp profile allows the namespace and mount calls a user namespace
+  needs (each still checked by the kernel against the caller's capabilities
+  in the namespace it changes), `no-new-privileges` is off (two file
+  capabilities, `cap_setuid` on newuidmap and `cap_setgid` on newgidmap, are
+  all a job can gain; the class's image has no setuid or setgid bit and no
+  other file capability), `/dev/net/tun` is there, and `/proc` is not masked
+  (`systempaths=unconfined`: `/proc/sys` and `/proc/sysrq-trigger` are
+  writable to uid 0 of the container, which only kran-init is, before it
+  drops to the job's uid). The kernel's user-namespace code, with its
+  history of local privilege escalations, is reachable from such a job;
+  the blast radius is the node's Docker VM or WSL distribution. What stays
+  barred: `--privileged`, `CAP_SYS_ADMIN` and every capability but SETUID,
+  SETGID and KILL in the bounding set, ambient capabilities, seccomp
+  `unconfined`, `keyctl`, `bpf`, `perf_event_open`, module loading, the
+  host's pid and ipc namespaces, every other device, any sysctl, AppArmor
+  or Docker daemon change, and the Docker socket (the class implies
+  `--no-docker`). Every other job's container is exactly as before.
 * **Container jobs get the Docker socket by default**, so testcontainers and
   `docker compose` work. The job's socket is kran's bind-mount proxy
   (§6.8); it maps only to the job's own mounts and adds no access Docker

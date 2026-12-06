@@ -103,6 +103,16 @@ func (s *sched) dispatch(now time.Time) {
 			j.t.resolve(Placement{}, &UnplaceableError{Reason: why})
 			continue
 		}
+		if j.req.Has(proto.NeedRootlessEngine) {
+			// The machine it waited for read "blocked", or went to an
+			// older kran: it fails now with every machine named, instead
+			// of waiting for a reading that does not come (SPEC §6.15).
+			if why := s.rootlessNowhere(j); why != "" {
+				s.removeQueued(j)
+				j.t.resolve(Placement{}, &UnplaceableError{Reason: why})
+				continue
+			}
+		}
 		key := ""
 		// While a node is held, whether a job may pass the held one depends
 		// on its duration and sync cost too, which the shape leaves out.

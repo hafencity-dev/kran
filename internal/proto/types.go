@@ -850,6 +850,11 @@ type NodeState struct {
 	// answered its daemon's last probe (SPEC §6.14); nil until one ran, or
 	// from an older node: unknown.
 	LoopbackRefusal *LoopbackRefusal `json:"loopback_refusal,omitempty"`
+	// RootlessEngine: whether a job of this node may start a rootless
+	// container engine (SPEC §6.15): the daemon's probe of its class's
+	// container, on a node whose owner opted in (accept.rootless_engine).
+	// nil: not opted in, or an older node: it does not offer the need.
+	RootlessEngine *RootlessEngine `json:"rootless_engine,omitempty"`
 	// Unread names what the node has not read once since its daemon started
 	// (SPEC §6.3, "the first reading"): UnreadHost, its host's memory, or
 	// UnreadInside(kind), the kernel of a runtime with memory of its own
@@ -1137,10 +1142,11 @@ type Requirements struct {
 	// limit keeps the whole reserve.
 	UnderReserveOK bool `json:"under_reserve_ok,omitempty"`
 	// Needs names what a machine must offer for the job to be placed
-	// there (kran run --needs, the Need* constants; SPEC §6.3). A machine
-	// whose reading of it is not known counts as offering it. An older
-	// daemon ignores the field, so kran run sends it only to one that
-	// lists the need's capability (NeedCapability).
+	// there (kran run --needs, the Need* constants; SPEC §6.3). Whether a
+	// machine whose reading is not known counts as offering it is the
+	// need's own rule (NeedLoopbackRefusal: yes; NeedRootlessEngine: no).
+	// An older daemon ignores the field, so kran run sends it only to one
+	// that lists the need's capability (NeedCapability).
 	Needs []string `json:"needs,omitempty"`
 }
 
@@ -1150,8 +1156,16 @@ type Requirements struct {
 // count as refusing.
 const NeedLoopbackRefusal = "loopback-refusal"
 
+// NeedRootlessEngine: the job may start a rootless container engine
+// (podman) as its own user, in a container of a class of its own (SPEC
+// §6.15). Only a machine whose reading is "ok" offers it: none yet, an
+// older node, one whose owner did not opt in, "blocked" and "unknown" do
+// not, and a job never runs on its origin's own machine (kran runs it
+// there as the caller's process, not in its container).
+const NeedRootlessEngine = "rootless-engine"
+
 // KnownNeeds are the values kran run --needs takes.
-var KnownNeeds = []string{NeedLoopbackRefusal}
+var KnownNeeds = []string{NeedLoopbackRefusal, NeedRootlessEngine}
 
 // NeedCapability is the capability a daemon lists when it places by need.
 func NeedCapability(need string) string { return "needs." + need }
@@ -1655,7 +1669,7 @@ const CapCancelIfQueued = "cancel.if_queued"
 
 // Capabilities is what this build's daemon lists in VersionInfo.
 func Capabilities() []string {
-	return []string{CapCancelIfQueued, NeedCapability(NeedLoopbackRefusal)}
+	return []string{CapCancelIfQueued, NeedCapability(NeedLoopbackRefusal), NeedCapability(NeedRootlessEngine)}
 }
 
 // HasCapability reports whether the daemon that sent v lists c.

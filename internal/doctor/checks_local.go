@@ -294,6 +294,35 @@ func (c *checker) checkLoopback() {
 	}
 }
 
+// checkRootlessEngine reports every machine whose owner opted in to the
+// --needs rootless-engine class (SPEC §6.15), by its own daemon's probe:
+// "ok" passes (it offers the need), "blocked" warns with the failed check,
+// "unknown" is said as such. A machine that did not opt in (or an older
+// kran) sends no reading and is not named.
+func (c *checker) checkRootlessEngine() {
+	if c.state == nil {
+		return
+	}
+	for _, n := range c.state.Nodes {
+		r := n.RootlessEngine
+		if c.o.Node != "" && n.Info.Name != c.o.Node || n.Status == proto.NodeOffline || r == nil {
+			continue
+		}
+		res := Result{ID: "rootless.engine", Title: "--needs rootless-engine on " + n.Info.Name, Node: n.Info.Name, Detail: r.Words()}
+		switch r.State {
+		case proto.RootlessOK:
+			res.Level = OK
+		case proto.RootlessBlocked:
+			res.Level = Warn
+			res.Fix = "jobs that --needs rootless-engine are not placed there; read SPEC §6.15 for what the class needs of a machine, or turn accept.rootless_engine off there"
+		default:
+			res.Level = Info
+			res.Fix = "the daemon there reads it again within minutes; until then jobs that --needs rootless-engine wait for it or go elsewhere"
+		}
+		c.add(res)
+	}
+}
+
 // checkFirstReading fails for every machine that has gone
 // proto.FirstReadingBound since its daemon started without reading its
 // memory, or the memory inside its Linux VM (SPEC §6.3, "the first

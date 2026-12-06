@@ -32,6 +32,10 @@ const (
 	ctrTmp = "/tmp"
 )
 
+// ctrCapArgs are the only capabilities a job container's kran-init gets
+// (SPEC §9): enough to write the user entry and drop to the job's uid.
+var ctrCapArgs = []string{"--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL"}
+
 // ctrToolBins lists the binaries mise provides per toolchain key; a job
 // gets a shim for each (a wrapper that gives mise the job's settings), and
 // kran-init installs the job's tools before its command (SPEC §6.8).

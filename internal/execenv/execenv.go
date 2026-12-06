@@ -206,6 +206,19 @@ type Options struct {
 	// ShareNoLend: accept.cpu_share_lend = false: under "share" a job's
 	// unused share is not lent to the others (cpulend.go).
 	ShareNoLend bool
+	// RootlessEngine: accept.rootless_engine, the owner's opt-in to the
+	// --needs rootless-engine class (SPEC §6.15). Without it a job of the
+	// class is refused here, whatever its origin placed, and the class's
+	// image is never built.
+	RootlessEngine bool
+}
+
+// RootlessProber is the optional part of a Manager that reads whether a
+// container of the --needs rootless-engine class can start a rootless
+// engine here (SPEC §6.15): one throw-away container with the class's
+// options.
+type RootlessProber interface {
+	ProbeRootlessEngine(ctx context.Context) proto.RootlessEngine
 }
 
 // Trimmer is the optional part of a Manager that runs the trim pass on

@@ -361,6 +361,10 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 		d.logf("accept: refused job %s of %s at admission: %s", id, origin, why)
 		return &admitError{codeRefused, why}
 	}
+	if why := d.rootlessRefusal(b.Needs, b.Runtime); why != "" {
+		d.logf("accept: refused job %s of %s at admission: %s", id, origin, why)
+		return &admitError{codeRefused, why}
+	}
 	delete(t.holdEnded, id) // placed here again: a new reservation
 	// What a hold judges (SPEC §6.12) and what decides lending (§6.3); an
 	// older origin sends none of them.
@@ -753,6 +757,7 @@ func (t *targetSide) status() peerStatus {
 		Booked:          resourcesPtr(snap.Booked[d.self]),
 		BookedByAsk:     bookedByAsk(snap, d.self),
 		LoopbackRefusal: d.loopback.Load(),
+		RootlessEngine:  d.rootless.Load(),
 	}
 	if on, by, at := d.peers.selfDrain(); on {
 		st.DrainedBy, st.DrainedAt = by, at

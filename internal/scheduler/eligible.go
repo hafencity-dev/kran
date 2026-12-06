@@ -24,7 +24,7 @@ const (
 	whyToolchain                // missing toolchain
 	whyDisk                     // disk floor
 	whyIO                       // sustained I/O pressure above the node's limit
-	whyNeeds                    // lacks what the job --needs (a refusal of closed loopback ports)
+	whyNeeds                    // lacks what the job --needs (a refusal of closed loopback ports, a rootless engine)
 	whyUnknown                  // node state not known yet
 )
 
@@ -189,8 +189,8 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 	if j.req.GPU && !s.gpuMatch(v.e) {
 		return no(whyGPU, "no %s", strings.TrimPrefix(strings.TrimPrefix(s.gpuWord(), "a "), "an "))
 	}
-	if !s.needsMet(j, name) {
-		return no(whyNeeds, "%s", loopbackNeedWords)
+	if ok, words := s.needsMetWhy(j, name); !ok {
+		return no(whyNeeds, "%s", words)
 	}
 
 	// Runtimes: the job's OS policy, then toolchains.
@@ -205,6 +205,9 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 		if j.req.GPU && rv.rt.Kind == proto.RuntimeContainer && !s.hasNvidia(v.e) {
 			continue // an Apple GPU is not reachable from a Linux container
 		}
+		if j.req.Has(proto.NeedRootlessEngine) && rv.rt.Kind != proto.RuntimeContainer {
+			continue // the class is a container of kran's (SPEC §6.15)
+		}
 		if !rv.usable(st, j.accept) {
 			unavailable = append(unavailable, rv)
 			continue
@@ -213,6 +216,9 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 	}
 	if len(byOS) == 0 {
 		osName := want
+		if j.req.Has(proto.NeedRootlessEngine) && len(unavailable) == 0 {
+			return no(whyRuntime, "no container runtime (--needs rootless-engine runs only in kran's Linux container)")
+		}
 		if osName == "" || osAny {
 			osName = "usable"
 		}
@@ -283,31 +289,95 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 const loopbackNeedWords = "closed 127.0.0.1 ports do not refuse there (--needs loopback-refusal)"
 
 // needsMet reports whether the machine offers what the job --needs, as far
-// as its last reading says (SPEC §6.3, §6.14): only a reading of "hangs"
-// fails loopback-refusal; a machine not read yet, or an older one that
-// does not read it, is placed on as before.
+// as its last reading says (SPEC §6.3).
 func (s *sched) needsMet(j *sjob, name string) bool {
-	if !j.req.NeedsLoopbackRefusal() {
-		return true
-	}
-	e := s.nodes[name]
-	return e == nil || e.st.LoopbackRefusal.RefusesClosedPorts()
+	ok, _ := s.needsMetWhy(j, name)
+	return ok
 }
 
-// needsNowhere says why a job that --needs a refusal can run nowhere: every
-// machine its flags allow reads "hangs", which it also returns. "" while any
-// allowed machine refuses or has no reading (the job may wait for it as for
+// needsMetWhy is needsMet with why not, after "<machine>: ". Each need
+// has its own rule for a machine without a reading:
+//   - loopback-refusal (§6.14): only a reading of "hangs" fails it; a
+//     machine not read yet, or an older one that does not read it, is
+//     placed on as before.
+//   - rootless-engine (§6.15): only a reading of "ok" passes; none (an
+//     older node, one whose owner did not opt in), "blocked" and
+//     "unknown" fail it, and so does the origin's own machine: a job
+//     there runs as the caller's process, never in kran's container.
+func (s *sched) needsMetWhy(j *sjob, name string) (bool, string) {
+	e := s.nodes[name]
+	if j.req.NeedsLoopbackRefusal() && e != nil && !e.st.LoopbackRefusal.RefusesClosedPorts() {
+		return false, loopbackNeedWords
+	}
+	if j.req.Has(proto.NeedRootlessEngine) {
+		if ok, words := s.rootlessOffered(name); !ok {
+			return false, words
+		}
+	}
+	return true, ""
+}
+
+// rootlessOffered applies NeedRootlessEngine to one machine.
+func (s *sched) rootlessOffered(name string) (bool, string) {
+	if name == s.opts.Origin {
+		return false, "kran runs a job on its own machine as the caller's process, not in its container (--needs rootless-engine)"
+	}
+	e := s.nodes[name]
+	if e == nil {
+		return false, "not known (--needs rootless-engine)"
+	}
+	r := e.st.RootlessEngine
+	switch {
+	case r.Offers():
+		return true, ""
+	case r == nil:
+		return false, "does not offer a rootless container engine to jobs (--needs rootless-engine; accept.rootless_engine is off there, or it runs an older kran)"
+	default:
+		return false, r.Words() + " (--needs rootless-engine)"
+	}
+}
+
+// rootlessMayOffer: the machine offers NeedRootlessEngine, or may soon:
+// it opted in and has not read it yet, or its state is not known yet (a
+// machine not connected since this daemon started). A job waits for such
+// a machine as for any other; it is placed there only on "ok".
+func (s *sched) rootlessMayOffer(name string) bool {
+	if name == s.opts.Origin {
+		return false
+	}
+	e := s.nodes[name]
+	if e == nil {
+		return false
+	}
+	st := e.st
+	return st.RootlessEngine.Offers() || st.RootlessEngine.Pending() || (st.Info.CPUs == 0 && st.Info.MemTotal == 0)
+}
+
+// needsNowhere says why a job that --needs something can run nowhere, and
+// for loopback-refusal the machines that read "hangs" (the daemon reads
+// them once more before it gives the job up). "" while any machine its
+// flags allow may still offer every need (the job may wait for it as for
 // any machine).
 func (s *sched) needsNowhere(j *sjob) (string, []string) {
-	if !j.req.NeedsLoopbackRefusal() {
-		return "", nil
+	if j.req.NeedsLoopbackRefusal() {
+		if why, hang := s.loopbackNowhere(j); why != "" {
+			return why, hang
+		}
 	}
+	if j.req.Has(proto.NeedRootlessEngine) {
+		return s.rootlessNowhere(j), nil
+	}
+	return "", nil
+}
+
+// loopbackNowhere: every machine the job's flags allow reads "hangs".
+func (s *sched) loopbackNowhere(j *sjob) (string, []string) {
 	var hang []string
 	for _, name := range s.nodeNames() {
 		if !s.policyAllows(j, name) {
 			continue
 		}
-		if s.needsMet(j, name) {
+		if e := s.nodes[name]; e == nil || e.st.LoopbackRefusal.RefusesClosedPorts() {
 			return "", nil
 		}
 		hang = append(hang, name)
@@ -321,6 +391,26 @@ func (s *sched) needsNowhere(j *sjob) (string, []string) {
 	}
 	return fmt.Sprintf("closed 127.0.0.1 ports do not refuse on %s, %s the job's flags allow, and --needs loopback-refusal keeps it off such a machine",
 		strings.Join(hang, ", "), which), hang
+}
+
+// rootlessNowhere: no machine the job's flags allow offers a rootless
+// engine or may soon (SPEC §6.15); each is named with why.
+func (s *sched) rootlessNowhere(j *sjob) string {
+	var why []string
+	for _, name := range s.nodeNames() {
+		if !s.policyAllows(j, name) {
+			continue
+		}
+		if s.rootlessMayOffer(name) {
+			return ""
+		}
+		_, w := s.rootlessOffered(name)
+		why = append(why, name+": "+strings.TrimSuffix(w, " (--needs rootless-engine)"))
+	}
+	if len(why) == 0 {
+		return "no machine the job's flags allow offers --needs rootless-engine"
+	}
+	return "no machine the job's flags allow offers --needs rootless-engine (" + strings.Join(why, "; ") + ")"
 }
 
 func (s *sched) hasNvidia(e *nodeEntry) bool {

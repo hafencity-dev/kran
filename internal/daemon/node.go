@@ -89,6 +89,9 @@ type Timing struct {
 	// LoopbackEvery: how often the closed-loopback-port probe runs again
 	// after the one at start (30 min, SPEC §6.14).
 	LoopbackEvery time.Duration
+	// RootlessRetry: how soon the rootless-engine probe runs again while
+	// it reads "unknown" (SPEC §6.15).
+	RootlessRetry time.Duration
 }
 
 // DefaultTiming are the production values.
@@ -123,6 +126,7 @@ func DefaultTiming() Timing {
 		MeshEvery:        5 * time.Second,
 		MeshAsk:          3 * time.Second,
 		LoopbackEvery:    30 * time.Minute,
+		RootlessRetry:    2 * time.Minute,
 	}
 }
 
@@ -167,6 +171,10 @@ type Deps struct {
 	// LoopbackProbe reads how a closed loopback port answers here (SPEC
 	// §6.14; nil: this machine's network).
 	LoopbackProbe func(context.Context) proto.LoopbackRefusal
+	// RootlessProbe reads whether a job of the --needs rootless-engine
+	// class can start a rootless engine here (SPEC §6.15; nil: the
+	// executor's probe). Run only where accept.rootless_engine is on.
+	RootlessProbe func(context.Context) proto.RootlessEngine
 	Now           func() time.Time
 	Logf          func(format string, args ...any)
 	Timing        Timing
@@ -183,6 +191,9 @@ type Daemon struct {
 	originSpool atomic.Pointer[proto.OriginSpoolStatus]
 	// loopback: the last closed-port reading (nil until one ran).
 	loopback atomic.Pointer[proto.LoopbackRefusal]
+	// rootless: the last rootless-engine reading (nil: the owner did not
+	// opt in, SPEC §6.15).
+	rootless atomic.Pointer[proto.RootlessEngine]
 	// insideSeen: the runtimes with memory of their own whose kernel this
 	// daemon has read from inside at least once (proto.NodeState.Unread).
 	insideSeen sync.Map // proto.RuntimeKind → true
@@ -284,6 +295,14 @@ func New(deps Deps) (*Daemon, error) {
 	if deps.Timing.LoopbackEvery <= 0 {
 		deps.Timing.LoopbackEvery = DefaultTiming().LoopbackEvery
 	}
+	if deps.Timing.RootlessRetry <= 0 {
+		deps.Timing.RootlessRetry = DefaultTiming().RootlessRetry
+	}
+	if deps.RootlessProbe == nil {
+		if p, ok := deps.Exec.(execenv.RootlessProber); ok {
+			deps.RootlessProbe = p.ProbeRootlessEngine
+		}
+	}
 	if deps.Config.Name == "" {
 		deps.Config.Name = defaultNodeName()
 	}
@@ -297,6 +316,10 @@ func New(deps Deps) (*Daemon, error) {
 		conns:    map[net.Conn]struct{}{},
 		sessions: map[transport.Session]struct{}{},
 		stopReq:  make(chan struct{}),
+	}
+	if d.cfg.Accept.RootlessEngine {
+		// Opted in, not read yet: shown and waited for, never placed on.
+		d.rootless.Store(&proto.RootlessEngine{State: proto.RootlessUnknown, Why: "not read yet", At: d.now()})
 	}
 	if d.deps.ClientAlive == nil {
 		self := os.Getpid()
@@ -378,6 +401,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.goLoop(d.meshLoop)
 	d.goLoop(d.janitorLoop)
 	d.goLoop(d.loopbackLoop)
+	d.goLoop(d.rootlessLoop)
 	if d.deps.Slice != nil {
 		d.goLoop(d.sliceLoop)
 	}

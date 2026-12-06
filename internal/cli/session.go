@@ -286,6 +286,17 @@ func (r *runner) noSession(ctx context.Context, why string, cause error) int {
 			return proto.ExitUsage
 		}
 	}
+	if r.spec.Req.Has(proto.NeedRootlessEngine) {
+		// Here it would run as the caller's process, never in the class's
+		// container (SPEC §6.15): nothing runs.
+		msg := strings.SplitN(why, " — ", 2)[0]
+		if cause != nil && !errors.Is(cause, client.ErrNoDaemon) {
+			msg += " (" + cause.Error() + ")"
+		}
+		r.sayAlways("%s; --needs rootless-engine runs the job only in kran's container on a machine that offers it, so it did not run here either", msg)
+		r.event("exit", map[string]any{"code": proto.ExitInfra, "state": proto.JobInfraErr})
+		return proto.ExitInfra
+	}
 	if r.spec.NoFallback {
 		msg := strings.SplitN(why, " — ", 2)[0]
 		if cause != nil && !errors.Is(cause, client.ErrNoDaemon) {

@@ -802,8 +802,27 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	}
 	user := ctrUser(oe, m.hostEnv().user)
 	initTools, initShims := tools.initEnv()
+	// A job of the --needs rootless-engine class (rootless.go, SPEC
+	// §6.15) gets its own container options and image, and never the
+	// Docker socket; every other job's arguments are as before.
+	class := req.Spec.Req.Has(proto.NeedRootlessEngine)
+	noDocker := req.Spec.Req.NoDocker || class
+	image, security := m.imageTag(), []string{"--security-opt", "no-new-privileges"}
+	if class {
+		if !m.opts.RootlessEngine {
+			return fmt.Errorf("%w: %s does not offer --needs rootless-engine (accept.rootless_engine is off there)", ErrRuntimeUnavailable, m.opts.NodeName)
+		}
+		profile, err := m.rootlessProfilePath()
+		if err != nil {
+			return fmt.Errorf("%w: --needs rootless-engine: %v", ErrRuntimeUnavailable, err)
+		}
+		if err := m.ensureRootlessImage(ctx, dk); err != nil {
+			return err
+		}
+		image, security = m.rootlessTag(), rootlessSecurityArgs(profile)
+	}
 	var groups []string
-	if !req.Spec.Req.NoDocker && dk.sockGID > 0 {
+	if !noDocker && dk.sockGID > 0 {
 		groups = append(groups, strconv.Itoa(dk.sockGID))
 	}
 
@@ -828,7 +847,12 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	if spec.Tmpfs > 0 {
 		fixed["KRAN_TMPFS"] = ctrTmpfs
 	}
-	if !req.Spec.Req.NoDocker {
+	if class {
+		// kran-init writes the user's subordinate ids and the engine's
+		// configuration (storage on the job's /tmp).
+		fixed["KRAN_INIT_ROOTLESS"] = strconv.Itoa(rootlessSubIDs(os.Getuid()))
+	}
+	if !noDocker {
 		fixed["KRAN_INIT_DOCKER_MAP"] = encodeDockerMaps(m.dockerMaps(ctx, dk, s, root, home, homeMount))
 		// The proxy gives what the job creates the job's own score.
 		if score, ok := ctrOOMScore(spec, dk.info.rootless()); ok {
@@ -843,7 +867,11 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 			fixed["KRAN_INIT_CGROUP_PARENT"] = spec.CgroupParent
 		}
 	}
-	if m.opts.FsyncOff {
+	if m.opts.FsyncOff && class {
+		// The filter sets no_new_privs on the job's process, which would
+		// stop newuidmap: the class keeps fsync on (SPEC §6.15).
+		fixed["KRAN_INIT_NOFSYNC_OFF_REASON"] = "a --needs rootless-engine job keeps it on (the filter would set no_new_privs, which stops newuidmap)"
+	} else if m.opts.FsyncOff {
 		if err := m.markFsyncOff(ctx, s); err != nil {
 			// Without a durable mark a crash could leave a torn slot
 			// unnoticed: this job keeps fsync on and says so.
@@ -905,22 +933,24 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	common := func(name string) []string {
 		// kran-init starts as root with only the capabilities it needs to
 		// write the user entry and drop to the job's uid (KILL: tini
-		// forwards signals to it); the job never gains privileges.
+		// forwards signals to it); the job never gains privileges (the
+		// rootless-engine class: only what newuidmap and newgidmap carry
+		// as file capabilities, within that set; rootless.go).
 		a := []string{"run", "--name", name, "--label", "kran.job=" + req.Spec.ID, "--label", "kran.ns=" + m.ns,
 			"--init", "--network", "host",
-			"--user", "0:0", "--entrypoint", ctrInit,
-			"--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL",
-			"--security-opt", "no-new-privileges",
-			"--shm-size", strconv.FormatInt(ctrShmSize(spec.MemMax), 10),
+			"--user", "0:0", "--entrypoint", ctrInit}
+		a = append(a, ctrCapArgs...)
+		a = append(a, security...)
+		a = append(a, "--shm-size", strconv.FormatInt(ctrShmSize(spec.MemMax), 10),
 			// /tmp lives on the Docker host's disk, where nested
 			// containers can bind it (dockerproxy.go); anonymous, so
 			// removing the container (--volumes) removes it too. The
 			// labels let the reaper find one a crash left behind.
-			"--mount", "type=volume,dst=" + ctrTmp + ",volume-label=kran.ns=" + m.ns + ",volume-label=kran.tmp=1",
-			"-e", "KRAN_INIT_CONTAINER=" + name,
-			"--mount", "type=volume,src=" + m.volume("cache") + ",dst=" + ctrCache,
-			"--mount", "type=volume,src=" + m.volume("tools") + ",dst=" + ctrTools,
-		}
+			"--mount", "type=volume,dst="+ctrTmp+",volume-label=kran.ns="+m.ns+",volume-label=kran.tmp=1",
+			"-e", "KRAN_INIT_CONTAINER="+name,
+			"--mount", "type=volume,src="+m.volume("cache")+",dst="+ctrCache,
+			"--mount", "type=volume,src="+m.volume("tools")+",dst="+ctrTools,
+		)
 		if homeMount {
 			// nocopy: Docker would otherwise hand the home directory to
 			// root when it creates the workdir's mount points in it.
@@ -939,7 +969,7 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		// jobs; it is root-equivalent on rootful Docker (SPEC §9), so a
 		// project can opt out. kran-init puts the bind-mount proxy in
 		// front of it (dockerproxy.go).
-		if !req.Spec.Req.NoDocker {
+		if !noDocker {
 			a = append(a, "-v", dk.hostSocket()+":"+ctrDockerHost)
 		}
 		a = append(a, ctrLimitArgs(spec, dk.info.rootless())...)
@@ -956,7 +986,7 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		run = append(run, "--interactive")
 	}
 	argv := containerArgv(req.Spec.Argv)
-	run = append(run, "--workdir", cwd, m.imageTag())
+	run = append(run, "--workdir", cwd, image)
 	jobArgv := argv
 	st := m.setupFor(req, s, hostRootOf(m, s))
 	if script := m.goPreflightFor(req, s, hostRootOf(m, s), root, st); script != "" {
@@ -971,7 +1001,7 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		if m.opts.FsyncOff {
 			sa = append(sa, "-e", "KRAN_INIT_NOFSYNC_QUIET=1") // the job's own start says it
 		}
-		sa = append(sa, "--workdir", root, m.imageTag())
+		sa = append(sa, "--workdir", root, image)
 		sa = append(sa, wrap([]string{"/bin/sh", "-c", st.Run})...)
 		step.SetupArgs = sa
 		spec.Setup = st

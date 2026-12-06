@@ -50,7 +50,7 @@ func TestRunParsesNeeds(t *testing.T) {
 	in.Flags.Needs = []string{"loopback"}
 	_, err = BuildSpec(context.Background(), in)
 	var ue *UsageError
-	if !errors.As(err, &ue) || ue.Msg != `--needs "loopback": kran knows loopback-refusal` {
+	if !errors.As(err, &ue) || ue.Msg != `--needs "loopback": kran knows loopback-refusal, rootless-engine` {
 		t.Fatalf("an unknown need: %v", err)
 	}
 }

@@ -207,6 +207,10 @@ type admitBody struct {
 	// again (SPEC §6.3). An older origin sends none: its jobs are never
 	// ended so.
 	Priority proto.Priority `json:"priority,omitempty"`
+	// Needs: what the job --needs (proto.Requirements.Needs). The target
+	// refuses a job of the rootless-engine class it does not offer (SPEC
+	// §6.15). An older origin sends none and never places such a job.
+	Needs []string `json:"needs,omitempty"`
 }
 
 type slotAcquireBody struct {
@@ -316,6 +320,9 @@ type peerStatus struct {
 	OwnCapToday     int `json:"own_cap_today,omitempty"`
 	// LoopbackRefusal: proto.NodeState's (SPEC §6.14).
 	LoopbackRefusal *proto.LoopbackRefusal `json:"loopback_refusal,omitempty"`
+	// RootlessEngine: proto.NodeState's (SPEC §6.15); absent from an older
+	// node or one whose owner did not opt in: it does not offer the need.
+	RootlessEngine *proto.RootlessEngine `json:"rootless_engine,omitempty"`
 	// HoldLoans, KnowsHoldLoans: proto.NodeState's (SPEC §6.12).
 	HoldLoans      *proto.HoldLoans `json:"hold_loans,omitempty"`
 	KnowsHoldLoans bool             `json:"knows_hold_loans,omitempty"`

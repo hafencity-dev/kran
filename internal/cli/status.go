@@ -171,6 +171,9 @@ func (a *App) printStatus(st *proto.State, now time.Time) {
 			if w := n.LoopbackWords(); w != "" {
 				detail += " · " + w
 			}
+			if w := n.RootlessEngine.Words(); w != "" {
+				detail += " · " + w
+			}
 			if w := st.ShortHostWayOut(n); w != "" {
 				problems = append(problems, n.Info.Name+" "+w)
 			}

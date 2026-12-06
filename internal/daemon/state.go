@@ -170,6 +170,7 @@ func (d *Daemon) selfNodeState(snap scheduler.Snapshot) proto.NodeState {
 	ns.ReserveBy, ns.ReserveAt = d.reserveSetBy()
 	ns.OriginSpool = d.originSpool.Load()
 	ns.LoopbackRefusal = d.loopback.Load()
+	ns.RootlessEngine = d.rootless.Load()
 	ns.Unread = d.unread(ns.Metrics, info)
 	withHoldFree(&ns)
 	if on, by, at := d.peers.selfDrain(); on {

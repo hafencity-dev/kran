@@ -140,6 +140,9 @@ type testNode struct {
 	// loopbackProbe overrides the closed-port probe (nil: a node whose
 	// ports refuse, whatever the machine running the tests does).
 	loopbackProbe func(context.Context) proto.LoopbackRefusal
+	// rootlessProbe overrides the rootless-engine probe (nil: none; it
+	// runs only where cfg.Accept.RootlessEngine is on).
+	rootlessProbe func(context.Context) proto.RootlessEngine
 
 	mu     sync.Mutex
 	d      *Daemon
@@ -244,6 +247,7 @@ func (n *testNode) start() *Daemon {
 		ClientAlive:   n.clientAlive,
 		NetSignature:  n.netSignature(),
 		LoopbackProbe: n.probeLoopback(),
+		RootlessProbe: n.rootlessProbe,
 		Slice:         n.slice,
 	})
 	if err != nil {

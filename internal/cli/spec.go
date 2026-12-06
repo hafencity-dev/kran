@@ -275,6 +275,15 @@ func BuildSpec(ctx context.Context, in SpecInput) (proto.JobSpec, error) {
 	// scope of its own (SPEC §6.3).
 	req.UnderReserveOK = true
 	req.NoDocker = f.NoDocker || pc.Docker != nil && !*pc.Docker
+	if req.Has(proto.NeedRootlessEngine) {
+		// The class runs a rootless engine of its own, never with the
+		// node's Docker socket (SPEC §6.15), and only in kran's container
+		// on another machine: never here as the caller's process.
+		req.NoDocker = true
+		if f.Local {
+			return spec, usagef("--needs rootless-engine runs the job only in kran's container on another machine that offers it; --local runs it here as your process")
+		}
+	}
 	if reason := originOnlyReason(spec, ws, wsErr, in.Home); reason != "" && !req.OriginOnly {
 		req.OriginOnly, req.OriginOnlyReason = true, reason
 	}

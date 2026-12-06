@@ -342,5 +342,6 @@ func execOptions(cfg NodeConfig, dirs Dirs, self, ns string, logf func(string, .
 		HostTrimOffUntil: cfg.HostTrimOffUntil,
 		CPUCap:           cfg.Accept.CPUCap,
 		ShareNoLend:      cfg.Accept.CPUShareLend != nil && !*cfg.Accept.CPUShareLend,
+		RootlessEngine:   cfg.Accept.RootlessEngine,
 	}
 }

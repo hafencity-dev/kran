@@ -157,6 +157,7 @@ func Run(ctx context.Context, o Options) []Result {
 	c.connect(ctx)
 	c.checkOriginSpool()
 	c.checkLoopback()
+	c.checkRootlessEngine()
 	c.checkFirstReading()
 	c.checkShortHostWayOut()
 	c.checkLeftContainers()

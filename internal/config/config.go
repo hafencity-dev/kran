@@ -114,6 +114,11 @@ type AcceptConfig struct {
 	PauseFrom []string `toml:"pause_from"`
 	// Hold keeps room back for a class of jobs (SPEC §6.12).
 	Hold HoldConfig `toml:"hold"`
+	// RootlessEngine: this machine offers --needs rootless-engine to other
+	// machines' jobs, once its daemon's probe of the class's container reads
+	// "ok" (SPEC §6.15). Off by default. Never written unless its owner set
+	// it: an older kran refuses the key.
+	RootlessEngine bool `toml:"rootless_engine,omitempty"`
 }
 
 // HoldConfig is [accept.hold]: CPUs and Mem stay free for the jobs that

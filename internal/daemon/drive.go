@@ -265,6 +265,13 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 				e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: reason + "; not running it locally because of --remote/--no-fallback"})
 				return
 			}
+			if spec.Req.Has(proto.NeedRootlessEngine) {
+				// Never placed here by the scheduler (SPEC §6.15); should it
+				// be, it is not run as the caller's process.
+				d.deps.Sched.Release(e.id, nil)
+				e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: "--needs rootless-engine runs only in kran's container on another machine that offers it, not here as the caller's process"})
+				return
+			}
 			if x := d.runLocal(ctx, e, p); x != nil {
 				t, ok := d.rerunEvicted(e, *x)
 				if !ok {
@@ -736,6 +743,12 @@ func (d *Daemon) unplaceable(e *jobEntry, reason string) {
 	spec := e.snapshot().Spec
 	if spec.NoFallback || spec.Req.Prefer == proto.PreferRemote {
 		e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: reason})
+		return
+	}
+	if spec.Req.Has(proto.NeedRootlessEngine) {
+		// kran run would run it here as the caller's process, never in the
+		// class's container (SPEC §6.15): it ends, nothing ran.
+		e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: reason + "; not running it here either: --needs rootless-engine runs only in kran's container on a machine that offers it"})
 		return
 	}
 	if spec.Req.NeedsLoopbackRefusal() && !d.loopback.Load().RefusesClosedPorts() {

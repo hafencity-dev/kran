@@ -146,6 +146,29 @@ done
 # --- /tmp is a fresh volume (the job's own, on the Docker host's disk).
 chmod 1777 /tmp 2>/dev/null || kr_warn "could not open /tmp to the job"
 
+# --- the --needs rootless-engine class (SPEC §6.15; kran sets
+# KRAN_INIT_ROOTLESS to the first subordinate id for it alone): the job's
+# user gets 65536 subordinate uids and gids, which newuidmap and newgidmap
+# map into the user namespaces it makes, and the engine (podman) keeps its
+# storage on the job's /tmp, which goes with the container. Its containers
+# get no cgroup of their own: they stay in the job's, under its limits,
+# and end with it. No keyring (keyctl stays barred).
+kr_sub=${KRAN_INIT_ROOTLESS:-}
+case $kr_sub in
+'') ;;
+*[!0-9]*) kr_warn "the rootless-engine class has no valid subordinate id ($kr_sub)" ;;
+*)
+	{ printf '%s:%s:65536\n' "$kr_user" "$kr_sub" >/etc/subuid &&
+		printf '%s:%s:65536\n' "$kr_user" "$kr_sub" >/etc/subgid &&
+		chmod 644 /etc/subuid /etc/subgid; } ||
+		kr_warn "could not write the job's subordinate ids; a rootless engine will not start"
+	{ mkdir -p /etc/containers/containers.conf.d &&
+		printf '[storage]\ndriver = "overlay"\nrootless_storage_path = "/tmp/kran-engine/storage"\n' >/etc/containers/storage.conf &&
+		printf '[containers]\ncgroups = "disabled"\nkeyring = false\n\n[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' >/etc/containers/containers.conf.d/50-kran.conf; } ||
+		kr_warn "could not write the rootless engine's configuration"
+	;;
+esac
+
 kr_groups=$kr_gid$kr_extra
 kr_drop() { setpriv --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- "$@"; }
 
@@ -435,7 +458,7 @@ if [ -n "${KRAN_INIT_NOFSYNC_OFF_REASON:-}" ] && [ -z "${KRAN_INIT_NOFSYNC_QUIET
 	kr_warn "fsync stays on in this job: $KRAN_INIT_NOFSYNC_OFF_REASON"
 fi
 
-unset KRAN_INIT_NOFSYNC_OFF_REASON KRAN_INIT_NOFSYNC KRAN_INIT_NOFSYNC_QUIET KRAN_INIT_NOFSYNC_TRACE KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_CPUSET KRAN_INIT_CGROUP_PARENT KRAN_INIT_HOME_FRESH
+unset KRAN_INIT_ROOTLESS KRAN_INIT_NOFSYNC_OFF_REASON KRAN_INIT_NOFSYNC KRAN_INIT_NOFSYNC_QUIET KRAN_INIT_NOFSYNC_TRACE KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_CPUSET KRAN_INIT_CGROUP_PARENT KRAN_INIT_HOME_FRESH
 PATH=$kr_job_path
 export PATH
 if [ -n "$kr_nofsync" ]; then

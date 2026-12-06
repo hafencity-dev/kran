@@ -903,6 +903,7 @@ func (p *peer) nodeState() proto.NodeState {
 	ns.HoldLoans, ns.KnowsHoldLoans = st.HoldLoans, st.KnowsHoldLoans
 	ns.ReserveBy, ns.ReserveAt = st.ReserveBy, st.ReserveAt
 	ns.LoopbackRefusal = st.LoopbackRefusal
+	ns.RootlessEngine = st.RootlessEngine
 	if a := p.loopbackAsked; a != nil && (st.LoopbackRefusal == nil || st.LoopbackRefusal.At.Before(a.At)) {
 		ns.LoopbackRefusal = a
 	}
