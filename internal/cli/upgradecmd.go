@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/hafencity-dev/kran/internal/config"
 	"github.com/hafencity-dev/kran/internal/execenv"
 	"github.com/hafencity-dev/kran/internal/link"
+	"github.com/hafencity-dev/kran/internal/paths"
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/service"
 	"github.com/hafencity-dev/kran/internal/version"
@@ -54,10 +56,16 @@ type upgrader struct {
 	// binary and binVer its version (used for the peer only when it equals
 	// ver: an upgrade back to another version takes the cache).
 	UpgradePeer func(ctx context.Context, name, newBinary, binVer, ver string, force bool) (*link.UpgradeResult, error)
-	Self        string
-	Current     string
-	Out         io.Writer
-	Err         io.Writer
+	// RootlessOptIn is the path of this machine's opt-in file to --needs
+	// rootless-engine when it is there, else "" (SPEC §6.15); Capabilities
+	// runs `<bin> internal capabilities`. A version that does not list the
+	// need is not installed here while the file is there. nil: not checked.
+	RootlessOptIn func() string
+	Capabilities  func(ctx context.Context, bin string) ([]byte, error)
+	Self          string
+	Current       string
+	Out           io.Writer
+	Err           io.Writer
 }
 
 type upgradeFlags struct {
@@ -155,6 +163,17 @@ func (a *App) upgraderFor(self string, f upgradeFlags, lo link.Options, goos, en
 			return link.FetchRelease(ctx, lo, ver, goos, runtime.GOARCH)
 		},
 		Install: installBinary,
+		RootlessOptIn: func() string {
+			if !config.RootlessOptIn(paths.ConfigDir()) {
+				return ""
+			}
+			return filepath.Join(paths.ConfigDir(), config.RootlessOptInFile)
+		},
+		Capabilities: func(ctx context.Context, bin string) ([]byte, error) {
+			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			return exec.CommandContext(cctx, bin, "internal", "capabilities").Output()
+		},
 		Prepare: func(ctx context.Context, force bool) (func(), error) {
 			return a.prepareRestart(ctx, force, a.Err)
 		},
@@ -333,6 +352,15 @@ func (u *upgrader) replaceHere(ctx context.Context, f upgradeFlags, target, cur,
 		var err error
 		if linuxPath, err = u.FetchLinux(ctx, target); err != nil {
 			return "", fmt.Errorf("cannot get the linux runtime of kran %s that container jobs on this node need: %w. Nothing was changed. Retry `kran upgrade`, or set runtime.container.enabled = false in the config if this node should not run container jobs", target, err)
+		}
+	}
+	// A machine whose owner opted in to --needs rootless-engine keeps a
+	// version that knows it (SPEC §6.15): asked of target's own binary.
+	if src != "" && u.RootlessOptIn != nil && u.Capabilities != nil {
+		if file := u.RootlessOptIn(); file != "" {
+			if out, err := u.Capabilities(ctx, src); !link.KnowsRootless(out, err) {
+				return "", link.RootlessRollbackError("this machine", target, file)
+			}
 		}
 	}
 	// The Linux runtime of the new version is prepared here by that

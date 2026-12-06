@@ -45,6 +45,10 @@ type Info struct {
 	ServiceMode string `json:"service_mode,omitempty"`
 	NoGUI       bool   `json:"no_gui,omitempty"`
 	SHA256      string `json:"binary_sha256"`
+	// RootlessOptIn: the owner's opt-in file to --needs rootless-engine is
+	// in ConfigDir (config.RootlessOptInFile, SPEC §6.15). An older kran
+	// does not say: it does not know the class.
+	RootlessOptIn bool `json:"rootless_engine_opt_in,omitempty"`
 }
 
 // PeerInfo is what one side tells the other about itself.
@@ -208,6 +212,7 @@ func gatherInfo() (Info, error) {
 		ConfigDir: paths.ConfigDir(), StateDir: paths.StateDir(), CacheDir: paths.CacheDir(),
 		PubKey: pub, HostKey: localHostKey(), Addresses: localAddresses(), SSHPort: sshdPort(),
 		HasDaemon: statErr == nil, SHA256: sum, ServiceMode: mode, NoGUI: noGUI,
+		RootlessOptIn: config.RootlessOptIn(paths.ConfigDir()),
 	}, nil
 }
 

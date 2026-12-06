@@ -331,7 +331,7 @@ func (s *sched) rootlessOffered(name string) (bool, string) {
 	case r.Offers():
 		return true, ""
 	case r == nil:
-		return false, "does not offer a rootless container engine to jobs (--needs rootless-engine; accept.rootless_engine is off there, or it runs an older kran)"
+		return false, "does not offer a rootless container engine to jobs (--needs rootless-engine; its owner has not opted in, or it runs an older kran)"
 	default:
 		return false, r.Words() + " (--needs rootless-engine)"
 	}

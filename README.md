@@ -59,7 +59,7 @@ A job that runs on another machine works on a synced copy of your files: files i
 
 `--needs loopback-refusal` keeps a job off every machine where a connect to a closed `127.0.0.1` port hangs instead of being refused (WSL's mirrored networking does that; `kran status` and `kran doctor` name such a machine), for tests that expect a refusal. Every other machine is used as usual, including one whose reading is not known yet. Both the daemon and `kran run` need this version: an older daemon is not sent such a job, and `kran run` then runs it here only where closed ports refuse.
 
-`--needs rootless-engine` lets a job start a rootless container engine (podman) as its own user, without the Docker socket (it implies `--no-docker`). It runs only in kran's container on another machine whose owner set `[accept] rootless_engine = true` and whose probe of the class's container reads ok (`kran status` says so); never here, and where no machine offers it the job ends with 125 and says why. SPEC §6.15 lists what the class's container gets and what stays barred.
+`--needs rootless-engine` lets a job start a rootless container engine (podman) as its own user, without the Docker socket (it implies `--no-docker`). It runs only in kran's container on another machine whose owner put a file named `accept-rootless-engine` beside its `config.toml` and whose probe of the class's container reads ok (`kran status` says so); never here, and where no machine offers it the job ends with 125 and says why. SPEC §6.15 lists what the class's container gets and what stays barred.
 
 kran is quiet: it prints one `kran:` line on stderr only when that tells you something (running on another machine, waiting for room, falling back). Output, colors and exit codes are the command's own.
 

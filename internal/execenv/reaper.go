@@ -146,6 +146,7 @@ func (m *manager) reapContainers(ctx context.Context) error {
 			ids = append(ids, c.ID)
 		}
 	}
+	m.rootlessReap(ctx, dk)
 	if len(ids) == 0 {
 		return nil
 	}

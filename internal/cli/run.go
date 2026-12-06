@@ -43,8 +43,8 @@ machine first and does not run where closed ports hang.
 
 --needs rootless-engine lets the job start a rootless container engine
 (podman) as its own user: it runs only in kran's container on another
-machine whose owner opted in (accept.rootless_engine) and whose probe reads
-ok (kran status names it), never here, never without a daemon, and never
+machine whose owner opted in (a file accept-rootless-engine beside its
+config.toml) and whose probe reads ok (kran status names it), never here, never without a daemon, and never
 with the Docker socket (--no-docker is implied). Where no machine offers it,
 the job ends with 125 and says why; nothing ran.
 

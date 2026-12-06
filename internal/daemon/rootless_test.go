@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -65,7 +67,7 @@ func TestRootlessEngineRefusedAtAdmission(t *testing.T) {
 		want  string
 	}{
 		{"no need", false, nil, proto.RuntimeNative, nil, ""},
-		{"not opted in", false, nil, proto.RuntimeContainer, needs, "b does not offer --needs rootless-engine (accept.rootless_engine is off there)"},
+		{"not opted in", false, nil, proto.RuntimeContainer, needs, "b does not offer --needs rootless-engine (its owner has not opted in: no accept-rootless-engine beside its config.toml)"},
 		{"blocked", true, &proto.RootlessEngine{State: proto.RootlessBlocked, Why: "procfs: mount failed"}, proto.RuntimeContainer, needs,
 			"b does not offer --needs rootless-engine now: a rootless container engine cannot start in a job there: procfs: mount failed"},
 		{"unknown", true, &proto.RootlessEngine{State: proto.RootlessUnknown}, proto.RuntimeContainer, needs,
@@ -109,5 +111,62 @@ func TestUnplaceableRootlessEngineJobDoesNotFallBack(t *testing.T) {
 	}
 	if strings.Contains(res.out(), "ran") {
 		t.Fatalf("it ran: %q", res.out())
+	}
+}
+
+// At a job's start the machine checks the class again from the spec its
+// executor runs: the admission and the start must both name it or neither
+// (an origin that admitted the job without the need cannot start it with
+// it, nor the other way round), and the machine must offer it now.
+func TestRootlessEngineCheckedAgainAtTheStart(t *testing.T) {
+	needs := []string{proto.NeedRootlessEngine}
+	d := &Daemon{self: "b"}
+	d.cfg.Accept.RootlessEngine = true
+	d.rootless.Store(&proto.RootlessEngine{State: proto.RootlessOK})
+	for _, c := range []struct {
+		name              string
+		admitted, started []string
+		rt                proto.RuntimeKind
+		want              string
+	}{
+		{"neither", nil, nil, proto.RuntimeContainer, ""},
+		{"both", needs, needs, proto.RuntimeContainer, ""},
+		{"started only", nil, needs, proto.RuntimeContainer, "the job's start and its admission on b disagree about --needs rootless-engine (admitted: false, started: true); placed again"},
+		{"admitted only", needs, nil, proto.RuntimeContainer, "the job's start and its admission on b disagree about --needs rootless-engine (admitted: true, started: false); placed again"},
+		{"both, native", needs, needs, proto.RuntimeNative, "--needs rootless-engine runs only in kran's Linux container, and the job was placed in the native runtime of b"},
+	} {
+		if got := d.rootlessStartRefusal(c.admitted, c.started, c.rt); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	// A reading that went bad between admission and start refuses it too.
+	d.rootless.Store(&proto.RootlessEngine{State: proto.RootlessBlocked, Why: "noroot: fail"})
+	if got := d.rootlessStartRefusal(needs, needs, proto.RuntimeContainer); !strings.Contains(got, "does not offer --needs rootless-engine now") {
+		t.Errorf("blocked since: %q", got)
+	}
+}
+
+// The opt-in is the file accept-rootless-engine beside config.toml (an
+// older kran never reads it); config.toml itself has no key for it.
+func TestRootlessOptInIsAFileBesideTheConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("name = \"pc\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nc, err := loadNodeConfig(dir)
+	if err != nil || nc.Accept.RootlessEngine {
+		t.Fatalf("without the file: %v %v", nc.Accept.RootlessEngine, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "accept-rootless-engine"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if nc, err = loadNodeConfig(dir); err != nil || !nc.Accept.RootlessEngine {
+		t.Fatalf("with the file: %v %v", nc.Accept.RootlessEngine, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[accept]\nrootless_engine = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadNodeConfig(dir); err == nil {
+		t.Fatal("config.toml took a rootless_engine key")
 	}
 }

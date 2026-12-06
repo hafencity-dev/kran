@@ -3,33 +3,24 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
-// accept.rootless_engine is read when its owner sets it, off when not, and
-// kran never writes it by itself: an older kran refuses the key (SPEC
-// §6.15).
-func TestAcceptRootlessEngineKey(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(p, []byte("[accept]\nrootless_engine = true\n"), 0o600); err != nil {
+// The opt-in to --needs rootless-engine is a file of its own beside
+// config.toml, never a key of it: an older kran, which refuses unknown
+// keys, starts with it in place (SPEC §6.15).
+func TestRootlessOptInFile(t *testing.T) {
+	dir := t.TempDir()
+	if RootlessOptIn(dir) {
+		t.Fatal("opted in without the file")
+	}
+	if err := os.WriteFile(filepath.Join(dir, RootlessOptInFile), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Load(p)
-	if err != nil || !c.Accept.RootlessEngine {
-		t.Fatalf("set: %+v %v", c.Accept.RootlessEngine, err)
+	if !RootlessOptIn(dir) {
+		t.Fatal("the file is not read as the opt-in")
 	}
-	q := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(q, []byte("[accept]\nreserve_cpus = 2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := Update(q, func(*Config) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(q); strings.Contains(string(b), "rootless_engine") {
-		t.Fatalf("written without its owner:\n%s", b)
-	}
-	if c, err := Load(q); err != nil || c.Accept.RootlessEngine {
-		t.Fatalf("unset: %v %v", c.Accept.RootlessEngine, err)
+	if RootlessOptInFile != "accept-rootless-engine" {
+		t.Fatalf("the file is named %q; SPEC §6.15 and the rollout steps name accept-rootless-engine", RootlessOptInFile)
 	}
 }

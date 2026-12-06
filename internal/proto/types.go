@@ -852,7 +852,7 @@ type NodeState struct {
 	LoopbackRefusal *LoopbackRefusal `json:"loopback_refusal,omitempty"`
 	// RootlessEngine: whether a job of this node may start a rootless
 	// container engine (SPEC §6.15): the daemon's probe of its class's
-	// container, on a node whose owner opted in (accept.rootless_engine).
+	// container, on a node whose owner opted in (the file accept-rootless-engine beside config.toml).
 	// nil: not opted in, or an older node: it does not offer the need.
 	RootlessEngine *RootlessEngine `json:"rootless_engine,omitempty"`
 	// Unread names what the node has not read once since its daemon started

@@ -93,9 +93,9 @@ type AcceptConfig struct {
 	CPULendAfter, CPULendWindow time.Duration
 	// MeasuredBooking is accept.measured_booking (nil: on; SPEC §6.6).
 	MeasuredBooking *bool
-	// RootlessEngine is accept.rootless_engine (SPEC §6.15): the owner
-	// lets this machine offer --needs rootless-engine; it does once its
-	// probe reads "ok".
+	// RootlessEngine: the owner's opt-in file (config.RootlessOptInFile,
+	// SPEC §6.15) is in the config dir: this machine offers --needs
+	// rootless-engine once its probe reads "ok".
 	RootlessEngine bool
 	// RealUse is accept.real_use_booking (SPEC §6.3): memory is booked by
 	// real use and lent here whatever Lend says of memory. Loaded configs
@@ -216,7 +216,7 @@ func loadNodeConfig(dir string) (NodeConfig, error) {
 			CPULendAfter:    after,
 			CPULendWindow:   window,
 			RealUse:         c.RealUse(),
-			RootlessEngine:  c.Accept.RootlessEngine,
+			RootlessEngine:  config.RootlessOptIn(dir),
 		},
 		Prefer:           c.Submit.Prefer,
 		ScansAtOnce:      c.Submit.ScansAtOnce,

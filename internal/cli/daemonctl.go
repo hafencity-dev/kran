@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/hafencity-dev/kran/internal/client"
 	"github.com/hafencity-dev/kran/internal/daemon"
 	"github.com/hafencity-dev/kran/internal/execenv"
+	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/transport"
 )
 
@@ -168,6 +170,16 @@ func (a *App) internalCommand() *cobra.Command {
 	})
 	a.addInternalLink(cmd)
 	cmd.AddCommand(a.prepareRuntimeCommand())
+	cmd.AddCommand(&cobra.Command{
+		Use:    "capabilities",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(c *cobra.Command, args []string) error {
+			// What this binary's daemon lists in its version (JSON): `kran
+			// upgrade` asks a version it is about to install (SPEC §6.15).
+			return json.NewEncoder(a.Out).Encode(proto.Capabilities())
+		},
+	})
 	return cmd
 }
 

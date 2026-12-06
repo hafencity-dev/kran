@@ -10,14 +10,69 @@ set -f # toolchain lists are split on spaces, never globbed
 
 kr_warn() { printf 'kran: %s\n' "$*" >&2; }
 
+# --- the job's environment is the job's, never root's (SPEC §6.8, §6.15).
+# Docker starts kran-init as root with the job's environment, which its
+# origin chose: glibc and the programs below would read variables of it
+# (locale and loader paths, tunables) as root. Before any program runs, and
+# with shell builtins only, the environment is kept in a root-only file and
+# every exported variable is removed from this shell; kran's own
+# KRAN_INIT_* stay. The few values the steps below read come back as shell
+# variables that are not exported, so no program run as root sees them. The
+# job's processes get the environment back as the job's user only:
+# kr_wrap below reads the file from an inherited descriptor, after the drop.
+# The working directory (the synced workspace) is left too, for /.
+# Marked for the test that runs this part on its own
+# (TestRunnerInitRootPhaseHasACleanEnvironment).
+# kran-init env scrub: begin
+umask 077
+export -p >/run/kran-job.env || {
+	kr_warn "could not keep the job's environment"
+	exit 125
+}
+kr_names=
+while IFS= read -r kr_l || [ -n "$kr_l" ]; do
+	case $kr_l in "export "*) ;; *) continue ;; esac
+	kr_n=${kr_l#export }
+	kr_n=${kr_n%%=*}
+	case $kr_n in '' | [0-9]* | *[!A-Za-z0-9_]* | KRAN_INIT_* | IFS | PPID | OPTIND | PS1 | PS2 | PS4) continue ;; esac
+	kr_names="$kr_names $kr_n"
+done </run/kran-job.env
+for kr_n in $kr_names; do
+	kr_s=
+	case $kr_n in
+	HOME | LANG | LC_ALL | LC_CTYPE | LC_COLLATE | LC_MESSAGES | LC_NUMERIC | LC_TIME | LC_MONETARY | \
+		SSL_CERT_FILE | SSL_CERT_DIR | NODE_EXTRA_CA_CERTS | REQUESTS_CA_BUNDLE | CURL_CA_BUNDLE | GIT_SSL_CAINFO | \
+		JAVA_HOME | VIRTUAL_ENV | CONDA_PREFIX | KRAN_ORIGIN_ROOT | \
+		MISE_DATA_DIR | MISE_CACHE_DIR | MISE_STATE_DIR | MISE_GLOBAL_CONFIG_FILE | MISE_TRUSTED_CONFIG_PATHS | MISE_YES)
+		eval "kr_v=\${$kr_n-}; kr_s=\${$kr_n+1}"
+		;;
+	esac
+	unset "$kr_n" 2>/dev/null
+	[ -z "$kr_s" ] || eval "$kr_n=\$kr_v"
+done
+unset kr_names kr_l kr_n kr_s kr_v 2>/dev/null
+kr_cwd=$(pwd)
+cd / || exit 125
+unset OLDPWD
+umask 022
+LANG=C
+export LANG
+# kr_wrap runs as the job's user, with the file on fd 7: in the job's
+# working directory ($1), the job's environment (nothing of root's PATH,
+# LANG or OLDPWD stays), then what kran-init changed of it ($2, kran-init's
+# own words), then the command.
+kr_wrap='kr_e=$(cat <&7) || exit 125; exec 7<&-; cd -- "$1" || exit 125; unset PATH LANG OLDPWD; eval "$kr_e"; eval "$2"; shift 2; exec "$@"'
+kr_fix=
+# kran-init env scrub: end
+
 # kran-init runs as root: it calls only the image's own programs, never one
 # found on the job's PATH, whose first directories other jobs can write (the
 # shared home's ~/.local/bin and ~/go/bin, the shared cache's cargo/bin): a
 # planted awk or flock there would run as root at every later job's start.
-# The job's PATH is given back for the job alone, at the exec below.
-kr_job_path=${PATH:-}
+# The job's PATH is given back for the job alone, by kr_wrap.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+kr_rootpath=$PATH
 
 kr_lib=/usr/local/lib/kran
 kr_uid=${KRAN_INIT_UID:-}
@@ -132,7 +187,11 @@ if command -v localedef >/dev/null 2>&1; then
 		eval "kr_val=\${$kr_var:-}"
 		[ -n "$kr_val" ] || continue
 		kr_ensure_locale "$kr_val" && continue
-		case $kr_val in *[Uu][Tt][Ff]-8 | *[Uu][Tt][Ff]8) export "$kr_var=C.UTF-8" ;; esac
+		case $kr_val in *[Uu][Tt][Ff]-8 | *[Uu][Tt][Ff]8)
+			eval "$kr_var=C.UTF-8"
+			kr_fix="$kr_fix export $kr_var=C.UTF-8;"
+			;;
+		esac
 	done
 fi
 
@@ -140,7 +199,10 @@ fi
 # tool lookups instead of falling back to the defaults.
 for kr_var in SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS REQUESTS_CA_BUNDLE CURL_CA_BUNDLE GIT_SSL_CAINFO JAVA_HOME VIRTUAL_ENV CONDA_PREFIX; do
 	eval "kr_val=\${$kr_var:-}"
-	if [ -n "$kr_val" ] && [ ! -e "$kr_val" ]; then unset "$kr_var"; fi
+	if [ -n "$kr_val" ] && [ ! -e "$kr_val" ]; then
+		unset "$kr_var"
+		kr_fix="$kr_fix unset $kr_var;"
+	fi
 done
 
 # --- /tmp is a fresh volume (the job's own, on the Docker host's disk).
@@ -170,7 +232,15 @@ case $kr_sub in
 esac
 
 kr_groups=$kr_gid$kr_extra
-kr_drop() { setpriv --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- "$@"; }
+# kr_drop runs a program as the job's user with the job's environment
+# (kr_wrap; root's PATH, as before), from /. It replaces the subshell it is
+# called in (every caller runs it in one), so no root shell stays behind
+# waiting for it: in the rootless-engine class no process of the container
+# may be root after the drop (SPEC §6.15).
+kr_drop() {
+	exec setpriv --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- \
+		/bin/sh -c "$kr_wrap" kran-init / "$kr_fix PATH=$kr_rootpath; export PATH;" "$@" 7</run/kran-job.env
+}
 
 # --- Docker: the job's /var/run/docker.sock is kran's proxy in front of
 # Docker's socket, so bind mounts of the workspace (`docker run -v
@@ -458,11 +528,28 @@ if [ -n "${KRAN_INIT_NOFSYNC_OFF_REASON:-}" ] && [ -z "${KRAN_INIT_NOFSYNC_QUIET
 	kr_warn "fsync stays on in this job: $KRAN_INIT_NOFSYNC_OFF_REASON"
 fi
 
-unset KRAN_INIT_ROOTLESS KRAN_INIT_NOFSYNC_OFF_REASON KRAN_INIT_NOFSYNC KRAN_INIT_NOFSYNC_QUIET KRAN_INIT_NOFSYNC_TRACE KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_CPUSET KRAN_INIT_CGROUP_PARENT KRAN_INIT_HOME_FRESH
-PATH=$kr_job_path
-export PATH
-if [ -n "$kr_nofsync" ]; then
-	exec "$kr_setpriv" --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- \
-		"$kr_lib/kran" internal nofsync --rules "$kr_nofsync" ${kr_nofsync_quiet:+"$kr_nofsync_quiet"} ${kr_nofsync_trace:+--trace "$kr_nofsync_trace"} -- "$@" 9<&-
+# --- the drop. The job gets its environment back (kr_wrap) without
+# kran-init's own variables. A job of the rootless-engine class has no
+# Docker init (no root process may stay in its container, SPEC §6.15):
+# kran-init is its pid 1, and tini, run as the job's user, takes that place
+# to reap and to pass signals on.
+kr_inits='KRAN_INIT_ROOTLESS KRAN_INIT_NOFSYNC_OFF_REASON KRAN_INIT_NOFSYNC KRAN_INIT_NOFSYNC_QUIET KRAN_INIT_NOFSYNC_TRACE KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_CPUSET KRAN_INIT_CGROUP_PARENT KRAN_INIT_HOME_FRESH'
+kr_tini=
+if [ -n "$kr_sub" ]; then
+	kr_tini=/usr/bin/tini
+	[ -x "$kr_tini" ] || {
+		kr_warn "the rootless-engine image has no tini; remove it so kran builds it again"
+		exit 125
+	}
 fi
-exec "$kr_setpriv" --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- "$@" 9<&-
+# (the same names as kr_inits, which the job's side unsets too: they are in
+# the kept environment)
+unset KRAN_INIT_ROOTLESS KRAN_INIT_NOFSYNC_OFF_REASON KRAN_INIT_NOFSYNC KRAN_INIT_NOFSYNC_QUIET KRAN_INIT_NOFSYNC_TRACE KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_CPUSET KRAN_INIT_CGROUP_PARENT KRAN_INIT_HOME_FRESH LANG
+kr_fix="$kr_fix unset $kr_inits;"
+if [ -n "$kr_nofsync" ]; then
+	exec "$kr_setpriv" --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- ${kr_tini:+"$kr_tini" -s --} \
+		/bin/sh -c "$kr_wrap" kran-job "$kr_cwd" "$kr_fix" \
+		"$kr_lib/kran" internal nofsync --rules "$kr_nofsync" ${kr_nofsync_quiet:+"$kr_nofsync_quiet"} ${kr_nofsync_trace:+--trace "$kr_nofsync_trace"} -- "$@" 7</run/kran-job.env 9<&-
+fi
+exec "$kr_setpriv" --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- ${kr_tini:+"$kr_tini" -s --} \
+	/bin/sh -c "$kr_wrap" kran-job "$kr_cwd" "$kr_fix" "$@" 7</run/kran-job.env 9<&-

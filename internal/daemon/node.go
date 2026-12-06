@@ -173,7 +173,7 @@ type Deps struct {
 	LoopbackProbe func(context.Context) proto.LoopbackRefusal
 	// RootlessProbe reads whether a job of the --needs rootless-engine
 	// class can start a rootless engine here (SPEC §6.15; nil: the
-	// executor's probe). Run only where accept.rootless_engine is on.
+	// executor's probe). Run only where the owner opted in (config.RootlessOptInFile).
 	RootlessProbe func(context.Context) proto.RootlessEngine
 	Now           func() time.Time
 	Logf          func(format string, args ...any)

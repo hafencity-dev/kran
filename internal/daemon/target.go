@@ -138,6 +138,9 @@ type tjob struct {
 	squeezeAt      time.Time
 	squeezeKilling bool
 	squeezeKillAt  time.Time
+	// Needs: what its admission said it --needs (admitBody.Needs); its
+	// start must say the same of the rootless-engine class (SPEC §6.15).
+	Needs []string
 	// victims are the loans this job of the class ended at its admission:
 	// its command starts once they are gone (its start fails as busy after Timing.HoldVictimWait).
 	victims []string
@@ -370,7 +373,7 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 	// older origin sends none of them.
 	j := &tjob{ID: id, Origin: origin, Alloc: b.Alloc, Runtime: b.Runtime, Owner: b.Owner, Argv: b.Argv,
 		Labels: b.Labels, Node: b.Node, Firm: b.Firm, LearnedMem: b.LearnedMem, MemCurve: b.MemCurve, NoDocker: b.NoDocker,
-		Rerun: b.Rerun, HoldLoan: b.HoldLoan, HoldEvicted: b.HoldEvicted, HoldEvictedRan: b.HoldEvictedRan, Priority: b.Priority,
+		Rerun: b.Rerun, HoldLoan: b.HoldLoan, HoldEvicted: b.HoldEvicted, HoldEvictedRan: b.HoldEvictedRan, Priority: b.Priority, Needs: b.Needs,
 		sess: sess, reservedAt: d.now(), holdFrom: d.now(), phaseCh: make(chan struct{})}
 	job := j.asJob()
 	job.Estimate.Duration = b.Duration

@@ -807,10 +807,10 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	// Docker socket; every other job's arguments are as before.
 	class := req.Spec.Req.Has(proto.NeedRootlessEngine)
 	noDocker := req.Spec.Req.NoDocker || class
-	image, security := m.imageTag(), []string{"--security-opt", "no-new-privileges"}
+	image, security, initArgs := m.imageTag(), []string{"--security-opt", "no-new-privileges"}, []string{"--init"}
 	if class {
 		if !m.opts.RootlessEngine {
-			return fmt.Errorf("%w: %s does not offer --needs rootless-engine (accept.rootless_engine is off there)", ErrRuntimeUnavailable, m.opts.NodeName)
+			return fmt.Errorf("%w: %s does not offer --needs rootless-engine (its owner has not opted in: no accept-rootless-engine beside its config.toml)", ErrRuntimeUnavailable, m.opts.NodeName)
 		}
 		profile, err := m.rootlessProfilePath()
 		if err != nil {
@@ -819,7 +819,10 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		if err := m.ensureRootlessImage(ctx, dk); err != nil {
 			return err
 		}
-		image, security = m.rootlessTag(), rootlessSecurityArgs(profile)
+		// No Docker init: it would stay root for the job's life, and uid 0
+		// is the node's root to /proc/sys here. kran-init is pid 1 and
+		// gives that place to tini as the job's user (runner-init.sh).
+		image, security, initArgs = m.rootlessTag(), rootlessSecurityArgs(profile), nil
 	}
 	var groups []string
 	if !noDocker && dk.sockGID > 0 {
@@ -936,9 +939,10 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		// forwards signals to it); the job never gains privileges (the
 		// rootless-engine class: only what newuidmap and newgidmap carry
 		// as file capabilities, within that set; rootless.go).
-		a := []string{"run", "--name", name, "--label", "kran.job=" + req.Spec.ID, "--label", "kran.ns=" + m.ns,
-			"--init", "--network", "host",
-			"--user", "0:0", "--entrypoint", ctrInit}
+		a := []string{"run", "--name", name, "--label", "kran.job=" + req.Spec.ID, "--label", "kran.ns=" + m.ns}
+		a = append(a, initArgs...)
+		a = append(a, "--network", "host",
+			"--user", "0:0", "--entrypoint", ctrInit)
 		a = append(a, ctrCapArgs...)
 		a = append(a, security...)
 		a = append(a, "--shm-size", strconv.FormatInt(ctrShmSize(spec.MemMax), 10),
@@ -995,6 +999,11 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 	run = append(run, wrap(jobArgv)...)
 
 	step := &dockerStep{CLI: dk.cli, Env: cliEnv, Name: name, RunArgs: run, API: dk.sock}
+	if class {
+		// What kran execs into the job's container (the tmpfs watch) runs
+		// as the job's user: no root process in the class's container.
+		step.ExecUser = strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
+	}
 	if st != nil {
 		step.SetupName = name + "-setup"
 		sa := common(step.SetupName)

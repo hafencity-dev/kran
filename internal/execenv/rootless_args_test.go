@@ -5,9 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +20,7 @@ import (
 )
 
 func rootlessSpec(id string, needs ...string) proto.JobSpec {
-	spec := jobArgsCases()["plain"]
+	spec := jobArgsCases()["setup"].spec
 	spec.ID = id
 	spec.Req.Needs = needs
 	return spec
@@ -26,54 +30,85 @@ func optIn(fsyncOff bool) func(o *Options) {
 	return func(o *Options) { o.RootlessEngine, o.FsyncOff = true, fsyncOff }
 }
 
-// The class's `docker run` differs from a --no-docker job's of the same
-// spec in exactly these places, and nowhere else (SPEC §6.15): its seccomp
-// profile, systempaths=unconfined and /dev/net/tun instead of
-// no-new-privileges, the class's image and kran-init's subordinate ids.
-// The capabilities stay SETUID, SETGID and KILL; nothing privileged.
+func classArgs(t *testing.T, spec proto.JobSpec, opt func(o *Options)) (map[string][]string, error) {
+	t.Helper()
+	return jobDockerArgsWith(t, spec, jobArgsCase{spec: spec}, opt)
+}
+
+// The class's `docker run` (and its setup step's) differs from a
+// --no-docker job's of the same spec in exactly these places, and nowhere
+// else (SPEC §6.15): no Docker init, its seccomp profile,
+// systempaths=unconfined and /dev/net/tun instead of no-new-privileges,
+// the class's image and kran-init's subordinate ids. The capabilities stay
+// SETUID, SETGID and KILL; nothing privileged. What kran execs into its
+// container (the tmpfs watch) runs as the job's user; into any other job's
+// as before.
 func TestRootlessEngineJobDockerArgs(t *testing.T) {
-	class, err := jobDockerArgsWith(t, rootlessSpec("0argsrootl1", proto.NeedRootlessEngine), optIn(false))
+	cls, err := classArgs(t, rootlessSpec("0argsrootl1", proto.NeedRootlessEngine), optIn(false))
 	if err != nil {
 		t.Fatal(err)
 	}
 	nodock := rootlessSpec("0argsrootl1")
 	nodock.Req.NoDocker = true
-	plain, err := jobDockerArgsWith(t, nodock, optIn(false))
+	plain, err := classArgs(t, nodock, optIn(false))
 	if err != nil {
 		t.Fatal(err)
 	}
-	joined := strings.Join(class, " ")
-	for _, bad := range []string{"no-new-privileges", "--privileged", "SYS_ADMIN", "seccomp=unconfined", "apparmor=unconfined",
-		"docker-host.sock", "KRAN_INIT_DOCKER_MAP", "--cap-add CHOWN", "--cap-add ALL", "--userns", "--pid host", "--ipc host"} {
-		if strings.Contains(joined, bad) {
-			t.Errorf("the class's args contain %q:\n%s", bad, joined)
+	for _, part := range []string{"run", "setup"} {
+		class := cls[part]
+		if len(class) == 0 {
+			t.Fatalf("no %s args", part)
 		}
-	}
-	if !strings.Contains(joined, "--cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt seccomp=<state>/rootless-seccomp-") {
-		t.Errorf("capabilities or profile not in place:\n%s", joined)
+		joined := strings.Join(class, " ")
+		for _, bad := range []string{"--init", "no-new-privileges", "--privileged", "SYS_ADMIN", "seccomp=unconfined", "apparmor=unconfined",
+			"docker-host.sock", "KRAN_INIT_DOCKER_MAP", "--cap-add CHOWN", "--cap-add ALL", "--userns", "--pid host", "--ipc host"} {
+			if strings.Contains(joined, bad) {
+				t.Errorf("the class's %s args contain %q:\n%s", part, bad, joined)
+			}
+		}
+		if !strings.Contains(joined, "--cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt seccomp=<state>/rootless-seccomp-") {
+			t.Errorf("capabilities or profile not in place:\n%s", joined)
+		}
+		// Normalize the class's args back: what is left must be the plain
+		// --no-docker job's, byte for byte.
+		var back []string
+		for i := 0; i < len(class); i++ {
+			a := class[i]
+			switch {
+			case a == "--network" && i > 0 && class[i-1] != "--init":
+				back = append(back, "--init", a)
+			case a == "--security-opt" && strings.HasPrefix(class[i+1], "seccomp=<state>/rootless-seccomp-"):
+				back = append(back, "--security-opt", "no-new-privileges")
+				i++
+			case a == "--security-opt" && class[i+1] == "systempaths=unconfined",
+				a == "--device" && class[i+1] == "/dev/net/tun",
+				a == "-e" && class[i+1] == "KRAN_INIT_ROOTLESS=100000":
+				i++
+			case a == "kran-test-rootless:dev":
+				back = append(back, "kran-test-runner:dev")
+			default:
+				back = append(back, a)
+			}
+		}
+		if strings.Join(back, "\x00") != strings.Join(plain[part], "\x00") {
+			t.Fatalf("the class's %s differs from a --no-docker job beyond its options\nclass: %q\nplain: %q", part, class, plain[part])
+		}
 	}
 
-	// Normalize the class's args back: what is left must be the plain
-	// --no-docker job's, byte for byte.
-	var back []string
-	for i := 0; i < len(class); i++ {
-		a := class[i]
-		switch {
-		case a == "--security-opt" && strings.HasPrefix(class[i+1], "seccomp=<state>/rootless-seccomp-"):
-			back = append(back, "--security-opt", "no-new-privileges")
-			i++
-		case a == "--security-opt" && class[i+1] == "systempaths=unconfined",
-			a == "--device" && class[i+1] == "/dev/net/tun",
-			a == "-e" && class[i+1] == "KRAN_INIT_ROOTLESS=100000":
-			i++
-		case a == "kran-test-rootless:dev":
-			back = append(back, "kran-test-runner:dev")
-		default:
-			back = append(back, a)
-		}
+	sp, _, err := jobSpecWith(t, rootlessSpec("0argsrootl4", proto.NeedRootlessEngine), jobArgsCase{}, optIn(false))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Join(back, "\x00") != strings.Join(plain, "\x00") {
-		t.Fatalf("the class differs from a --no-docker job beyond its options\nclass: %q\nplain: %q", class, plain)
+	want := []string{"exec", "--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()), "c", ctrRunnerKran, "internal", "tmpfswatch", ctrTmpfs}
+	if got := tmpfsExecArgs(sp.Docker, "c"); !slices.Equal(got, want) {
+		t.Errorf("the class's tmpfs watch: %q, want %q", got, want)
+	}
+	sp, _, err = jobSpecWith(t, nodock, jobArgsCase{}, optIn(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tmpfsExecArgs(sp.Docker, "c"); !slices.Equal(got, []string{"exec", "c", ctrRunnerKran, "internal", "tmpfswatch", ctrTmpfs}) {
+		t.Errorf("another job's tmpfs watch changed: %q", got)
 	}
 }
 
@@ -81,11 +116,11 @@ func TestRootlessEngineJobDockerArgs(t *testing.T) {
 // no_new_privs on the job's process, which would stop newuidmap. The job
 // says so at its start.
 func TestRootlessEngineJobKeepsFsyncOn(t *testing.T) {
-	class, err := jobDockerArgsWith(t, rootlessSpec("0argsrootl2", proto.NeedRootlessEngine), optIn(true))
+	class, err := classArgs(t, rootlessSpec("0argsrootl2", proto.NeedRootlessEngine), optIn(true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	joined := strings.Join(class, " ")
+	joined := strings.Join(class["run"], " ")
 	if strings.Contains(joined, "KRAN_INIT_NOFSYNC=") || !strings.Contains(joined, "KRAN_INIT_NOFSYNC_OFF_REASON=a --needs rootless-engine job keeps it on") {
 		t.Fatalf("fsync is not kept on for the class:\n%s", joined)
 	}
@@ -94,8 +129,8 @@ func TestRootlessEngineJobKeepsFsyncOn(t *testing.T) {
 // A node whose owner did not opt in refuses a job of the class, whatever
 // its origin placed: no class image is built and nothing starts.
 func TestRootlessEngineJobRefusedWithoutOptIn(t *testing.T) {
-	_, err := jobDockerArgsWith(t, rootlessSpec("0argsrootl3", proto.NeedRootlessEngine), func(o *Options) {})
-	if !errors.Is(err, ErrRuntimeUnavailable) || !strings.Contains(err.Error(), "accept.rootless_engine is off") {
+	_, err := classArgs(t, rootlessSpec("0argsrootl3", proto.NeedRootlessEngine), func(o *Options) {})
+	if !errors.Is(err, ErrRuntimeUnavailable) || !strings.Contains(err.Error(), "its owner has not opted in") {
 		t.Fatalf("err %v", err)
 	}
 }
@@ -222,14 +257,71 @@ func TestRootlessImageTagAndPrune(t *testing.T) {
 	if got := staleRunnerImages(list, m.ns+"-rootless", m.rootlessTag()); !slices.Equal(got, []string{"kran-test-rootless:0.1.11"}) {
 		t.Fatalf("class prune %v", got)
 	}
-	if err := m.ensureRootlessImage(t.Context(), &dockerEnv{cli: "/nonexistent"}); err == nil || !strings.Contains(err.Error(), "accept.rootless_engine is off") {
+	if err := m.ensureRootlessImage(t.Context(), &dockerEnv{cli: "/nonexistent"}); err == nil || !strings.Contains(err.Error(), "its owner has not opted in") {
 		t.Fatalf("built without the opt-in: %v", err)
 	}
 	if !strings.Contains(rootlessDockerfile, "FROM ${BASE}") || !strings.Contains(rootlessDockerfile, "setcap cap_setuid=ep /usr/bin/newuidmap") {
 		t.Fatal("the class's Dockerfile lost its base or its file capabilities")
 	}
-	if _, err := os.Stat(m.l.state); err != nil {
+	// The pruning removes this version's class image too where the owner
+	// turned the class off, and only the class's images.
+	for _, c := range []struct {
+		optIn bool
+		want  string
+	}{{true, "kran-test-rootless:0.1.11\n"}, {false, "kran-test-rootless:dev\nkran-test-rootless:0.1.11\n"}} {
+		dir := t.TempDir()
+		cli := filepath.Join(dir, "docker")
+		os.WriteFile(cli, []byte("#!/bin/sh\n[ \"$1 $2\" = \"image rm\" ] && echo \"$3\" >> "+dir+"/removed\nexit 0\n"), 0o755)
+		m.opts.RootlessEngine = c.optIn
+		m.pruneRootlessImages(t.Context(), &dockerEnv{cli: cli, cliEnv: []string{"PATH=/usr/bin:/bin"}}, list)
+		if b, _ := os.ReadFile(filepath.Join(dir, "removed")); string(b) != c.want {
+			t.Errorf("opted in %t: removed %q, want %q", c.optIn, b, c.want)
+		}
+	}
+	for _, pin := range []string{"podman=5.4.2+ds1-2+b2", "crun=1.21-1", "passt=0.0~git20250503.587980c-2+deb13u1", "uidmap=1:4.17.4-2+deb13u1", "tini=0.19.0-3+b8"} {
+		if !strings.Contains(rootlessDockerfile, pin) {
+			t.Errorf("the class's Dockerfile does not pin %s", pin)
+		}
+	}
+}
+
+// A probe container nothing waits for any more (its probe timed out and
+// its removal failed, or the daemon ended during it) is removed by the
+// reaper, by its label and name; the probe running now and other
+// namespaces' are left alone.
+func TestReaperRemovesLeftRootlessProbes(t *testing.T) {
+	te := newTestEnv(t)
+	m := te.m
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "d.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
 		t.Fatal(err)
+	}
+	asked := ""
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query().Get("filters")
+		json.NewEncoder(w).Encode([]containerSummary{
+			{Names: []string{"/kran-test-rootless-probe-1"}, Labels: map[string]string{"kran.ns": "kran-test", rootlessProbeLabel: "1"}},
+			{Names: []string{"/kran-test-rootless-probe-2"}, Labels: map[string]string{"kran.ns": "kran-test", rootlessProbeLabel: "1"}},
+			{Names: []string{"/kran-rootless-probe-3"}, Labels: map[string]string{"kran.ns": "kran", rootlessProbeLabel: "1"}},
+		})
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	cli := filepath.Join(dir, "docker")
+	os.WriteFile(cli, []byte("#!/bin/sh\necho \"$*\" >> "+dir+"/ran\nexit 0\n"), 0o755)
+	rootlessProbing.Store("kran-test-rootless-probe-2")
+	defer rootlessProbing.Store("")
+	m.rootlessReap(t.Context(), &dockerEnv{cli: cli, cliEnv: []string{"PATH=/usr/bin:/bin"}, api: newDockerAPI(sock)})
+	if b, _ := os.ReadFile(filepath.Join(dir, "ran")); string(b) != "rm --force --volumes kran-test-rootless-probe-1\n" {
+		t.Fatalf("ran %q", b)
+	}
+	if !strings.Contains(asked, rootlessProbeLabel) {
+		t.Fatalf("listed by %q", asked)
+	}
+	if !strings.Contains(strings.Join(m.rootlessProbeArgs("/p", time.Unix(0, 5)), " "), "--name kran-test-rootless-probe-5 --label kran.ns=kran-test --label "+rootlessProbeLabel+"=1") {
+		t.Fatal("the probe's container is not labelled and named for the reaper")
 	}
 }
 
@@ -238,7 +330,11 @@ func TestRootlessImageTagAndPrune(t *testing.T) {
 // subordinate ids, and nothing a job of the class does not get.
 func TestRootlessProbeUsesTheClassOptions(t *testing.T) {
 	te := newTestEnv(t, func(o *Options, tun *tunables) { o.RootlessEngine = true })
-	args := strings.Join(te.m.rootlessProbeArgs("/state/p.json", time.Unix(1, 0)), " ")
+	all := te.m.rootlessProbeArgs("/state/p.json", time.Unix(1, 0))
+	if all[len(all)-1] != rootlessProbeScript {
+		t.Fatal("the probe's script is not its last argument")
+	}
+	args := strings.Join(all[:len(all)-1], " ") // the options, without the script's text
 	for _, want := range []string{
 		"--cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt seccomp=/state/p.json --security-opt systempaths=unconfined --device /dev/net/tun",
 		"--entrypoint /usr/local/lib/kran/init", "-e KRAN_INIT_ROOTLESS=100000", "--memory 512m --cpus 1", "kran-test-rootless:dev /bin/sh -c",
@@ -247,12 +343,45 @@ func TestRootlessProbeUsesTheClassOptions(t *testing.T) {
 			t.Errorf("probe args lack %q:\n%s", want, args)
 		}
 	}
-	for _, bad := range []string{"no-new-privileges", "--privileged", "SYS_ADMIN", "seccomp=unconfined", "apparmor=", "docker.sock"} {
+	for _, bad := range []string{"--init", "no-new-privileges", "--privileged", "SYS_ADMIN", "seccomp=unconfined", "apparmor=", "docker.sock"} {
 		if strings.Contains(args, bad) {
 			t.Errorf("probe args contain %q", bad)
 		}
 	}
 	if rootlessSubIDs(1000) != 100000 || rootlessSubIDs(100500) != 200000 {
 		t.Fatal("the subordinate ids overlap the user's own")
+	}
+}
+
+// A probe whose container does not end in time leaves nothing running: its
+// container is removed by its exact name, and the reading is "unknown".
+func TestRootlessProbeTimeoutRemovesItsContainer(t *testing.T) {
+	te := newTestEnv(t, func(o *Options, tun *tunables) { o.RootlessEngine = true })
+	m := te.m
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "docker")
+	os.WriteFile(cli, []byte("#!/bin/sh\necho \"$*\" | cut -c1-80 >> "+dir+"/ran\ncase \"$1\" in run) exec sleep 30 ;; esac\nexit 0\n"), 0o755)
+	m.rtMu.Lock()
+	m.dk = &dockerEnv{cli: cli, cliEnv: []string{"PATH=/usr/bin:/bin"}, ready: true}
+	m.rtMu.Unlock()
+	m.img.mu.Lock()
+	m.img.ready = true
+	m.img.mu.Unlock()
+	old := rootlessProbeTimeout
+	rootlessProbeTimeout = 300 * time.Millisecond
+	defer func() { rootlessProbeTimeout = old }()
+	r := m.ProbeRootlessEngine(t.Context())
+	if r.State != proto.RootlessUnknown || !strings.Contains(r.Why, "did not end within") {
+		t.Fatalf("reading %+v", r)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "ran"))
+	var name string
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) > 3 && f[0] == "run" && f[2] == "--name" {
+			name = f[3]
+		}
+	}
+	if name == "" || !strings.Contains(string(b), "rm --force --volumes "+name+"\n") {
+		t.Fatalf("the probe container %q was not removed:\n%s", name, b)
 	}
 }

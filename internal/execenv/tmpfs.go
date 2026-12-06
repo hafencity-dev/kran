@@ -195,7 +195,7 @@ func (s *supervisor) watchTmpfs(container string, stop <-chan struct{}) {
 // tmpfsExecOnce runs the watch until its stream ends and returns how many
 // readings it gave.
 func (s *supervisor) tmpfsExecOnce(ctx context.Context, d *dockerStep, container string) int {
-	cmd := exec.CommandContext(ctx, d.CLI, "exec", container, ctrRunnerKran, "internal", "tmpfswatch", ctrTmpfs)
+	cmd := exec.CommandContext(ctx, d.CLI, tmpfsExecArgs(d, container)...)
 	cmd.Env = d.Env
 	cmd.WaitDelay = time.Second
 	out, err := cmd.StdoutPipe()
@@ -275,4 +275,15 @@ func (s *supervisor) tmpfsHeldNote() string {
 		return ""
 	}
 	return fmt.Sprintf("; its tmpfs KRAN_TMPFS held %s of %s at the last reading (tmpfs pages count in the job's memory)", fmtGiB(t.used), fmtGiB(t.size))
+}
+
+// tmpfsExecArgs is the tmpfs watch's `docker exec`: as the job's user
+// where the job's container must have no root process (ExecUser, SPEC
+// §6.15); statfs needs no privilege.
+func tmpfsExecArgs(d *dockerStep, container string) []string {
+	a := []string{"exec"}
+	if d.ExecUser != "" {
+		a = append(a, "--user", d.ExecUser)
+	}
+	return append(a, container, ctrRunnerKran, "internal", "tmpfswatch", ctrTmpfs)
 }

@@ -680,6 +680,15 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		pc.fail(codeRefused, "%s", why)
 		return
 	}
+	// The rootless-engine class once more, from the spec the executor runs
+	// (SPEC §6.15): it and the admission must both say the class or neither,
+	// and this machine must offer it now.
+	if why := t.d.rootlessStartRefusal(j.Needs, b.Spec.Req.Needs, j.Runtime); why != "" {
+		t.end(j, true)
+		t.d.logf("accept: refused job %s of %s at its start: %s", j.ID, ps.name(), why)
+		pc.fail(codeRefused, "%s", why)
+		return
+	}
 	// Attaches and cancels wait for the outcome (see handleJobCancel).
 	startDone := sync.OnceFunc(func() {
 		t.mu.Lock()

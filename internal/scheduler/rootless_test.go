@@ -54,7 +54,7 @@ func TestRootlessEngineNeedPlacesOnlyOnOK(t *testing.T) {
 	for name, w := range map[string]string{
 		"blocked": "blocked: a rootless container engine cannot start in a job there: userns: unshare failed: Operation not permitted (--needs rootless-engine)",
 		"unread":  "unread: its rootless-engine reading is not taken yet (the runner image is not built yet) (--needs rootless-engine)",
-		"older":   "older: does not offer a rootless container engine to jobs (--needs rootless-engine; accept.rootless_engine is off there, or it runs an older kran)",
+		"older":   "older: does not offer a rootless container engine to jobs (--needs rootless-engine; its owner has not opted in, or it runs an older kran)",
 	} {
 		v := s.view(name, clk.Now())
 		if _, why := s.eligible(s.jobs["needs"], v, clk.Now()); why == nil || why.kind != whyNeeds || why.reason != w {
@@ -107,7 +107,7 @@ func TestRootlessEngineNeedNowhereFailsWithTheReason(t *testing.T) {
 	want := "no machine the job's flags allow offers --needs rootless-engine (" +
 		"blocked: a rootless container engine cannot start in a job there: procfs: mount failed; " +
 		"gx10: kran runs a job on its own machine as the caller's process, not in its container; " +
-		"older: does not offer a rootless container engine to jobs (--needs rootless-engine; accept.rootless_engine is off there, or it runs an older kran))"
+		"older: does not offer a rootless container engine to jobs (--needs rootless-engine; its owner has not opted in, or it runs an older kran))"
 	if err.Error() != want {
 		t.Fatalf("err\n got %q\nwant %q", err, want)
 	}

@@ -110,6 +110,10 @@ type dockerStep struct {
 	SetupName string   `json:"setup_name"` // container name of the setup step
 	SetupArgs []string `json:"setup_args,omitempty"`
 	API       string   `json:"api,omitempty"` // docker API unix socket for stats/inspect
+	// ExecUser: what kran runs in the job's container with `docker exec`
+	// (the tmpfs watch) runs as this uid:gid ("": the container's user,
+	// root). Set for the rootless-engine class (SPEC §6.15).
+	ExecUser string `json:"exec_user,omitempty"`
 }
 
 // event is one line of jobs/<id>/events.

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -37,6 +38,10 @@ import (
 //   - /dev/net/tun, for pasta, the engine's network;
 //   - systempaths=unconfined, so that the engine can mount a procfs for
 //     the pid namespace of a container it starts;
+//   - no Docker init: kran-init hands pid 1 to tini as the job's user, and
+//     kran's `docker exec` (the tmpfs watch) runs as the job's user, so no
+//     process of the container is root after kran-init's drop (with
+//     systempaths unconfined, uid 0 there is the node kernel's root);
 //   - the class's image (runner-rootless.Dockerfile) and no Docker socket.
 //
 // The capabilities stay SETUID, SETGID and KILL; never SYS_ADMIN, never
@@ -171,7 +176,7 @@ func (m *manager) rootlessImageExists(ctx context.Context, dk *dockerEnv) bool {
 // ever builds it.
 func (m *manager) ensureRootlessImage(ctx context.Context, dk *dockerEnv) error {
 	if !m.opts.RootlessEngine {
-		return errors.New("this machine does not offer --needs rootless-engine (accept.rootless_engine is off)")
+		return errors.New("this machine does not offer --needs rootless-engine (its owner has not opted in: no accept-rootless-engine beside its config.toml)")
 	}
 	rootlessImg.Lock()
 	defer rootlessImg.Unlock()
@@ -194,7 +199,7 @@ func (m *manager) ensureRootlessImage(ctx context.Context, dk *dockerEnv) error 
 		return err
 	}
 	tag := m.rootlessTag()
-	m.logf("building %s (--needs rootless-engine; accept.rootless_engine is on)", tag)
+	m.logf("building %s (--needs rootless-engine; the owner opted in)", tag)
 	start := time.Now()
 	bctx, cancel := context.WithTimeout(ctx, imageBuildTimeout)
 	defer cancel()
@@ -209,9 +214,14 @@ func (m *manager) ensureRootlessImage(ctx context.Context, dk *dockerEnv) error 
 
 // pruneRootlessImages removes the class's images of other kran versions
 // (an older version's is no way back: an older kran does not know the
-// class). Called by pruneImages with its listing.
+// class), and this version's too where the owner turned the class off.
+// Called by pruneImages with its listing.
 func (m *manager) pruneRootlessImages(ctx context.Context, dk *dockerEnv, list string) {
-	for _, ref := range staleRunnerImages(list, m.ns+"-rootless", m.rootlessTag()) {
+	keep := m.rootlessTag()
+	if !m.opts.RootlessEngine {
+		keep = "" // the owner turned the class off: its image goes too
+	}
+	for _, ref := range staleRunnerImages(list, m.ns+"-rootless", keep) {
 		if _, err := dk.run(ctx, nil, "image", "rm", ref); err != nil {
 			m.logf("container runtime: could not remove %s: %v", ref, err)
 		}
@@ -228,7 +238,7 @@ func rootlessSubIDs(uid int) int {
 }
 
 // The probe's checks, in order (rootlessProbeScript prints one line each).
-var rootlessChecks = []string{"userns", "newuidmap", "mapwrite", "subids", "procfs", "overlay", "tun", "engine"}
+var rootlessChecks = []string{"userns", "newuidmap", "mapwrite", "subids", "procfs", "overlay", "tun", "engine", "image", "sysctl", "noroot"}
 
 // rootlessProbeScript runs as the job's user in the probe container, after
 // kran-init: what a job of the class needs, one line per check
@@ -244,16 +254,49 @@ chk procfs unshare --map-auto --map-root-user --mount --pid --fork --mount-proc 
 d=$(mktemp -d) && mkdir "$d/l" "$d/u" "$d/w" "$d/m" && chk overlay unshare --map-auto --map-root-user --mount mount -t overlay overlay -o "lowerdir=$d/l,upperdir=$d/u,workdir=$d/w" "$d/m"
 if [ -c /dev/net/tun ]; then say tun ok; else say tun "fail /dev/net/tun is not in the container"; fi
 chk engine podman --version
+# Nothing in the image may give privileges but the two helpers' file
+# capabilities (no-new-privileges is off for the class).
+su=$(find / -xdev -type f -perm /6000 2>/dev/null | tr '\n' ' ')
+caps=$(find / -xdev -type f -exec getcap {} + 2>/dev/null | sed -E 's/ (cap_|=).*$//' | sort | tr '\n' ' ')
+if [ -n "$su" ]; then say image "fail setuid or setgid files: $su"
+elif [ "$caps" != "/usr/bin/newgidmap /usr/bin/newuidmap " ]; then say image "fail file capabilities on: $caps"
+else say image ok; fi
+# The job's user cannot write the node's kernel settings (systempaths are
+# unconfined for the class: only uid 0 could).
+w=
+for f in /proc/sysrq-trigger /proc/sys/kernel/core_pattern /proc/sys/kernel/hostname /proc/sys/kernel/modprobe /proc/sys/vm/drop_caches; do
+	[ -e "$f" ] && [ -w "$f" ] && w="$w $f"
+done
+if [ -n "$w" ]; then say sysctl "fail writable by the job's user:$w"; else say sysctl ok; fi
+# No process of the container is root once kran-init dropped (tini is pid 1
+# as the job's user): every uid of every process (real, effective, saved, fs).
+r=
+for p in /proc/[0-9]*; do
+	while read -r k a b c d; do
+		[ "$k" = Uid: ] || continue
+		case " $a $b $c $d " in *" 0 "*) r="$r ${p#/proc/}" ;; esac
+		break
+	done <"$p/status" 2>/dev/null
+done
+if [ -n "$r" ]; then say noroot "fail processes with uid 0:$r"; else say noroot ok; fi
 `
 
+// rootlessProbeLabel marks the probe's container, so that the reaper
+// removes one a probe left (rootlessReap).
+const rootlessProbeLabel = "kran.rootless-probe"
+
+func rootlessProbeName(ns string, now time.Time) string {
+	return fmt.Sprintf("%s-rootless-probe-%d", ns, now.UnixNano())
+}
+
 // rootlessProbeArgs is the probe's `docker run`: the class's image and
-// options (ctrCapArgs, rootlessSecurityArgs), kran-init with the node's
+// options (ctrCapArgs, rootlessSecurityArgs, no Docker init), kran-init with the node's
 // user and the class's subordinate ids, a /tmp volume of its own, 1 CPU
 // and 512 MiB, and rootlessProbeScript as the job's user.
 func (m *manager) rootlessProbeArgs(profile string, now time.Time) []string {
 	user := ctrUser(&proto.OriginEnv{}, m.hostEnv().user)
-	args := []string{"run", "--rm", "--name", fmt.Sprintf("%s-rootless-probe-%d", m.ns, now.UnixNano()), "--label", "kran.ns=" + m.ns,
-		"--init", "--network", "host", "--user", "0:0", "--entrypoint", ctrInit}
+	args := []string{"run", "--rm", "--name", rootlessProbeName(m.ns, now), "--label", "kran.ns=" + m.ns, "--label", rootlessProbeLabel + "=1",
+		"--network", "host", "--user", "0:0", "--entrypoint", ctrInit}
 	args = append(args, ctrCapArgs...)
 	args = append(args, rootlessSecurityArgs(profile)...)
 	return append(args, "--memory", "512m", "--cpus", "1",
@@ -305,7 +348,7 @@ func oneLine(s string, max int) string {
 
 // rootlessProbeTimeout bounds one probe (the image build before it has its
 // own bound).
-const rootlessProbeTimeout = 2 * time.Minute
+var rootlessProbeTimeout = 2 * time.Minute
 
 // ProbeRootlessEngine reads whether a job of the class can start a
 // rootless engine here (SPEC §6.15): one throw-away container of the
@@ -319,7 +362,7 @@ func (m *manager) ProbeRootlessEngine(ctx context.Context) proto.RootlessEngine 
 		return proto.RootlessEngine{State: proto.RootlessUnknown, At: now, Why: why}
 	}
 	if !m.opts.RootlessEngine {
-		return unknown("accept.rootless_engine is off")
+		return unknown("its owner has not opted in")
 	}
 	dk, reason := m.docker()
 	if dk == nil {
@@ -336,10 +379,20 @@ func (m *manager) ProbeRootlessEngine(ctx context.Context) proto.RootlessEngine 
 		return unknown(oneLine(err.Error(), 300))
 	}
 	args := m.rootlessProbeArgs(profile, now)
+	name := rootlessProbeName(m.ns, now)
+	rootlessProbing.Store(name)
+	defer rootlessProbing.Store("")
 	pctx, cancel := context.WithTimeout(ctx, rootlessProbeTimeout)
 	defer cancel()
 	out, err := dk.run(pctx, nil, args...)
 	if pctx.Err() != nil {
+		// Only the docker CLI ended: its container may still run. It goes
+		// now, by its exact name (the reaper takes one this misses).
+		rctx, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer rcancel()
+		if _, rerr := dk.run(rctx, nil, "rm", "--force", "--volumes", name); rerr != nil {
+			m.logf("container runtime: could not remove the rootless-engine probe %s: %v", name, rerr)
+		}
 		return unknown(fmt.Sprintf("the probe container did not end within %s", rootlessProbeTimeout))
 	}
 	r := parseRootlessProbe(string(out), err, now)
@@ -349,4 +402,38 @@ func (m *manager) ProbeRootlessEngine(ctx context.Context) proto.RootlessEngine 
 		m.logf("container runtime: --needs rootless-engine: %s", r.State)
 	}
 	return r
+}
+
+// rootlessProbing is the name of the probe container this process runs
+// now ("" when none): the reaper leaves that one alone.
+var rootlessProbing atomic.Value
+
+// rootlessReap removes probe containers of this namespace that no probe
+// runs any more (a daemon that ended during one, a removal that failed).
+func (m *manager) rootlessReap(ctx context.Context, dk *dockerEnv) {
+	if dk.api == nil {
+		return
+	}
+	cs, err := dk.api.containers(ctx, rootlessProbeLabel)
+	if err != nil {
+		return
+	}
+	running, _ := rootlessProbing.Load().(string)
+	var names []string
+	for _, c := range cs {
+		if c.Labels["kran.ns"] != m.ns || c.Labels[rootlessProbeLabel] == "" {
+			continue
+		}
+		for _, n := range c.Names {
+			n = strings.TrimPrefix(n, "/")
+			if n != running && strings.HasPrefix(n, m.ns+"-rootless-probe-") {
+				names = append(names, n)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	m.logf("reaper: removing %d left-over rootless-engine probe containers", len(names))
+	dk.run(ctx, nil, append([]string{"rm", "--force", "--volumes"}, names...)...)
 }

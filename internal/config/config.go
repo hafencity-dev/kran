@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -114,11 +115,6 @@ type AcceptConfig struct {
 	PauseFrom []string `toml:"pause_from"`
 	// Hold keeps room back for a class of jobs (SPEC §6.12).
 	Hold HoldConfig `toml:"hold"`
-	// RootlessEngine: this machine offers --needs rootless-engine to other
-	// machines' jobs, once its daemon's probe of the class's container reads
-	// "ok" (SPEC §6.15). Off by default. Never written unless its owner set
-	// it: an older kran refuses the key.
-	RootlessEngine bool `toml:"rootless_engine,omitempty"`
 }
 
 // HoldConfig is [accept.hold]: CPUs and Mem stay free for the jobs that
@@ -686,4 +682,18 @@ func SetName(path, name string) error {
 		}
 		return WriteFileAtomic(path, out, 0o600)
 	})
+}
+
+// RootlessOptInFile is the file beside config.toml whose presence is the
+// owner's opt-in to the --needs rootless-engine class (SPEC §6.15): this
+// machine offers it once its daemon's probe reads "ok". A file of its own,
+// not a key of config.toml, which an older kran would refuse: a machine
+// rolled back to an older kran starts with the file in place (and ignores
+// it), and `kran upgrade` refuses such a version while the file is there.
+const RootlessOptInFile = "accept-rootless-engine"
+
+// RootlessOptIn reports whether the opt-in file is in the config dir dir.
+func RootlessOptIn(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, RootlessOptInFile))
+	return err == nil
 }

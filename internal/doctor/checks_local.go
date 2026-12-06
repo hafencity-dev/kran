@@ -314,7 +314,7 @@ func (c *checker) checkRootlessEngine() {
 			res.Level = OK
 		case proto.RootlessBlocked:
 			res.Level = Warn
-			res.Fix = "jobs that --needs rootless-engine are not placed there; read SPEC §6.15 for what the class needs of a machine, or turn accept.rootless_engine off there"
+			res.Fix = "jobs that --needs rootless-engine are not placed there; read SPEC §6.15 for what the class needs of a machine, or remove accept-rootless-engine beside its config.toml"
 		default:
 			res.Level = Info
 			res.Fix = "the daemon there reads it again within minutes; until then jobs that --needs rootless-engine wait for it or go elsewhere"

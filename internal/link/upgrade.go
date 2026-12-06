@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -228,6 +229,14 @@ func Upgrade(ctx context.Context, name string, o Options) (*UpgradeResult, error
 		staged, err := stageKran(ctx, c, src, cur.CacheDir, o.Version, rOS, rArch)
 		if err != nil {
 			return err
+		}
+		if cur.RootlessOptIn {
+			// The version must know the class its owner opted in to
+			// (SPEC §6.15): asked of its own binary, staged there.
+			out, err := c.kran(ctx, staged, nil, "internal", "capabilities")
+			if !KnowsRootless(out, err) {
+				return RootlessRollbackError(name, o.Version, path.Join(cur.ConfigDir, config.RootlessOptInFile))
+			}
 		}
 		return prepare(staged, cur.KranPath)
 	}
