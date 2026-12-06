@@ -385,3 +385,89 @@ func TestRootlessProbeTimeoutRemovesItsContainer(t *testing.T) {
 		t.Fatalf("the probe container %q was not removed:\n%s", name, b)
 	}
 }
+
+// A failing build of the class's image (a pin the mirror no longer has) is
+// not tried again at every probe: it waits 2 minutes after the first
+// failure, doubling up to an hour; a success, or another image to build,
+// starts over.
+func TestRootlessImageBuildBacksOff(t *testing.T) {
+	want := []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour, time.Hour}
+	for i, w := range want {
+		if got := rootlessBackoff(i + 1); got != w {
+			t.Fatalf("after %d failures %s, want %s", i+1, got, w)
+		}
+	}
+	te := newTestEnv(t, func(o *Options, tun *tunables) { o.RootlessEngine = true })
+	m := te.m
+	clock := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return clock }
+	t.Cleanup(func() {
+		rootlessImg.Lock()
+		rootlessImg.label, rootlessImg.failures, rootlessImg.until, rootlessImg.last = "", 0, time.Time{}, nil
+		rootlessImg.Unlock()
+	})
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "docker")
+	os.WriteFile(cli, []byte("#!/bin/sh\ncase \"$1\" in\nbuild) echo b >> "+dir+"/builds; [ -e "+dir+"/ok ] && exit 0; echo \"E: Version '1:4.17.4-2+deb13u1' for 'uidmap' was not found\"; exit 100 ;;\nimage) exit 1 ;;\nesac\nexit 0\n"), 0o755)
+	dk := &dockerEnv{cli: cli, cliEnv: []string{"PATH=/usr/bin:/bin"}, ready: true}
+	builds := func() int { b, _ := os.ReadFile(filepath.Join(dir, "builds")); return strings.Count(string(b), "b") }
+	try := func(at time.Duration) error {
+		clock = time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC).Add(at)
+		return m.ensureRootlessImage(t.Context(), dk)
+	}
+	if err := try(0); err == nil || !strings.Contains(err.Error(), "uidmap") || builds() != 1 {
+		t.Fatalf("first: %v, %d builds", err, builds())
+	}
+	if err := try(time.Minute); err == nil || !strings.Contains(err.Error(), "built again at 08:02:00Z") || !errors.Is(err, ErrRuntimeUnavailable) || builds() != 1 {
+		t.Fatalf("within the backoff: %v, %d builds", err, builds())
+	}
+	if err := try(2 * time.Minute); err == nil || builds() != 2 {
+		t.Fatalf("after 2 minutes: %v, %d builds", err, builds())
+	}
+	if err := try(5 * time.Minute); err == nil || builds() != 2 || !strings.Contains(err.Error(), "08:06:00Z") {
+		t.Fatalf("within the second backoff (4 minutes): %v, %d builds", err, builds())
+	}
+	// Another image to build (a new kran version, a new Dockerfile) is
+	// built at once.
+	rootlessImg.Lock()
+	rootlessImg.label = "an older image's"
+	rootlessImg.Unlock()
+	if err := try(5 * time.Minute); err == nil || builds() != 3 {
+		t.Fatalf("another image: %v, %d builds", err, builds())
+	}
+	// A success starts over: the next failure waits 2 minutes again.
+	os.WriteFile(filepath.Join(dir, "ok"), nil, 0o644)
+	if err := try(10 * time.Minute); err != nil || builds() != 4 {
+		t.Fatalf("success: %v, %d builds", err, builds())
+	}
+	os.Remove(filepath.Join(dir, "ok"))
+	try(11 * time.Minute)
+	if err := try(12 * time.Minute); err == nil || !strings.Contains(err.Error(), "1 in a row; built again at 08:13:00Z") {
+		t.Fatalf("after a success: %v", err)
+	}
+}
+
+// What glibc reads at a program's start, or loads files by, never reaches
+// a container job (kran-init's shell starts as root with the container's
+// environment); every other variable does. The 22 pinned cases carry none
+// of them, so their arguments and environment stay as they were.
+func TestContainerJobDropsGlibcStartupVariables(t *testing.T) {
+	spec := rootlessSpec("0argsglibc1")
+	spec.Env = map[string]string{"FOO": "bar", "GLIBC_TUNABLES": "glibc.malloc.check=3", "LOCPATH": "/tmp/l", "GCONV_PATH": "/tmp/g",
+		"NLSPATH": "/tmp/n", "MALLOC_ARENA_MAX": "2", "MALLOC_CHECK_": "3", "LANGUAGE": "de"}
+	got, err := classArgs(t, spec, func(o *Options) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(got["run"], "\n") + "\n" + strings.Join(got["cliEnv"], "\n")
+	for _, k := range []string{"GLIBC_TUNABLES", "LOCPATH", "GCONV_PATH", "NLSPATH", "MALLOC_ARENA_MAX", "MALLOC_CHECK_"} {
+		if strings.Contains(all, k) {
+			t.Errorf("%s reaches the container job", k)
+		}
+	}
+	for _, k := range []string{"-e\nFOO", "-e\nLANGUAGE", "FOO=bar", "LANGUAGE=de"} {
+		if !strings.Contains(all, k) {
+			t.Errorf("%q is lost", k)
+		}
+	}
+}

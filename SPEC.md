@@ -3573,7 +3573,15 @@ cache, as an older target does.
   gets the job's environment back from that file, through a descriptor it
   inherits, after the drop, and the job's command runs in its own working
   directory, its environment as before less kran-init's own variables
-  (`TestRunnerInitRootPhaseHasACleanEnvironment`). `HOME` is the origin's home path, a
+  (`TestRunnerInitRootPhaseHasACleanEnvironment`). The file is opened for
+  the job's last exec and removed just before it, so it is gone while the
+  job runs. What glibc reads at the start of kran-init's own shell, before
+  any of this can run, never reaches a container job at all: besides
+  `LD_*`, `GLIBC_TUNABLES`, the `MALLOC_*` variables glibc maps onto its
+  tunables (`MALLOC_ARENA_MAX`, `MALLOC_CHECK_`, …) and the paths it loads
+  locale, gconv and message-catalog files from (`LOCPATH`, `GCONV_PATH`,
+  `NLSPATH`) are dropped from every container job's environment (a native
+  job keeps them). `HOME` is the origin's home path, a
   mount of the node's persistent container home (`kran-cache`, subpath
   `home`); `/kran/cache/home` when that path cannot be mounted (Docker < 26,
   a reserved path, or inside the workspace) and the workspace itself when
@@ -5236,7 +5244,11 @@ included). Every check `ok` reads `ok`; the first that failed reads
 `blocked` with it (`procfs: unshare: cannot change root filesystem
 propagation: Permission denied`); a container that did not start reads
 `blocked` with Docker's error; a check the probe did not report reads
-`unknown`. The probe's container carries the label `kran.rootless-probe`;
+`unknown`. A failed build of the class's image (a pinned package the
+mirror no longer has) is not tried again at every probe: it waits 2 minutes
+after the first failure, doubling up to an hour, and the reading says until
+when; a success, another image to build (a new kran version) or a daemon
+start (which reads the opt-in anew) starts over. The probe's container carries the label `kran.rootless-probe`;
 one that does not end within 2 minutes is removed by its exact name (the
 reading is `unknown`, and asked again), and the reaper removes any such
 container no probe runs any more.

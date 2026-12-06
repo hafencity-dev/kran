@@ -20,8 +20,8 @@ func runnerInitScrub(t *testing.T, dir string) string {
 		t.Fatal("runner-init.sh lost the markers of its env scrub")
 	}
 	part := runnerInit[i:j]
-	if strings.Count(part, "/run/kran-job.env") != 2 {
-		t.Fatalf("the scrub names its file %d times, want 2", strings.Count(part, "/run/kran-job.env"))
+	if n := strings.Count(part, "/run/kran-job.env"); n != 4 {
+		t.Fatalf("the scrub names its file %d times, want 4 (kept, read, handed over, removed)", n)
 	}
 	return strings.ReplaceAll(part, "/run/kran-job.env", filepath.Join(dir, "job.env"))
 }
@@ -44,7 +44,9 @@ echo "== root"
 /usr/bin/env | LC_ALL=C /usr/bin/sort
 echo "cwd=$(pwd) home=$HOME lang=$LANG kr_wrap_ok=$([ "${kr_wrap#kr_e=}" != "$kr_wrap" ] && echo yes)"
 echo "== job"
-exec /bin/sh -c "$kr_wrap" kran-job "$kr_cwd" "unset KRAN_INIT_X;" /usr/bin/env 7<"` + filepath.Join(dir, "job.env") + `"
+PATH=/usr/bin:/bin
+kr_handover
+exec /bin/sh -c "$kr_wrap" kran-job "$kr_cwd" "unset KRAN_INIT_X;" /bin/sh -c 'if [ -e "$0" ]; then echo KEPT-ENV-STILL-THERE; fi; exec /usr/bin/env' "` + filepath.Join(dir, "job.env") + `"
 `
 	env := []string{
 		"PATH=/usr/bin:/bin", "HOME=/home/alice", "LANG=de_DE.UTF-8", "FOO=bar baz",
@@ -88,6 +90,12 @@ exec /bin/sh -c "$kr_wrap" kran-job "$kr_cwd" "unset KRAN_INIT_X;" /usr/bin/env 
 			t.Errorf("the job lost %q:\n%s", kv, jobEnv)
 		}
 	}
+	if strings.Contains(jobEnv, "KEPT-ENV-STILL-THERE") {
+		t.Error("the kept environment's file is still there when the job runs")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "job.env")); !os.IsNotExist(err) {
+		t.Errorf("the kept environment's file outlived the handover: %v", err)
+	}
 	if strings.Contains(jobEnv, "KRAN_INIT_X") || !strings.Contains("\n"+jobEnv+"\n", "\nPWD="+work+"\n") || strings.Contains(jobEnv, "OLDPWD") {
 		t.Errorf("the job's environment:\n%s", jobEnv)
 	}
@@ -108,5 +116,25 @@ func TestRunnerInitUnsetsItsVariablesOnBothSides(t *testing.T) {
 	unset = slices.DeleteFunc(unset, func(s string) bool { return s == "LANG" })
 	if len(listed) == 0 || !slices.Equal(listed, unset) {
 		t.Fatalf("kr_inits %q, unset %q", listed, unset)
+	}
+}
+
+// The job's last exec is the only one after the handover, which removes
+// the kept environment: kran-init calls it right before that exec (both
+// the fsync-off and the plain one), and nothing reads the file after it.
+func TestRunnerInitHandsOverBeforeTheLastExec(t *testing.T) {
+	i := strings.Index(runnerInit, "\nkr_handover\n")
+	if i < 0 {
+		t.Fatal("runner-init.sh never calls kr_handover")
+	}
+	rest := runnerInit[i+len("\nkr_handover\n"):]
+	if strings.Contains(rest, "/run/kran-job.env") || strings.Contains(rest, "kr_drop ") {
+		t.Fatal("something uses the kept environment after the handover")
+	}
+	if n := strings.Count(rest, `exec "$kr_setpriv"`); n != 2 {
+		t.Fatalf("%d execs of the job after the handover, want 2 (fsync off, plain)", n)
+	}
+	if strings.Contains(runnerInit[:i], `exec "$kr_setpriv"`) {
+		t.Fatal("the job is exec'd before the handover")
 	}
 }

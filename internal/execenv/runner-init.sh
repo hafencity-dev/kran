@@ -63,6 +63,13 @@ export LANG
 # own words), then the command.
 kr_wrap='kr_e=$(cat <&7) || exit 125; exec 7<&-; cd -- "$1" || exit 125; unset PATH LANG OLDPWD; eval "$kr_e"; eval "$2"; shift 2; exec "$@"'
 kr_fix=
+# kr_handover opens the file on fd 7 for the job's last exec and removes
+# it: once the job runs, the environment it was kept in is gone (the open
+# descriptor reads it once, then kr_wrap closes it).
+kr_handover() {
+	exec 7</run/kran-job.env || exit 125
+	rm -f /run/kran-job.env || kr_warn "could not remove the kept environment"
+}
 # kran-init env scrub: end
 
 # kran-init runs as root: it calls only the image's own programs, never one
@@ -546,10 +553,11 @@ fi
 # the kept environment)
 unset KRAN_INIT_ROOTLESS KRAN_INIT_NOFSYNC_OFF_REASON KRAN_INIT_NOFSYNC KRAN_INIT_NOFSYNC_QUIET KRAN_INIT_NOFSYNC_TRACE KRAN_INIT_UID KRAN_INIT_GID KRAN_INIT_GROUPS KRAN_INIT_USER KRAN_INIT_GROUP KRAN_INIT_TOOLS KRAN_INIT_SHIMS KRAN_INIT_TZ KRAN_INIT_DOCKER_MAP KRAN_INIT_CONTAINER KRAN_INIT_OOM_SCORE KRAN_INIT_CPUSET KRAN_INIT_CGROUP_PARENT KRAN_INIT_HOME_FRESH LANG
 kr_fix="$kr_fix unset $kr_inits;"
+kr_handover
 if [ -n "$kr_nofsync" ]; then
 	exec "$kr_setpriv" --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- ${kr_tini:+"$kr_tini" -s --} \
 		/bin/sh -c "$kr_wrap" kran-job "$kr_cwd" "$kr_fix" \
-		"$kr_lib/kran" internal nofsync --rules "$kr_nofsync" ${kr_nofsync_quiet:+"$kr_nofsync_quiet"} ${kr_nofsync_trace:+--trace "$kr_nofsync_trace"} -- "$@" 7</run/kran-job.env 9<&-
+		"$kr_lib/kran" internal nofsync --rules "$kr_nofsync" ${kr_nofsync_quiet:+"$kr_nofsync_quiet"} ${kr_nofsync_trace:+--trace "$kr_nofsync_trace"} -- "$@" 9<&-
 fi
 exec "$kr_setpriv" --reuid="$kr_uid" --regid="$kr_gid" --groups="$kr_groups" -- ${kr_tini:+"$kr_tini" -s --} \
-	/bin/sh -c "$kr_wrap" kran-job "$kr_cwd" "$kr_fix" "$@" 7</run/kran-job.env 9<&-
+	/bin/sh -c "$kr_wrap" kran-job "$kr_cwd" "$kr_fix" "$@" 9<&-

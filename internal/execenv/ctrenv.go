@@ -215,6 +215,16 @@ func ctrDropEnv(k, v string) bool {
 	switch k {
 	case "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH":
 		return true
+	case "GLIBC_TUNABLES", "LOCPATH", "GCONV_PATH", "NLSPATH",
+		"MALLOC_CHECK_", "MALLOC_MMAP_MAX_", "MALLOC_MMAP_THRESHOLD_", "MALLOC_PERTURB_", "MALLOC_TOP_PAD_",
+		"MALLOC_TRIM_THRESHOLD_", "MALLOC_ARENA_MAX", "MALLOC_ARENA_TEST":
+		// What glibc's loader and libc read at a program's start, or what
+		// points it at files to load (locale and gconv modules, message
+		// catalogs), before kran-init can take the job's environment away
+		// from its root steps (SPEC §6.8): kran-init's own shell starts as
+		// root with the container's environment. Never in a container job
+		// (LD_* goes with hostSpecificEnv); a native job keeps them.
+		return true
 	case "DOCKER_HOST":
 		return strings.HasPrefix(v, "unix://") || strings.HasPrefix(v, "npipe://")
 	}

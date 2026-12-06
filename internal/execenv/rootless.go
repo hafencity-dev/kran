@@ -163,8 +163,36 @@ func (m *manager) rootlessLabel() string {
 }
 
 // rootlessImg serializes the class image's builds in this process; a lock
-// file does across processes sharing one Docker.
-var rootlessImg sync.Mutex
+// file does across processes sharing one Docker. It also keeps the build's
+// backoff (rootlessBackoff).
+var rootlessImg struct {
+	sync.Mutex
+	// label: what the failures were of (rootlessLabel: the class's
+	// Dockerfile and the runner image under it); a new one, or a new
+	// daemon (its config read anew), starts with no backoff.
+	label    string
+	failures int
+	until    time.Time // no build before then
+	last     error     // the last failure, said while backing off
+}
+
+// The class image's build backs off after a failure (a pin the mirror no
+// longer has fails every build until a new kran): 2 minutes after the
+// first, doubling up to an hour; a success, a new label or a daemon start
+// resets it.
+const (
+	rootlessBackoffFirst = 2 * time.Minute
+	rootlessBackoffMax   = time.Hour
+)
+
+// rootlessBackoff is the wait after the n-th failure in a row.
+func rootlessBackoff(n int) time.Duration {
+	d := rootlessBackoffFirst
+	for i := 1; i < n && d < rootlessBackoffMax; i++ {
+		d *= 2
+	}
+	return min(d, rootlessBackoffMax)
+}
 
 func (m *manager) rootlessImageExists(ctx context.Context, dk *dockerEnv) bool {
 	out, err := dk.run(ctx, nil, "image", "inspect", "--format", `{{index .Config.Labels "kran.rootless.dockerfile"}}`, m.rootlessTag())
@@ -182,6 +210,13 @@ func (m *manager) ensureRootlessImage(ctx context.Context, dk *dockerEnv) error 
 	defer rootlessImg.Unlock()
 	if m.rootlessImageExists(ctx, dk) {
 		return nil
+	}
+	label := m.rootlessLabel()
+	if rootlessImg.label != label {
+		rootlessImg.label, rootlessImg.failures, rootlessImg.until, rootlessImg.last = label, 0, time.Time{}, nil
+	}
+	if now := m.now(); now.Before(rootlessImg.until) {
+		return fmt.Errorf("%w (%d in a row; built again at %s)", rootlessImg.last, rootlessImg.failures, rootlessImg.until.UTC().Format("15:04:05Z"))
 	}
 	lock, err := os.OpenFile(filepath.Join(m.l.state, "rootless-image.lock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -206,8 +241,13 @@ func (m *manager) ensureRootlessImage(ctx context.Context, dk *dockerEnv) error 
 	out, err := dk.runBuild(bctx, []byte(rootlessDockerfile), "build", "--quiet", "--build-arg", "BASE="+m.imageTag(),
 		"--tag", tag, "--label", "kran.rootless.dockerfile="+m.rootlessLabel(), "--label", "kran.ns="+m.ns, "-")
 	if err != nil {
-		return fmt.Errorf("%w: building the rootless-engine image failed: %s", ErrRuntimeUnavailable, buildFailure(err, out))
+		err = fmt.Errorf("%w: building the rootless-engine image failed: %s", ErrRuntimeUnavailable, buildFailure(err, out))
+		rootlessImg.failures++
+		rootlessImg.until, rootlessImg.last = m.now().Add(rootlessBackoff(rootlessImg.failures)), err
+		m.logf("container runtime: %v; built again in %s", err, rootlessBackoff(rootlessImg.failures))
+		return err
 	}
+	rootlessImg.failures, rootlessImg.until, rootlessImg.last = 0, time.Time{}, nil
 	m.logf("built %s in %s", tag, time.Since(start).Round(time.Second))
 	return nil
 }
