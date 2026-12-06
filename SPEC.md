@@ -3015,7 +3015,10 @@ cache, as an older target does.
   `golangci-lint`, `staticcheck`, `govulncheck`), or its env has
   `GOPROXY=off`, or its command is any program that is not a JS or Python
   tool nor a trivial command (`make`, a script: a repo's own scripts run `go`
-  inside), in a tree with a `go.sum` next to a `go.mod`; `go mod download` as
+  inside and set `GOPROXY=off` there, not in the job's env), a shell given a
+  script file (`bash .lkland-ship/remote-job.sh walls`, the `exec bash
+  "$d/job.sh"` that ends a placed job's boot line) included, while a
+  shell reading a command line is read as the commands in it, in a tree with a `go.sum` next to a `go.mod`; `go mod download` as
   the command needs none. `KRAN_GO_PREFLIGHT=0` in the job's env opts out,
   `=1` opts in. When the auto-detected Go setup above runs for a job whose
   `GOPROXY` is not `off`, the preflight is left out (the setup filled the

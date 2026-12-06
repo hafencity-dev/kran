@@ -102,9 +102,15 @@ var goPreflightTools = setOf("go", "gotestsum", "golangci-lint", "staticcheck", 
 // gets the check.
 var preflightSkip = setOf("cd", "echo", "ls", "cat", "git", "true", "false", "test", "[", "sleep", "printf", "pwd", "export", "set", "uv")
 
+// shellWords are the keywords of a shell script that split into "commands".
+var shellWords = setOf("if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac", "{", "}", "!", "[[", "function")
+
 // NeedsGoPreflight reports whether a job with argv and env gets the Go
 // module preflight, assuming its tree has go.sum files. KRAN_GO_PREFLIGHT=0
-// in the job's env opts out, =1 opts in. A job that installs modules itself
+// in the job's env opts out, =1 opts in. GOPROXY=off in the job's env is a
+// sign, but not the rule: a repo's own scripts set it inside the job
+// (lokalaise's wall-check.sh), so the job's argv says "Go" only as a Go
+// tool or as a program or script that may run one. A job that installs modules itself
 // (`go mod download`) needs none.
 func NeedsGoPreflight(argv []string, env map[string]string) bool {
 	switch env["KRAN_GO_PREFLIGHT"] {
@@ -129,7 +135,15 @@ func NeedsGoPreflight(argv []string, env map[string]string) bool {
 			return false
 		case goPreflightTools[prog]:
 			need = true
-		case jsTools[prog] || pyTools[prog] || preflightSkip[prog] || shells[prog]:
+		case shells[prog]:
+			// A shell given a script file (`bash .lkland-ship/remote-job.sh`,
+			// the tail of a placed job's boot line) runs what it cannot be
+			// read for: a repo's scripts run Go offline inside. A shell
+			// alone or with flags only reads a command line (split above).
+			if len(words) > 1 && !strings.HasPrefix(words[1], "-") {
+				need = true
+			}
+		case jsTools[prog] || pyTools[prog] || preflightSkip[prog] || shellWords[prog]:
 		default:
 			need = true
 		}

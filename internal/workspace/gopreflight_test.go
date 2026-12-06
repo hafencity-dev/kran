@@ -258,6 +258,10 @@ func TestGoPreflightOtherErrorsLeftToJob(t *testing.T) {
 	}
 }
 
+// lkCheckBoot is checkKranBoot's line of lokalaise's lk check (the boot of a
+// placed job: unpack the inputs, then run the job's script).
+const lkCheckBoot = `d=.lkcheck-in; if [ -e .git ] && [ ! -f .git/lkcheck-copy ]; then printf '\n@@lkcheck-infra %s\n' "refused"; exit 3; fi; rm -rf "$d" && mkdir "$d" && printf %s 'AAAA' | base64 -d | tar -xzf - -C "$d" && exec bash "$d/job.sh"`
+
 func TestNeedsGoPreflight(t *testing.T) {
 	cases := []struct {
 		argv []string
@@ -274,6 +278,16 @@ func TestNeedsGoPreflight(t *testing.T) {
 		{[]string{"go", "test"}, map[string]string{"KRAN_GO_PREFLIGHT": "0"}, false},
 		{[]string{"pnpm", "test"}, map[string]string{"KRAN_GO_PREFLIGHT": "1"}, true},
 		{nil, nil, false},
+		// Lokalaise's real commands (GOPROXY=off is set inside their scripts).
+		{[]string{"bash", "-c", "cd product/backend && GOFLAGS=-trimpath go test ./internal/store/ -run X"}, nil, true},
+		{[]string{"make", "walls"}, nil, true},
+		{[]string{"/bin/bash", ".lkland-ship/remote-job.sh", "walls"}, nil, true}, // the gate's walls job
+		{[]string{"bash", "-c", lkCheckBoot}, nil, true},                          // lk check's placed jobs (check_place.go checkKranBoot)
+		{[]string{"pnpm", "vitest", "run", "x"}, nil, false},
+		{[]string{"bash", "-c", "cd product/web && pnpm vitest run x"}, nil, false},
+		{[]string{"bash", "-lc", "pnpm i && pnpm build"}, nil, false},
+		{[]string{"bash"}, nil, false},
+		{[]string{"bash", "-c", "if [ -d x ]; then echo y; fi"}, nil, false},
 	}
 	for _, c := range cases {
 		if got := NeedsGoPreflight(c.argv, c.env); got != c.want {

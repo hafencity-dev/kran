@@ -788,3 +788,50 @@ func assertNoContainer(t *testing.T, te *testEnv, name string) {
 	}
 	t.Errorf("container %s still exists", name)
 }
+
+// A fake `go` baked into the test runner image: its offline calls pass while
+// /kran/cache/gomod/ok exists, an online call creates it and is logged.
+const fakeGoDockerfile = testRunnerDockerfile + `RUN printf '%s\n' '#!/bin/sh' \
+ 'c=/kran/cache/gomod' \
+ '[ "$1" = env ] && { echo "$c"; exit 0; }' \
+ '[ "$1" = version ] && exit 0' \
+ 'if [ "$GOPROXY" = off ]; then [ -e "$c/ok" ] && exit 0; echo "go: module lookup disabled by GOPROXY=off" >&2; exit 1; fi' \
+ 'mkdir -p "$c" && echo "fill $1 $2 proxy=$GOPROXY" >> "$c/log" && : > "$c/ok"' > /usr/local/bin/go && chmod +x /usr/local/bin/go
+`
+
+// TestContainerGoPreflight runs the Go module preflight through a real
+// container job: the wrapper keeps the command's exit code, the check runs
+// inside the job's own container (busybox tools here), fills a cache that
+// was emptied between two jobs, and stays silent on a warm one.
+func TestContainerGoPreflight(t *testing.T) {
+	te := newContainerEnv(t, runtime.GOOS != "linux", func(_ *Options, tun *tunables) { tun.runnerDockerfile = fakeGoDockerfile })
+	files := map[string]string{"sub/f.txt": "x\n", "mod/go.sum": "x\n", "mod/go.mod": "module m\n"}
+	ref, err := te.m.AcquireSlot(context.Background(), testRepo, "wt", proto.RuntimeContainer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	te.commit(ref, testRepo, files)
+	job := func(script string) (proto.Exit, string) {
+		// `go` in the command makes it a Go job; the work follows it.
+		p := te.startCtr(ref, sh("go version; "+script), withEnv("GOPROXY", "off"))
+		exit := waitExit(t, p, 120*time.Second)
+		out, errOut := output(t, p)
+		return exit, out + errOut
+	}
+	exit, out := job(`echo "args-ok"; exit 5`)
+	if exit.Code != 5 || !strings.Contains(out, "args-ok") || !strings.Contains(out, "filled the cache for 1 module") {
+		t.Fatalf("first job (exit %+v): %s", exit, out)
+	}
+	// Warm: silent.
+	if exit, out = job(`cat /kran/cache/gomod/log`); exit.Code != 0 || strings.Contains(out, "kran: go module preflight") || strings.Count(out, "fill mod download") != 1 {
+		t.Fatalf("warm job (exit %+v): %s", exit, out)
+	}
+	// A trim empties the cache: the next job fills it again, with the node's
+	// default proxy (the job's own is off).
+	if exit, out = job(`rm -f /kran/cache/gomod/ok /kran/cache/gomod/log`); exit.Code != 0 {
+		t.Fatalf("trim job: %+v %s", exit, out)
+	}
+	if exit, out = job(`cat /kran/cache/gomod/log`); exit.Code != 0 || !strings.Contains(out, "filled the cache for 1 module") || !strings.Contains(out, "fill mod download proxy=\n") {
+		t.Fatalf("job after the trim (exit %+v): %s", exit, out)
+	}
+}
