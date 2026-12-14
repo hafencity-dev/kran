@@ -52,9 +52,10 @@ type dockerEnv struct {
 	ready   bool              // volumes and image verified
 	sockGID int               // group of /var/run/docker.sock inside the Docker host
 	syncBin string            // kran binary path inside the sync container
-	syncAt  time.Time         // when the sync helper was last seen running with syncBin
-	volDirs map[string]string // volume name → its directory on the Docker host
-	volBorn map[string]string // volume name → CreatedAt when prepareVolumes set it up
+	syncAt     time.Time         // when the sync helper was last seen running with syncBin
+	volDirs    map[string]string // volume name → its directory on the Docker host
+	volBorn    map[string]string // volume name → CreatedAt when prepareVolumes set it up
+	volCheckAt time.Time         // when volumesIntact last verified volBorn
 	// The access check (checkAccessLocked): its key, its verdict ("" =
 	// a job can write its workspace and use the Docker socket) and when it
 	// ran.
@@ -74,6 +75,12 @@ type dockerEnv struct {
 // side effects, which re-checks and retries (volumeRun).
 const syncRecheck = time.Minute
 
+// volRecheck: how often verified Docker volumes are re-checked via the Engine
+// API. Avoiding 2-3 synchronous HTTP GETs under dk.mu on every AcquireSlot,
+// Diff, Commit, and Start eliminates readiness serialization on the hot path
+// while still detecting external `docker volume rm` within 30s (or on error).
+const volRecheck = 30 * time.Second
+
 // sameDocker reports whether two probes found the same Docker daemon, so
 // what was verified on the first still holds.
 func sameDocker(a, b *dockerEnv) bool {
@@ -91,11 +98,20 @@ func (dk *dockerEnv) inherit(old *dockerEnv) {
 	}
 	old.mu.Lock()
 	ready, gid, bin, at, dirs := old.ready, old.sockGID, old.syncBin, old.syncAt, old.volDirs
+	vcheck := old.volCheckAt
+	var vborn map[string]string
+	if len(old.volBorn) > 0 {
+		vborn = make(map[string]string, len(old.volBorn))
+		for k, v := range old.volBorn {
+			vborn[k] = v
+		}
+	}
 	akey, awhy, aat := old.accessKey, old.accessWhy, old.accessAt
 	ids, conv := old.cpuIDs, old.cpuConv
 	old.mu.Unlock()
 	dk.mu.Lock()
 	dk.ready, dk.sockGID, dk.syncBin, dk.syncAt, dk.volDirs = ready, gid, bin, at, dirs
+	dk.volBorn, dk.volCheckAt = vborn, vcheck
 	dk.accessKey, dk.accessWhy, dk.accessAt = akey, awhy, aat
 	dk.cpuIDs, dk.cpuConv = ids, conv
 	dk.mu.Unlock()
@@ -339,12 +355,16 @@ func (m *manager) ensureContainerReady(ctx context.Context, onPhase func(proto.P
 	}
 	dk.mu.Lock()
 	defer dk.mu.Unlock()
-	if dk.ready && !volumesIntact(ctx, dk) {
-		// Removed or recreated behind kran's back (docker volume rm, a
-		// prune, a cleanup): Docker recreates a missing named volume empty,
-		// without the directories every job mounts from it.
-		m.logf("container runtime: a kran volume was removed or recreated; setting the volumes up again")
-		dk.ready = false
+	if dk.ready && m.now().Sub(dk.volCheckAt) >= volRecheck {
+		if !volumesIntact(ctx, dk) {
+			// Removed or recreated behind kran's back (docker volume rm, a
+			// prune, a cleanup): Docker recreates a missing named volume empty,
+			// without the directories every job mounts from it.
+			m.logf("container runtime: a kran volume was removed or recreated; setting the volumes up again")
+			dk.ready = false
+		} else {
+			dk.volCheckAt = m.now()
+		}
 	}
 	if !dk.ready {
 		if err := m.ensureImage(ctx, dk, onPhase); err != nil {
@@ -354,6 +374,7 @@ func (m *manager) ensureContainerReady(ctx context.Context, onPhase func(proto.P
 			return err
 		}
 		dk.ready = true
+		dk.volCheckAt = m.now()
 	}
 	if m.useVolume() {
 		if err := m.ensureSync(ctx, dk); err != nil {

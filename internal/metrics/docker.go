@@ -23,7 +23,16 @@ const (
 	dockerStatsEvery = 5 * time.Second  // docker stats is ~2 s of work in the VM; never more often
 	dockerInfoEvery  = 60 * time.Second // capacity changes only when the VM is reconfigured
 	dockerStatsFresh = 15 * time.Second
-	dockerCtxEvery   = 10 * time.Minute // the CLI's context (endpoint) rarely changes
+	// dockerStatsMaxAge keeps VM CPUBusy/MemAvailable valid across stressed
+	// probe pacing (stressedProbeEvery = 30s + 15s grace) instead of resetting
+	// to 0% CPU / 100% free memory half the time under stress.
+	dockerStatsMaxAge = stressedProbeEvery + dockerStatsFresh
+	// dockerStatsFadeOut linearly decays resting-container lending from 100% at
+	// dockerStatsFresh (15s) to 0% at dockerStatsFadeOut (90s), avoiding an
+	// abrupt cliff under 30s stressed pacing while tightening conservatively as
+	// readings age.
+	dockerStatsFadeOut = 3 * stressedProbeEvery
+	dockerCtxEvery     = 10 * time.Minute // the CLI's context (endpoint) rarely changes
 	// dockerFailuresToDown consecutive failed probes make a reachable
 	// engine count as gone: one probe killed by its timeout on an
 	// overloaded machine proves nothing.
@@ -409,7 +418,7 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 		return proto.RuntimeMetrics{CPUBusy: host.CPUBusy, MemAvailable: min(host.MemAvailable, d.info.MemTotal)}, true, ""
 	}
 	rm = proto.RuntimeMetrics{MemAvailable: d.info.MemTotal}
-	if !d.statsAt.IsZero() && host.Time.Sub(d.statsAt) <= dockerStatsFresh {
+	if !d.statsAt.IsZero() && host.Time.Sub(d.statsAt) <= dockerStatsMaxAge {
 		rm.CPUBusy = clamp01(d.cpus / float64(d.info.CPUs))
 		rm.MemAvailable = max(0, d.info.MemTotal-d.memUsed)
 	}
@@ -423,22 +432,31 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 	// stressed machine reads every 30 s, up to 2 min after a failed read;
 	// review O1). What they hold stands for othersStaleKeep after the last
 	// read, marked with its age; past that it is not reported, and all of
-	// their peaks count as memory they may take. What they give back is
-	// judged by readings: on a stale read, nothing.
+	// their peaks count as memory they may take. What they give back stays
+	// full until dockerStatsFresh (15s), then decays linearly to 0 by
+	// dockerStatsFadeOut (90s) so 30s stress pacing never causes a 0% cliff
+	// while older readings still grow progressively more conservative.
 	if !d.othersAt.IsZero() {
 		age := host.Time.Sub(d.othersAt)
 		fresh, held := age <= dockerStatsFresh, age <= othersStaleKeep
+		lendScale := 0.0
+		switch {
+		case age <= dockerStatsFresh:
+			lendScale = 1.0
+		case age < dockerStatsFadeOut:
+			lendScale = float64(dockerStatsFadeOut-age) / float64(dockerStatsFadeOut-dockerStatsFresh)
+		}
 		rm.OthersBooked = d.othersBooked
 		if !fresh {
 			rm.OthersAgeS = int64(age / time.Second)
 		}
-		if fresh {
-			rm.OthersLent = d.othersLent
-			rm.OthersLentMeasured = max(d.othersLent, d.othersLentMeasured)
+		if lendScale > 0 {
+			rm.OthersLent = int64(float64(d.othersLent) * lendScale)
+			rm.OthersLentMeasured = int64(float64(max(d.othersLent, d.othersLentMeasured)) * lendScale)
 		}
 		if held {
 			rm.OthersUsed = d.othersUsed
-			if d.statsAt.IsZero() || host.Time.Sub(d.statsAt) > dockerStatsFresh {
+			if d.statsAt.IsZero() || host.Time.Sub(d.statsAt) > dockerStatsMaxAge {
 				// The scheduler takes what they may still take, their
 				// count less what they hold, off this figure: what they
 				// hold must be off it too, or a stale read would promise
@@ -447,8 +465,10 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 			}
 		}
 		for _, o := range d.othersList {
-			if !fresh {
+			if lendScale <= 0 {
 				o.Lends, o.Kept = 0, false
+			} else if lendScale < 1 {
+				o.Lends = int64(float64(o.Lends) * lendScale)
 			}
 			if !held {
 				o.Used = 0

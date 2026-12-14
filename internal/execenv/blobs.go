@@ -170,12 +170,16 @@ func (b *blobStore) trim(limit int64) (int, error) {
 // returns the blobs and bytes removed. dry removes nothing and counts what
 // trim would remove. Blobs used after keepAfter stay (a sync may commit
 // them soon); the zero time keeps none.
+//
+// Enumeration and sorting run outside trimMu so concurrent Diff/Commit syncs
+// across all repos are not stalled by a directory walk; trimMu.Lock is held
+// only for the final unlink loop (with an mtime re-check against walkStart
+// and keepAfter so blobs touched by concurrent syncs are never deleted).
 func (b *blobStore) trimTo(limit int64, dry bool, keepAfter time.Time) (int, int64, error) {
 	if limit <= 0 {
 		return 0, 0, nil
 	}
-	b.trimMu.Lock()
-	defer b.trimMu.Unlock()
+	walkStart := time.Now()
 	blobs, total := b.list()
 	if !dry {
 		b.total.Store(total)
@@ -185,6 +189,21 @@ func (b *blobStore) trimTo(limit int64, dry bool, keepAfter time.Time) (int, int
 	}
 	sort.Slice(blobs, func(i, j int) bool { return blobs[i].mtime.Before(blobs[j].mtime) })
 	target := limit / 10 * 9
+	if dry {
+		n := 0
+		var freed int64
+		for _, bl := range blobs {
+			if total <= target || (!keepAfter.IsZero() && bl.mtime.After(keepAfter)) {
+				break
+			}
+			total -= bl.size
+			freed += bl.size
+			n++
+		}
+		return n, freed, nil
+	}
+	b.trimMu.Lock()
+	defer b.trimMu.Unlock()
 	n := 0
 	var freed int64
 	var errs []error
@@ -192,19 +211,26 @@ func (b *blobStore) trimTo(limit int64, dry bool, keepAfter time.Time) (int, int
 		if total <= target || (!keepAfter.IsZero() && bl.mtime.After(keepAfter)) {
 			break
 		}
-		if !dry {
-			if err := os.Remove(bl.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, err)
+		// Re-check mtime under lock: if a concurrent Diff/PutBlob touched this
+		// blob after walkStart (or after keepAfter), keep it.
+		if fi, err := os.Stat(bl.path); err == nil {
+			mt := fi.ModTime()
+			if mt.After(walkStart) || (!keepAfter.IsZero() && mt.After(keepAfter)) {
 				continue
 			}
+		} else if errors.Is(err, fs.ErrNotExist) {
+			total -= bl.size
+			continue
+		}
+		if err := os.Remove(bl.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+			continue
 		}
 		total -= bl.size
 		freed += bl.size
 		n++
 	}
-	if !dry {
-		b.total.Store(total)
-	}
+	b.total.Store(max(int64(0), total))
 	return n, freed, errors.Join(errs...)
 }
 

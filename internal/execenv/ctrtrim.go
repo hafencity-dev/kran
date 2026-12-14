@@ -40,7 +40,7 @@ const cacheTrimEvery = time.Hour
 // the same pause makes room for one.
 const (
 	cacheStarveAfter = 15 * time.Minute
-	cachePauseMax    = 15 * time.Minute
+	cachePauseMax    = 5 * time.Minute
 	// cacheOverBudgetAfter spaces the full passes that only the budget asks
 	// for (a pause costs new container jobs up to cachePauseMax).
 	cacheOverBudgetAfter = 6 * time.Hour
@@ -450,6 +450,11 @@ func (m *manager) budgetStarvedLocked(now time.Time) (used, budget int64, ok boo
 		return 0, 0, false
 	}
 	if r.Scanned && r.After-r.Deletable >= r.Budget*8/10 {
+		return 0, 0, false
+	}
+	// If disk space is measured fresh and comfortably above 2x reserve, do not
+	// black out incoming container jobs solely to enforce cache budget.
+	if m.ct.diskTotal > 0 && now.Sub(m.ct.diskAt) <= 2*volumeDiskEvery && m.ct.diskFree >= 2*m.reserveFor(m.ct.diskTotal) {
 		return 0, 0, false
 	}
 	return r.After, r.Budget, true

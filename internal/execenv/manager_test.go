@@ -1136,3 +1136,29 @@ func TestAttachUnreadableSpecIsNotUnknown(t *testing.T) {
 		t.Fatalf("corrupt spec.json misclassified as ErrUnknownJob: %v", err)
 	}
 }
+
+// Verify that blobStore.trimTo walks/sorts outside trimMu.Lock so dry runs
+// and below-limit checks never stall concurrent Diff/Commit readers holding
+// trimMu.RLock.
+func TestBlobTrimWalkDoesNotBlockReaders(t *testing.T) {
+	te := newTestEnv(t)
+	c := strings.Repeat("z", 1024)
+	if err := te.m.PutBlob(context.Background(), hashOf(c), int64(len(c)), strings.NewReader(c)); err != nil {
+		t.Fatal(err)
+	}
+	te.m.blobs.trimMu.RLock()
+	defer te.m.blobs.trimMu.RUnlock()
+	// Both dry trim and below-limit trim must finish immediately without
+	// blocking on the active RLock.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		te.m.blobs.trimTo(100, true, time.Time{})
+		te.m.blobs.trimTo(1<<20, false, time.Time{})
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("trimTo blocked on active trimMu.RLock during unlocked walk/dry pass")
+	}
+}

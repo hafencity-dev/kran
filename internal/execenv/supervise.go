@@ -1290,10 +1290,9 @@ func (s *supervisor) docker(args ...string) ([]byte, error) {
 
 // dockerFinishCallMax bounds each docker call of a step's end (a var:
 // tests shorten it): a hung engine must never hang a job's end (review
-// F-9). A step's end is then at most 4 calls, the attach record's read
-// (attachReadMax) and, at the job's end, the stop (jobCtrEndBudget, the
-// other jobs' records within it): 4 x 20 s + 10 s + 45 s + 10 s = 145 s.
-var dockerFinishCallMax = 20 * time.Second
+// F-9). Kept tight (10s) so slot and scheduler allocation release is never
+// stalled for minutes on teardown.
+var dockerFinishCallMax = 10 * time.Second
 
 // dockerBounded is docker within dockerFinishCallMax; the CLI is killed at
 // the bound.

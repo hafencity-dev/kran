@@ -274,8 +274,9 @@ func TestStaleFiguresAreKeptForABoundedTime(t *testing.T) {
 	}{
 		{"fresh", 0, given, held, total - held, 0},
 		{"still fresh", dockerStatsFresh, given, held, total - held, 0},
-		{"just stale", dockerStatsFresh + time.Second, 0, held, total - held, 16},
-		{"a minute", time.Minute, 0, held, total - held, 60},
+		{"stressed cadence (30s) decays smoothly instead of 0% cliff", 30 * time.Second, int64(float64(given) * float64(dockerStatsFadeOut-30*time.Second) / float64(dockerStatsFadeOut-dockerStatsFresh)), held, total - held, 30},
+		{"a minute", time.Minute, int64(float64(given) * float64(dockerStatsFadeOut-time.Minute) / float64(dockerStatsFadeOut-dockerStatsFresh)), held, total - held, 60},
+		{"faded out", dockerStatsFadeOut, 0, held, total - held, 90},
 		{"at the bound", othersStaleKeep, 0, held, total - held, 180},
 		{"past it", othersStaleKeep + time.Second, 0, 0, total, 181},
 	} {
