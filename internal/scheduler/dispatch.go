@@ -468,6 +468,19 @@ func (j *sjob) shapeKey() string {
 	// What an accept rule or a held room judges (SPEC §6.11, §6.12): two
 	// jobs that differ there may get different verdicts on one machine.
 	fmt.Fprintf(&b, "|%s:%s", j.accept.Owner.Kind, j.accept.Owner.ID)
+	// Eligibility flags omitted from earlier versions: --needs, under-reserve
+	// capability, no-docker, local-only fallback, --no-fallback after reject,
+	// and ResultOnly.
+	fmt.Fprintf(&b, "|el:%t:%t:%t:%s:%t:%t:%t",
+		j.req.UnderReserveOK, j.req.NoDocker, j.originOnlyNow, j.originFailure,
+		j.noFallback, j.rejects > 0, j.est.ResultOnly)
+	if len(j.req.Needs) > 0 {
+		needs := append([]string(nil), j.req.Needs...)
+		sort.Strings(needs)
+		for _, nd := range needs {
+			b.WriteString("|n:" + nd)
+		}
+	}
 	// The repository: its workspace slots on a node may be full while
 	// another repository's are not (SPEC §6.7).
 	b.WriteString("|r:" + j.repo)

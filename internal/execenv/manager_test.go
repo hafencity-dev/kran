@@ -1108,3 +1108,31 @@ func TestGoPreflightRefillsAfterTrimDespiteOriginSetup(t *testing.T) {
 		t.Fatalf("opt-out ignored: %q", out)
 	}
 }
+
+// Attach must only return ErrUnknownJob when the job genuinely does not exist
+// on disk; a corrupt or unreadable spec.json is uncertain evidence and must
+// NOT be misclassified as ErrUnknownJob (which would let job.cancel claim
+// Released: true and authorize duplicate execution).
+func TestAttachUnreadableSpecIsNotUnknown(t *testing.T) {
+	te := newTestEnv(t)
+	// Missing job -> ErrUnknownJob.
+	if _, err := te.m.Attach(context.Background(), "0jabsent001"); !errors.Is(err, ErrUnknownJob) {
+		t.Fatalf("missing job err = %v, want ErrUnknownJob", err)
+	}
+	// Corrupt spec.json -> must NOT wrap ErrUnknownJob.
+	id := "0jcorrupt01"
+	dir := te.m.l.job(id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, fileSpec), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := te.m.Attach(context.Background(), id)
+	if err == nil {
+		t.Fatal("expected error for corrupt spec.json")
+	}
+	if errors.Is(err, ErrUnknownJob) {
+		t.Fatalf("corrupt spec.json misclassified as ErrUnknownJob: %v", err)
+	}
+}

@@ -669,6 +669,7 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 		}
 	}
 	j.requeued = true
+	j.shape = ""
 	j.t = newTicket(jobID)
 	if !s.canStillRun(j, now) {
 		delete(s.jobs, jobID)

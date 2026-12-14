@@ -994,7 +994,12 @@ func (m *manager) Attach(ctx context.Context, jobID string) (Process, error) {
 	dir := m.l.job(jobID)
 	var spec superSpec
 	if err := readJSON(filepath.Join(dir, fileSpec), &spec); err != nil {
-		return nil, fmt.Errorf("%w %s on %s", ErrUnknownJob, jobID, m.opts.NodeName)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w %s on %s", ErrUnknownJob, jobID, m.opts.NodeName)
+		}
+		// Unreadable or corrupt spec.json is uncertain evidence, not absence:
+		// callers must not treat it as ErrUnknownJob and rerun elsewhere.
+		return nil, fmt.Errorf("read job %s spec on %s: %w", jobID, m.opts.NodeName, err)
 	}
 	m.jobsMu.Lock()
 	if js, ok := m.jobs[jobID]; ok {

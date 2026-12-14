@@ -118,3 +118,53 @@ func TestNeedsLoopbackRefusalFromAHangingOrigin(t *testing.T) {
 		t.Fatalf("%+v", pl)
 	}
 }
+
+// Regression test for shapeKey() memoization: a queued job with --needs
+// loopback-refusal that cannot fit on a hanging node must NOT poison the memo
+// cache for a subsequent queued job with identical resource shape but without
+// that need (and likewise for UnderReserveOK).
+func TestShapeKeyDistinguishesNeedsAndUnderReserve(t *testing.T) {
+	clk := &fakeClock{t0}
+	g := self(gx10(t0))
+	g.LoopbackRefusal = &proto.LoopbackRefusal{State: proto.LoopbackOK}
+	// Exhaust gx10 memory so jobs must go to pc (hanging).
+	g.Metrics.MemAvailable = 9 * gib // 1 GiB free above 8 GiB reserve
+	pc := hangingPC()
+	pc.Status = proto.NodeDraining
+	s := newTestSched(t, clk, g, pc)
+
+	// Queue two jobs with identical CPU/Mem/Duration/Repo while pc is draining:
+	// j1 requires loopback-refusal, j2 does not.
+	tk1 := s.Submit(newJob("j1-needs", "a", 2, 4*gib, 60, withReq(needsRefusal)))
+	tk2 := s.Submit(newJob("j2-plain", "a", 2, 4*gib, 60))
+	pending(t, tk1)
+	pending(t, tk2)
+
+	// Bring pc online: j1 still cannot fit (pc hangs), so memo caches j1's shape.
+	// j2 has no --needs and MUST be placed on pc in the same dispatch pass.
+	pc.Status = proto.NodeOnline
+	s.UpdateNode(pc)
+	pending(t, tk1)
+	if pl := placed(t, tk2); pl.Node != "pc" {
+		t.Fatalf("j2-plain should be placed on pc despite j1-needs ahead of it: %+v", pl)
+	}
+
+	// Same check for UnderReserveOK on origin: two small --local jobs where
+	// the first lacks UnderReserveOK (cannot fit under reserve) and the second
+	// sets UnderReserveOK (CAN fit under reserve).
+	g.Metrics.MemAvailable = 7 * gib // 1 GiB below 8 GiB reserve (4 GiB free under half-reserve)
+	s.UpdateNode(g)
+	u1 := s.Submit(newJob("u1-no-under", "a", 1, 1*gib, 60, withReq(func(r *proto.Requirements) {
+		r.Prefer = proto.PreferLocal
+		r.OriginOnly = true
+	})))
+	u2 := s.Submit(newJob("u2-under-ok", "a", 1, 1*gib, 60, withReq(func(r *proto.Requirements) {
+		r.Prefer = proto.PreferLocal
+		r.OriginOnly = true
+		r.UnderReserveOK = true
+	})))
+	pending(t, u1)
+	if pl := placed(t, u2); !pl.Local || !pl.UnderReserve {
+		t.Fatalf("u2-under-ok should be placed under reserve despite u1 ahead of it: %+v", pl)
+	}
+}

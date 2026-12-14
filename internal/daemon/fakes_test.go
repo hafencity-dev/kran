@@ -582,6 +582,7 @@ type fakeExec struct {
 	slots       map[string]bool
 	procs       map[string]*fakeProc
 	startErr    error
+	attachErr   error
 	acquireGate chan struct{} // AcquireSlot blocks until closed (nil = no wait)
 	// cachePause: AcquireSlot refuses a request not marked as of the held
 	// class with the node's pause for its caches (execenv.ErrCachePause);
@@ -958,6 +959,9 @@ func (x *fakeExec) Attach(ctx context.Context, id string) (execenv.Process, erro
 	x.handedOver.Store(false)
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if x.attachErr != nil {
+		return nil, x.attachErr
+	}
 	p, ok := x.procs[id]
 	if !ok {
 		return nil, fmt.Errorf("%w %s", execenv.ErrUnknownJob, id)

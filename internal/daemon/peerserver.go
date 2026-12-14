@@ -318,6 +318,52 @@ func (t *targetSide) begin(id, origin string, usesSlot bool) (*tjob, error) {
 	return j, nil
 }
 
+// beginStart atomically validates the reservation, requires a committed slot,
+// prevents concurrent duplicate job.start RPCs, increments busy/slotOps, and
+// installs j.starting under a single t.mu critical section so a concurrent
+// job.cancel can never observe j.starting == nil and return Released: true
+// while job.start proceeds to Exec.Start.
+func (t *targetSide) beginStart(id, origin string) (*tjob, *proto.SlotRef, func(), error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	j := t.jobs[id]
+	if h, ok := t.holdEnded[id]; ok && (j == nil || j.canceled) {
+		return nil, nil, nil, &peerError{Code: codeBusy, Msg: fmt.Sprintf("%s: %s", t.d.self, h.why)}
+	}
+	if j == nil || (j.ended && !j.started && j.Origin == origin) {
+		return nil, nil, nil, &peerError{Code: codeNoReservation, Msg: fmt.Sprintf("%s holds no reservation for job %s (it expired or was released)", t.d.self, id)}
+	}
+	if j.ended || j.Origin != origin {
+		return nil, nil, nil, &peerError{Code: codeUnknownJob, Msg: fmt.Sprintf("%s holds no reservation for job %s (it expired or was released)", t.d.self, id)}
+	}
+	if j.started {
+		return nil, nil, nil, &peerError{Code: codeJobStarted, Msg: fmt.Sprintf("job %s already started on %s", id, t.d.self)}
+	}
+	if j.canceled {
+		return nil, nil, nil, &peerError{Code: codeUnknownJob, Msg: fmt.Sprintf("job %s was canceled on %s", id, t.d.self)}
+	}
+	if j.Slot == nil {
+		return nil, nil, nil, &peerError{Code: codeBadRequest, Msg: "job.start before slot.commit"}
+	}
+	if j.starting != nil {
+		return nil, nil, nil, &peerError{Code: codeBusy, Msg: fmt.Sprintf("job %s is already starting on %s", id, t.d.self)}
+	}
+	slot := *j.Slot
+	ch := make(chan struct{})
+	j.busy++
+	j.slotOps++
+	j.starting = ch
+	startDone := sync.OnceFunc(func() {
+		t.mu.Lock()
+		if j.starting == ch {
+			j.starting = nil
+		}
+		close(ch)
+		t.mu.Unlock()
+	})
+	return j, &slot, startDone, nil
+}
+
 func (t *targetSide) end(j *tjob, usesSlot bool) {
 	t.mu.Lock()
 	j.busy--
@@ -656,22 +702,14 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		pc.fail(codeBadRequest, "malformed job.start")
 		return
 	}
-	j, err := t.begin(req.JobID, ps.name(), true)
+	j, slot, startDone, err := t.beginStart(req.JobID, ps.name())
 	if err != nil {
 		failPeer(pc, err)
 		return
 	}
-	t.mu.Lock()
-	slot := j.Slot
-	if slot != nil {
-		j.starting = make(chan struct{})
-	}
-	t.mu.Unlock()
-	if slot == nil {
-		t.end(j, true)
-		pc.fail(codeBadRequest, "job.start before slot.commit")
-		return
-	}
+	// Installed immediately so every refusal/early-return path closes and
+	// clears j.starting before returning (attaches and cancels wait on it).
+	defer startDone()
 	// The accept rule once more, from the spec the job runs with (SPEC
 	// §6.11): whatever admit was told.
 	if why := t.d.refusesGuest(ps.name(), true, proto.AcceptJob{Node: b.Spec.Req.Node, Labels: b.Spec.Labels, Owner: b.Spec.Owner}); why != "" {
@@ -689,14 +727,6 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		pc.fail(codeRefused, "%s", why)
 		return
 	}
-	// Attaches and cancels wait for the outcome (see handleJobCancel).
-	startDone := sync.OnceFunc(func() {
-		t.mu.Lock()
-		close(j.starting)
-		j.starting = nil
-		t.mu.Unlock()
-	})
-	defer startDone()
 	b.Spec.ID = j.ID
 	// This machine's accept.env_allow (SPEC §6.5): forwarded names it does
 	// not list stay out of the job, whatever the origin's filter let
@@ -728,6 +758,21 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		t.mu.Unlock()
 		t.d.publishSelf()
 		pc.fail(codeBusy, "%s", why)
+		return
+	}
+	if t.beforeExecStart != nil {
+		t.beforeExecStart(j.ID)
+	}
+	// Re-check cancellation right before handing off to Exec.Start: if a
+	// concurrent job.cancel arrived after beginStart (e.g. during waitVictims),
+	// abort cleanly without spawning the process.
+	t.mu.Lock()
+	alreadyCanceled := j.canceled
+	t.mu.Unlock()
+	if alreadyCanceled {
+		t.end(j, true)
+		startDone()
+		pc.fail(codeUnknownJob, "job %s was canceled on %s", j.ID, t.d.self)
 		return
 	}
 	sample := t.d.deps.Prober.Sample()
@@ -894,6 +939,13 @@ func (t *targetSide) handleJobCancel(ps *peerSession, pc *peerConn, req rawPeerR
 			if err == nil {
 				proc.Signal("TERM")
 				pc.respond(jobCancelResult{Started: true})
+				return
+			}
+			if !errors.Is(err, execenv.ErrUnknownJob) {
+				// Uncertain evidence (I/O error, unreadable spec, timeout):
+				// never return Released: true, which would authorize running
+				// the job elsewhere.
+				pc.fail(codeInternal, "%s could not verify job %s: %v", t.d.self, req.JobID, err)
 				return
 			}
 		}

@@ -307,3 +307,158 @@ func TestRestartedOriginStopsJobStillInSetup(t *testing.T) {
 	}
 	waitFor(t, 5*time.Second, "b clean", func() bool { return len(b.exec.Active()) == 0 && b.exec.heldSlots() == 0 })
 }
+
+// When no in-memory reservation exists on the target and Exec.Attach fails
+// with an I/O or unreadable-spec error (not ErrUnknownJob), job.cancel must
+// NOT claim Released: true (which would authorize duplicate execution).
+func TestCancelOnAttachIOErrorDoesNotRelease(t *testing.T) {
+	_, a, b := twoNodes(t)
+	b.exec.mu.Lock()
+	b.exec.attachErr = errors.New("EIO reading spec.json")
+	b.exec.mu.Unlock()
+
+	sess, err := a.daemon().peers.session("b")
+	if err != nil {
+		t.Fatalf("session from a to b: %v", err)
+	}
+	ctx, cancel := testContext(5 * time.Second)
+	defer cancel()
+	var res jobCancelResult
+	err = peerOneShot(ctx, sess, proto.PeerJobCancel, "0jmissing99", nil, &res)
+	if err == nil {
+		t.Fatalf("expected error on unreadable Attach, got success %+v", res)
+	}
+	if res.Released {
+		t.Fatalf("Released=true on unreadable Attach would authorize duplicate execution")
+	}
+}
+
+// An early refusal in handleJobStart (e.g. accept.refuse checked against the
+// final JobSpec) must still close and clear j.starting so a subsequent cancel
+// does not block waiting for an orphaned start channel.
+func TestStartRefusalClearsStartingChannel(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	b.cfg.Accept.Rule.Refuse = []string{"deny=yes"}
+	b.start()
+	a.start()
+	c.waitOnline("a", "b")
+
+	sess, err := a.daemon().peers.session("b")
+	if err != nil {
+		t.Fatalf("session from a to b: %v", err)
+	}
+	ctx, cancel := testContext(10 * time.Second)
+	defer cancel()
+	jid := "0jrefuse01"
+	if err := peerOneShot(ctx, sess, proto.PeerAdmit, jid, admitBody{
+		Origin: "a", Alloc: proto.Resources{CPUs: 1, Mem: 128 << 20},
+		Runtime: proto.RuntimeNative, RepoID: "repo1", Facts: true,
+	}, nil); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	var acq slotAcquireReply
+	if err := peerOneShot(ctx, sess, proto.PeerSlotAcquire, jid, slotAcquireBody{
+		RepoID: "repo1", Runtime: proto.RuntimeNative,
+	}, &acq); err != nil {
+		t.Fatalf("slot.acquire: %v", err)
+	}
+	// Send job.start with the refused label; handleJobStart refuses it early.
+	err = peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
+		Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}, Labels: map[string]string{"deny": "yes"}},
+	}, nil)
+	if peerCode(err) != codeRefused {
+		t.Fatalf("start err = %v (code %q), want codeRefused", err, peerCode(err))
+	}
+	// Now cancel must return Released immediately (not hang waiting on j.starting!).
+	cctx, ccancel := context.WithTimeout(ctx, 2*time.Second)
+	defer ccancel()
+	var cres jobCancelResult
+	if err := peerOneShot(cctx, sess, proto.PeerJobCancel, jid, nil, &cres); err != nil {
+		t.Fatalf("cancel after start refusal failed/hung: %v", err)
+	}
+	if !cres.Released || cres.Started {
+		t.Fatalf("cancel result = %+v, want Released=true Started=false", cres)
+	}
+}
+
+// Deterministic barrier test for the start/cancel linearization window:
+// when job.cancel arrives after handleJobStart has acquired the reservation
+// (beginStart) and before Exec.Start runs, cancel waits for startDone,
+// handleJobStart sees j.canceled and aborts WITHOUT calling Exec.Start, and
+// cancel returns Released=true (never authorizing duplicate execution).
+func TestCancelBetweenBeginStartAndExecStartNeverRunsDuplicate(t *testing.T) {
+	_, a, b := twoNodes(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	b.daemon().target.beforeExecStart = func(id string) {
+		close(entered)
+		<-release
+	}
+	sess, err := a.daemon().peers.session("b")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	ctx, cancel := testContext(10 * time.Second)
+	defer cancel()
+	jid := "0jrace0001"
+	if err := peerOneShot(ctx, sess, proto.PeerAdmit, jid, admitBody{
+		Origin: "a", Alloc: proto.Resources{CPUs: 1, Mem: 128 << 20},
+		Runtime: proto.RuntimeNative, RepoID: "repo1",
+	}, nil); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	var acq slotAcquireReply
+	if err := peerOneShot(ctx, sess, proto.PeerSlotAcquire, jid, slotAcquireBody{
+		RepoID: "repo1", Runtime: proto.RuntimeNative,
+	}, &acq); err != nil {
+		t.Fatalf("slot.acquire: %v", err)
+	}
+
+	startErrCh := make(chan error, 1)
+	go func() {
+		startErrCh <- peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
+			Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+		}, nil)
+	}()
+	<-entered
+
+	cancelResCh := make(chan jobCancelResult, 1)
+	cancelErrCh := make(chan error, 1)
+	go func() {
+		var r jobCancelResult
+		e := peerOneShot(ctx, sess, proto.PeerJobCancel, jid, nil, &r)
+		cancelResCh <- r
+		cancelErrCh <- e
+	}()
+	// Give cancel time to reach targetSide.handleJobCancel and block on j.starting.
+	waitFor(t, 3*time.Second, "j.canceled set while start paused", func() bool {
+		bt := b.daemon().target
+		bt.mu.Lock()
+		defer bt.mu.Unlock()
+		j := bt.jobs[jid]
+		return j != nil && j.canceled && j.starting != nil
+	})
+	// Cancel must NOT have returned Released: true yet while start is in flight!
+	select {
+	case r := <-cancelResCh:
+		t.Fatalf("cancel returned prematurely before start finished: %+v", r)
+	default:
+	}
+
+	close(release)
+	if err := <-cancelErrCh; err != nil {
+		t.Fatalf("cancel err: %v", err)
+	}
+	cres := <-cancelResCh
+	if !cres.Released || cres.Started {
+		t.Fatalf("cancel result = %+v, want Released=true Started=false", cres)
+	}
+	if err := <-startErrCh; err == nil {
+		t.Fatalf("expected job.start to fail after cancel, got nil")
+	}
+	if n, _, _ := b.exec.counts(); n != 0 {
+		t.Fatalf("Exec.Start was called %d times after cancel returned Released=true!", n)
+	}
+	waitFor(t, 3*time.Second, "slot released", func() bool { return b.exec.heldSlots() == 0 })
+}

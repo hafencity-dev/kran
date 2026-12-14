@@ -44,6 +44,10 @@ type targetSide struct {
 	squeezeNoneLogged time.Time
 	// holdEvictions counts the loans ended for the class today.
 	holdEvictions evictCount
+	// beforeExecStart is a test-only synchronization hook called in
+	// handleJobStart right after beginStart and right before checking
+	// cancellation / calling Exec.Start. Nil in production.
+	beforeExecStart func(id string)
 }
 
 type tjob struct {
