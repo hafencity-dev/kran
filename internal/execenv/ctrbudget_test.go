@@ -109,8 +109,8 @@ func TestOverBudgetCachesPauseNewContainerJobsForAFullPass(t *testing.T) {
 		m.ct.mu.Lock()
 		m.ct.born, m.ct.last = old, last
 		m.ct.pause, m.ct.pauseUsed, m.ct.pauseBudget = time.Time{}, 0, 0
-		m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = 80*gib, 100*gib, now // room: not the disk's pause
-		m.ct.report, m.ct.reportAt = &cacheReport{Used: after, After: after, Budget: budget, Total: 100 * gib, Free: 80 * gib, Deletable: deletable, Scanned: scanned}, now.Add(-reportAge)
+		m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = 40*gib, 100*gib, now // above reserve (not disk pause), below 2× reserve
+		m.ct.report, m.ct.reportAt = &cacheReport{Used: after, After: after, Budget: budget, Total: 100 * gib, Free: 40 * gib, Deletable: deletable, Scanned: scanned}, now.Add(-reportAge)
 		m.ct.mu.Unlock()
 	}
 	paused := func() bool {
@@ -139,6 +139,15 @@ func TestOverBudgetCachesPauseNewContainerJobsForAFullPass(t *testing.T) {
 		if got := paused(); got != tc.want {
 			t.Errorf("%s: paused %v, want %v", tc.name, got, tc.want)
 		}
+	}
+
+	// Abundant disk headroom (>= 2× reserve) skips the disruptive budget pause.
+	set(24_720_000_000, 20*gib, true, old, time.Minute)
+	m.ct.mu.Lock()
+	m.ct.diskFree = 80 * gib
+	m.ct.mu.Unlock()
+	if paused() {
+		t.Errorf("abundant disk free (80 GiB >= 2× 25 GiB reserve) must not pause container jobs for budget alone")
 	}
 
 	// Its reason and data say it is for the budget, with the prefix callers grep.
@@ -223,7 +232,7 @@ func TestNoCachePauseStartsWhileAHeldClassJobIsHere(t *testing.T) {
 		set  func()
 	}{
 		{"over the budget", func() {
-			m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = 80*gib, 100*gib, now
+			m.ct.diskFree, m.ct.diskTotal, m.ct.diskAt = 40*gib, 100*gib, now
 			m.ct.report, m.ct.reportAt = &cacheReport{After: 24 * gib, Budget: 15 * gib, Deletable: 20 * gib, Scanned: true, Total: 100 * gib}, now
 		}},
 		{"starved for the disk", func() {

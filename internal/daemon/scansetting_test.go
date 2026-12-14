@@ -9,12 +9,12 @@ import (
 	"github.com/hafencity-dev/kran/internal/config"
 )
 
-// submit.scans_at_once reaches the daemon; absent or 0 is 2.
+// submit.scans_at_once reaches the daemon; absent or 0 is 4.
 func TestScansAtOnceSetting(t *testing.T) {
 	for _, c := range []struct {
 		toml string
 		want int
-	}{{"", 2}, {"[submit]\nscans_at_once = 0\n", 2}, {"[submit]\nscans_at_once = 5\n", 5}, {"[submit]\nscans_at_once = 1\n", 1}} {
+	}{{"", 4}, {"[submit]\nscans_at_once = 0\n", 4}, {"[submit]\nscans_at_once = 5\n", 5}, {"[submit]\nscans_at_once = 1\n", 1}} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(c.toml), 0o600); err != nil {
 			t.Fatal(err)
