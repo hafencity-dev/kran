@@ -26,11 +26,11 @@ const (
 	// capped at failBackoffMax.
 	failBackoffBase = time.Minute
 	failBackoffMax  = 5 * time.Minute
-	// A job may wait for a busy but clearly better node at most this long
-	// after submission before it takes what is free.
-	maxDefer = 60 * time.Second
-	// Deferring must beat running now by this factor.
-	deferGain = 0.8
+	// Transient capacity rejections (busy, max_jobs, slots_busy) use a short
+	// retry cooldown instead of benching the node for minutes, and clear
+	// immediately when fresher state arrives from that node.
+	busyBackoffBase = 500 * time.Millisecond
+	busyBackoffMax  = 2 * time.Second
 	// Memory a new job has not touched yet: assumed fully pending for this
 	// long after placement (local) when no live usage is reported.
 	rampLocal  = 10 * time.Second
@@ -109,6 +109,7 @@ type exclusion struct {
 	fails int
 	until time.Time
 	wait  time.Duration // the backoff set at the last failure
+	busy  bool          // true for transient capacity rejection (cleared on fresh node state)
 }
 
 func (x *exclusion) active(now time.Time) bool { return now.Before(x.until) }
@@ -616,22 +617,33 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 		x = &exclusion{}
 		j.excluded[node] = x
 	}
+	// A node that is full (another origin got there first; our view of it
+	// lags) is busy, not broken: no breaker, no used-up remote attempt, and
+	// only a short capacity retry cooldown (not a 1-5m failure exclusion).
+	var ae *AdmitError
+	busy := errors.As(err, &ae) && (ae.Code == "busy" || ae.Code == "max_jobs")
+	// A node whose accept rule refuses the job (SPEC §6.11) is not broken
+	// either; the job just never goes there until the rule changes.
+	refused := errors.As(err, &ae) && ae.Code == "refused"
 	x.msg = msg
 	x.fails++
-	x.wait = failBackoffBase << min(x.fails-1, 8)
-	if x.wait > failBackoffMax {
-		x.wait = failBackoffMax
+	x.busy = busy
+	if busy {
+		x.wait = busyBackoffBase << min(x.fails-1, 2)
+		if x.wait > busyBackoffMax {
+			x.wait = busyBackoffMax
+		}
+		x.until = now.Add(x.wait)
+	} else {
+		x.wait = failBackoffBase << min(x.fails-1, 8)
+		if x.wait > failBackoffMax {
+			x.wait = failBackoffMax
+		}
+		x.until = now.Add(x.wait)
+		if !refused && x.until.After(j.backoffUntil) {
+			j.backoffUntil = x.until
+		}
 	}
-	x.until = now.Add(x.wait)
-	if x.until.After(j.backoffUntil) {
-		j.backoffUntil = x.until
-	}
-	// A node that is full (another origin got there first; our view of it
-	// lags) is busy, not broken: no breaker, no used-up remote attempt.
-	var ae *AdmitError
-	// A node whose accept rule refuses the job (SPEC §6.11) is not broken
-	// either; the job just never goes there.
-	busy := errors.As(err, &ae) && (ae.Code == "busy" || ae.Code == "max_jobs" || ae.Code == "refused")
 	var te *TreeError
 	tree := errors.As(err, &te)
 	var oe *OriginError
@@ -640,7 +652,7 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 		// here), never against the node or the tree.
 		j.originOnlyNow, j.originFailure = true, msg
 		j.rejects++
-	} else if node != s.opts.Origin && !busy {
+	} else if node != s.opts.Origin && !busy && !refused {
 		j.rejects++
 		switch {
 		case tree && te.Moved:
@@ -769,16 +781,48 @@ func (s *sched) UpdateNode(n proto.NodeState) {
 		e = &nodeEntry{allocs: map[string]*allocation{}, lastEnd: s.opts.Now(), endReading: n.Metrics.Time}
 		s.nodes[name] = e
 	}
-	if endedThere(e.st, n) {
-		e.lastEnd, e.endReading = s.opts.Now(), e.st.Metrics.Time
+	prev := e.st
+	if endedThere(prev, n) {
+		e.lastEnd, e.endReading = s.opts.Now(), prev.Metrics.Time
 	}
 	e.st = n
+	// Fresh state from this node (newer metrics, a finished job, or freed
+	// repo slots) clears transient capacity-busy exclusions so waiting jobs
+	// can reconsider the node immediately without waiting out the cooldown.
+	if n.Metrics.Time.After(prev.Metrics.Time) || endedThere(prev, n) || slotsFreed(prev.Slots, n.Slots) {
+		for _, j := range s.jobs {
+			if j.alloc == nil && j.excluded != nil {
+				if x := j.excluded[name]; x != nil && x.busy {
+					x.until = time.Time{}
+				}
+			}
+		}
+	}
 	for _, a := range e.allocs {
 		if !a.vmKnown {
 			a.vm, a.vmKnown = runsInVM(n.Info, a.rt)
 		}
 	}
 	s.dispatch(s.opts.Now())
+}
+
+// slotsFreed reports whether any repository has fewer busy slots than before.
+func slotsFreed(old, cur *proto.SlotState) bool {
+	if old == nil || len(old.Repos) == 0 {
+		return false
+	}
+	curBusy := map[string]int{}
+	if cur != nil {
+		for _, r := range cur.Repos {
+			curBusy[r.Repo+"|"+r.Loc] = r.Busy
+		}
+	}
+	for _, r := range old.Repos {
+		if curBusy[r.Repo+"|"+r.Loc] < r.Busy {
+			return true
+		}
+	}
+	return false
 }
 
 // endedThere reports whether a job the node reported before is gone from

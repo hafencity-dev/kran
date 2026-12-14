@@ -13,7 +13,7 @@ func TestScannerRunsTheScansAtOnceItIsGiven(t *testing.T) {
 		}
 	}
 	s, err := NewScanner(t.TempDir())
-	if err != nil || s.(*scanner).queue.slots != 2 {
-		t.Fatalf("the default: %v", err)
+	if err != nil || s.(*scanner).queue.slots != ScanSlots {
+		t.Fatalf("the default: slots=%d want=%d err=%v", s.(*scanner).queue.slots, ScanSlots, err)
 	}
 }

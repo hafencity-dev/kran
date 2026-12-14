@@ -23,11 +23,11 @@ const (
 	locVolume slotLoc = "volume" // a subpath of the kran-slots Docker volume
 )
 
-// SlotsPerRepo is the default number of slots one repository may have
-// per location on a node with cpus CPUs (SPEC §6.7): one per two CPUs, at
-// least proto.BaseSlotsPerRepo. A job uses one slot from sync to end, so
-// this is how many jobs of one repository run here at once.
-func SlotsPerRepo(cpus int) int { return max(proto.BaseSlotsPerRepo, cpus/2) }
+// SlotsPerRepo is the default maximum number of slots one repository may have
+// per location on a node with cpus CPUs (SPEC §6.7): scales with CPUs (at
+// least 8), while slots beyond proto.BaseSlotsPerRepo are still strictly gated
+// by disk headroom (guest reserve and Mac VM host disk floor).
+func SlotsPerRepo(cpus int) int { return max(8, cpus) }
 
 // maxSlotIndex bounds the slot indexes read from disk.
 const maxSlotIndex = 1024
@@ -48,6 +48,10 @@ type slotMeta struct {
 	// now was written through a crash or reboot that no sync protected: its
 	// files are deleted before it is handed out again (SPEC §6.8).
 	NoFsyncBoot string `json:"nofsync_boot,omitempty"`
+	// LastBytes is the byte size of the last manifest committed into this
+	// slot, persisted so disk-aware slot growth knows the repository's size
+	// immediately after a daemon restart instead of capping at BaseSlotsPerRepo.
+	LastBytes int64 `json:"last_bytes,omitempty"`
 }
 
 type slot struct {
@@ -270,12 +274,12 @@ func (p *slotPool) mayAddLocked(key string, loc slotLoc) bool {
 }
 
 // sizeLocked is the size of a slot of key as far as known: the largest
-// manifest committed into one of its slots since this daemon started (0:
-// unknown).
+// manifest committed into one of its slots (in memory or persisted in
+// slot.json across restarts; 0: unknown).
 func (p *slotPool) sizeLocked(key string) int64 {
 	var size int64
 	for _, s := range p.repos[key] {
-		size = max(size, s.manifest.Size())
+		size = max(size, s.manifest.Size(), s.meta.LastBytes)
 	}
 	return size
 }
@@ -481,23 +485,47 @@ func (p *slotPool) quickCheck(s *slot, m *proto.Manifest) quickCheck {
 }
 
 func (p *slotPool) setManifest(s *slot, m *proto.Manifest) {
+	var write bool
+	var meta slotMeta
+	var path string
 	p.mu.Lock()
 	s.manifest = m
 	if m != nil {
 		s.fresh = false
+		if sz := m.Size(); sz > 0 && s.meta.LastBytes != sz {
+			s.meta.LastBytes = sz
+			meta = s.meta
+			path = p.metaPath(s)
+			write = true
+		}
 	}
 	p.mu.Unlock()
+	if write {
+		writeSlotMeta(path, meta)
+	}
 }
 
 // setSynced records (m) or clears (nil) the manifest Diff committed.
 func (p *slotPool) setSynced(s *slot, m *proto.Manifest) {
+	var write bool
+	var meta slotMeta
+	var path string
 	p.mu.Lock()
 	s.synced = m
 	if m != nil {
 		s.manifest = m
 		s.fresh = false
+		if sz := m.Size(); sz > 0 && s.meta.LastBytes != sz {
+			s.meta.LastBytes = sz
+			meta = s.meta
+			path = p.metaPath(s)
+			write = true
+		}
 	}
 	p.mu.Unlock()
+	if write {
+		writeSlotMeta(path, meta)
+	}
 }
 
 func (p *slotPool) syncedTo(s *slot) *proto.Manifest {

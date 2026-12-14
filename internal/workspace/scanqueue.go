@@ -24,7 +24,7 @@ import (
 const (
 	// ScanSlots: how many scans run at once unless submit.scans_at_once
 	// says otherwise.
-	ScanSlots = 2
+	ScanSlots = 4
 	// scanSlotLease: a scan that has run this long stops counting against
 	// ScanSlots and no longer holds back the next scan of its tree, so a
 	// stuck one (a hung network file system) cannot stop every job.

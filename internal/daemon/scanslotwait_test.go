@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 // A job placed on another node that waits for one of the origin's scan
@@ -38,7 +39,7 @@ func TestAJobWaitingForAScanSlotIsPlacedAndSyncing(t *testing.T) {
 	})
 	ctx, cancel := testContext(30 * time.Second)
 	defer cancel()
-	const jobs = 3 // one more than the scan slots
+	const jobs = workspace.ScanSlots + 1 // one more than the scan slots
 	results := make([]*cliResult, jobs)
 	for i := range results {
 		ws := workspaceDir(t, map[string]string{"f": "x"})

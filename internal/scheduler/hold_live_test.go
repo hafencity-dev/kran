@@ -249,10 +249,9 @@ func TestHoldWaitEstimateGivesTheHoldBack(t *testing.T) {
 	}
 }
 
-// TestUnknownIsNotShort (SPEC §6.6): only a measured duration makes a job
-// too short to send elsewhere. The origin here has no room; a peer has. A
-// job measured at 3 s waits on its own machine; one whose 3 s is a family
-// default (a wrapper kran has never seen) goes to the peer.
+// TestUnknownIsNotShort (SPEC §6.6): only a measured duration qualifies for
+// the local fitsShort shortcut when origin is CPU-loaded; a 3 s family default
+// (unknown) does not get the shortcut and offloads to a free peer.
 func TestUnknownIsNotShort(t *testing.T) {
 	for _, tc := range []struct {
 		source string
@@ -260,21 +259,23 @@ func TestUnknownIsNotShort(t *testing.T) {
 	}{{"learned", true}, {"repo:other", true}, {"family:other", false}} {
 		t.Run(tc.source, func(t *testing.T) {
 			clk := &fakeClock{t0}
-			full := origin(t0)
-			full.Metrics.MemAvailable = 8 * gib // all of it the reserve
-			s := schedAt(t, clk, "here", full, holdBox(t0, 0, 0))
+			busy := origin(t0)
+			busy.Metrics.MemAvailable = 30 * gib
+			// Fill origin CPUs (above normal 1.25x overcommit, within 2.0x fitsShort):
+			// a measured short job runs locally via fitsShort; an unknown job offloads.
+			s := schedAt(t, clk, "here", busy, holdBox(t0, 0, 0))
+			placed(t, s.Submit(newJob("fill", "y", 18, gib, 600, withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferLocal }))))
 			j := newJob("w", "x", 1, gib, 3)
 			j.Estimate.DurationSource = tc.source
-			tk := s.Submit(j)
-			if !tc.short {
-				if pl := placed(t, tk); pl.Node != "box" {
-					t.Fatalf("placed %+v", pl)
+			pl := placed(t, s.Submit(j))
+			if tc.short {
+				if pl.Node != "here" || !strings.Contains(pl.Reason, "too short to send elsewhere") {
+					t.Fatalf("measured short job should run locally via fitsShort: %+v", pl)
 				}
 				return
 			}
-			pending(t, tk)
-			if r := reason(s, "w"); !strings.Contains(r, "too short to send elsewhere") {
-				t.Fatalf("reason %q", r)
+			if pl.Node != "box" {
+				t.Fatalf("family default should not use short shortcut: %+v", pl)
 			}
 		})
 	}

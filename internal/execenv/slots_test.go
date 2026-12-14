@@ -146,13 +146,47 @@ func TestDiffCommitsWhenNothingIsMissing(t *testing.T) {
 	}
 }
 
-// The slots per repository follow the machine (SPEC §6.7): one per two
-// CPUs, at least 4.
+// The slots per repository scale with the machine's CPUs (at least 8), while
+// slots beyond BaseSlotsPerRepo remain disk-gated (SPEC §6.7).
 func TestSlotsPerRepoFollowsCPUs(t *testing.T) {
-	for cpus, want := range map[int]int{1: 4, 8: 4, 10: 5, 20: 10, 28: 14} {
+	for cpus, want := range map[int]int{1: 8, 8: 8, 10: 10, 20: 20, 28: 28} {
 		if got := SlotsPerRepo(cpus); got != want {
 			t.Errorf("%d CPUs: %d slots, want %d", cpus, got, want)
 		}
+	}
+}
+
+// Persisted repo byte size in slot.json survives a daemon restart so
+// disk-aware slot growth beyond BaseSlotsPerRepo works immediately without
+// waiting for a fresh commit first.
+func TestSlotSizePersistsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	clock := func() time.Time { return now }
+	repo := strings.Repeat("cd", 32)
+	p := newSlotPool(layout{state: dir}, "n", clock, 8)
+	p.room = func(slotLoc) (int64, int64, time.Time, bool) { return 100 << 30, 25 << 30, now, true }
+
+	s0, err := p.acquire(context.Background(), repo, "wt", locHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.setManifest(s0, &proto.Manifest{RepoID: repo, Entries: []proto.ManifestEntry{{Path: "a", Size: 2 << 30}}})
+	p.release(s0)
+
+	// Reload into a fresh pool (simulating a daemon restart with empty memory).
+	p2 := newSlotPool(layout{state: dir}, "n", clock, 8)
+	p2.room = func(slotLoc) (int64, int64, time.Time, bool) { return 100 << 30, 25 << 30, now, true }
+	var held []*slot
+	for i := 0; i < 6; i++ {
+		s, err := p2.acquire(context.Background(), repo, "wt"+string(rune('0'+i)), locHost)
+		if err != nil {
+			t.Fatalf("acquire slot %d after restart: %v", i, err)
+		}
+		held = append(held, s)
+	}
+	for _, s := range held {
+		p2.release(s)
 	}
 }
 
@@ -314,10 +348,10 @@ func TestSlotNoGrowthWhileSizeUnknown(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.setManifest(s, tenGiB)
 		p.release(s)
 	}
-	// The daemon restarts: the slots are on disk, their manifests are not.
+	// Reload with no manifest ever committed: size is genuinely unknown, so
+	// growth stays capped at BaseSlotsPerRepo (4) until the first commit.
 	p2 := newSlotPool(layout{state: dir}, "n", clock, 14)
 	p2.room = room
 	var held []*slot

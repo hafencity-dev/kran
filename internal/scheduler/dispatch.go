@@ -586,12 +586,11 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 	}
 	starving := now.Sub(j.queuedAt) >= s.opts.StarvationAfter
 
-	// Short jobs stay on the origin: sending them costs more than it saves.
-	// They need only memory to start: run locally without kran they would
-	// share the CPUs too, for a few seconds. Only a measured duration makes
-	// a job short (unknown is not short), and a job the origin holds room
-	// back from (SPEC §6.12) gets no CPU overcommit beyond the ordinary
-	// rule: it must fit beside the held room.
+	// Short jobs prefer the origin when it can run them right now (zero
+	// sync cost), using the relaxed fitsShort CPU allowance. If the origin
+	// cannot start the job (e.g. below memory reserve or held room), fall
+	// through to normal remote placement instead of trapping a short job
+	// locally indefinitely.
 	if selfCand != nil && isShort(j.est) && j.req.Node == "" && !selfCand.oversize {
 		short := func(ignoreHolds bool) bool {
 			return !selfCand.outside && selfCand.capRoom == "" && selfCand.v.capFloorShort(selfCand.rt, j.est, j.req, selfCand.mem) == "" &&
@@ -605,12 +604,6 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 			s.place(j, selfCand, now, fmt.Sprintf("here: est. %s, too short to send elsewhere", fmtDur(j.est.Duration)))
 			return placedJob
 		}
-		j.reason = "waiting: est. " + fmtDur(j.est.Duration) + ", too short to send elsewhere; " +
-			strings.TrimPrefix(s.resourceReason(j, []*cand{selfCand}), "waiting: ")
-		if s.maybeHold(j, []*cand{selfCand}, starving, now, holds) {
-			return heldNode
-		}
-		return noFitAnywhere
 	}
 
 	if len(fits) == 0 {
@@ -638,25 +631,9 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 		}
 	}
 
-	// Waiting briefly for a clearly better node beats running now on a
-	// much slower one (e.g. a short queue on the origin vs a cold sync).
-	if !starving && now.Sub(j.queuedAt) < maxDefer {
-		var bw *cand
-		for _, c := range cands {
-			if c.fits || c.oversize || math.IsInf(c.wait, 1) {
-				continue
-			}
-			if bw == nil || c.wait+c.total() < bw.wait+bw.total() {
-				bw = c
-			}
-		}
-		if bw != nil && bw.wait+bw.total() < deferGain*best.total()-2 {
-			j.reason = fmt.Sprintf("waiting: %s should free up in ~%s; est. %s there vs %s on %s",
-				bw.label(), fmtDur(bw.wait), fmtDur(bw.total()), fmtDur(best.total()), best.label())
-			j.waitFor = proto.WaitTurn
-			return deferred
-		}
-	}
+	// Start immediately whenever a feasible node fits: do not speculatively
+	// defer jobs hoping a busy node frees up sooner (wait estimates remain
+	// for user explanations and backfill).
 
 	reason := s.placeReason(j, best, selfCand, cands, fits, whys)
 	if best.v.self {

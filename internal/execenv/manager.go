@@ -468,7 +468,18 @@ func (m *manager) slotRoom(loc slotLoc) (free, reserve int64, at time.Time, ok b
 		}
 		at = m.now()
 	}
-	return free, m.reserveFor(total), at, true
+	reserve = m.reserveFor(total)
+	if loc == locVolume {
+		if h := m.vmHostDisk(); h != nil && h.Bounds() {
+			// Guard both guest disk reserve and the Mac host volume floor:
+			// a sparse VM disk can grow onto the host volume as new slots fill.
+			hostHeadroom := max(int64(0), h.HostFree-proto.VMHostDiskFloor)
+			if guestHeadroom := free - reserve; hostHeadroom < guestHeadroom {
+				free = reserve + hostHeadroom
+			}
+		}
+	}
+	return free, reserve, at, true
 }
 
 // Slots reports the workspace slots (SPEC §6.7) for the node's status.

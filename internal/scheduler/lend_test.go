@@ -542,7 +542,7 @@ func TestLendShortJobOnOrigin(t *testing.T) {
 			short := s.Submit(newJob("short", "y", 1, 20*gib, 3, rerunnable()))
 			if !tc.starts {
 				pending(t, short)
-				if r := reason(s, "short"); !strings.Contains(r, "too short to send elsewhere") {
+				if r := reason(s, "short"); !strings.Contains(r, "needs 20.0 GiB") {
 					t.Fatalf("reason %q", r)
 				}
 				return

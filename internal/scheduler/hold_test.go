@@ -193,7 +193,7 @@ func TestHeldRoomShortJobWaitsBesideTheHeldRoom(t *testing.T) {
 	s := newTestSched(t, clk, holdOn(self(gx10(t0)), 0, 113*gib))
 	tk := s.Submit(newJob("short", "a", 1, gib, 3))
 	pending(t, tk)
-	if r := reason(s, "short"); !strings.Contains(r, "too short to send elsewhere") {
+	if r := reason(s, "short"); !strings.Contains(r, "holds") {
 		t.Fatalf("reason %q", r)
 	}
 	placed(t, s.Submit(newJob("short-class", "b", 1, gib, 3, classJob())))

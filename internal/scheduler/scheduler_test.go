@@ -29,17 +29,31 @@ func TestIdleMeshKeepsJobLocalWhenSyncCostsMore(t *testing.T) {
 func TestShortJobsStayLocal(t *testing.T) {
 	clk := &fakeClock{t0}
 	g := self(gx10(t0))
-	g.Metrics.MemAvailable = 8*gib + 512*mib // nearly full here
 	s := newTestSched(t, clk, g, devmac(t0))
-	tk := s.Submit(newJob("j1", "a", 1, gib, 3))
-	pending(t, tk)
-	if r := reason(s, "j1"); r != "waiting: est. 3s, too short to send elsewhere; needs 1.0 GiB, gx10 has 512 MiB free of its live memory (8.5 GiB available, less the 8.0 GiB reserve)" {
-		t.Errorf("reason %q", r)
+	// When origin has room, a measured short job runs locally immediately.
+	pl := placed(t, s.Submit(newJob("j0", "a", 1, gib, 3)))
+	if pl.Node != "gx10" || pl.Reason != "here: est. 3s, too short to send elsewhere" {
+		t.Fatalf("with room on origin: %+v", pl)
 	}
+	s.Release("j0", nil)
+
+	// When origin cannot start it (below memory reserve) and a remote peer is
+	// free, it spills over to the peer instead of waiting indefinitely on origin.
+	g.Metrics.MemAvailable = 8*gib + 512*mib
+	s.UpdateNode(g)
+	pl = placed(t, s.Submit(newJob("j1", "a", 1, gib, 3)))
+	if pl.Node != "devmac" || pl.Local {
+		t.Fatalf("short job should spill over when origin is full: %+v", pl)
+	}
+	s.Release("j1", nil)
+
+	// When origin is the ONLY eligible node (--local), it waits cleanly until room returns.
+	tk := s.Submit(newJob("j2", "a", 1, gib, 3, withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferLocal })))
+	pending(t, tk)
 	g.Metrics.MemAvailable = 20 * gib
 	s.UpdateNode(g)
-	pl := placed(t, tk)
-	if pl.Node != "gx10" || pl.Reason != "here: est. 3s, too short to send elsewhere" {
+	pl = placed(t, tk)
+	if pl.Node != "gx10" || !pl.Local {
 		t.Errorf("%+v", pl)
 	}
 }
@@ -230,8 +244,8 @@ func TestJobLargerThanAnyNodeRunsAloneOnLargest(t *testing.T) {
 	if pl.Node != "gx10" || pl.Alloc.Mem != 120*gib {
 		t.Errorf("%+v", pl)
 	}
-	// Nothing else fits next to it.
-	pending(t, s.Submit(newJob("tiny", "b", 1, 512*mib, 3)))
+	// Nothing else fits next to it on gx10.
+	pending(t, s.Submit(newJob("tiny", "b", 1, 512*mib, 3, withReq(func(r *proto.Requirements) { r.Prefer = proto.PreferLocal }))))
 }
 
 func TestNoHeadOfLineBlocking(t *testing.T) {
@@ -695,24 +709,55 @@ func TestOriginOnlyAndLocal(t *testing.T) {
 	}
 }
 
-func TestDeferForBetterNode(t *testing.T) {
+// When a feasible node is free right now, a job starts there immediately
+// instead of speculatively waiting up to 60s hoping a busy node frees up.
+func TestNoSpeculativeDeferWhenFeasibleNodeFree(t *testing.T) {
 	clk := &fakeClock{t0}
 	d := devmac(t0)
 	d.Link.BandwidthBps = 2e6 // slow link: cold sync ~41 s
 	s := newTestSched(t, clk, self(gx10(t0)), d)
-	// gx10 is full with a job that ends in ~3 s; a 60 s job would take
-	// 48 s + ~41 s cold sync on devmac: waiting 5 s here is better.
 	placed(t, s.Submit(newJob("fill", "x", 18, gib, 3)))
 	tk := s.Submit(newJob("j", "a", 8, 4*gib, 60))
-	pending(t, tk)
-	if r := reason(s, "j"); r != "waiting: gx10 should free up in ~5s; est. 1m there vs 1m29s on devmac (Linux container)" {
-		t.Errorf("reason %q", r)
+	if pl := placed(t, tk); pl.Node != "devmac" {
+		t.Fatalf("expected immediate placement on free devmac, got %+v", pl)
 	}
-	// After maxDefer it takes what is free.
-	clk.Advance(maxDefer)
+}
+
+// Transient capacity rejections (busy / max_jobs) spill over immediately to
+// other feasible nodes and use a short retry cooldown (cleared on fresh node
+// state) rather than benching the node for 1-5 minutes.
+func TestBusyRejectDoesNotBenchNodeForMinute(t *testing.T) {
+	clk := &fakeClock{t0}
+	g := self(gx10(t0))
+	g.Metrics.MemAvailable = 9 * gib // origin has 1 GiB free -> 4 GiB job must go remote
+	d := devmac(t0)
+	s := newTestSched(t, clk, g, d)
+
+	pl := placed(t, s.Submit(newJob("j", "a", 4, 4*gib, 60)))
+	if pl.Node != "devmac" {
+		t.Fatalf("initial placement %+v", pl)
+	}
+	// Target reports transient busy (another origin raced ahead).
+	tk := s.Reject("j", "devmac", &AdmitError{Code: "busy", Reason: "devmac is busy"})
+	pending(t, tk)
+
+	// Fresh node state from devmac clears the busy cooldown immediately (well
+	// under 1 minute) so the job retries right away.
+	clk.Advance(1 * time.Second)
+	d.Metrics.Time = clk.Now()
+	s.UpdateNode(d)
+	if pl := placed(t, tk); pl.Node != "devmac" {
+		t.Fatalf("expected immediate retry on fresh UpdateNode, got %+v", pl)
+	}
+
+	// Even without UpdateNode, the cooldown expires within busyBackoffMax (2s),
+	// not failBackoffBase (60s).
+	tk = s.Reject("j", "devmac", &AdmitError{Code: "max_jobs", Reason: "at max_jobs"})
+	pending(t, tk)
+	clk.Advance(busyBackoffMax + 100*time.Millisecond)
 	s.Tick(clk.Now())
 	if pl := placed(t, tk); pl.Node != "devmac" {
-		t.Errorf("%+v", pl)
+		t.Fatalf("expected retry after short busy cooldown, got %+v", pl)
 	}
 }
 
@@ -1064,10 +1109,10 @@ func TestFailedStartBacksNodeOffForThisJobOnly(t *testing.T) {
 	if pl := placed(t, tk); pl.Node != "devmac" {
 		t.Fatalf("first placement %+v", pl)
 	}
-	tk = s.Reject("docs", "devmac", &AdmitError{Code: "busy", Reason: "devmac: needs 12.0 GiB, devmac has 7.2 GiB free"})
+	tk = s.Reject("docs", "devmac", errors.New("devmac: container start failed"))
 	pending(t, tk)
 	r := reason(s, "docs")
-	for _, want := range []string{"devmac: failed to start this job", "7.2 GiB free", "backed off for 1m", "tried again in 1m"} {
+	for _, want := range []string{"devmac: failed to start this job", "container start failed", "backed off for 1m", "tried again in 1m"} {
 		if !strings.Contains(r, want) {
 			t.Errorf("reason %q lacks %q", r, want)
 		}

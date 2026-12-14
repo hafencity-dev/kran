@@ -38,6 +38,7 @@ type answer struct {
 
 func newQueued(t *testing.T) *queued {
 	h := &queued{t: t, q: newScanQueue(), joined: make(chan struct{}, 64), started: make(chan *held, 64)}
+	h.q.slots = 2 // deterministic 2-slot fixture for queue unit tests
 	h.q.joined = func() { h.joined <- struct{}{} }
 	h.q.lease = func() (<-chan time.Time, func()) { return nil, func() {} }
 	return h
