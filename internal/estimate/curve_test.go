@@ -72,10 +72,10 @@ func TestFamilyCurveFromRunsByAge(t *testing.T) {
 
 // Fewer than MemCurveMinRuns runs with a curve: none. Runs from an older
 // target (no curve) do not count.
-func TestFamilyCurveNeedsTwentyRuns(t *testing.T) {
+func TestFamilyCurveNeedsMinRuns(t *testing.T) {
 	e := NewWithOptions(nil, Options{Self: "gx10"})
 	at := t0
-	for i := 0; i < 19; i++ {
+	for i := 0; i < MemCurveMinRuns-1; i++ {
 		at = at.Add(time.Minute)
 		observeCurve(e, goTestSpec("app", i), proto.JobSucceeded, at, gib, gib)
 	}
@@ -85,12 +85,12 @@ func TestFamilyCurveNeedsTwentyRuns(t *testing.T) {
 	}
 	fresh := goTestSpec("app", 99)
 	if c := e.Estimate(&fresh, "", 20).MemCurve; c != nil {
-		t.Fatalf("curve %v from 19 runs with one", c)
+		t.Fatalf("curve %v from %d runs with one", c, MemCurveMinRuns-1)
 	}
 	at = at.Add(time.Minute)
 	observeCurve(e, goTestSpec("app", 98), proto.JobSucceeded, at, gib, gib)
 	if c := e.Estimate(&fresh, "", 20).MemCurve; len(c) != 2 {
-		t.Fatalf("curve %v from 20 runs, want two entries", c)
+		t.Fatalf("curve %v from %d runs, want two entries", c, MemCurveMinRuns)
 	}
 }
 

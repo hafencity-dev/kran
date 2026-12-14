@@ -206,7 +206,7 @@ func TestPlanCPUs(t *testing.T) {
 	}{
 		{"ask", cpuPlan{CapMode: "ask", Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2}, superSpec{CPUAskCap: true}, ""},
 		{"pool, cpuset", cpuPlan{CapMode: "pool", Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUSet: "6-23", CPUPoolMax: 18}, ""},
-		{"no cap mode: this version's default is ask", cpuPlan{Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2, Niced: true}, superSpec{CPUAskCap: true}, ""},
+		{"no cap mode: default is elastic share", cpuPlan{Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUSet: "6-23", CPUPoolMax: 18, CPUShare: true, CPUSharePool: 18}, ""},
 		{"an unknown cap mode is ask", cpuPlan{CapMode: "burst", Reserve: 6, IDs: ids, HostCPUs: 24, CPUSet: true, Conv: cpuConvV2}, superSpec{CPUAskCap: true}, ""},
 		{"pool, no cpuset support", cpuPlan{CapMode: "pool", Reserve: 6, IDs: ids, HostCPUs: 24, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUPoolMax: 18}, "cannot pin"},
 		{"pool, VM within the host less its reserve", cpuPlan{CapMode: "pool", Reserve: 4, IDs: ids, HostCPUs: 28, CPUSet: true, Conv: cpuConvV2, Niced: true}, superSpec{CPUShares: sh, CPUPoolMax: 24}, ""},

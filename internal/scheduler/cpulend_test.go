@@ -44,8 +44,8 @@ func TestCPULendFollowsTheNodesFigures(t *testing.T) {
 			{44, 12},   // still its first measurement
 			{46, 9},    // the compile's 6 × 1.5
 			{118, 9},   // the compile's bucket (0-30 s) is within 90 s + 30 s
-			{122, 1.5}, // then 0.5 + 1
-			{332, 1.5},
+			{122, 0.75}, // then max(0.5*1.5, 0.5+0.25)
+			{332, 0.75},
 			{334, 10.5}, // grows back at the next reading: 7 × 1.5
 		}},
 		{"a node that does not say (older): 2 and 5 minutes", nil, nil, []check{
@@ -53,11 +53,11 @@ func TestCPULendFollowsTheNodesFigures(t *testing.T) {
 			{118, 12}, // its first measurement is 2 minutes
 			{122, 9},
 			{328, 9},   // the compile's bucket is within 5 minutes + 30 s
-			{332, 1.5}, // then 0.5 + 1
+			{332, 0.75}, // then max(0.5*1.5, 0.5+0.25)
 			{334, 10.5},
 		}},
 		{"the old figures said explicitly", figures(120, 300), nil, []check{
-			{118, 12}, {122, 9}, {328, 9}, {332, 1.5}, {334, 10.5},
+			{118, 12}, {122, 9}, {328, 9}, {332, 0.75}, {334, 10.5},
 		}},
 		{"a node's longer figures", figures(60, 600), nil, []check{
 			{58, 12}, {62, 9}, {332, 9}, {334, 10.5},
@@ -71,7 +71,7 @@ func TestCPULendFollowsTheNodesFigures(t *testing.T) {
 			{44, 12}, {46, 12}, {122, 12}, {332, 12}, {334, 12},
 		}},
 		{"a job outside the class on the holding node lends", holdsFor2(figures(45, 90)), nil, []check{
-			{44, 12}, {46, 9}, {122, 1.5}, {334, 10.5},
+			{44, 12}, {46, 9}, {122, 0.75}, {334, 10.5},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,8 +151,8 @@ func TestCPULendLeavesTheIdleTestAtFiveMinutes(t *testing.T) {
 	if idle {
 		t.Fatal("a used 2 CPUs within the last 5 minutes but reads idle")
 	}
-	if b := e.booked(); math.Abs(b.CPUs-1.1) > 1e-9 {
-		t.Fatalf("a books %g CPUs, want 0.1 + 1 (its CPU booking follows the 90-s window)", b.CPUs)
+	if b := e.booked(); math.Abs(b.CPUs-0.35) > 1e-9 {
+		t.Fatalf("a books %g CPUs, want 0.1 + 0.25 (its CPU booking follows the 90-s window)", b.CPUs)
 	}
 }
 

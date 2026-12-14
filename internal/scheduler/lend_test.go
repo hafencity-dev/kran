@@ -144,8 +144,8 @@ func TestLendFirstPlacementOfPinnedJob(t *testing.T) {
 		t.Fatalf("reason %q", r)
 	}
 	e.step(4*time.Second, useA)
-	if b := e.booked(); b != (proto.Resources{CPUs: 2, Mem: 4 * gib}) {
-		t.Fatalf("a books %+v after its warm-up, want 2 CPUs and the 4 GiB it uses", b)
+	if b := e.booked(); b != (proto.Resources{CPUs: 1.5, Mem: 4 * gib}) {
+		t.Fatalf("a books %+v after its warm-up, want 1.5 CPUs and the 4 GiB it uses", b)
 	}
 	pl := placed(t, tb)
 	if pl.Node != "there" || pl.Alloc != (proto.Resources{CPUs: 8, Mem: 24 * gib}) {
@@ -206,7 +206,7 @@ func TestLendFirstPlacementUnpinned(t *testing.T) {
 // In each case b (8 CPUs, 24 GiB) still waits: either a's CPUs or its
 // memory stay booked.
 func TestLendOnlyWhereAndWhenAllowed(t *testing.T) {
-	cpusOnly := proto.Resources{CPUs: 2, Mem: askA.Mem}
+	cpusOnly := proto.Resources{CPUs: 1.5, Mem: askA.Mem}
 	for _, tc := range []struct {
 		name string
 		mut  func(n *proto.NodeState)
@@ -288,8 +288,8 @@ func TestLendGrowsBackAndFollowsUse(t *testing.T) {
 	// Back to little use: after their windows both drop back to what it
 	// uses now.
 	e.step(lendCPUWindow+2*lendCPUBucket, useA)
-	if b := e.booked(); b.Mem != useA.Mem || b.CPUs != 2 {
-		t.Fatalf("a books %+v, want the 4 GiB it uses (its 40 GiB peak forgotten) and 2 CPUs", b)
+	if b := e.booked(); b.Mem != useA.Mem || b.CPUs != 1.5 {
+		t.Fatalf("a books %+v, want the 4 GiB it uses (its 40 GiB peak forgotten) and 1.5 CPUs", b)
 	}
 }
 
@@ -340,7 +340,7 @@ func TestLendStopsWhenReadingsStop(t *testing.T) {
 		t.Fatalf("a books %+v before a new warm-up ended", b)
 	}
 	e.step(2*time.Second, useA)
-	if b := e.booked(); b != (proto.Resources{CPUs: 2, Mem: 4 * gib}) {
+	if b := e.booked(); b != (proto.Resources{CPUs: 1.5, Mem: 4 * gib}) {
 		t.Fatalf("a books %+v after the new warm-up", b)
 	}
 }
@@ -357,7 +357,7 @@ func TestLendKeepsAskAndReportsBooked(t *testing.T) {
 	if got := snap.Allocated["there"]; got != askA {
 		t.Errorf("allocated %+v, want the asks", got)
 	}
-	if got := snap.Booked["there"]; got != (proto.Resources{CPUs: 2, Mem: 4 * gib}) {
+	if got := snap.Booked["there"]; got != (proto.Resources{CPUs: 1.5, Mem: 4 * gib}) {
 		t.Errorf("booked %+v", got)
 	}
 	if got := snap.InUse["there"]; got != useA {
@@ -655,7 +655,7 @@ func TestLendRestoreKeepsFirmAndAsk(t *testing.T) {
 		opts []jobOpt
 		want proto.Resources // after a warm-up of readings
 	}{
-		{"lends", nil, proto.Resources{CPUs: 2, Mem: 4 * gib}},
+		{"lends", nil, proto.Resources{CPUs: 1.5, Mem: 4 * gib}},
 		{"firm", []jobOpt{firmJob()}, proto.Resources{CPUs: 12, Mem: 4 * gib}},
 		{"hold class", []jobOpt{classJob()}, proto.Resources{CPUs: 12, Mem: 4 * gib}},
 	} {
@@ -855,7 +855,7 @@ func TestLendStopsWhenTheVMIsShort(t *testing.T) {
 				s.view("there", clk.Now())
 				return s.jobs["a"].alloc.book
 			}
-			if b := book(); b != (proto.Resources{CPUs: 2, Mem: 2 * gib}) {
+			if b := book(); b != (proto.Resources{CPUs: 1.5, Mem: 2 * gib}) {
 				t.Fatalf("a books %+v while the VM is fine", b)
 			}
 			short = true

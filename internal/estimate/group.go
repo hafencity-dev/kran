@@ -61,9 +61,9 @@ const (
 	// half again its real use, run after run.
 	cpuHeadroom     = 1.5
 	cpuOfMax        = 1.2
-	cpuCappedShare  = 0.85
-	cpuCappedOver   = 1.05
-	cpuCappedGrowth = 1.5
+	cpuCappedShare  = 0.92
+	cpuCappedOver   = 1.02
+	cpuCappedGrowth = 1.35
 	minGroupCPUs    = 0.5
 	// Runs shorter than this say little about CPU use (process start-up).
 	minCPUWall = 1.0
@@ -247,11 +247,20 @@ func (g *group) estimate(d familyDefault) groupEst {
 		}
 		learned := math.Max(q*memHeadroom, top*memOfMax)
 		ge.learnedMem = int64(learned)
-		// Blending only ever raises it: memory must not be undersized.
-		m := math.Max(learned, blendLog(learned, float64(d.Mem), n, memPriorWeight))
+		// Fade out the static family default once n >= 6 real runs are observed
+		// so lightweight repo families converge to actual usage instead of
+		// retaining 20% geometric weight on 4-6 GiB defaults forever.
+		m := learned
+		if n < 6 {
+			m = math.Max(learned, blendLog(learned, float64(d.Mem), n, 2.0))
+		}
 		ge.mem = max(minGroupMem, int64(m))
 		t := quantile(f, 0.5) * typicalHeadroom
-		ge.memTypical = max(minGroupMem, int64(math.Max(t, blendLog(t, float64(d.Mem), n, memPriorWeight))))
+		tm := t
+		if n < 6 {
+			tm = math.Max(t, blendLog(t, float64(d.Mem), n, 2.0))
+		}
+		ge.memTypical = max(minGroupMem, int64(tm))
 	}
 	return ge
 }

@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -218,8 +219,8 @@ func containerOnly(n *proto.NodeState) {
 func TestLendIdleJobIsBookedByItsUse(t *testing.T) {
 	e := newIdleEnv(t, 56*gib, 44*gib-idleUse.Mem, nil)
 	e.step(43 * time.Minute)
-	if b := e.booked("a"); b.Mem != idleUse.Mem || b.CPUs != 1.01 {
-		t.Fatalf("a job reading 0.01 CPUs and 0.4 GiB for 43 minutes books %s and %g CPUs, want the 0.4 GiB it uses and 1.01 CPUs", fmtBytes(b.Mem), b.CPUs)
+	if b := e.booked("a"); b.Mem != idleUse.Mem || math.Abs(b.CPUs-0.26) > 1e-9 {
+		t.Fatalf("a job reading 0.01 CPUs and 0.4 GiB for 43 minutes books %s and %g CPUs, want the 0.4 GiB it uses and 0.26 CPUs", fmtBytes(b.Mem), b.CPUs)
 	}
 	pl := placed(t, e.s.Submit(newJob("b", "y", 1, 7*gib, 600, onNode("there"), rerunnable())))
 	if !pl.Borrows {

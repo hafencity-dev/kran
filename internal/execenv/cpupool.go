@@ -231,18 +231,30 @@ type cpuPlan struct {
 	Niced    bool
 }
 
-// planCPUs sets a container job's CPU fields. "ask" (or "", this
-// version's default) caps it at its ask; "share" is "pool" with a ceiling
-// per job (cpushare.go).
-// Otherwise it is weighted by its ask and bounded by the pool: the shared
-// cpuset where Docker can set one, and always a quota of the pool's size
-// (which a cpuset of that size never reaches: no throttling); without a
-// cpuset the quota keeps the reserve against one job, not against several
-// together. CPUs not known: "ask" (why says so).
+// effectiveCPUCap resolves accept.cpu_cap: unset ("") defaults to "share"
+// (elastic pool sharing with differentiated ceilings protecting latency-
+// sensitive and gate jobs). Explicit "ask" and "pool" are honored; unknown
+// values fall back conservatively to "ask".
+func effectiveCPUCap(mode string) string {
+	switch mode {
+	case "", "share":
+		return "share"
+	case "pool":
+		return "pool"
+	default:
+		return "ask"
+	}
+}
+
+// planCPUs sets a container job's CPU fields. "" defaults to "share" (elastic
+// pool sharing with per-job ceilings, cpushare.go); "ask" caps at ask; "pool"
+// uses the shared pool without per-job ceilings. CPUs not known: "ask" (why
+// says so).
 func planCPUs(spec *superSpec, p cpuPlan) (why string) {
 	spec.CPUAskCap, spec.CPUSet, spec.CPUPoolMax, spec.CPUShares = false, "", 0, 0
 	spec.CPUShare, spec.CPUSharePool = false, 0
-	if p.CapMode != "pool" && p.CapMode != "share" { // "ask", and "" (this version's default)
+	mode := effectiveCPUCap(p.CapMode)
+	if mode != "pool" && mode != "share" {
 		spec.CPUAskCap = true
 		return ""
 	}
@@ -255,7 +267,7 @@ func planCPUs(spec *superSpec, p cpuPlan) (why string) {
 	spec.CPUPoolMax = float64(pool.N)
 	// "share": the same pool, under a ceiling per job that the manager
 	// sets from the running jobs' asks (cpushare.go).
-	spec.CPUShare = p.CapMode == "share"
+	spec.CPUShare = mode == "share"
 	if spec.CPUShare {
 		spec.CPUSharePool = float64(pool.N)
 	}

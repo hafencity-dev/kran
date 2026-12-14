@@ -144,7 +144,7 @@ func (m *manager) shareTrackedJobs() map[string]shareMember {
 		switch {
 		case js.spec.CPUShare:
 			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUSharePool, tracked: true, dir: js.dir, since: since}
-		case m.opts.CPUCap == "share" && js.spec.Runtime == proto.RuntimeContainer && !js.spec.CPUAskCap && js.spec.CPUPoolMax > 0:
+		case effectiveCPUCap(m.opts.CPUCap) == "share" && js.spec.Runtime == proto.RuntimeContainer && !js.spec.CPUAskCap && js.spec.CPUPoolMax > 0:
 			out[id] = shareMember{ask: js.spec.CPUs, pool: js.spec.CPUPoolMax, tracked: true, dir: js.dir, since: since}
 		}
 	}
@@ -230,11 +230,12 @@ func (m *manager) shareLoop(ctx context.Context) {
 	}
 	t := time.NewTicker(every)
 	defer t.Stop()
-	// Lending reads every share job's use each tick and passes when there
-	// are share jobs (a pass sends docker updates only for changes).
+	// Event-driven rebalancing fires immediately via shareKick() on job
+	// admission/completion; the periodic lending sample runs at 2s (matching
+	// host metrics cadence) and only sends docker updates on actual changes.
 	tick := m.tun.shareTick
 	if tick <= 0 {
-		tick = time.Second
+		tick = 2 * time.Second
 	}
 	lt := time.NewTicker(tick)
 	defer lt.Stop()
@@ -300,7 +301,7 @@ func (m *manager) shareRebalanceFrom(ctx context.Context, tick bool) {
 	}
 	var target map[string]float64
 	var lenders map[string]bool
-	if m.opts.CPUCap == "share" {
+	if effectiveCPUCap(m.opts.CPUCap) == "share" {
 		if pool <= 0 {
 			for _, mm := range members {
 				pool = math.Max(pool, mm.pool)

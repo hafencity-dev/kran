@@ -443,7 +443,16 @@ func learnedMem(peaks []int64, prior int64) int64 {
 		q = float64(p90(peaks))
 	}
 	learned := math.Max(q*memHeadroom, top*memOfMax)
-	m := math.Max(learned, blendLog(learned, float64(prior), n, memPriorWeight))
+	// Fade out the static/family prior once enough real runs exist (n >= 6) so
+	// lightweight commands are not permanently pulled up toward 4-6 GiB defaults.
+	if n >= 6 || prior <= 0 {
+		return int64(learned)
+	}
+	w := 3.0
+	if n >= learnedMemRuns {
+		w = 1.5
+	}
+	m := math.Max(learned, blendLog(learned, float64(prior), n, w))
 	return int64(m)
 }
 
@@ -728,5 +737,5 @@ func cpuRunCapped(job *proto.Job, used float64) bool {
 		return false
 	}
 	limit := job.Spec.Req.LimitsFor(job.Alloc).CPUs
-	return limit > 0 && used >= cpuCappedShare*limit && used <= cpuCappedOver*limit
+	return limit >= 1.0 && used >= cpuCappedShare*limit && used <= cpuCappedOver*limit
 }

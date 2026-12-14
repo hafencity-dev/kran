@@ -95,9 +95,10 @@ func TestRepoFamilyTierLearnsFromOtherCommands(t *testing.T) {
 	if est.CPUs < 3 || est.CPUs > 6 {
 		t.Errorf("cpus %.1f", est.CPUs)
 	}
-	// Peaks up to 1.5 GB: well below the static 4 GiB, never below the
-	// largest seen (with headroom it is above it).
-	if est.Mem < 1500<<20 || est.Mem > 3*gib {
+	// Peaks up to 1.5 GB (typical ~700 MiB): once enough runs exist (n >= 6),
+	// the static 4 GiB prior fades out so typical booking reflects real usage
+	// rather than being permanently pulled up toward 4 GiB.
+	if est.Mem < 800<<20 || est.Mem > 2*gib {
 		t.Errorf("mem %d MiB", est.Mem>>20)
 	}
 	if est.Duration < 10 || est.Duration > 40 {

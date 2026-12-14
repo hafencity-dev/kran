@@ -304,7 +304,7 @@ func (m *manager) reindex() {
 		m.logf("re-attached running job %s", spec.JobID)
 		restoredShare = restoredShare || spec.CPUShare
 	}
-	if restoredShare || m.opts.CPUCap == "share" {
+	if restoredShare || effectiveCPUCap(m.opts.CPUCap) == "share" {
 		// Ceilings are set again from this start's cap mode, never left
 		// at what the previous daemon gave them (cpushare.go); the pass
 		// runs once Run's loop is up.

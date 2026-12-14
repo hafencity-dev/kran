@@ -50,7 +50,7 @@ const (
 	lendWarmup    = 2 * time.Minute
 	lendStale     = 20 * time.Second
 	lendFactor    = 1.5
-	lendCPUMargin = 1.0
+	lendCPUMargin = 0.25
 	// lendCPUWindow is the window of CPU peaks the idle test
 	// (unmeasuredUse) reads, a rule of memory; a job's CPU booking reads
 	// the node's cpu_lend_window (cpuLendOf).

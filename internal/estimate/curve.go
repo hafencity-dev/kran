@@ -30,7 +30,7 @@ const (
 	// nothing about an age few runs lived to. Past the first bucket fewer
 	// reached the curve ends, and a job older than that is booked by its
 	// own peak (scheduler/lend.go).
-	MemCurveMinRuns = 20
+	MemCurveMinRuns = 10
 	// curveCareful is how long a curve family gets no curve after one of
 	// its runs was ended for lent memory (MemoryEvicted): its runs are
 	// booked by their own peak, so a family whose runs grow late is not
