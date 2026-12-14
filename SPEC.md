@@ -5495,6 +5495,13 @@ unset, every error says what to do next. `--json` everywhere it makes sense.
 | 2 | kran usage error |
 | 4 / 5 / 6 | `kran cancel --if-queued` only: the job had started or ended (nothing changed) / no such job / the daemon is older than the option (nothing sent) |
 
+A job started again (§6.3, `--rerun-evicted`) has one result: the exit of
+the attempt that finished, whose output kran run streamed last. An attempt
+kran's lending or a node's held class ended never yields a status, neither
+its own nor 0; when no attempt finished, kran run exits 125. A disk-short
+failure (§6.8) keeps the command's own non-zero code. kran run never exits 0
+for a job its record shows as failed.
+
 ## 12. Testing
 
 * Unit tests in every package; `go test -race ./...` green on linux and

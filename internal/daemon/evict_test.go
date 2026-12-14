@@ -104,6 +104,42 @@ func TestEvictedBorrowerStartsAgain(t *testing.T) {
 	}
 }
 
+// The job's exit is the exit of the attempt that finished, never the
+// evicted one's: a second attempt that fails ends kran run with its own
+// code and state, and the evicted first attempt (code 137, Evicted)
+// contributes neither a 0 nor its own code (SPEC §6.3, Exit codes).
+func TestEvictedThenFailingRerunExitsWithTheRerunsCode(t *testing.T) {
+	_, a, b := twoNodes(t)
+	b.sched.mu.Lock()
+	b.sched.admitBorrows = true
+	b.sched.mu.Unlock()
+	b.exec.mu.Lock()
+	b.exec.evictBorrowers = 1
+	b.exec.mu.Unlock()
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(30 * time.Second)
+	defer cancel()
+	res, err := runCLI(ctx, a.sock(), rerunSpec(ws, `echo "ran $KRAN_JOB_ID"; echo FAIL; exit 3`, true), cliOpts{})
+	if err != nil || res.exit == nil {
+		t.Fatalf("%v %+v", err, res)
+	}
+	id := res.jobID
+	if x := res.exit; x.Code != 3 || x.State != proto.JobFailed || x.Evicted || x.Node != "b" {
+		t.Fatalf("exit %+v, want the second attempt's code 3, failed, not evicted", x)
+	}
+	out := res.out()
+	if !strings.Contains(out, "partial "+id+"\n") || !strings.HasSuffix(out, "ran "+id+"-r2\nFAIL\n") {
+		t.Fatalf("output %q: want attempt 1's partial line, the second attempt's output last", out)
+	}
+	if ns := rerunNotices(res); len(ns) != 1 {
+		t.Fatalf("rerun notices %+v, want 1", ns)
+	}
+	j := waitJobState(t, a, id, proto.JobFailed)
+	if j.Attempt != 2 || j.ExitCode == nil || *j.ExitCode != 3 || len(j.Evicted) != 1 {
+		t.Fatalf("job record: attempt %d, exit %v, evicted %q", j.Attempt, j.ExitCode, j.Evicted)
+	}
+}
+
 // At most two restarts: a job its node keeps placing on lent memory (an
 // older node's admission, which does not ask) and the kernel keeps ending
 // is started three times, then ends as kran's (125) with the reason.
