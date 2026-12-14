@@ -425,7 +425,8 @@ const (
 // repo-family rule (group.go, SPEC §6.6): the largest peak, p90 from ten
 // runs, with headroom, and at least memOfMax of the largest; the estimate
 // it replaces (prior: the repo family's, else the family default) is
-// blended in, raising only, worth memPriorWeight runs. A p90 without
+// blended in, raising only, with stepped prior weights (3 runs for n < 3,
+// 1.5 runs for 3 <= n < 6, 0 for n >= 6). A p90 without
 // headroom booked a job a little short in one run of ten; one tiny run
 // booked a large job with almost nothing. 0 without peaks.
 func learnedMem(peaks []int64, prior int64) int64 {

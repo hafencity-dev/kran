@@ -525,7 +525,7 @@ func (m *manager) AcquireSlot(ctx context.Context, repoID, hint string, rt proto
 	}
 	loc := m.slotLocFor(rt)
 	if loc == locVolume {
-		if err := m.ensureContainerReady(ctx, nil); err != nil {
+		if err := m.ensureContainerReadyOpt(ctx, nil, false); err != nil {
 			return proto.SlotRef{}, err
 		}
 	}

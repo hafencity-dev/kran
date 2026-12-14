@@ -322,19 +322,20 @@ func slotRefMatches(req, have proto.SlotRef) bool {
 	if req.RepoID != have.RepoID || req.Index != have.Index || req.Path != have.Path {
 		return false
 	}
-	if have.Gen != 0 && req.Gen != have.Gen {
+	if req.Gen != 0 && have.Gen != 0 && req.Gen != have.Gen {
 		return false
 	}
 	return true
 }
 
 // beginStart atomically validates the reservation, binds job.start to the
-// reservation's committed slot (and generation, rejecting delayed starts from
-// earlier released reservations), prevents concurrent duplicate job.start RPCs,
-// increments busy/slotOps, and installs j.starting under a single t.mu critical
-// section so a concurrent job.cancel can never observe j.starting == nil and
-// return Released: true while job.start proceeds to Exec.Start.
-func (t *targetSide) beginStart(id, origin string, reqSlot proto.SlotRef) (*tjob, *proto.SlotRef, func(), error) {
+// reservation's committed slot (and generation when the origin sends one, or
+// session+committed-slot for older protocol-1.1 origins without SlotRef.Gen),
+// prevents concurrent duplicate job.start RPCs, increments busy/slotOps, and
+// installs j.starting under a single t.mu critical section so a concurrent
+// job.cancel can never observe j.starting == nil and return Released: true
+// while job.start proceeds to Exec.Start.
+func (t *targetSide) beginStart(id, origin string, sess transport.Session, reqSlot proto.SlotRef) (*tjob, *proto.SlotRef, func(), error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	j := t.jobs[id]
@@ -366,6 +367,11 @@ func (t *targetSide) beginStart(id, origin string, reqSlot proto.SlotRef) (*tjob
 	}
 	if reqSlot == (proto.SlotRef{}) {
 		return nil, nil, nil, &peerError{Code: codeBadRequest, Msg: "job.start missing slot"}
+	}
+	if reqSlot.Gen == 0 && j.sess != nil && sess != nil && j.sess != sess {
+		// An older protocol-1.1 origin (no SlotRef.Gen) from a different peer
+		// session cannot consume a replacement reservation made on a new session.
+		return nil, nil, nil, &peerError{Code: codeNoReservation, Msg: fmt.Sprintf("%s: job.start from stale session for job %s", t.d.self, id)}
 	}
 	if !slotRefMatches(reqSlot, *j.Slot) && !slotRefMatches(reqSlot, j.acquiredSlot) {
 		return nil, nil, nil, &peerError{Code: codeNoReservation, Msg: fmt.Sprintf("%s: stale slot ref for job %s (got gen %d, have gen %d)", t.d.self, id, reqSlot.Gen, j.Slot.Gen)}
@@ -736,7 +742,7 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		pc.fail(codeBadRequest, "malformed job.start")
 		return
 	}
-	j, slot, startDone, err := t.beginStart(req.JobID, ps.name(), b.Slot)
+	j, slot, startDone, err := t.beginStart(req.JobID, ps.name(), ps.s, b.Slot)
 	if err != nil {
 		failPeer(pc, err)
 		return

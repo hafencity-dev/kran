@@ -845,3 +845,103 @@ func TestAttachReturnsInternalWhenWaitStartTimesOutInFlight(t *testing.T) {
 		t.Fatalf("attach after timed-out waitStart err = %v (code %q), want codeInternal", err, peerCode(err))
 	}
 }
+
+// Review round-3 BLOCK & NIT: older protocol-1.1 origins (pre-07ce761)
+// deserialize SlotRef without Gen and send Gen == 0 in job.start. Verify:
+//  1. An older origin sending Gen == 0 on the same session can start a
+//     committed slot (both directly AND after a diff-time slot swap where it
+//     echoes its originally acquired slot ref).
+//  2. Starting with Gen == 0 BEFORE slot.commit is still rejected.
+func TestOlderOriginWithoutSlotGenCanStartAndAfterDiffSwap(t *testing.T) {
+	_, a, b := twoNodes(t)
+	sess, err := a.daemon().peers.session("b")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	ctx, cancel := testContext(10 * time.Second)
+	defer cancel()
+
+	// Case 1: Normal start from an older origin sending Gen == 0.
+	jid1 := "0joldgen001"
+	if err := peerOneShot(ctx, sess, proto.PeerAdmit, jid1, admitBody{
+		Origin: "a", Alloc: proto.Resources{CPUs: 1, Mem: 128 << 20},
+		Runtime: proto.RuntimeNative, RepoID: "repo1",
+	}, nil); err != nil {
+		t.Fatalf("admit 1: %v", err)
+	}
+	var acq1 slotAcquireReply
+	if err := peerOneShot(ctx, sess, proto.PeerSlotAcquire, jid1, slotAcquireBody{
+		RepoID: "repo1", Runtime: proto.RuntimeNative,
+	}, &acq1); err != nil {
+		t.Fatalf("slot.acquire 1: %v", err)
+	}
+	oldRef1 := acq1.SlotRef
+	oldRef1.Gen = 0 // older origin stripped unknown Gen field
+
+	// Uncommitted Gen==0 start is still rejected.
+	err = peerOneShot(ctx, sess, proto.PeerJobStart, jid1, jobStartBody{
+		Spec: proto.JobSpec{ID: jid1, Argv: []string{"true"}},
+		Slot: oldRef1,
+	}, nil)
+	if peerCode(err) != codeBadRequest {
+		t.Fatalf("uncommitted Gen==0 start err = %v (code %q), want codeBadRequest", err, peerCode(err))
+	}
+
+	// After commit, a Gen==0 start with a non-matching slot index is rejected.
+	b.daemon().target.mu.Lock()
+	b.daemon().target.jobs[jid1].slotCommitted = true
+	b.daemon().target.mu.Unlock()
+	wrongSlot := oldRef1
+	wrongSlot.Index += 7
+	if err := peerOneShot(ctx, sess, proto.PeerJobStart, jid1, jobStartBody{
+		Spec: proto.JobSpec{ID: jid1, Argv: []string{"true"}},
+		Slot: wrongSlot,
+	}, nil); peerCode(err) != codeNoReservation {
+		t.Fatalf("wrong-slot Gen==0 start err = %v (code %q), want codeNoReservation", err, peerCode(err))
+	}
+
+	// After commit, Gen==0 on the same session starts cleanly!
+	var info1 jobStreamInfo
+	pc1, err := peerCall(ctx, sess, proto.PeerJobStart, jid1, jobStartBody{
+		Spec: proto.JobSpec{ID: jid1, Argv: []string{"true"}},
+		Slot: oldRef1,
+	}, &info1)
+	if err != nil {
+		t.Fatalf("older origin Gen==0 committed start failed: %v", err)
+	}
+	pc1.Close()
+
+	// Case 2: Diff-time slot swap where an older origin echoes its originally
+	// acquired slot ref (with Gen == 0) while target adopted a replacement slot.
+	jid2 := "0joldgen002"
+	if err := peerOneShot(ctx, sess, proto.PeerAdmit, jid2, admitBody{
+		Origin: "a", Alloc: proto.Resources{CPUs: 1, Mem: 128 << 20},
+		Runtime: proto.RuntimeNative, RepoID: "repo1",
+	}, nil); err != nil {
+		t.Fatalf("admit 2: %v", err)
+	}
+	var acq2 slotAcquireReply
+	if err := peerOneShot(ctx, sess, proto.PeerSlotAcquire, jid2, slotAcquireBody{
+		RepoID: "repo1", Runtime: proto.RuntimeNative,
+	}, &acq2); err != nil {
+		t.Fatalf("slot.acquire 2: %v", err)
+	}
+	swapped := proto.SlotRef{Node: "b", RepoID: "repo1", Index: 3, Path: shortDir(t), Gen: 99}
+	b.daemon().target.mu.Lock()
+	j2 := b.daemon().target.jobs[jid2]
+	j2.Slot = &swapped
+	j2.slotCommitted = true
+	b.daemon().target.mu.Unlock()
+
+	oldRef2 := acq2.SlotRef
+	oldRef2.Gen = 0
+	var info2 jobStreamInfo
+	pc2, err := peerCall(ctx, sess, proto.PeerJobStart, jid2, jobStartBody{
+		Spec: proto.JobSpec{ID: jid2, Argv: []string{"true"}},
+		Slot: oldRef2,
+	}, &info2)
+	if err != nil {
+		t.Fatalf("older origin Gen==0 start after diff swap failed: %v", err)
+	}
+	pc2.Close()
+}

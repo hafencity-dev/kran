@@ -27,9 +27,6 @@ const (
 	// default; the default stays in the blend worth groupPriorWeight runs.
 	groupMinRuns     = 3
 	groupPriorWeight = 2.0
-	// For memory the default is worth more runs: undersizing memory kills
-	// a job (its cap), oversizing only delays the next one.
-	memPriorWeight = 5.0
 	// Memory: a high quantile of the peaks plus headroom, and at least
 	// memOfMax of the largest peak in the window: the job's cap is twice
 	// the estimate (SPEC §6.8), so every peak seen stays 20% under it.

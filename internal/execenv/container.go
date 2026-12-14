@@ -56,6 +56,7 @@ type dockerEnv struct {
 	volDirs    map[string]string // volume name → its directory on the Docker host
 	volBorn    map[string]string // volume name → CreatedAt when prepareVolumes set it up
 	volCheckAt time.Time         // when volumesIntact last verified volBorn
+	volPrepGen uint64            // incremented each time prepareVolumes succeeds
 	// The access check (checkAccessLocked): its key, its verdict ("" =
 	// a job can write its workspace and use the Docker socket) and when it
 	// ran.
@@ -342,9 +343,14 @@ func (dk *dockerEnv) run(ctx context.Context, stdin []byte, args ...string) ([]b
 }
 
 // ensureContainerReady makes sure volumes, the runner image and (macOS) the
-// sync helper exist. The image is built once per kran version, serialized
-// across processes by a lock file.
+// sync helper exist, verifying volume generations on start (outside dk.mu so
+// concurrent starts do not serialize on Docker API GETs). The image is built
+// once per kran version, serialized across processes by a lock file.
 func (m *manager) ensureContainerReady(ctx context.Context, onPhase func(proto.Phase)) error {
+	return m.ensureContainerReadyOpt(ctx, onPhase, true)
+}
+
+func (m *manager) ensureContainerReadyOpt(ctx context.Context, onPhase func(proto.Phase), verifyVolumes bool) error {
 	dk, reason := m.docker()
 	if dk == nil {
 		return fmt.Errorf("%w: %s", ErrRuntimeUnavailable, reason)
@@ -360,15 +366,41 @@ func (m *manager) ensureContainerReady(ctx context.Context, onPhase func(proto.P
 			return fmt.Errorf("%w: %s", ErrRuntimeUnavailable, rt.Reason)
 		}
 	}
+	expected := m.expectedVolumes()
+	// Snapshot readiness and volume generations under dk.mu, then run the
+	// Docker Engine volume inspection OUTSIDE dk.mu so concurrent container
+	// starts never serialize behind slow HTTP GETs. Sync hot-path callers
+	// (AcquireSlot, Diff, Commit) pass verifyVolumes=false and recheck at
+	// volRecheck (30s); job starts pass verifyVolumes=true so recreated
+	// volumes are detected immediately before mounting.
+	dk.mu.Lock()
+	needCheck := dk.ready && (verifyVolumes || len(dk.volBorn) < len(expected) || m.now().Sub(dk.volCheckAt) >= volRecheck)
+	var bornSnap map[string]string
+	var api *dockerAPI
+	var prepGen uint64
+	if needCheck {
+		api = dk.api
+		prepGen = dk.volPrepGen
+		bornSnap = make(map[string]string, len(dk.volBorn))
+		for k, v := range dk.volBorn {
+			bornSnap[k] = v
+		}
+	}
+	dk.mu.Unlock()
+
+	intact, verified := true, false
+	if needCheck {
+		intact, verified = volumesIntact(ctx, api, bornSnap, expected)
+	}
+
 	dk.mu.Lock()
 	defer dk.mu.Unlock()
-	expected := m.expectedVolumes()
-	if dk.ready && (len(dk.volBorn) < len(expected) || m.now().Sub(dk.volCheckAt) >= volRecheck) {
-		intact, verified := volumesIntact(ctx, dk, expected)
+	if needCheck && dk.ready && dk.volPrepGen == prepGen {
 		if !intact {
-			// Removed or recreated behind kran's back (docker volume rm, a
-			// prune, a cleanup): Docker recreates a missing named volume empty,
-			// without the directories every job mounts from it.
+			// Removed, recreated, or missing initial generation behind kran's
+			// back (docker volume rm, a prune, a cleanup): Docker recreates a
+			// missing named volume empty, without the directories every job
+			// mounts from it.
 			m.logf("container runtime: a kran volume was removed or recreated; setting the volumes up again")
 			dk.ready = false
 		} else if verified {
@@ -383,11 +415,12 @@ func (m *manager) ensureContainerReady(ctx context.Context, onPhase func(proto.P
 			return err
 		}
 		dk.ready = true
+		dk.volPrepGen++
 		if len(dk.volBorn) == len(expected) {
 			dk.volCheckAt = m.now()
 		} else {
 			// Initial inspection missed one or more volume generations; keep
-			// volCheckAt zero so the next call retries recording them.
+			// volCheckAt zero so the next call re-prepares/verifies them.
 			dk.volCheckAt = time.Time{}
 		}
 	}
@@ -485,24 +518,26 @@ func (m *manager) expectedVolumes() []string {
 }
 
 // volumesIntact reports whether every expected volume prepareVolumes set up is
-// still the same one (one API call each, no process). intact errs towards
-// true when it cannot tell (no API, Docker busy): a missing directory then
-// fails one job, as before. verified is true only when every expected volume
-// was conclusively inspected and has a recorded CreatedAt generation (missing
-// initial generations are backfilled on success) so callers never cache an
-// incomplete verification.
-func volumesIntact(ctx context.Context, dk *dockerEnv, expected []string) (intact, verified bool) {
-	if dk.api == nil {
+// still the same one (one API call each, no process, run without holding
+// dk.mu). intact errs towards true on transient API errors so busy Docker does
+// not tear down healthy volumes; verified is true only when every expected
+// volume was conclusively checked. If an expected volume has no recorded
+// initial generation (volBorn[name] == ""), intact returns false so
+// prepareVolumes re-runs and guarantees directories/ownership rather than
+// blindly trusting a volume that may have been recreated empty.
+func volumesIntact(ctx context.Context, api *dockerAPI, volBorn map[string]string, expected []string) (intact, verified bool) {
+	if api == nil {
 		return true, false
-	}
-	if dk.volBorn == nil {
-		dk.volBorn = map[string]string{}
 	}
 	verified = true
 	for _, name := range expected {
+		born := volBorn[name]
+		if born == "" {
+			return false, true // missing initial generation: must re-prepare
+		}
 		var v struct{ CreatedAt string }
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		err := dk.api.get(cctx, "/volumes/"+name, &v)
+		err := api.get(cctx, "/volumes/"+name, &v)
 		cancel()
 		switch {
 		case isNotFound(err):
@@ -510,13 +545,7 @@ func volumesIntact(ctx context.Context, dk *dockerEnv, expected []string) (intac
 		case err != nil || v.CreatedAt == "":
 			verified = false
 			continue
-		}
-		born := dk.volBorn[name]
-		if born == "" {
-			dk.volBorn[name] = v.CreatedAt
-			continue
-		}
-		if v.CreatedAt != born {
+		case v.CreatedAt != born:
 			return false, true // recreated
 		}
 	}
@@ -742,7 +771,7 @@ func (m *manager) volumeRun(ctx context.Context, req applyReq, open blobOpener, 
 }
 
 func (m *manager) volumeExec(ctx context.Context, req applyReq, open blobOpener, proceed func(applyNeed) bool) (applyNeed, error) {
-	if err := m.ensureContainerReady(ctx, nil); err != nil {
+	if err := m.ensureContainerReadyOpt(ctx, nil, false); err != nil {
 		return applyNeed{}, err
 	}
 	dk, _ := m.docker()

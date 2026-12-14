@@ -1271,23 +1271,83 @@ func TestDockerInheritClonesVolDirsAndSkipsCheckCacheOnError(t *testing.T) {
 	}()
 	wg.Wait()
 
-	// volumesIntact with transient API error must return (intact=true, verified=false).
+	// Per-path API mock so v1 and v2 are tested independently!
+	mkPathAPI := func(resp map[string]struct {
+		status int
+		body   string
+		err    error
+	}) *dockerAPI {
+		return &dockerAPI{
+			hc: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					res := resp[r.URL.Path]
+					if res.err != nil {
+						return nil, res.err
+					}
+					return &http.Response{
+						StatusCode: res.status,
+						Body:       io.NopCloser(strings.NewReader(res.body)),
+						Header:     make(http.Header),
+					}, nil
+				}),
+			},
+		}
+	}
+
 	expected := []string{"v1", "v2"}
-	cur.api = mkAPI(0, "", errors.New("engine temporarily busy"))
-	intact, verified := volumesIntact(context.Background(), cur, expected)
-	if !intact || verified {
-		t.Fatalf("transient API error: intact=%v verified=%v, want true, false", intact, verified)
-	}
-	// volumesIntact inspects missing initial volume "v2" and backfills its generation.
-	cur.api = mkAPI(200, `{"CreatedAt":"2026-12-14T00:00:00Z"}`, nil)
-	intact, verified = volumesIntact(context.Background(), cur, expected)
-	if !intact || !verified || cur.volBorn["v2"] != "2026-12-14T00:00:00Z" {
-		t.Fatalf("backfill expected volume: intact=%v verified=%v volBorn=%v", intact, verified, cur.volBorn)
-	}
-	// If "v2" is later recreated with a new CreatedAt, volumesIntact detects it!
-	cur.api = mkAPI(200, `{"CreatedAt":"2026-12-14T01:00:00Z"}`, nil)
-	intact, verified = volumesIntact(context.Background(), cur, expected)
+	// Missing initial generation for "v2" in volBorn must return (intact=false,
+	// verified=true) so prepareVolumes runs instead of blindly trusting a volume
+	// that might have been recreated empty!
+	intact, verified := volumesIntact(context.Background(), mkPathAPI(map[string]struct {
+		status int
+		body   string
+		err    error
+	}{
+		"/volumes/v1": {status: 200, body: `{"CreatedAt":"2026-12-14T00:00:00Z"}`},
+		"/volumes/v2": {status: 200, body: `{"CreatedAt":"2026-12-14T00:00:00Z"}`},
+	}), cur.volBorn, expected)
 	if intact || !verified {
-		t.Fatalf("recreated volume: intact=%v verified=%v, want false, true", intact, verified)
+		t.Fatalf("missing initial volBorn[v2]: intact=%v verified=%v, want false, true", intact, verified)
+	}
+
+	// Once both v1 and v2 generations are recorded, a transient error on v2
+	// alone (while v1 succeeds) must return (intact=true, verified=false).
+	cur.volBorn["v2"] = "2026-12-14T00:00:00Z"
+	intact, verified = volumesIntact(context.Background(), mkPathAPI(map[string]struct {
+		status int
+		body   string
+		err    error
+	}{
+		"/volumes/v1": {status: 200, body: `{"CreatedAt":"2026-12-14T00:00:00Z"}`},
+		"/volumes/v2": {err: errors.New("engine temporarily busy")},
+	}), cur.volBorn, expected)
+	if !intact || verified {
+		t.Fatalf("transient API error on v2: intact=%v verified=%v, want true, false", intact, verified)
+	}
+
+	// When v1 still matches and ONLY v2 was recreated, volumesIntact detects v2!
+	intact, verified = volumesIntact(context.Background(), mkPathAPI(map[string]struct {
+		status int
+		body   string
+		err    error
+	}{
+		"/volumes/v1": {status: 200, body: `{"CreatedAt":"2026-12-14T00:00:00Z"}`},
+		"/volumes/v2": {status: 200, body: `{"CreatedAt":"2026-12-14T01:00:00Z"}`},
+	}), cur.volBorn, expected)
+	if intact || !verified {
+		t.Fatalf("recreated v2 while v1 intact: intact=%v verified=%v, want false, true", intact, verified)
+	}
+
+	// Both matching returns (intact=true, verified=true).
+	intact, verified = volumesIntact(context.Background(), mkPathAPI(map[string]struct {
+		status int
+		body   string
+		err    error
+	}{
+		"/volumes/v1": {status: 200, body: `{"CreatedAt":"2026-12-14T00:00:00Z"}`},
+		"/volumes/v2": {status: 200, body: `{"CreatedAt":"2026-12-14T00:00:00Z"}`},
+	}), cur.volBorn, expected)
+	if !intact || !verified {
+		t.Fatalf("all matching: intact=%v verified=%v, want true, true", intact, verified)
 	}
 }

@@ -355,3 +355,47 @@ func TestOversizeGuardRespectsCapableBusyPeerWithHold(t *testing.T) {
 		t.Fatalf("after cooldown: placed on %s, want ci-server", pl2.Node)
 	}
 }
+
+// Review round-3 BUG: a restartable 16 GiB job eligible for an open 24 GiB
+// hold loan on a 32 GiB server (16 + 24 > 32 beside the hold, but 16 <= 24 on
+// loan) must wait for the server's transient busy cooldown rather than falling
+// back to oversize-alone on an 8 GiB origin laptop.
+func TestOversizeGuardRespectsCapableBusyPeerWithOpenHoldLoan(t *testing.T) {
+	clk := &fakeClock{t0}
+	laptop := smallOrigin(t0)
+	laptop.Info.Name = "laptop"
+	laptop.Info.MemTotal = 10 * gib
+	laptop.Reserve = proto.Resources{CPUs: 1, Mem: 2 * gib}
+	laptop.Capacity = proto.Resources{CPUs: 4, Mem: 8 * gib}
+	laptop.Metrics.MemAvailable = 9 * gib
+
+	server := gx10(t0)
+	server.Info.Name = "loan-server"
+	server.Self = false
+	server.Info.MemTotal = 40 * gib
+	server.Reserve = proto.Resources{CPUs: 2, Mem: 8 * gib}
+	server.Capacity = proto.Resources{CPUs: 18, Mem: 32 * gib}
+	server.Metrics.MemAvailable = 38 * gib
+	server.AcceptRule = &proto.AcceptRule{
+		Hold: &proto.AcceptHold{
+			CPUs: 8, Mem: 24 * gib, For: []string{"class=ci"},
+			Lend: &proto.HoldLend{MaxRun: 600},
+		},
+	}
+	server.HoldLoans = &proto.HoldLoans{Open: true}
+	server.KnowsHoldLoans = true
+
+	s := schedAt(t, clk, "laptop", laptop, server)
+	pl := placed(t, s.Submit(newJob("loan16", "r", 4, 16*gib, 120, rerunnable())))
+	if pl.Node != "loan-server" || !pl.HoldLoan {
+		t.Fatalf("initial placement = %+v, want loan-server on hold loan", pl)
+	}
+	// Transient busy from loan-server: must wait for loan-server, NOT run alone on 8 GiB laptop!
+	tk := s.Reject("loan16", "loan-server", &AdmitError{Code: "busy", Reason: "loan-server: busy"})
+	pending(t, tk)
+	clk.Advance(busyBackoffBase + 10*time.Millisecond)
+	s.Tick(clk.Now())
+	if pl2 := placed(t, tk); pl2.Node != "loan-server" {
+		t.Fatalf("after cooldown: placed on %s, want loan-server", pl2.Node)
+	}
+}

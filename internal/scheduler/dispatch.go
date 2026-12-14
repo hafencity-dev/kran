@@ -791,11 +791,27 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, views map[stri
 					continue
 				}
 				capM := v.capMem(rt)
+				capC := v.capCPU(rt)
+				mem := j.est.Mem
+				cpus := j.est.CPUs
+				if !st.MeasuredBooking {
+					if j.req.Mem > 0 {
+						mem = j.req.Mem
+					}
+					if j.req.CPUs > 0 {
+						cpus = j.req.CPUs
+					}
+				}
+				admitMem := admissionMem(st, rt.rt.Kind, rt.vm, mem, admissionNeed(j.est), noMemLendOn(st, rt.rt.Kind))
+				needCPU := math.Min(cpus, capC)
 				if outside {
 					// A peer holding room back from j cannot run an oversize
 					// job alone (SPEC §6.12), but CAN run j normally when j
-					// structurally fits beside the held room.
-					if j.est.Mem+hold.Mem <= capM {
+					// structurally fits beside the held room OR via an
+					// eligible hold loan (withinHold + mayLoan).
+					beside := mem <= capM && admitMem+hold.Mem <= capM && needCPU+hold.CPUs <= capC+1e-9
+					loan := mem <= capM && s.mayLoan(j, v) && withinHold(proto.Resources{CPUs: needCPU, Mem: admitMem}, hold, hold)
+					if beside || loan {
 						allOversize = false
 						break
 					}
