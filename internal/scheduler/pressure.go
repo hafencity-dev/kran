@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
 )
@@ -167,6 +168,29 @@ func (b *stallBuilder) result() pressure {
 	s := math.Min(b.stall, maxStall)
 	return pressure{slow: 1 / (1 - s), causes: b.causes}
 }
+
+// loadContention returns a smooth convex slowdown multiplier (>= 1) from
+// effective CPU utilization u = (measured_busy_cores + pending_cpu) / total_cpus.
+// Flat 1.0 up to 0.55 (light load uses near-tie spread without distorting
+// completion estimates); convex quadratic knees at 0.55 and 0.85 push spillover
+// smoothly as machines approach real saturation.
+func loadContention(u float64) float64 {
+	if u <= 0.55 {
+		return 1.0
+	}
+	over55 := u - 0.55
+	pen := 1.0 + 1.5*over55*over55
+	if u > 0.85 {
+		over85 := u - 0.85
+		pen += 3.0 * over85 * over85
+	}
+	return math.Min(pen, 5.0)
+}
+
+// cpuRampWindow is how long a newly placed job's unmaterialized startup CPU
+// demand is damped into effective utilization while waiting for live readings
+// to reflect its steady-state CPU consumption.
+const cpuRampWindow = 20 * time.Second
 
 func stallOf(slow float64) float64 {
 	if slow <= 1 {

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math"
 	"sort"
 	"strings"
@@ -366,12 +367,16 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 		}
 	}
 	// A job squeezed onto fewer cores than it would use runs longer, and
-	// so does one on a node thrashing on memory or I/O.
+	// so does one on a node with real CPU/memory/I/O contention. Use max of
+	// convex load contention and measured PSI/load slowdown (never multiply
+	// correlated penalties).
 	c.press = noPressure()
+	slow := 1.0
 	if !s.ignorePressure {
 		c.press = v.pressure(rt)
+		slow = math.Max(c.press.slow, loadContention(v.effectiveUtil(rt)))
 	}
-	c.run = j.est.Duration * s.speed(j, v) * (j.est.CPUs / c.cpu) * c.press.slow
+	c.run = j.est.Duration * s.speed(j, v) * (j.est.CPUs / c.cpu) * slow
 	c.overhead = s.syncSeconds(j, v)
 	switch {
 	case c.fits:
@@ -432,12 +437,43 @@ func (v *nodeView) capFloorShort(rt rtView, est proto.Estimate, req proto.Requir
 		where, fmtBytes(max(0, room)), fmtBytes(mem), fmtBytes(floor))
 }
 
-// better orders candidates: expected completion, then origin, then lower
-// load, then native runtime, then name (determinism).
-func better(a, b *cand) bool {
-	ta, tb := math.Round(a.total()*100), math.Round(b.total()*100)
-	if ta != tb {
-		return ta < tb
+// tieHash provides a deterministic per-(jobID, node) ordering to break
+// near-ties across equally idle remote peers so independent origins do not
+// thundering-herd onto the alphabetically first machine.
+func tieHash(jobID, node string) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(jobID))
+	h.Write([]byte{0})
+	h.Write([]byte(node))
+	return h.Sum64()
+}
+
+// betterFor orders candidates for jobID: expected completion time (with 3%
+// near-tie spread across remote peers via load then per-job hash), origin
+// preference on ties, native runtime over container, then name.
+func betterFor(jobID string, a, b *cand) bool {
+	ta, tb := a.total(), b.total()
+	// Near-tie between two remote peers (within 3%): spread by lower real load
+	// first, then deterministic per-(jobID, node) hash to prevent multi-origin
+	// thundering herds onto the alphabetically first peer.
+	if !a.v.self && !b.v.self {
+		lo := math.Min(ta, tb)
+		if lo > 0 && math.Abs(ta-tb) <= 0.03*lo {
+			ua, ub := a.v.effectiveUtil(a.rt), b.v.effectiveUtil(b.rt)
+			if math.Abs(ua-ub) > 0.03 {
+				return ua < ub
+			}
+			if la, lb := a.v.load(), b.v.load(); math.Abs(la-lb) > 0.03 {
+				return la < lb
+			}
+			if ha, hb := tieHash(jobID, a.v.name), tieHash(jobID, b.v.name); ha != hb {
+				return ha < hb
+			}
+		}
+	}
+	ra, rb := math.Round(ta*100), math.Round(tb*100)
+	if ra != rb {
+		return ra < rb
 	}
 	if a.v.self != b.v.self {
 		return a.v.self
@@ -621,7 +657,7 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 		fits = rest
 	}
 
-	sort.SliceStable(fits, func(a, b int) bool { return better(fits[a], fits[b]) })
+	sort.SliceStable(fits, func(a, b int) bool { return betterFor(j.id, fits[a], fits[b]) })
 	best := fits[0]
 	if !best.v.self && selfCand != nil && selfCand.fits && !(selfCand.elsewhere && !best.elsewhere) {
 		// Offload only when it saves real time over running here.

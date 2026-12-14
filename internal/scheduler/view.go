@@ -69,6 +69,12 @@ type pool struct {
 	// capMem includes it, the held room (§6.12) never rests on it, and the
 	// ask bound counts it as their asks (SPEC §6.3).
 	othersGiven int64
+	// measuredBusyCPU is the pool's real measured busy cores (CPUBusy * cores);
+	// observedKranCPU is the sum of fresh live.CPUs across tracked jobs (floor
+	// when m.CPUBusy lags); pendingCPU is unmaterialized startup CPU demand.
+	measuredBusyCPU float64
+	observedKranCPU float64
+	pendingCPU      float64
 }
 
 const unlimited = math.MaxInt64 / 4
@@ -588,6 +594,7 @@ func (v *nodeView) take(rt rtView, r, ak proto.Resources) {
 		c.p.take(r.CPUs, c.mem, c.live)
 		c.p.askCPU += ak.CPUs
 		c.p.askMem += ak.Mem
+		c.p.pendingCPU += ak.CPUs
 		if c.p == &v.host && v.inVM(rt) && v.vmGuard == guardNone {
 			v.vmGrow -= c.live
 			v.vmClaimed += c.mem - reused
@@ -1089,6 +1096,15 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 				vp.liveAvail, vp.livePending = vp.liveMem+pending, pending
 			}
 			vp.cpuPenalty = math.Max(0, rm.CPUBusy*float64(rv.rt.CPUs)-visible)
+			vp.measuredBusyCPU = rm.CPUBusy * float64(rv.rt.CPUs)
+			for _, a := range e.allocs {
+				if a.vm {
+					if a.live != nil && now.Sub(a.liveAt) <= lendStale {
+						vp.observedKranCPU += a.live.CPUs
+					}
+					vp.pendingCPU += startupPendingCPU(a, now, m.Time)
+				}
+			}
 			vp.press = vmPressure(v.host.press, rm.CPUBusy)
 		}
 		v.vm, v.vmRT = vp, rv
@@ -1101,6 +1117,7 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		var pending, pendingAsk int64
 		pendingVM, pendingVMAsk := othersVM, othersVM
 		visibleCPU := math.Max(0, foreignCPU)
+		var hostPendingCPU, hostObservedCPU float64
 		for _, a := range e.allocs {
 			if a.vm && v.vm != nil {
 				pendingVM += pendingMem(a, m.Time, v.self)
@@ -1110,6 +1127,10 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 				pendingAsk += pendingAskMem(a, m.Time, v.self)
 			}
 			visibleCPU += visibleCPUOf(a, m.Time)
+			if a.live != nil && now.Sub(a.liveAt) <= lendStale {
+				hostObservedCPU += a.live.CPUs
+			}
+			hostPendingCPU += startupPendingCPU(a, now, m.Time)
 		}
 		v.liveIn = liveInputs{ok: true, mt: m.Time, avail: m.MemAvailable, reserve: st.Reserve.Mem, pending: pending, pendingVM: pendingVM,
 			pendingAsk: pendingAsk, pendingVMAsk: pendingVMAsk, grow: v.vmGrow, guard: v.vmGuard, measured: v.vmMeasured, share: v.vmShare}
@@ -1136,6 +1157,16 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		busy := m.CPUBusy * float64(info.CPUs)
 		nonKran := math.Max(0, busy-visibleCPU)
 		v.host.cpuPenalty = math.Max(0, nonKran-st.Reserve.CPUs)
+		v.host.measuredBusyCPU = busy
+		v.host.observedKranCPU = hostObservedCPU
+		v.host.pendingCPU = hostPendingCPU
+	} else {
+		for _, a := range e.allocs {
+			v.host.pendingCPU += startupPendingCPU(a, now, time.Time{})
+			if a.vm && v.vm != nil {
+				v.vm.pendingCPU += startupPendingCPU(a, now, time.Time{})
+			}
+		}
 	}
 	var arrival time.Time
 	if v.self {
@@ -1397,6 +1428,56 @@ func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, hold proto.Resourc
 }
 
 // load is a tie-break measure: the fraction of the host in use.
+// startupPendingCPU returns unmaterialized startup CPU demand for a recently
+// placed job, decaying linearly over cpuRampWindow (20s) once live readings
+// arrive. Missing or stale readings never count as zero consumption.
+func startupPendingCPU(a *allocation, now, mt time.Time) float64 {
+	if !a.ending.IsZero() {
+		return 0
+	}
+	if mt.IsZero() || !a.at.Before(mt) {
+		return a.res.CPUs
+	}
+	age := now.Sub(a.at)
+	if age >= cpuRampWindow {
+		return 0
+	}
+	decay := 1.0 - float64(age)/float64(cpuRampWindow)
+	if !a.liveAt.IsZero() && now.Sub(a.liveAt) <= lendStale {
+		return math.Max(0, a.res.CPUs-a.live.CPUs) * decay
+	}
+	return a.res.CPUs * decay
+}
+
+// effectiveUtil returns real CPU utilization plus unmaterialized startup demand
+// divided by the pool's total CPU width (matching CPUBusy's denominator),
+// taking the max across VM and host when running inside a VM.
+func (v *nodeView) effectiveUtil(rt rtView) float64 {
+	hostWidth := float64(v.e.st.Info.CPUs)
+	if hostWidth <= 0 {
+		hostWidth = v.host.capCPU
+	}
+	poolUtil := func(p *pool, width float64) float64 {
+		if p == nil || width <= 0 {
+			return 0
+		}
+		realBusy := math.Max(p.measuredBusyCPU, p.observedKranCPU)
+		eff := math.Max(realBusy+p.pendingCPU, p.pendingCPU+p.cpuPenalty)
+		return eff / width
+	}
+	u := poolUtil(&v.host, hostWidth)
+	if v.inVM(rt) {
+		vmWidth := float64(rt.rt.CPUs)
+		if vmWidth <= 0 && v.vm != nil {
+			vmWidth = v.vm.capCPU
+		}
+		if vu := poolUtil(v.vm, vmWidth); vu > u {
+			u = vu
+		}
+	}
+	return u
+}
+
 func (v *nodeView) load() float64 {
 	if v.host.capCPU <= 0 {
 		return 1

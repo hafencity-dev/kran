@@ -560,16 +560,21 @@ func TestLendOriginRelief(t *testing.T) {
 	clk := &fakeClock{t0}
 	busyHere := func(now time.Time) proto.NodeState {
 		n := origin(now)
-		n.Info.CPUs, n.Info.MemTotal = 16, 64*gib
+		n.Info.CPUs, n.Info.MemTotal, n.Info.SingleCoreScore = 16, 64*gib, 1000
 		n.Reserve = proto.Resources{CPUs: 2, Mem: 4 * gib}
 		n.Metrics.MemAvailable = 50 * gib
 		n.Metrics.CPUBusy = 0.85 // 13.6 of 16 CPUs busy without kran: fully busy
 		return n
 	}
-	s := schedAt(t, clk, "here", busyHere(t0), lender(t0))
+	slowLender := func(now time.Time) proto.NodeState {
+		n := lender(now)
+		n.Info.SingleCoreScore = 900 // slightly slower than origin so relief decides
+		return n
+	}
+	s := schedAt(t, clk, "here", busyHere(t0), slowLender(t0))
 	placed(t, s.Submit(newJob("a", "x", askA.CPUs, askA.Mem, 3600, onNode("there"), learned(5*gib))))
 	clk.Advance(2 * time.Second)
-	s.UpdateNode(lender(clk.Now()))
+	s.UpdateNode(slowLender(clk.Now()))
 	check := func(id string) Placement {
 		j := newJob(id, "y", 1, 2*gib, 600)
 		j.Estimate.ResultOnly = true
@@ -583,7 +588,7 @@ func TestLendOriginRelief(t *testing.T) {
 	for d := time.Duration(0); d <= lendWarmup; d += 2 * time.Second {
 		clk.Advance(2 * time.Second)
 		s.UpdateJobUsage("a", useA)
-		s.UpdateNode(lender(clk.Now()))
+		s.UpdateNode(slowLender(clk.Now()))
 		s.UpdateNode(busyHere(clk.Now()))
 	}
 	if pl := check("c2"); pl.Node != "there" || !strings.Contains(pl.Reason, "relieving it") {
