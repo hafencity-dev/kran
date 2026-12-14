@@ -1351,3 +1351,63 @@ func TestDockerInheritClonesVolDirsAndSkipsCheckCacheOnError(t *testing.T) {
 		t.Fatalf("all matching: intact=%v verified=%v, want true, true", intact, verified)
 	}
 }
+
+// Review round-4 BUGs: prepareVolumes must advance volPrepGen and update
+// volCheckAt on every successful call (not just ensureContainerReadyOpt), and
+// its shell script must fail on mkdir/touch/chown errors rather than masking
+// them via an ungrouped `|| echo -1`.
+func TestPrepareVolumesTracksGenAndDoesNotMaskSetupErrors(t *testing.T) {
+	te := newTestEnv(t)
+	scriptCapture := filepath.Join(t.TempDir(), "captured.sh")
+	fakeDocker := filepath.Join(t.TempDir(), "docker")
+	// Fake docker CLI: succeeds on "volume create"; on "run" records the -c
+	// script and prints socket GID 998.
+	cli := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"volume\" ]; then exit 0; fi\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"-c\" ]; then printf '%%s' \"$arg\" > %q; fi\n  prev=\"$arg\"\ndone\necho 998\n", scriptCapture)
+	if err := os.WriteFile(fakeDocker, []byte(cli), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	api := &dockerAPI{
+		hc: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: 200,
+					Body:       io.NopCloser(strings.NewReader(`{"CreatedAt":"2026-12-14T00:00:00Z"}`)),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+	dk := &dockerEnv{cli: fakeDocker, api: api, cliEnv: []string{"PATH=/usr/bin:/bin"}}
+	dk.mu.Lock()
+	err := te.m.prepareVolumes(context.Background(), dk)
+	gen1, checkAt1, gid1 := dk.volPrepGen, dk.volCheckAt, dk.sockGID
+	dk.mu.Unlock()
+	if err != nil {
+		t.Fatalf("prepareVolumes: %v", err)
+	}
+	if gen1 != 1 || checkAt1.IsZero() || gid1 != 998 {
+		t.Fatalf("after prepareVolumes: gen=%d checkAt=%v sockGID=%d, want 1, non-zero, 998", gen1, checkAt1, gid1)
+	}
+
+	// Verify the shell script actually propagates chown/mkdir failures instead
+	// of letting `|| echo -1` swallow them into exit status 0.
+	rawScript, err := os.ReadFile(scriptCapture)
+	if err != nil {
+		t.Fatalf("read captured script: %v", err)
+	}
+	script := string(rawScript)
+	if !strings.Contains(script, "{ stat -c %g /var/run/docker.sock 2>/dev/null || echo -1; }") {
+		t.Fatalf("prepareVolumes script does not group stat fallback: %s", script)
+	}
+	// Run the exact script structure with a failing first command under /bin/sh.
+	failScript := "false && { stat -c %g /nonexistent 2>/dev/null || echo -1; }"
+	if out, err := exec.Command("/bin/sh", "-c", failScript).CombinedOutput(); err == nil {
+		t.Fatalf("grouped script unexpectedly succeeded (output %q)", out)
+	}
+	// And with a succeeding setup but missing socket, it must succeed and echo -1.
+	okScript := "true && { stat -c %g /nonexistent 2>/dev/null || echo -1; }"
+	out, err := exec.Command("/bin/sh", "-c", okScript).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "-1" {
+		t.Fatalf("grouped script with missing socket: err=%v out=%q, want nil and -1", err, string(out))
+	}
+}

@@ -415,14 +415,6 @@ func (m *manager) ensureContainerReadyOpt(ctx context.Context, onPhase func(prot
 			return err
 		}
 		dk.ready = true
-		dk.volPrepGen++
-		if len(dk.volBorn) == len(expected) {
-			dk.volCheckAt = m.now()
-		} else {
-			// Initial inspection missed one or more volume generations; keep
-			// volCheckAt zero so the next call re-prepares/verifies them.
-			dk.volCheckAt = time.Time{}
-		}
 	}
 	if m.useVolume() {
 		if err := m.ensureSync(ctx, dk); err != nil {
@@ -473,7 +465,7 @@ func (m *manager) prepareVolumes(ctx context.Context, dk *dockerEnv) error {
 	owner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
 	// The cache lock: jobs hold it shared, the cache trim exclusively.
 	lock := ctrCache + "/" + cacheLockFile
-	script := fmt.Sprintf("mkdir -p %s/bin %s/home %s/mise && touch %s && chown %s %s %s/bin %s/home %s/mise %s && stat -c %%g /var/run/docker.sock 2>/dev/null || echo -1",
+	script := fmt.Sprintf("mkdir -p %s/bin %s/home %s/mise && touch %s && chown %s %s %s/bin %s/home %s/mise %s && { stat -c %%g /var/run/docker.sock 2>/dev/null || echo -1; }",
 		ctrTools, ctrCache, ctrCache, lock, owner, strings.Join(dirs, " "), ctrTools, ctrCache, ctrCache, lock)
 	args = append(args, "--entrypoint", "/bin/sh", m.imageTag(), "-c", script)
 	out, err := dk.run(ctx, nil, args...)
@@ -490,6 +482,14 @@ func (m *manager) prepareVolumes(ctx context.Context, dk *dockerEnv) error {
 		if born, ok := volumeCreated(ctx, dk, m.volume(v)); ok {
 			dk.volBorn[m.volume(v)] = born
 		}
+	}
+	dk.volPrepGen++
+	if len(dk.volBorn) == len(vols) {
+		dk.volCheckAt = m.now()
+	} else {
+		// Initial inspection missed one or more volume generations; keep
+		// volCheckAt zero so the next call re-prepares/verifies them.
+		dk.volCheckAt = time.Time{}
 	}
 	return nil
 }
@@ -912,9 +912,12 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		// gives that place to tini as the job's user (runner-init.sh).
 		image, security, initArgs = m.rootlessTag(), rootlessSecurityArgs(profile), nil
 	}
+	dk.mu.Lock()
+	sockGID := dk.sockGID
+	dk.mu.Unlock()
 	var groups []string
-	if !noDocker && dk.sockGID > 0 {
-		groups = append(groups, strconv.Itoa(dk.sockGID))
+	if !noDocker && sockGID > 0 {
+		groups = append(groups, strconv.Itoa(sockGID))
 	}
 
 	spec.Tmpfs = ctrTmpfsSize(startLimits(*req).Mem, req.Spec.Req.Tmpfs)

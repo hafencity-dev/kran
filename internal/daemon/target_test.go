@@ -944,4 +944,46 @@ func TestOlderOriginWithoutSlotGenCanStartAndAfterDiffSwap(t *testing.T) {
 		t.Fatalf("older origin Gen==0 start after diff swap failed: %v", err)
 	}
 	pc2.Close()
+
+	// Case 3: Committed, matching Gen==0 job.start arriving on a different
+	// peer session than the reservation's j.sess must be rejected with
+	// codeNoReservation and execute nothing.
+	startsBefore, _, _ := b.exec.counts()
+	jid3 := "0joldgen003"
+	if err := peerOneShot(ctx, sess, proto.PeerAdmit, jid3, admitBody{
+		Origin: "a", Alloc: proto.Resources{CPUs: 1, Mem: 128 << 20},
+		Runtime: proto.RuntimeNative, RepoID: "repo1",
+	}, nil); err != nil {
+		t.Fatalf("admit 3: %v", err)
+	}
+	var acq3 slotAcquireReply
+	if err := peerOneShot(ctx, sess, proto.PeerSlotAcquire, jid3, slotAcquireBody{
+		RepoID: "repo1", Runtime: proto.RuntimeNative,
+	}, &acq3); err != nil {
+		t.Fatalf("slot.acquire 3: %v", err)
+	}
+	b.daemon().target.mu.Lock()
+	j3 := b.daemon().target.jobs[jid3]
+	if j3.sess == sess {
+		b.daemon().target.mu.Unlock()
+		t.Fatalf("expected target j3.sess to differ from client-side sess")
+	}
+	j3.slotCommitted = true
+	// Bind reservation to a different session so the RPC arriving on b's
+	// server-side session simulates a stale-session Gen==0 replay.
+	j3.sess = sess
+	b.daemon().target.mu.Unlock()
+
+	oldRef3 := acq3.SlotRef
+	oldRef3.Gen = 0
+	if err := peerOneShot(ctx, sess, proto.PeerJobStart, jid3, jobStartBody{
+		Spec: proto.JobSpec{ID: jid3, Argv: []string{"true"}},
+		Slot: oldRef3,
+	}, nil); peerCode(err) != codeNoReservation {
+		t.Fatalf("stale-session Gen==0 start err = %v (code %q), want codeNoReservation", err, peerCode(err))
+	}
+	startsAfter, _, _ := b.exec.counts()
+	if startsAfter != startsBefore {
+		t.Fatalf("stale-session Gen==0 start ran Exec.Start %d extra times, want 0", startsAfter-startsBefore)
+	}
 }
