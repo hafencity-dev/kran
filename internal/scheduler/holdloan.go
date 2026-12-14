@@ -243,6 +243,85 @@ func (s *sched) finalLoanState(now time.Time) (bool, string) {
 	return true, ""
 }
 
+// yielded is the end of a final loan's protection (SPEC §6.12): until
+// (placed + lend_max_run), or grace after the arrival of a job of the class
+// that waits for its room where that is earlier. The grace counts from the
+// arrival or the loan's placement, whichever is later (a job that waited
+// long elsewhere gives a loan placed after it no less than the grace), and
+// never past until. A zero until (a report without one) stays zero: such a
+// loan is never held; a zero arrival is no arrival; a node that sends no
+// grace (zero: it does not yield) keeps until.
+func yielded(until, arrival time.Time, grace, maxRun time.Duration) time.Time {
+	if until.IsZero() || arrival.IsZero() || grace <= 0 {
+		return until
+	}
+	if placed := until.Add(-maxRun); arrival.Before(placed) {
+		arrival = placed
+	}
+	if y := arrival.Add(grace); y.Before(until) {
+		return y
+	}
+	return until
+}
+
+// graceOf is lend_yield_grace of a rule (zero: the node does not yield,
+// as an older kran).
+func graceOf(l *proto.HoldLend) time.Duration {
+	if l == nil || l.YieldGrace <= 0 {
+		return 0
+	}
+	return time.Duration(l.YieldGrace * float64(time.Second))
+}
+
+// yieldViews applies to the views, for the class job j, the end its own
+// arrival sets on the final loans (SPEC §6.12): per job, as the node judges
+// the job it is sent. undo(node) puts back every view the job was not
+// placed on. Callers hold s.mu.
+func (s *sched) yieldViews(j *sjob, views map[string]*nodeView, now time.Time) (undo func(placedOn string)) {
+	type saved struct {
+		v     *nodeView
+		loans []loanRec
+		class *nodeView
+	}
+	var all []saved
+	for _, v := range views {
+		st := v.e.st
+		l := holdLend(st)
+		if graceOf(l) <= 0 || !inHoldClass(st, j.accept) || !s.policyAllows(j, v.name) {
+			continue
+		}
+		changed := false
+		sv := saved{v: v, loans: append([]loanRec(nil), v.loans...), class: v.class}
+		for i := range v.loans {
+			if !v.loans[i].final {
+				continue
+			}
+			nu := yielded(v.loans[i].until, j.queuedAt, graceOf(l), finalMaxRun(st))
+			if nu.Equal(v.loans[i].until) {
+				continue
+			}
+			v.loans[i].until, v.loans[i].final = nu, now.Before(nu)
+			changed = true
+		}
+		if !changed {
+			continue
+		}
+		if v.class != nil || len(v.endable()) > 0 {
+			v.class = v.without(notFinal)
+			v.class.base = v
+		}
+		all = append(all, sv)
+	}
+	return func(placedOn string) {
+		for _, sv := range all {
+			if sv.v.name == placedOn {
+				continue
+			}
+			sv.v.loans, sv.v.class = sv.loans, sv.class
+		}
+	}
+}
+
 // finalReported reports whether a final loan the node reports with until
 // is still one the class may not end: a report without until (zero) never
 // is, so no report keeps the class out for good.
@@ -252,11 +331,14 @@ func finalReported(until, now time.Time) bool { return !until.IsZero() && now.Be
 // there and those the node reports that are not its own. A final loan is
 // final (the class waits for it) only until lend_max_run after it was
 // placed; then it is a loan as any other. Callers hold s.mu.
-func (v *nodeView) collectLoans(now time.Time) {
+func (v *nodeView) collectLoans(now, arrival time.Time) {
 	type reportedLoan struct {
 		proto.HoldLoan
 		final bool
 	}
+	// The node's own judgement of the job being admitted (arrival; zero
+	// otherwise): per class job elsewhere (yieldViews).
+	grace, maxRun := graceOf(holdLend(v.e.st)), finalMaxRun(v.e.st)
 	reported := map[string]reportedLoan{}
 	if h := v.e.st.HoldLoans; h != nil && !v.self {
 		for _, l := range h.Jobs {
@@ -287,12 +369,13 @@ func (v *nodeView) collectLoans(now time.Time) {
 			if r.final && r.Until.After(l.until) {
 				l.until = r.Until
 			}
+			l.until = yielded(l.until, arrival, grace, maxRun)
 			l.final = now.Before(l.until)
 		case r.final:
 			// Placed here before a restart that lost the word: the
 			// node's report says until when (none: not final).
-			l.until = r.Until
-			l.final = finalReported(r.Until, now)
+			l.until = yielded(r.Until, arrival, grace, maxRun)
+			l.final = finalReported(l.until, now)
 		}
 		if isReported && !r.Ending.IsZero() {
 			l.ending = r.Ending
@@ -303,8 +386,9 @@ func (v *nodeView) collectLoans(now time.Time) {
 		if own[id] {
 			continue
 		}
+		until := yielded(r.Until, arrival, grace, maxRun)
 		v.loans = append(v.loans, loanRec{id: id, booked: r.Booked, asked: r.Asked, vm: r.VM && v.vm != nil, ending: r.Ending,
-			repo: r.Repo, rt: r.Runtime, used: loanUsed(nil, r.Used), final: r.final && finalReported(r.Until, now), until: r.Until})
+			repo: r.Repo, rt: r.Runtime, used: loanUsed(nil, r.Used), final: r.final && finalReported(until, now), until: until})
 	}
 	sort.Slice(v.loans, func(i, k int) bool { return v.loans[i].id < v.loans[k].id })
 	v.loanUse = proto.Resources{}
@@ -577,7 +661,7 @@ func (s *sched) EndHoldLoans() []HoldEviction {
 	var out []HoldEviction
 	changed := false
 	for _, a := range e.allocs {
-		if !a.holdLoan || finalHeld(a, e.st, now) {
+		if !a.holdLoan || (a.ending.IsZero() && finalHeld(a, e.st, now)) {
 			// A final loan is not ended before lend_max_run since it was
 			// placed (SPEC §6.12): its room is not the class's till then,
 			// so neither a linked machine that does not know loans nor a
@@ -738,7 +822,7 @@ func (s *sched) loanWords(j *sjob, c *cand) string {
 	case holdBarred(j.req, l) != "":
 		return holdBarred(j.req, l)
 	case finalLoan(j.req.HoldEvicted) && !c.v.self && s.finalWhyNot(j, c.v) != "":
-		return finalWaitWords(j.req.HoldEvicted, s.finalWhyNot(j, c.v), l.MaxRun)
+		return finalWaitWords(j.req.HoldEvicted, s.finalWhyNot(j, c.v), l)
 	case st.HoldLoans == nil:
 		return ""
 	case !st.HoldLoans.Open && st.HoldLoans.Why != "":
@@ -752,25 +836,36 @@ func (s *sched) loanWords(j *sjob, c *cand) string {
 // finalWaitWords says why a job ended holdEvicted times for the class
 // waits outside the held room (SPEC §6.12): it takes that room only on a
 // final loan, and why there is none now.
-func finalWaitWords(holdEvicted int, why string, maxRun float64) string {
-	return fmt.Sprintf("; this job was ended there %d times for the class, so it takes that room only while no job of the class runs or waits there, and the class may then end it only after lend_max_run (%s); now: %s",
-		holdEvicted, fmtDur(maxRun), why)
+func finalWaitWords(holdEvicted int, why string, l *proto.HoldLend) string {
+	end := fmt.Sprintf("after lend_max_run (%s) since it was placed", fmtDur(l.MaxRun))
+	if g := graceOf(l); g > 0 {
+		end += fmt.Sprintf(", or lend_yield_grace (%s) after a job of the class comes and waits for it, if that is earlier", fmtDur(g.Seconds()))
+	}
+	return fmt.Sprintf("; this job was ended there %d times for the class, so it takes that room only while no job of the class runs or waits there, and the class may then end it %s; now: %s",
+		holdEvicted, end, why)
 }
 
 // finalLoanWords is the placement reason of a final loan (SPEC §6.12):
 // from when the class may end it, whatever its estimate.
 func finalLoanWords(holdEvicted int, until time.Time, maxRun float64) string {
-	return fmt.Sprintf("a final loan: it was ended there %d times for the class and no job of the class runs or waits there, so a job of the class that comes waits for it; the class may end it from %s (lend_max_run, %s, after it was placed)",
+	return fmt.Sprintf("a final loan: it was ended there %d times for the class and no job of the class runs or waits there, so a job of the class that comes waits for it; the class may end it from %s (lend_max_run, %s, after it was placed), or sooner: lend_yield_grace after a job of the class comes and waits for it",
 		holdEvicted, until.UTC().Format("15:04:05Z"), fmtDur(maxRun))
 }
 
-// finalEndWhy is what a job of the class that ends a final loan from
-// lend_max_run on adds to why it ended it (SPEC §6.12).
-func finalEndWhy(a *allocation, st proto.NodeState) string {
+// finalEndWhy is what a job of the class that ends a final loan adds to
+// why it ended it (SPEC §6.12): the real end, lend_max_run after the
+// placement or, earlier, lend_yield_grace after the class's job came
+// (arrival, zero: not known).
+func finalEndWhy(a *allocation, st proto.NodeState, arrival time.Time) string {
 	if a == nil || !a.finalLoan {
 		return ""
 	}
-	return fmt.Sprintf("; it was on a final loan, which the class may end from lend_max_run (%s) after it was placed, and it gets no other", fmtDur(finalMaxRun(st).Seconds()))
+	w := fmt.Sprintf("; it was on a final loan, which the class may end from lend_max_run (%s) after it was placed", fmtDur(finalMaxRun(st).Seconds()))
+	if g := graceOf(holdLend(st)); g > 0 && !arrival.IsZero() {
+		w += fmt.Sprintf(", or from lend_yield_grace (%s) after a job of the class came and waits for it (this one came at %s)",
+			fmtDur(g.Seconds()), arrival.UTC().Format("15:04:05Z"))
+	}
+	return w + ", and it gets no other"
 }
 
 // finalLoansNote says, for a job of the node's hold class that does not

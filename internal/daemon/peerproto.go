@@ -202,6 +202,11 @@ type admitBody struct {
 	// class (proto.Requirements.HoldEvictedRan); an older origin sends
 	// none, and sends no job ended that often on loan.
 	HoldEvictedRan float64 `json:"hold_evicted_ran,omitempty"`
+	// WaitedS: how long the job has waited at its origin (seconds): for a
+	// job of the target's hold class, when a final loan there yields to it
+	// (lend_yield_grace). An older origin sends none: the target counts
+	// from its first refusal.
+	WaitedS float64 `json:"waited_s,omitempty"`
 	// Priority: the job's queue priority (proto.JobSpec.Priority). A node
 	// in a memory squeeze ends only a low-priority job that may be started
 	// again (SPEC §6.3). An older origin sends none: its jobs are never

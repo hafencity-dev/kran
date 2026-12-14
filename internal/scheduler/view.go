@@ -1137,7 +1137,11 @@ func (s *sched) view(name string, now time.Time) *nodeView {
 		nonKran := math.Max(0, busy-visibleCPU)
 		v.host.cpuPenalty = math.Max(0, nonKran-st.Reserve.CPUs)
 	}
-	v.collectLoans(now)
+	var arrival time.Time
+	if v.self {
+		arrival = s.admitArrival
+	}
+	v.collectLoans(now, arrival)
 	if len(v.endable()) > 0 {
 		// A final loan stays in the class's view: the class waits for it
 		// (SPEC §6.12).

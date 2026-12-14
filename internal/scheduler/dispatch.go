@@ -97,6 +97,12 @@ func (s *sched) dispatch(now time.Time) {
 	// numbers its reason quotes. Deep queues of similar jobs (agent
 	// bursts) then cost one evaluation per shape, not per job.
 	memo := map[string][2]string{}
+	anyFinal := false
+	for _, v := range views {
+		for _, l := range v.loans {
+			anyFinal = anyFinal || l.final
+		}
+	}
 	for _, j := range queue {
 		if why := s.refusedEverywhere(j); why != "" {
 			s.removeQueued(j)
@@ -114,9 +120,14 @@ func (s *sched) dispatch(now time.Time) {
 			}
 		}
 		key := ""
+		// A final loan yields to a class job by that job's own arrival
+		// (SPEC §6.12): such jobs are judged one by one.
+		if anyFinal {
+			key = "-"
+		}
 		// While a node is held, whether a job may pass the held one depends
 		// on its duration and sync cost too, which the shape leaves out.
-		if len(j.excluded) == 0 && now.Sub(j.queuedAt) < s.opts.StarvationAfter && len(holds) == 0 {
+		if key == "" && len(j.excluded) == 0 && now.Sub(j.queuedAt) < s.opts.StarvationAfter && len(holds) == 0 {
 			if j.shape == "" {
 				j.shape = j.shapeKey()
 			}
@@ -127,7 +138,14 @@ func (s *sched) dispatch(now time.Time) {
 				continue
 			}
 		}
+		key = strings.TrimPrefix(key, "-")
+		undo := s.yieldViews(j, views, now)
 		res := s.tryByPriority(j, views, names, now, holds, false)
+		placedOn := ""
+		if j.alloc != nil {
+			placedOn = j.alloc.node
+		}
+		undo(placedOn)
 		switch res {
 		case placedJob, heldNode:
 			clear(memo)
@@ -851,7 +869,7 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 				if l.a != nil && l.ending.IsZero() {
 					l.a.ending = now
 					l.a.endWhy = fmt.Sprintf("%s ended it to give the room it holds for jobs with %s to one of them (job %s)%s; kran's doing, not the command's",
-						c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "), j.id, finalEndWhy(l.a, c.v.e.st))
+						c.v.name, strings.Join(c.v.e.st.AcceptRule.Hold.For, " or "), j.id, finalEndWhy(l.a, c.v.e.st, j.queuedAt))
 				}
 			}
 		}

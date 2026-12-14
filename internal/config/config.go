@@ -134,6 +134,10 @@ type HoldConfig struct {
 	LendToRestartable bool   `toml:"lend_to_restartable"`
 	LendMaxRun        string `toml:"lend_max_run"`
 	LendAfterQuiet    string `toml:"lend_after_quiet"`
+	// LendYieldGrace (default 1m): a final loan is protected for
+	// LendMaxRun, but only until this long after a job of the class came
+	// and waits for its room.
+	LendYieldGrace string `toml:"lend_yield_grace,omitempty"`
 	// ClassAtOnce is how many jobs of the class run here at once (SPEC
 	// §6.12): nil (unset) or 2 keeps room for one more side of the class
 	// from loans while one runs; 1 lends all the held room a running job
@@ -151,12 +155,15 @@ func (h HoldConfig) Lend() *proto.HoldLend {
 	if !h.LendToRestartable {
 		return nil
 	}
-	l := &proto.HoldLend{MaxRun: proto.DefaultHoldLendMaxRun, Quiet: proto.DefaultHoldLendQuiet}
+	l := &proto.HoldLend{MaxRun: proto.DefaultHoldLendMaxRun, Quiet: proto.DefaultHoldLendQuiet, YieldGrace: proto.DefaultHoldLendYieldGrace}
 	if d, err := time.ParseDuration(h.LendMaxRun); err == nil && h.LendMaxRun != "" {
 		l.MaxRun = d.Seconds()
 	}
 	if d, err := time.ParseDuration(h.LendAfterQuiet); err == nil && h.LendAfterQuiet != "" {
 		l.Quiet = d.Seconds()
+	}
+	if d, err := time.ParseDuration(h.LendYieldGrace); err == nil && h.LendYieldGrace != "" && d > 0 {
+		l.YieldGrace = d.Seconds()
 	}
 	if h.ClassAtOnce != nil && *h.ClassAtOnce == 1 {
 		l.ClassAtOnce = 1
@@ -480,11 +487,11 @@ func (c *Config) Validate() error {
 		if n := h.ClassAtOnce; n != nil && *n == 1 && !h.LendToRestartable {
 			errs = append(errs, errors.New("accept.hold.class_at_once = 1 does nothing while the hold lends nothing: set lend_to_restartable = true as well, or remove the line"))
 		}
-		for _, d := range []struct{ key, v string }{{"accept.hold.lend_max_run", h.LendMaxRun}, {"accept.hold.lend_after_quiet", h.LendAfterQuiet}} {
+		for _, d := range []struct{ key, v string }{{"accept.hold.lend_max_run", h.LendMaxRun}, {"accept.hold.lend_after_quiet", h.LendAfterQuiet}, {"accept.hold.lend_yield_grace", h.LendYieldGrace}} {
 			if d.v == "" {
 				continue
 			}
-			if x, err := time.ParseDuration(d.v); err != nil || x < 0 {
+			if x, err := time.ParseDuration(d.v); err != nil || x < 0 || (d.key == "accept.hold.lend_yield_grace" && x == 0) {
 				errs = append(errs, fmt.Errorf("%s = %q: use a duration such as \"10m\" or \"90s\"", d.key, d.v))
 			}
 		}

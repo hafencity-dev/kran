@@ -273,8 +273,14 @@ type sched struct {
 	// of the class waiting at an origin this node does not hear from gets
 	// the room first, for a quiet time (SPEC §6.12).
 	finalEnded time.Time
-	seq        uint64
-	vnow       float64 // system virtual time
+	// classSeen: when this node's admission first saw each job of its hold
+	// class that it refused (by ID): the arrival a final loan yields to
+	// when the origin says none (SPEC §6.12). admitArrival is the arrival
+	// of the job being admitted (zero outside Admit).
+	classSeen    map[string]time.Time
+	admitArrival time.Time
+	seq          uint64
+	vnow         float64 // system virtual time
 	// syncCost learns seconds of sync+setup per repo\x00node.
 	syncCost map[string]*costEWMA
 	// treeBrk is the breaker of one working tree on one node (root\x00node):

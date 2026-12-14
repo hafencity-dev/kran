@@ -52,6 +52,12 @@ type HoldLend struct {
 	// running job of the class leaves: a second one ends loans as the
 	// first does.
 	ClassAtOnce int `json:"class_at_once,omitempty"`
+	// YieldGrace: a final loan is protected for MaxRun, but only until
+	// this many seconds after a job of the class came and waits for its
+	// room (lend_yield_grace). A node of this version always sends it; zero
+	// or missing (an older node): the node does not yield, and an origin
+	// counts its final loans until lend_max_run only.
+	YieldGrace float64 `json:"yield_grace_s,omitempty"`
 }
 
 // KeepsSide reports whether, while a job of the class runs, room for one
@@ -62,6 +68,8 @@ func (l *HoldLend) KeepsSide() bool { return l == nil || l.ClassAtOnce != 1 }
 const (
 	DefaultHoldLendMaxRun = 10 * 60
 	DefaultHoldLendQuiet  = 3 * 60
+	// DefaultHoldLendYieldGrace is [accept.hold] lend_yield_grace.
+	DefaultHoldLendYieldGrace = 60
 	// DefaultHoldClassAtOnce is accept.hold.class_at_once unset: room for
 	// one more side of the class is kept from loans while one runs.
 	DefaultHoldClassAtOnce = 2
