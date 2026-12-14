@@ -97,8 +97,15 @@ func (dk *dockerEnv) inherit(old *dockerEnv) {
 		return
 	}
 	old.mu.Lock()
-	ready, gid, bin, at, dirs := old.ready, old.sockGID, old.syncBin, old.syncAt, old.volDirs
+	ready, gid, bin, at := old.ready, old.sockGID, old.syncBin, old.syncAt
 	vcheck := old.volCheckAt
+	var dirs map[string]string
+	if len(old.volDirs) > 0 {
+		dirs = make(map[string]string, len(old.volDirs))
+		for k, v := range old.volDirs {
+			dirs[k] = v
+		}
+	}
 	var vborn map[string]string
 	if len(old.volBorn) > 0 {
 		vborn = make(map[string]string, len(old.volBorn))
@@ -356,13 +363,14 @@ func (m *manager) ensureContainerReady(ctx context.Context, onPhase func(proto.P
 	dk.mu.Lock()
 	defer dk.mu.Unlock()
 	if dk.ready && m.now().Sub(dk.volCheckAt) >= volRecheck {
-		if !volumesIntact(ctx, dk) {
+		intact, verified := volumesIntact(ctx, dk)
+		if !intact {
 			// Removed or recreated behind kran's back (docker volume rm, a
 			// prune, a cleanup): Docker recreates a missing named volume empty,
 			// without the directories every job mounts from it.
 			m.logf("container runtime: a kran volume was removed or recreated; setting the volumes up again")
 			dk.ready = false
-		} else {
+		} else if verified {
 			dk.volCheckAt = m.now()
 		}
 	}
@@ -461,13 +469,15 @@ func volumeCreated(ctx context.Context, dk *dockerEnv, name string) (string, boo
 }
 
 // volumesIntact reports whether every volume prepareVolumes set up is
-// still the same one (one API call each, no process). It errs towards
+// still the same one (one API call each, no process). intact errs towards
 // true when it cannot tell (no API, Docker busy): a missing directory then
-// fails one job, as before.
-func volumesIntact(ctx context.Context, dk *dockerEnv) bool {
+// fails one job, as before. verified is true only when every volume was
+// conclusively inspected so callers avoid caching inconclusive checks.
+func volumesIntact(ctx context.Context, dk *dockerEnv) (intact, verified bool) {
 	if dk.api == nil {
-		return true
+		return true, false
 	}
+	verified = true
 	for name, born := range dk.volBorn {
 		var v struct{ CreatedAt string }
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -475,14 +485,15 @@ func volumesIntact(ctx context.Context, dk *dockerEnv) bool {
 		cancel()
 		switch {
 		case isNotFound(err):
-			return false // gone
+			return false, true // gone
 		case err != nil:
+			verified = false
 			continue
 		case v.CreatedAt != born:
-			return false // recreated
+			return false, true // recreated
 		}
 	}
-	return true
+	return true, verified
 }
 
 // ensureSync keeps the long-lived helper container that writes slots into

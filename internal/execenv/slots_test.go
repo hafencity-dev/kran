@@ -537,3 +537,72 @@ func TestConcurrentSlotCreationRespectsVMHostDiskFloor(t *testing.T) {
 		t.Fatalf("at VMHostDiskFloor: slotRoom returned free=%d res=%d ok=%v, want 0 headroom", free, res, ok)
 	}
 }
+
+// Review BUG 7: when the Mac host disk reading is older (t=0, 15 GiB headroom)
+// than the guest reading (t=20s, 12 GiB headroom) and a 10 GiB slot was filled
+// in between (t=10s), slotRoom must conservatively retain the older host
+// timestamp (t=0) whenever h.Bounds() is true so the 10 GiB slot is charged
+// against the 15 GiB host headroom and a second 10 GiB slot cannot breach
+// VMHostDiskFloor.
+func TestSlotRoomRetainsOlderHostTimestampWhenHostBounds(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	now := t0
+	te := newTestEnv(t, func(o *Options, _ *tunables) {
+		o.SlotsPerRepo = 14
+		o.DiskReserve = 25 * gib
+		o.VMDisk = func() *proto.VMHostDisk {
+			return &proto.VMHostDisk{
+				Time:      t0, // older host reading: 15 GiB above floor
+				Files:     []string{"/Users/test/.colima/_lima/default/diffdisk"},
+				HostFree:  proto.VMHostDiskFloor + 15*gib,
+				HostTotal: 500 * gib,
+				Apparent:  200 * gib,
+				Allocated: 100 * gib, // Grow() = 100 GiB > HostFree -> Bounds() == true
+			}
+		}
+	})
+	m := te.m
+	m.now = func() time.Time { return now }
+	m.pool.now = m.now
+	m.ct.mu.Lock()
+	m.ct.diskFree = 37 * gib // 12 GiB guest headroom (< 15 GiB host headroom)
+	m.ct.diskTotal = 200 * gib
+	m.ct.diskAt = t0.Add(-time.Second)
+	m.ct.mu.Unlock()
+
+	repo := strings.Repeat("aa", 32)
+	// Fill 4 base slots at t=t0-2s (before both readings).
+	now = t0.Add(-2 * time.Second)
+	for i := 0; i < 4; i++ {
+		s, err := m.pool.acquire(context.Background(), repo, "", locVolume)
+		if err != nil {
+			t.Fatalf("base slot %d: %v", i, err)
+		}
+		m.pool.setManifest(s, tenGiB)
+	}
+	// At t=t0+10s, create and fill a 5th 10 GiB slot (after host reading t0!).
+	now = t0.Add(10 * time.Second)
+	s5, err := tryAcquire(m.pool, repo, locVolume)
+	if err != nil {
+		t.Fatalf("5th slot should fit: %v", err)
+	}
+	m.pool.setManifest(s5, tenGiB)
+
+	// At t=t0+20s, guest reading refreshes showing 12 GiB headroom (< 15 GiB host),
+	// while host reading is STILL at t0 (has not seen the 10 GiB 5th slot yet!).
+	now = t0.Add(20 * time.Second)
+	m.ct.mu.Lock()
+	m.ct.diskFree = 37 * gib
+	m.ct.diskAt = now
+	m.ct.mu.Unlock()
+
+	_, _, at, ok := m.slotRoom(locVolume)
+	if !ok || !at.Equal(t0) {
+		t.Fatalf("slotRoom timestamp = %v (ok=%v), want older host timestamp %v", at, ok, t0)
+	}
+	// Because at == t0, the 10 GiB slot created at t0+10s is charged against the
+	// 12 GiB headroom -> a 6th 10 GiB slot must be REFUSED!
+	if _, err := tryAcquire(m.pool, repo, locVolume); err == nil {
+		t.Fatal("6th 10 GiB slot was created despite only 5 GiB remaining above Mac VMHostDiskFloor!")
+	}
+}

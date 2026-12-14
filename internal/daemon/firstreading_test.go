@@ -91,3 +91,39 @@ func TestANodeBeforeItsFirstSampleIsBusy(t *testing.T) {
 		t.Fatalf("%v %+v: want it run on b after its first sample; notices %+v", err, res.exit, res.notices)
 	}
 }
+
+// Review BUG 4: Unread travels over real peerStatus so origin's real scheduler
+// sees UnreadHost immediately and skips b without sending an admission RPC,
+// then places on b once b completes its first sample and publishes.
+func TestPeerStatusCarriesUnreadForFirstReadingParity(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	a.real = true
+	b.real = true
+	// Make a small so remote placement prefers b when b is eligible.
+	a.prober.mu.Lock()
+	a.prober.info.CPUs = 2
+	a.prober.info.MemTotal = 4 << 30
+	a.prober.m.MemAvailable = 4 << 30
+	a.prober.mu.Unlock()
+	b.prober.mu.Lock()
+	b.prober.unsampled = true
+	b.prober.mu.Unlock()
+	b.start()
+	a.start()
+
+	// Peer status round-trip: a must see b online with b.Unread containing UnreadHost!
+	waitFor(t, 10*time.Second, "a sees b online with UnreadHost over peerStatus", func() bool {
+		ns := viewOf(a, "b")
+		return ns.Status == proto.NodeOnline && slices.Contains(ns.Unread, proto.UnreadHost)
+	})
+
+	// Once b takes its first sample and publishes, a sees Unread cleared!
+	b.prober.mu.Lock()
+	b.prober.unsampled = false
+	b.prober.mu.Unlock()
+	b.daemon().publishSelf()
+	waitFor(t, 10*time.Second, "a sees b.Unread cleared", func() bool {
+		return len(viewOf(a, "b").Unread) == 0
+	})
+}

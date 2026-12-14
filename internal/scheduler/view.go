@@ -1430,23 +1430,26 @@ func (v *nodeView) waitFor(rt rtView, cpu float64, mem int64, hold proto.Resourc
 // load is a tie-break measure: the fraction of the host in use.
 // startupPendingCPU returns unmaterialized startup CPU demand for a recently
 // placed job, decaying linearly over cpuRampWindow (20s) once live readings
-// arrive. Missing or stale readings never count as zero consumption.
+// arrive. Age is bounded first so lagging host timestamps or clock skew can
+// never hold startup demand indefinitely, and fresh live CPU usage is always
+// subtracted so observedKranCPU + pendingCPU never double-counts a running job.
 func startupPendingCPU(a *allocation, now, mt time.Time) float64 {
 	if !a.ending.IsZero() {
 		return 0
-	}
-	if mt.IsZero() || !a.at.Before(mt) {
-		return a.res.CPUs
 	}
 	age := now.Sub(a.at)
 	if age >= cpuRampWindow {
 		return 0
 	}
-	decay := 1.0 - float64(age)/float64(cpuRampWindow)
-	if !a.liveAt.IsZero() && now.Sub(a.liveAt) <= lendStale {
-		return math.Max(0, a.res.CPUs-a.live.CPUs) * decay
+	remaining := a.res.CPUs
+	if a.live != nil && !a.liveAt.IsZero() && now.Sub(a.liveAt) <= lendStale {
+		remaining = math.Max(0, a.res.CPUs-a.live.CPUs)
 	}
-	return a.res.CPUs * decay
+	if mt.IsZero() || !a.at.Before(mt) || age < 0 {
+		return remaining
+	}
+	decay := 1.0 - float64(age)/float64(cpuRampWindow)
+	return remaining * decay
 }
 
 // effectiveUtil returns real CPU utilization plus unmaterialized startup demand

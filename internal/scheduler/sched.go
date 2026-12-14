@@ -105,11 +105,12 @@ type sjob struct {
 // this job only until `until` (SPEC §6.3), then competes again like for a
 // new job.
 type exclusion struct {
-	msg   string
-	fails int
-	until time.Time
-	wait  time.Duration // the backoff set at the last failure
-	busy  bool          // true for transient capacity rejection (cleared on fresh node state)
+	msg       string
+	fails     int // real start failures on this node
+	busyFails int // consecutive transient capacity rejections
+	until     time.Time
+	wait      time.Duration // the backoff set at the last rejection
+	busy      bool          // true for transient capacity rejection (cleared on fresh node state)
 }
 
 func (x *exclusion) active(now time.Time) bool { return now.Before(x.until) }
@@ -626,15 +627,18 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 	// either; the job just never goes there until the rule changes.
 	refused := errors.As(err, &ae) && ae.Code == "refused"
 	x.msg = msg
-	x.fails++
-	x.busy = busy
 	if busy {
-		x.wait = busyBackoffBase << min(x.fails-1, 2)
+		x.busyFails++
+		x.busy = true
+		x.wait = busyBackoffBase << min(x.busyFails-1, 2)
 		if x.wait > busyBackoffMax {
 			x.wait = busyBackoffMax
 		}
 		x.until = now.Add(x.wait)
 	} else {
+		x.fails++
+		x.busyFails = 0
+		x.busy = false
 		x.wait = failBackoffBase << min(x.fails-1, 8)
 		if x.wait > failBackoffMax {
 			x.wait = failBackoffMax
@@ -715,7 +719,7 @@ func (s *sched) Reject(jobID string, node string, err error) Ticket {
 // just failed it.
 func (s *sched) canStillRun(j *sjob, now time.Time) bool {
 	for name := range s.nodes {
-		if _, bad := j.excluded[name]; bad {
+		if x := j.excluded[name]; x != nil && !x.busy {
 			continue
 		}
 		if j.originOnlyNow && name == s.opts.Origin && !s.couldEverRunHere(j, now) {
@@ -789,11 +793,17 @@ func (s *sched) UpdateNode(n proto.NodeState) {
 	// Fresh state from this node (newer metrics, a finished job, or freed
 	// repo slots) clears transient capacity-busy exclusions so waiting jobs
 	// can reconsider the node immediately without waiting out the cooldown.
-	if n.Metrics.Time.After(prev.Metrics.Time) || endedThere(prev, n) || slotsFreed(prev.Slots, n.Slots) {
+	if n.Metrics.Time.After(prev.Metrics.Time) || endedThere(prev, n) || slotsFreed(prev.Slots, n.Slots) || len(n.Unread) < len(prev.Unread) {
 		for _, j := range s.jobs {
 			if j.alloc == nil && j.excluded != nil {
 				if x := j.excluded[name]; x != nil && x.busy {
-					x.until = time.Time{}
+					if x.fails == 0 {
+						delete(j.excluded, name)
+					} else {
+						x.until = time.Time{}
+						x.busy = false
+						x.busyFails = 0
+					}
 				}
 			}
 		}

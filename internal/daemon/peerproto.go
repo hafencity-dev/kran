@@ -284,6 +284,9 @@ type peerStatus struct {
 	// HoldInUse: what the jobs of this node's hold class booked here
 	// (SPEC §6.12).
 	HoldInUse *proto.Resources `json:"hold_in_use,omitempty"`
+	// Unread: what this daemon has not read once since it started
+	// (proto.NodeState.Unread, SPEC §6.3, "the first reading").
+	Unread []string `json:"unread,omitempty"`
 	// The node's own scheduler totals (its local jobs and admitted
 	// guests); AllocatedJobs lists what Allocated counts.
 	Allocated     proto.Resources `json:"allocated"`

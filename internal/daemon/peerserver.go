@@ -293,7 +293,7 @@ func (t *targetSide) begin(id, origin string, usesSlot bool) (*tjob, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	j := t.jobs[id]
-	if h, ok := t.holdEnded[id]; ok && (j == nil || j.canceled) {
+	if h, ok := t.holdEnded[id]; ok && (j == nil || (j.canceled && j.starting == nil && !j.started)) {
 		// A loan of the held room given back before it started (SPEC
 		// §6.12): busy, so its origin places it again.
 		return nil, &peerError{Code: codeBusy, Msg: fmt.Sprintf("%s: %s", t.d.self, h.why)}
@@ -327,7 +327,7 @@ func (t *targetSide) beginStart(id, origin string) (*tjob, *proto.SlotRef, func(
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	j := t.jobs[id]
-	if h, ok := t.holdEnded[id]; ok && (j == nil || j.canceled) {
+	if h, ok := t.holdEnded[id]; ok && (j == nil || (j.canceled && j.starting == nil && !j.started)) {
 		return nil, nil, nil, &peerError{Code: codeBusy, Msg: fmt.Sprintf("%s: %s", t.d.self, h.why)}
 	}
 	if j == nil || (j.ended && !j.started && j.Origin == origin) {
@@ -339,14 +339,19 @@ func (t *targetSide) beginStart(id, origin string) (*tjob, *proto.SlotRef, func(
 	if j.started {
 		return nil, nil, nil, &peerError{Code: codeJobStarted, Msg: fmt.Sprintf("job %s already started on %s", id, t.d.self)}
 	}
+	if j.starting != nil {
+		// Never answer codeBusy or codeUnknownJob for a duplicate start while
+		// the first start is already in flight: the origin treats codeBusy as
+		// proof nothing ran (remote.go). Answer codeInternal (uncertain) so
+		// the origin follows via job.attach, which waits on j.starting and
+		// replays its outcome.
+		return nil, nil, nil, &peerError{Code: codeInternal, Msg: fmt.Sprintf("job %s is already starting on %s", id, t.d.self)}
+	}
 	if j.canceled {
 		return nil, nil, nil, &peerError{Code: codeUnknownJob, Msg: fmt.Sprintf("job %s was canceled on %s", id, t.d.self)}
 	}
 	if j.Slot == nil {
 		return nil, nil, nil, &peerError{Code: codeBadRequest, Msg: "job.start before slot.commit"}
-	}
-	if j.starting != nil {
-		return nil, nil, nil, &peerError{Code: codeBusy, Msg: fmt.Sprintf("job %s is already starting on %s", id, t.d.self)}
 	}
 	slot := *j.Slot
 	ch := make(chan struct{})
@@ -853,7 +858,9 @@ func (t *targetSide) handleJobAttach(ps *peerSession, pc *peerConn, req rawPeerR
 	var b jobAttachBody
 	json.Unmarshal(req.Body, &b)
 	if t.d.deps.Exec == nil {
-		pc.fail(codeUnknownJob, "%s runs no jobs", t.d.self)
+		// Executor initialization failed (or unavailable): surviving supervisors
+		// may still be running on disk, so never answer codeUnknownJob.
+		pc.fail(codeInternal, "%s executor is unavailable; cannot verify job %s", t.d.self, req.JobID)
 		return
 	}
 	t.mu.Lock()
@@ -943,22 +950,27 @@ func (t *targetSide) handleJobCancel(ps *peerSession, pc *peerConn, req rawPeerR
 		// No reservation: job.start fails from now on. Whether one
 		// started it earlier (the record lost on a restart) the executor
 		// knows.
-		if t.d.deps.Exec != nil {
-			ctx, cancel := context.WithTimeout(t.d.lifetime(), 10*time.Second)
-			proc, err := t.d.deps.Exec.Attach(ctx, req.JobID)
-			cancel()
-			if err == nil {
-				proc.Signal("TERM")
-				pc.respond(jobCancelResult{Started: true})
-				return
-			}
-			if !errors.Is(err, execenv.ErrUnknownJob) {
-				// Uncertain evidence (I/O error, unreadable spec, timeout):
-				// never return Released: true, which would authorize running
-				// the job elsewhere.
-				pc.fail(codeInternal, "%s could not verify job %s: %v", t.d.self, req.JobID, err)
-				return
-			}
+		if t.d.deps.Exec == nil {
+			// Executor initialization failed (or unavailable): surviving
+			// supervisors may still be running on disk, so never return
+			// Released: true, which would authorize duplicate execution.
+			pc.fail(codeInternal, "%s executor is unavailable; cannot verify job %s", t.d.self, req.JobID)
+			return
+		}
+		ctx, cancel := context.WithTimeout(t.d.lifetime(), 10*time.Second)
+		proc, err := t.d.deps.Exec.Attach(ctx, req.JobID)
+		cancel()
+		if err == nil {
+			proc.Signal("TERM")
+			pc.respond(jobCancelResult{Started: true})
+			return
+		}
+		if !errors.Is(err, execenv.ErrUnknownJob) {
+			// Uncertain evidence (I/O error, unreadable spec, timeout):
+			// never return Released: true, which would authorize running
+			// the job elsewhere.
+			pc.fail(codeInternal, "%s could not verify job %s: %v", t.d.self, req.JobID, err)
+			return
 		}
 		pc.respond(jobCancelResult{Released: true})
 		return

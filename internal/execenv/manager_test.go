@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1160,5 +1161,126 @@ func TestBlobTrimWalkDoesNotBlockReaders(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("trimTo blocked on active trimMu.RLock during unlocked walk/dry pass")
+	}
+}
+
+// Review BUG 8: a blob actively being uploaded via put() (existing-blob fast
+// path draining incoming bytes) is pinned so a concurrent trimTo against a
+// tiny limit cannot delete the blob before put() returns nil.
+func TestBlobPutPinnedAgainstConcurrentTrim(t *testing.T) {
+	te := newTestEnv(t)
+	payload := strings.Repeat("p", 4096)
+	h := hashOf(payload)
+	if err := te.m.PutBlob(context.Background(), h, int64(len(payload)), strings.NewReader(payload)); err != nil {
+		t.Fatal(err)
+	}
+	// Backdate blob so trimTo considers it the oldest candidate.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(te.m.blobs.path(h), old, old); err != nil {
+		t.Fatal(err)
+	}
+	// Block put() mid-drain while trimTo tries to delete everything (limit=1 byte).
+	pr, pw := io.Pipe()
+	putDone := make(chan error, 1)
+	go func() {
+		putDone <- te.m.PutBlob(context.Background(), h, int64(len(payload)), pr)
+	}()
+	// Wait until put() has pinned h.
+	deadline := time.Now().Add(2 * time.Second)
+	for !te.m.blobs.isPinned(h) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !te.m.blobs.isPinned(h) {
+		t.Fatal("expected put() to pin existing blob during drain")
+	}
+	// Run an aggressive trimTo (limit=1 byte) while put() is in flight.
+	if _, _, err := te.m.blobs.trimTo(1, false, time.Time{}); err != nil {
+		t.Fatalf("trimTo: %v", err)
+	}
+	// Finish draining put().
+	if _, err := pw.Write([]byte(payload)); err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
+	if err := <-putDone; err != nil {
+		t.Fatalf("put failed: %v", err)
+	}
+	// The blob MUST still exist on disk after put() returned nil!
+	if !te.m.blobs.has(h) {
+		t.Fatal("blob was deleted by concurrent trimTo while put() returned nil!")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Review BUG 9: dockerEnv.inherit must clone volDirs so old and new dockerEnvs
+// do not share a mutable map under different mutexes, and volumesIntact must
+// report verified=false on transient API errors so ensureReady does not cache
+// an inconclusive check for volRecheck.
+func TestDockerInheritClonesVolDirsAndSkipsCheckCacheOnError(t *testing.T) {
+	te := newTestEnv(t)
+	mkAPI := func(status int, body string, netErr error) *dockerAPI {
+		return &dockerAPI{
+			hc: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if netErr != nil {
+						return nil, netErr
+					}
+					return &http.Response{
+						StatusCode: status,
+						Body:       io.NopCloser(strings.NewReader(body)),
+						Header:     make(http.Header),
+					}, nil
+				}),
+			},
+		}
+	}
+	old := &dockerEnv{
+		cli:     "/usr/bin/docker",
+		host:    "unix:///var/run/docker.sock",
+		info:    dockerInfo{ID: "daemon-1", ServerVersion: "27.0.0"},
+		ready:   true,
+		volDirs: map[string]string{"v1": "/var/lib/docker/volumes/v1/_data"},
+		volBorn: map[string]string{"v1": "2026-12-14T00:00:00Z"},
+		api:     mkAPI(200, `{"Mountpoint":"/var/lib/docker/volumes/v2/_data"}`, nil),
+	}
+	cur := &dockerEnv{
+		cli:  old.cli,
+		host: old.host,
+		info: old.info,
+		api:  mkAPI(200, `{"Mountpoint":"/var/lib/docker/volumes/v3/_data"}`, nil),
+	}
+	cur.inherit(old)
+
+	// Concurrently mutate old.volDirs and cur.volDirs via volumeDir under -race!
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			_ = te.m.volumeDir(context.Background(), old, fmt.Sprintf("old-%d", i))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			_ = te.m.volumeDir(context.Background(), cur, fmt.Sprintf("cur-%d", i))
+		}
+	}()
+	wg.Wait()
+
+	// volumesIntact with transient API error must return (intact=true, verified=false).
+	cur.api = mkAPI(0, "", errors.New("engine temporarily busy"))
+	intact, verified := volumesIntact(context.Background(), cur)
+	if !intact || verified {
+		t.Fatalf("transient API error: intact=%v verified=%v, want true, false", intact, verified)
+	}
+	// volumesIntact with matching CreatedAt returns (intact=true, verified=true).
+	cur.api = mkAPI(200, `{"CreatedAt":"2026-12-14T00:00:00Z"}`, nil)
+	intact, verified = volumesIntact(context.Background(), cur)
+	if !intact || !verified {
+		t.Fatalf("matching volume: intact=%v verified=%v, want true, true", intact, verified)
 	}
 }

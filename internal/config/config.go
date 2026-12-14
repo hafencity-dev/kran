@@ -380,7 +380,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("accept.reserve_cpus must be 0 or more"))
 	}
 	if c.Accept.SlotsPerRepo < 0 {
-		errs = append(errs, errors.New("accept.slots_per_repo must be 0 (one per two CPUs, at least 4) or more"))
+		errs = append(errs, errors.New("accept.slots_per_repo must be 0 (max(8, CPUs)) or more"))
 	}
 	if c.Accept.IOPressureMax < 0 || c.Accept.IOPressureMax > 100 {
 		errs = append(errs, errors.New("accept.io_pressure_max must be 0 (off) to 100 (percent of time stalled on I/O)"))

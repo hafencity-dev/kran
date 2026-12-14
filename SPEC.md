@@ -4014,9 +4014,10 @@ cache, as an older target does.
   service restart`, and running jobs keep the arguments they started with.
   A daemon older than the key refuses a `config.toml` that names it
   (unknown keys are errors): write it only on a machine that already runs
-  this version, and remove it before going back to an older one. The way
-  back from `"pool"` or `"share"` is deleting the key and restarting
-  (running jobs are given their whole pool back at the restart).
+  this version, and remove it before going back to an older one. On this
+  version, unset `cpu_cap` defaults to `"share"`; the way back to per-job
+  ask capping is setting `cpu_cap = "ask"` and restarting (remove the key
+  before downgrading to an older version that does not know it).
 * Kill order (container jobs): when a Linux VM (a Mac's Docker VM) or a
   Linux host runs out of memory as a whole, its kernel ends the process
   with the highest badness: resident memory plus `oom_score_adj`

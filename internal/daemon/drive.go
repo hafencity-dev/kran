@@ -214,6 +214,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 // where kran's lending ended it (SPEC §6.1 step 8).
 func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket) {
 	var lastFail *prestartError
+	var lastBusy *prestartError
 	var w startWaits
 	rechecked := false
 	for {
@@ -252,6 +253,13 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 				where = "trying " + p.Node
 			}
 			e.notice("fallback", fmt.Sprintf("%s failed before the job started (%v); %s", lastFail.node, lastFail.err, where))
+		} else if lastBusy != nil {
+			where := "running it here"
+			if !p.Local {
+				where = "trying " + p.Node
+			}
+			e.notice("queued", fmt.Sprintf("%s was busy (%v); %s", lastBusy.node, lastBusy.err, where))
+			lastBusy = nil
 		}
 		if p.Local {
 			if spec.Req.Prefer == proto.PreferRemote || (spec.NoFallback && (p.Fallback || lastFail != nil)) {
@@ -376,8 +384,11 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 				}
 				pe = &prestartError{node: pe.node, err: &stepDeadlineError{fmt.Errorf("%w; gave up after %d attempts over %s", pe.err, w.stepFails, w.stepSpent.Round(time.Second))}}
 				why = pe.err.Error()
+				d.deps.Sched.Release(e.id, nil)
+				e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: why})
+				return
 			}
-			lastFail = pe
+			lastBusy = pe
 			ticket = d.deps.Sched.Reject(e.id, p.Node, &scheduler.AdmitError{Code: codeBusy, Reason: why})
 			continue
 		}
@@ -405,7 +416,7 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 				d.publishQueue()
 				continue
 			}
-			lastFail = pe
+			lastBusy = pe
 			ticket = d.deps.Sched.Reject(e.id, p.Node, &scheduler.AdmitError{Code: code, Reason: why})
 			continue
 		}

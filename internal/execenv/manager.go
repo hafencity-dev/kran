@@ -473,12 +473,15 @@ func (m *manager) slotRoom(loc slotLoc) (free, reserve int64, at time.Time, ok b
 		if h := m.vmHostDisk(); h != nil && h.Bounds() {
 			// Guard both guest disk reserve and the Mac host volume floor:
 			// a sparse VM disk can grow onto the host volume as new slots fill.
+			// Conservatively retain the earlier of the guest and host reading
+			// timestamps whenever the host bounds growth so slots filled after
+			// an older host reading are always charged against host headroom.
 			hostHeadroom := max(int64(0), h.HostFree-proto.VMHostDiskFloor)
 			if guestHeadroom := free - reserve; hostHeadroom < guestHeadroom {
 				free = reserve + hostHeadroom
-				if !h.Time.IsZero() && h.Time.Before(at) {
-					at = h.Time
-				}
+			}
+			if !h.Time.IsZero() && h.Time.Before(at) {
+				at = h.Time
 			}
 		}
 	}

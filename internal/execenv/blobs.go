@@ -25,9 +25,39 @@ type blobStore struct {
 
 	// trimMu: commits hold it shared while they clone from blobs, trim
 	// holds it exclusively while deleting, so a blob never vanishes under
-	// a running commit.
+	// a running commit. pinMu/pinned protects hashes actively being uploaded
+	// by put() so trimTo never deletes a blob while put() discards bytes or
+	// publishes it (lock order: trimMu -> pinMu).
 	trimMu sync.RWMutex
+	pinMu  sync.Mutex
+	pinned map[string]int
 	total  atomic.Int64 // approximate bytes stored; -1 = unknown
+}
+
+func (b *blobStore) pin(hash string) {
+	b.pinMu.Lock()
+	if b.pinned == nil {
+		b.pinned = map[string]int{}
+	}
+	b.pinned[hash]++
+	b.pinMu.Unlock()
+}
+
+func (b *blobStore) unpin(hash string) {
+	b.pinMu.Lock()
+	if n := b.pinned[hash]; n <= 1 {
+		delete(b.pinned, hash)
+	} else {
+		b.pinned[hash] = n - 1
+	}
+	b.pinMu.Unlock()
+}
+
+func (b *blobStore) isPinned(hash string) bool {
+	b.pinMu.Lock()
+	n := b.pinned[hash]
+	b.pinMu.Unlock()
+	return n > 0
 }
 
 func newBlobStore(l layout, logf func(string, ...any)) (*blobStore, error) {
@@ -63,8 +93,15 @@ func (b *blobStore) put(ctx context.Context, hash string, size int64, r io.Reade
 	if size < 0 {
 		return fmt.Errorf("blob %s: size %d", short(hash), size)
 	}
+	b.pin(hash)
+	defer b.unpin(hash)
 	var src io.Reader = ctxReader{ctx, io.LimitReader(r, size)}
-	if b.has(hash) {
+	// Atomically verify existence and refresh mtime under trimMu.RLock while
+	// hash is pinned so trimTo cannot unlink the blob during Discard.
+	b.trimMu.RLock()
+	exists := b.touch(hash) == nil
+	b.trimMu.RUnlock()
+	if exists {
 		n, err := io.Copy(io.Discard, src)
 		if err != nil {
 			return fmt.Errorf("blob %s: %w", short(hash), err)
@@ -72,7 +109,6 @@ func (b *blobStore) put(ctx context.Context, hash string, size int64, r io.Reade
 		if n != size {
 			return fmt.Errorf("blob %s: got %d of %d bytes: %w", short(hash), n, size, io.ErrUnexpectedEOF)
 		}
-		b.touch(hash)
 		return nil
 	}
 	tmp, err := os.CreateTemp(b.l.blobTmp(), "put-*")
@@ -105,9 +141,16 @@ func (b *blobStore) put(ctx context.Context, hash string, size int64, r io.Reade
 		return fmt.Errorf("blob store: %w", err)
 	}
 	// Blobs are read-only so a stray write through a copied (non-cloned)
-	// path can never corrupt the store.
+	// path can never corrupt the store. Synchronize publication with trimTo
+	// under trimMu.RLock and refresh mtime so an older walk cannot evict it.
 	os.Chmod(tmp.Name(), 0o400)
-	if err := os.Rename(tmp.Name(), dst); err != nil {
+	b.trimMu.RLock()
+	err = os.Rename(tmp.Name(), dst)
+	if err == nil {
+		_ = b.touch(hash)
+	}
+	b.trimMu.RUnlock()
+	if err != nil {
 		return fmt.Errorf("blob store: %w", err)
 	}
 	ok = true
@@ -117,10 +160,11 @@ func (b *blobStore) put(ctx context.Context, hash string, size int64, r io.Reade
 	return nil
 }
 
-// touch marks a blob as recently used.
-func (b *blobStore) touch(hash string) {
+// touch marks a blob as recently used, returning any error (e.g. ErrNotExist
+// if the blob was removed concurrently).
+func (b *blobStore) touch(hash string) error {
 	now := time.Now()
-	os.Chtimes(b.l.blob(hash), now, now)
+	return os.Chtimes(b.l.blob(hash), now, now)
 }
 
 type blobInfo struct {
@@ -211,8 +255,12 @@ func (b *blobStore) trimTo(limit int64, dry bool, keepAfter time.Time) (int, int
 		if total <= target || (!keepAfter.IsZero() && bl.mtime.After(keepAfter)) {
 			break
 		}
+		if b.isPinned(filepath.Base(bl.path)) {
+			continue
+		}
 		// Re-check mtime under lock: if a concurrent Diff/PutBlob touched this
-		// blob after walkStart (or after keepAfter), keep it.
+		// blob after walkStart (or after keepAfter), keep it. Never delete on
+		// unexpected stat errors (e.g. EIO/EACCES).
 		if fi, err := os.Stat(bl.path); err == nil {
 			mt := fi.ModTime()
 			if mt.After(walkStart) || (!keepAfter.IsZero() && mt.After(keepAfter)) {
@@ -220,6 +268,9 @@ func (b *blobStore) trimTo(limit int64, dry bool, keepAfter time.Time) (int, int
 			}
 		} else if errors.Is(err, fs.ErrNotExist) {
 			total -= bl.size
+			continue
+		} else {
+			errs = append(errs, err)
 			continue
 		}
 		if err := os.Remove(bl.path); err != nil && !errors.Is(err, fs.ErrNotExist) {

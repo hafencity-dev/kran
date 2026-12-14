@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/hafencity-dev/kran/internal/proto"
 )
@@ -166,5 +167,39 @@ func TestShapeKeyDistinguishesNeedsAndUnderReserve(t *testing.T) {
 	pending(t, u1)
 	if pl := placed(t, u2); !pl.Local || !pl.UnderReserve {
 		t.Fatalf("u2-under-ok should be placed under reserve despite u1 ahead of it: %+v", pl)
+	}
+}
+
+// Review BUG 5: an automatic --needs rootless-engine job with only ONE capable
+// remote peer must NOT permanently fail (UnplaceableError) when that peer
+// returns a transient busy error. It must stay queued through the short
+// busy cooldown, and separate busyFails from real start failures.
+func TestSingleCapablePeerBusyDoesNotFailJob(t *testing.T) {
+	clk := &fakeClock{t0}
+	g := self(gx10(t0))
+	peer := gx10(t0)
+	peer.Info.Name = "rootless-peer"
+	peer.Self = false
+	peer.Info.Runtimes = []proto.Runtime{
+		{Kind: proto.RuntimeContainer, OS: "linux", Arch: "amd64", CPUs: 16, Mem: 32 * gib, Available: true},
+	}
+	peer.RootlessEngine = &proto.RootlessEngine{State: proto.RootlessOK, At: t0}
+	s := newTestSched(t, clk, g, peer)
+
+	j := newJob("rl1", "a", 2, 2*gib, 60, withReq(func(r *proto.Requirements) {
+		r.Needs = []string{proto.NeedRootlessEngine}
+	}))
+	pl := placed(t, s.Submit(j))
+	if pl.Node != "rootless-peer" {
+		t.Fatalf("initial placement = %+v, want rootless-peer", pl)
+	}
+	// Transient busy from the only capable peer must queue, NOT fail!
+	tk := s.Reject("rl1", "rootless-peer", &AdmitError{Code: "busy", Reason: "rootless-peer: busy"})
+	pending(t, tk)
+	// Advance past short busy cooldown (500ms) -> re-places cleanly!
+	clk.Advance(busyBackoffBase + 10*time.Millisecond)
+	s.Tick(clk.Now())
+	if pl2 := placed(t, tk); pl2.Node != "rootless-peer" {
+		t.Fatalf("after busy cooldown: placed = %+v, want rootless-peer", pl2)
 	}
 }

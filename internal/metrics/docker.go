@@ -433,18 +433,19 @@ func (d *dockerProbe) runtimeMetricsLocked(host proto.NodeMetrics) (rm proto.Run
 	// review O1). What they hold stands for othersStaleKeep after the last
 	// read, marked with its age; past that it is not reported, and all of
 	// their peaks count as memory they may take. What they give back stays
-	// full until dockerStatsFresh (15s), then decays linearly to 0 by
-	// dockerStatsFadeOut (90s) so 30s stress pacing never causes a 0% cliff
-	// while older readings still grow progressively more conservative.
+	// full through dockerStatsMaxAge (45s, covering normal 30s stress pacing),
+	// then decays linearly to 0 by dockerStatsFadeOut (90s) so 30s stress
+	// pacing never causes a cliff while older readings still grow progressively
+	// more conservative.
 	if !d.othersAt.IsZero() {
 		age := host.Time.Sub(d.othersAt)
 		fresh, held := age <= dockerStatsFresh, age <= othersStaleKeep
 		lendScale := 0.0
 		switch {
-		case age <= dockerStatsFresh:
+		case age <= dockerStatsMaxAge:
 			lendScale = 1.0
 		case age < dockerStatsFadeOut:
-			lendScale = float64(dockerStatsFadeOut-age) / float64(dockerStatsFadeOut-dockerStatsFresh)
+			lendScale = float64(dockerStatsFadeOut-age) / float64(dockerStatsFadeOut-dockerStatsMaxAge)
 		}
 		rm.OthersBooked = d.othersBooked
 		if !fresh {

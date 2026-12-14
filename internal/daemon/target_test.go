@@ -538,3 +538,166 @@ func TestHoldEvictionDuringStartReturnsBusyNotUnknownJob(t *testing.T) {
 		t.Fatalf("Exec.Start ran %d times after hold eviction!", n)
 	}
 }
+
+// Review BLOCK 1: a duplicate job.start arriving while the first job.start is
+// already in flight must return an uncertain error (codeInternal, NOT codeBusy),
+// both normally and even if holdEnded was recorded mid-start, so the origin
+// never mistakes it for proof that nothing started and runs a duplicate elsewhere.
+func TestDuplicateJobStartWhileInFlightReturnsUncertainNotBusy(t *testing.T) {
+	_, a, b := twoNodes(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	b.daemon().target.beforeExecStart = func(id string) {
+		close(entered)
+		<-release
+	}
+	sess, err := a.daemon().peers.session("b")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	ctx, cancel := testContext(10 * time.Second)
+	defer cancel()
+	jid := "0jdupstart01"
+	if err := peerOneShot(ctx, sess, proto.PeerAdmit, jid, admitBody{
+		Origin: "a", Alloc: proto.Resources{CPUs: 1, Mem: 128 << 20},
+		Runtime: proto.RuntimeNative, RepoID: "repo1", Rerun: true,
+	}, nil); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	var acq slotAcquireReply
+	if err := peerOneShot(ctx, sess, proto.PeerSlotAcquire, jid, slotAcquireBody{
+		RepoID: "repo1", Runtime: proto.RuntimeNative,
+	}, &acq); err != nil {
+		t.Fatalf("slot.acquire: %v", err)
+	}
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
+			Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+		}, nil)
+	}()
+	<-entered
+
+	// Second concurrent job.start while first is in flight: must be codeInternal (not codeBusy).
+	err = peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
+		Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+	}, nil)
+	if peerCode(err) != codeInternal {
+		t.Fatalf("duplicate start err = %v (code %q), want codeInternal", err, peerCode(err))
+	}
+
+	// Even if a hold eviction marks holdEnded + canceled while first start is still
+	// in flight (j.starting != nil), a duplicate start must STILL return codeInternal!
+	bt := b.daemon().target
+	bt.mu.Lock()
+	j := bt.jobs[jid]
+	j.holdEnd = "evicted for class"
+	j.canceled = true
+	bt.holdEnded[jid] = heldEnd{why: j.holdEnd, at: b.daemon().now()}
+	bt.mu.Unlock()
+
+	err = peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
+		Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+	}, nil)
+	if peerCode(err) != codeInternal {
+		t.Fatalf("duplicate start during in-flight hold-evicted start err = %v (code %q), want codeInternal", err, peerCode(err))
+	}
+
+	close(release)
+	<-firstDone
+}
+
+// Review BLOCK 2: when the target's executor failed to initialize (Exec == nil),
+// surviving supervisors may still be running on disk. Neither job.cancel nor
+// job.attach may claim Released: true or codeUnknownJob; both must return
+// codeInternal (uncertain).
+func TestNilExecCancelAndAttachReturnInternalNotReleased(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	b.exec = nil
+	b.start()
+	a.start()
+	c.waitOnline("a", "b")
+	sess, err := a.daemon().peers.session("b")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	ctx, cancel := testContext(5 * time.Second)
+	defer cancel()
+
+	var cres jobCancelResult
+	err = peerOneShot(ctx, sess, proto.PeerJobCancel, "0jsurvived01", nil, &cres)
+	if peerCode(err) != codeInternal || cres.Released {
+		t.Fatalf("cancel with nil Exec: err=%v (code %q) res=%+v, want codeInternal and Released=false", err, peerCode(err), cres)
+	}
+	err = peerOneShot(ctx, sess, proto.PeerJobAttach, "0jsurvived01", jobAttachBody{}, nil)
+	if peerCode(err) != codeInternal {
+		t.Fatalf("attach with nil Exec: err=%v (code %q), want codeInternal", err, peerCode(err))
+	}
+}
+
+// Review BLOCK 3: when class job A evicts a loan that is already inside
+// handleJobStart (j.starting != nil, !j.started), and a second class job B is
+// admitted before that start finishes, B must also inherit the starting loan
+// in B.victims and wait for it in waitVictims.
+func TestSecondHeldClassJobWaitsForStartingEvictedLoan(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	b.cfg.Accept.Rule.Hold = &proto.AcceptHold{
+		CPUs: 4, Mem: 4 << 30, For: []string{"class=ci"},
+		Lend: &proto.HoldLend{MaxRun: 600},
+	}
+	b.start()
+	a.start()
+	c.waitOnline("a", "b")
+
+	bt := b.daemon().target
+	loanID := "0jloanstart1"
+	bt.mu.Lock()
+	startingCh := make(chan struct{})
+	loan := &tjob{
+		ID: loanID, Origin: "a", HoldLoan: true, Rerun: true,
+		starting: startingCh, started: false, ended: false,
+		holdEnd: "b ended it for class job A", holdEndAt: b.daemon().now(),
+		Alloc: proto.Resources{CPUs: 2, Mem: 2 << 30},
+	}
+	bt.jobs[loanID] = loan
+	bt.mu.Unlock()
+
+	sess, err := a.daemon().peers.session("b")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	ctx, cancel := testContext(5 * time.Second)
+	defer cancel()
+	classB := "0jclassB001"
+	if err := peerOneShot(ctx, sess, proto.PeerAdmit, classB, admitBody{
+		Origin: "a", Alloc: proto.Resources{CPUs: 2, Mem: 2 << 30},
+		Runtime: proto.RuntimeNative, RepoID: "repo1",
+		Labels: map[string]string{"class": "ci"}, Facts: true,
+	}, nil); err != nil {
+		t.Fatalf("admit classB: %v", err)
+	}
+
+	bt.mu.Lock()
+	jb := bt.jobs[classB]
+	victims := append([]string(nil), jb.victims...)
+	bt.mu.Unlock()
+	found := false
+	for _, v := range victims {
+		if v == loanID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("classB.victims = %v, want to include starting evicted loan %s", victims, loanID)
+	}
+
+	// Clean up mock loan so shutdown is clean.
+	bt.mu.Lock()
+	loan.starting = nil
+	loan.ended = true
+	delete(bt.jobs, loanID)
+	bt.mu.Unlock()
+	close(startingCh)
+}

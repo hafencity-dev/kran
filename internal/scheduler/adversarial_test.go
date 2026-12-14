@@ -19,15 +19,18 @@ func TestAdversarialThreeOriginsStaleSnapshotBurst(t *testing.T) {
 	mkTarget := func(now time.Time) proto.NodeState {
 		return proto.NodeState{
 			Info: proto.NodeInfo{
-				Name: "t1", OS: "linux", Arch: "amd64", CPUs: 18, MemTotal: 40 * gib, SingleCoreScore: 1000,
-				Runtimes: []proto.Runtime{{Kind: proto.RuntimeNative, OS: "linux", Arch: "amd64", CPUs: 18, Mem: 40 * gib, Available: true}},
+				Name: "t1", OS: "linux", Arch: "amd64", CPUs: 66, MemTotal: 136 * gib, SingleCoreScore: 1000,
+				Runtimes: []proto.Runtime{{Kind: proto.RuntimeNative, OS: "linux", Arch: "amd64", CPUs: 66, Mem: 136 * gib, Available: true, SlotLoc: "host"}},
 			},
 			Status:   proto.NodeOnline,
 			Accepts:  true,
 			Reserve:  proto.Resources{CPUs: 2, Mem: 8 * gib},
-			Capacity: proto.Resources{CPUs: 16, Mem: 32 * gib},
-			Metrics:  proto.NodeMetrics{Time: now, MemAvailable: 38 * gib, DiskFree: 200 * gib},
-			Slots:    &proto.SlotState{PerRepo: 8},
+			Capacity: proto.Resources{CPUs: 64, Mem: 128 * gib},
+			Metrics:  proto.NodeMetrics{Time: now, MemAvailable: 134 * gib, DiskFree: 200 * gib},
+			Slots: &proto.SlotState{
+				PerRepo: 8,
+				Repos:   []proto.RepoSlots{{Repo: "repoA", Loc: "host", Max: 8}},
+			},
 		}
 	}
 	targetSched := New(Options{Origin: "t1", Now: clk.Now}).(*sched)
@@ -70,6 +73,7 @@ func TestAdversarialThreeOriginsStaleSnapshotBurst(t *testing.T) {
 	var active []running
 	completed := 0
 	busyRejects := 0
+	maxConcurrent := 0
 
 	publishSnapshot := func(now time.Time) {
 		snap := targetSched.Snapshot()
@@ -78,7 +82,9 @@ func TestAdversarialThreeOriginsStaleSnapshotBurst(t *testing.T) {
 		rem.Allocated = snap.Allocated["t1"]
 		rem.AllocatedJobs = snap.Jobs["t1"]
 		rem.Running = snap.Running["t1"]
-		rem.Metrics.MemAvailable = max(int64(8*gib), 38*gib-rem.Allocated.Mem)
+		rem.Slots.Repos[0].Busy = snap.Running["t1"]
+		rem.Slots.Repos[0].Slots = max(snap.Running["t1"], 4)
+		rem.Metrics.MemAvailable = max(int64(8*gib), 134*gib-rem.Allocated.Mem)
 		rem.Metrics.CPUBusy = min(100, 100*rem.Allocated.CPUs/float64(rem.Info.CPUs))
 		for _, o := range origins {
 			o.UpdateNode(rem)
@@ -117,14 +123,17 @@ func TestAdversarialThreeOriginsStaleSnapshotBurst(t *testing.T) {
 		// Assert target authoritative admission invariants after every wave!
 		snap := targetSched.Snapshot()
 		alloc := snap.Allocated["t1"]
-		if alloc.Mem > 32*gib {
-			t.Fatalf("step %d: target memory oversubscribed: %s > 32 GiB", step, fmtBytes(alloc.Mem))
+		if alloc.Mem > 128*gib {
+			t.Fatalf("step %d: target memory oversubscribed: %s > 128 GiB", step, fmtBytes(alloc.Mem))
 		}
-		if alloc.CPUs > 16*cpuOvercommit+1e-6 {
-			t.Fatalf("step %d: target CPU oversubscribed: %.2f > %.2f", step, alloc.CPUs, 16*cpuOvercommit)
+		if alloc.CPUs > 64*cpuOvercommit+1e-6 {
+			t.Fatalf("step %d: target CPU oversubscribed: %.2f > %.2f", step, alloc.CPUs, 64*cpuOvercommit)
 		}
 		if snap.Running["t1"] > 8 {
 			t.Fatalf("step %d: target exceeded 8 repo slots: running=%d", step, snap.Running["t1"])
+		}
+		if snap.Running["t1"] > maxConcurrent {
+			maxConcurrent = snap.Running["t1"]
 		}
 
 		// No origin may open a circuit breaker due to transient busy rejections.
@@ -157,6 +166,9 @@ func TestAdversarialThreeOriginsStaleSnapshotBurst(t *testing.T) {
 	}
 	if busyRejects == 0 {
 		t.Fatalf("expected stale-snapshot races to produce busy rejections against target Admit, got 0")
+	}
+	if maxConcurrent != 8 {
+		t.Fatalf("expected repo slots (8) to be the binding constraint, maxConcurrent=%d", maxConcurrent)
 	}
 }
 
@@ -264,5 +276,43 @@ func TestAdversarialSpreadConvergesUnderStaggeredBursts(t *testing.T) {
 	}
 	if !(counts["big"] >= counts["mid"] && counts["mid"] >= counts["small"]) {
 		t.Fatalf("expected load-proportional spread (big >= mid >= small), got %v", counts)
+	}
+}
+
+// Review BUG 6: an oversize job (80 GiB) rejected as transiently busy by a
+// larger server (64 GiB) must NOT immediately fall back to running alone on a
+// smaller origin laptop (8 GiB); it waits out the short busy cooldown for the
+// structurally larger server.
+func TestOversizeJobWaitsForLargerBusyPeerInsteadOfSmallerOrigin(t *testing.T) {
+	clk := &fakeClock{t0}
+	laptop := smallOrigin(t0)
+	laptop.Info.Name = "laptop"
+	laptop.Info.MemTotal = 10 * gib
+	laptop.Reserve = proto.Resources{CPUs: 1, Mem: 2 * gib}
+	laptop.Capacity = proto.Resources{CPUs: 4, Mem: 8 * gib}
+	laptop.Metrics.MemAvailable = 9 * gib
+
+	server := gx10(t0)
+	server.Info.Name = "big-server"
+	server.Self = false
+	server.Info.MemTotal = 72 * gib
+	server.Reserve = proto.Resources{CPUs: 2, Mem: 8 * gib}
+	server.Capacity = proto.Resources{CPUs: 18, Mem: 64 * gib}
+	server.Metrics.MemAvailable = 70 * gib
+
+	s := schedAt(t, clk, "laptop", laptop, server)
+	// First placement picks the largest node (big-server, 64 GiB) to run alone.
+	pl := placed(t, s.Submit(newJob("huge", "r", 4, 80*gib, 120)))
+	if pl.Node != "big-server" {
+		t.Fatalf("initial oversize placement = %+v, want big-server", pl)
+	}
+	// big-server rejects as transiently busy: huge must NOT run alone on laptop (8 GiB)!
+	tk := s.Reject("huge", "big-server", &AdmitError{Code: "busy", Reason: "big-server: running another job"})
+	pending(t, tk)
+	// Once cooldown passes, huge places back on big-server.
+	clk.Advance(busyBackoffBase + 10*time.Millisecond)
+	s.Tick(clk.Now())
+	if pl2 := placed(t, tk); pl2.Node != "big-server" {
+		t.Fatalf("after cooldown: placed on %s, want big-server", pl2.Node)
 	}
 }

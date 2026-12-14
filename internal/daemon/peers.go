@@ -904,6 +904,9 @@ func (p *peer) nodeState() proto.NodeState {
 	ns.ReserveBy, ns.ReserveAt = st.ReserveBy, st.ReserveAt
 	ns.LoopbackRefusal = st.LoopbackRefusal
 	ns.RootlessEngine = st.RootlessEngine
+	if len(st.Unread) > 0 {
+		ns.Unread = append([]string(nil), st.Unread...)
+	}
 	if a := p.loopbackAsked; a != nil && (st.LoopbackRefusal == nil || st.LoopbackRefusal.At.Before(a.At)) {
 		ns.LoopbackRefusal = a
 	}

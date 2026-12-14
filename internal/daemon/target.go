@@ -427,7 +427,7 @@ func (t *targetSide) admit(id, origin string, b admitBody, sess transport.Sessio
 		// not gone yet; its admission counted their room as given back,
 		// its command waits until they are gone (review R4).
 		for _, o := range t.jobs {
-			if o.holdEnd != "" && o.started && !o.ended && !slices.Contains(j.victims, o.ID) {
+			if o.holdEnd != "" && (o.started || o.starting != nil) && !o.ended && !slices.Contains(j.victims, o.ID) {
 				j.victims = append(j.victims, o.ID)
 			}
 		}
@@ -798,6 +798,7 @@ func (t *targetSide) status() peerStatus {
 		st.DrainedBy, st.DrainedAt = by, at
 	}
 	st.ReserveBy, st.ReserveAt = d.reserveSetBy()
+	st.Unread = d.unread(st.Metrics, st.Info)
 	st.AskLimit = d.cfg.Accept.askLimit(st.Capacity, st.HoldInUse)
 	st.CPULend = d.cfg.Accept.cpuLend()
 	st.IOGate = d.ioGate.state(d.now())

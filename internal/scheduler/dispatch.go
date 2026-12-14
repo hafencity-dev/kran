@@ -453,43 +453,77 @@ func tieHash(jobID, node string) uint64 {
 	return h.Sum64()
 }
 
-// betterFor orders candidates for jobID: expected completion time (with 3%
-// near-tie spread across remote peers via load then per-job hash), origin
-// preference on ties, native runtime over container, then name.
-func betterFor(jobID string, a, b *cand) bool {
-	ta, tb := a.total(), b.total()
-	// Near-tie between two remote peers (within 3%): spread by lower real load
-	// first, then deterministic per-(jobID, node) hash to prevent multi-origin
-	// thundering herds onto the alphabetically first peer.
-	if !a.v.self && !b.v.self {
-		lo := math.Min(ta, tb)
-		if lo > 0 && math.Abs(ta-tb) <= 0.03*lo {
-			ua, ub := a.v.effectiveUtil(a.rt), b.v.effectiveUtil(b.rt)
-			if math.Abs(ua-ub) > 0.03 {
-				return ua < ub
-			}
-			if la, lb := a.v.load(), b.v.load(); math.Abs(la-lb) > 0.03 {
-				return la < lb
-			}
-			if ha, hb := tieHash(jobID, a.v.name), tieHash(jobID, b.v.name); ha != hb {
-				return ha < hb
-			}
+// candKey computes a pure per-candidate sort key relative to the pass's
+// minimum remote completion time (minRemoteTotal). Comparing candKeys
+// lexicographically guarantees a strict weak ordering (transitive,
+// antisymmetric, irreflexive) for sort.SliceStable while snapping remote peers
+// within 3% of minRemoteTotal into a single near-tie band ordered by 2%
+// utilization buckets, 2% load buckets, and deterministic FNV-64a tieHash.
+type candKey struct {
+	effTotalRound float64
+	isRemote      bool
+	near          bool
+	utilBucket    int
+	loadBucket    int
+	hash          uint64
+	load          float64
+	isContainer   bool
+	name          string
+}
+
+func makeCandKey(jobID string, minRemoteTotal float64, c *cand) candKey {
+	t := c.total()
+	near := !c.v.self && minRemoteTotal > 0 && t <= minRemoteTotal*1.03
+	eff := t
+	if near {
+		eff = minRemoteTotal
+	}
+	k := candKey{
+		effTotalRound: math.Round(eff * 100),
+		isRemote:      !c.v.self,
+		near:          near,
+		load:          c.v.load(),
+		isContainer:   c.rt.rt.Kind != proto.RuntimeNative,
+		name:          c.v.name,
+	}
+	if near {
+		k.utilBucket = int(math.Floor(c.v.effectiveUtil(c.rt) / 0.02))
+		k.loadBucket = int(math.Floor(k.load / 0.02))
+		k.hash = tieHash(jobID, c.v.name)
+	}
+	return k
+}
+
+// betterFor orders candidates for jobID with a strict weak ordering relative
+// to minRemoteTotal: expected completion time (with a transitive 3% near-tie
+// band across remote peers ordered by 2% effective-utilization buckets, 2%
+// load buckets, and deterministic per-job hash), origin preference on ties,
+// native runtime over container, then name.
+func betterFor(jobID string, minRemoteTotal float64, a, b *cand) bool {
+	ka, kb := makeCandKey(jobID, minRemoteTotal, a), makeCandKey(jobID, minRemoteTotal, b)
+	if ka.effTotalRound != kb.effTotalRound {
+		return ka.effTotalRound < kb.effTotalRound
+	}
+	if ka.isRemote != kb.isRemote {
+		return !ka.isRemote // origin wins exact ties
+	}
+	if ka.near && kb.near {
+		if ka.utilBucket != kb.utilBucket {
+			return ka.utilBucket < kb.utilBucket
 		}
+		if ka.loadBucket != kb.loadBucket {
+			return ka.loadBucket < kb.loadBucket
+		}
+		if ka.hash != kb.hash {
+			return ka.hash < kb.hash
+		}
+	} else if ka.load != kb.load {
+		return ka.load < kb.load
 	}
-	ra, rb := math.Round(ta*100), math.Round(tb*100)
-	if ra != rb {
-		return ra < rb
+	if ka.isContainer != kb.isContainer {
+		return !ka.isContainer
 	}
-	if a.v.self != b.v.self {
-		return a.v.self
-	}
-	if la, lb := a.v.load(), b.v.load(); la != lb {
-		return la < lb
-	}
-	if a.rt.rt.Kind != b.rt.rt.Kind {
-		return a.rt.rt.Kind == proto.RuntimeNative
-	}
-	return a.v.name < b.v.name
+	return ka.name < kb.name
 }
 
 type outcome int
@@ -662,7 +696,18 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 		fits = rest
 	}
 
-	sort.SliceStable(fits, func(a, b int) bool { return betterFor(j.id, fits[a], fits[b]) })
+	minRemoteTotal := math.Inf(1)
+	for _, c := range fits {
+		if !c.v.self {
+			if t := c.total(); t < minRemoteTotal {
+				minRemoteTotal = t
+			}
+		}
+	}
+	if math.IsInf(minRemoteTotal, 1) {
+		minRemoteTotal = 0
+	}
+	sort.SliceStable(fits, func(a, b int) bool { return betterFor(j.id, minRemoteTotal, fits[a], fits[b]) })
 	best := fits[0]
 	if !best.v.self && selfCand != nil && selfCand.fits && !(selfCand.elsewhere && !best.elsewhere) {
 		// Offload only when it saves real time over running here.
@@ -694,22 +739,53 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, views map[stri
 			allOversize = false
 		}
 	}
-	// Never classify a job as "larger than any node" while a peer that can
-	// hold its memory is merely sitting out a transient busy retry cooldown:
-	// otherwise a 500ms busy answer from a big server would force a big job to
-	// run alone on a small origin laptop.
+	// Never classify a job as "larger than any node" or pick a smaller machine
+	// to run an oversize job alone while a structurally eligible peer with
+	// more memory capacity is merely sitting out a transient busy retry
+	// cooldown (e.g. an 80 GiB job rejected as busy by a 64 GiB server must
+	// wait 500ms instead of running alone on an 8 GiB laptop).
 	if allOversize {
+		var bestCandCap int64
+		for _, c := range cands {
+			if !c.outside && c.v.capMem(c.rt) > bestCandCap {
+				bestCandCap = c.v.capMem(c.rt)
+			}
+		}
+		wantOS := s.originOS()
+		osAny := j.req.OS == proto.OSAny
 		for _, w := range whys {
 			x := j.excluded[w.node]
 			if x == nil || !x.busy || !x.active(now) {
 				continue
 			}
 			v := views[w.node]
-			if v == nil {
+			if v == nil || v.self {
+				continue
+			}
+			st := v.e.st
+			if st.Status != proto.NodeOnline || !st.Accepts || st.AcceptRule.Refuses(v.name, j.accept) != "" {
+				continue
+			}
+			if st.AcceptRule.HeldFrom(j.accept) != (proto.Resources{}) {
+				continue
+			}
+			if !s.policyAllows(j, v.name) || (j.req.GPU && !s.gpuMatch(v.e)) || !s.needsMet(j, v.name) {
 				continue
 			}
 			for _, rt := range v.rts {
-				if rt.usable(v.e.st, j.accept) && j.est.Mem <= v.capMem(rt) {
+				if !osAny && wantOS != "" && rt.rt.OS != wantOS {
+					continue
+				}
+				if j.req.GPU && rt.rt.Kind == proto.RuntimeContainer && !s.hasNvidia(v.e) {
+					continue
+				}
+				if j.req.Has(proto.NeedRootlessEngine) && rt.rt.Kind != proto.RuntimeContainer {
+					continue
+				}
+				if !rt.usable(st, j.accept) || missingToolchain(rt.rt, j.req.Toolchains) != "" {
+					continue
+				}
+				if v.capMem(rt) > bestCandCap {
 					allOversize = false
 					break
 				}

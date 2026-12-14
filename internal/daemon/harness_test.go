@@ -19,6 +19,7 @@ import (
 
 	"github.com/hafencity-dev/kran/internal/client"
 	"github.com/hafencity-dev/kran/internal/estimate"
+	"github.com/hafencity-dev/kran/internal/execenv"
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/scheduler"
 	"github.com/hafencity-dev/kran/internal/transport"
@@ -199,7 +200,9 @@ func newCluster(t *testing.T, names ...string) *cluster {
 			n.stop()
 		}
 		for _, n := range c.nodes {
-			n.exec.killAll()
+			if n.exec != nil {
+				n.exec.killAll()
+			}
 		}
 		c.log.close()
 	})
@@ -229,6 +232,10 @@ func (n *testNode) start() *Daemon {
 		est = estimate.NewWithOptions(n.store, estimate.Options{Self: n.name})
 		sch = scheduler.New(schedulerOptions(n.cfg, est.Speed, n.log.logf(n.name+" sched")))
 	}
+	var ex execenv.Manager
+	if n.exec != nil {
+		ex = n.exec
+	}
 	d, err := New(Deps{
 		Config:  n.cfg,
 		Dirs:    n.dirs,
@@ -236,7 +243,7 @@ func (n *testNode) start() *Daemon {
 		Sched:   sch,
 		Est:     est,
 		Prober:  n.prober,
-		Exec:    n.exec,
+		Exec:    ex,
 		Scanner: n.scans(),
 		Peers:   src,
 		Dialer:  dialer,
