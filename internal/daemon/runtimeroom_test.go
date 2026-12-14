@@ -98,7 +98,16 @@ func TestRuntimeRoomJobRunsInRuntimeWhileHostIsTight(t *testing.T) {
 }
 
 func TestRuntimeRoomJobWaitsWithoutInsideReading(t *testing.T) {
-	a, _ := ownRuntimeCluster(t, nil, true)
+	a, b := ownRuntimeCluster(t, nil, true)
+	// Simulate that b had an inside reading earlier that subsequently went
+	// missing/stale: per SPEC §6.3 ("the first reading"), a daemon that has
+	// NEVER read inside its VM refuses VM jobs as unread, whereas one whose
+	// inside reading failed after the first falls back to the host guard.
+	b.daemon().insideSeen.Store(proto.RuntimeContainer, true)
+	b.daemon().publishSelf()
+	waitFor(t, 5*time.Second, "a sees b unread cleared", func() bool {
+		return len(nodeOf(a.daemon().State(), "b").Unread) == 0
+	})
 	ws := workspaceDir(t, map[string]string{"f": "x\n"})
 	ctx, cancel := testContext(30 * time.Second)
 	defer cancel()

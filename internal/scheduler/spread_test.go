@@ -119,25 +119,35 @@ func TestNearTieOrderingIsTransitive(t *testing.T) {
 		mkCand("origin", true, 100, 0.40, 0.40),
 		mkCand("origin2", true, 102, 0.10, 0.10),
 	}
-	minRemote := 100.0
-	less := func(x, y *cand) bool { return betterFor("job-1", minRemote, x, y) }
-
-	for i, a := range cands {
-		if less(a, a) {
-			t.Fatalf("irreflexivity violated for %s", a.v.name)
-		}
-		for j, b := range cands {
-			if i != j && less(a, b) && less(b, a) {
-				t.Fatalf("asymmetry violated for (%s, %s)", a.v.name, b.v.name)
+	checkStrictWeak := func(minRemote float64, list []*cand) {
+		t.Helper()
+		less := func(x, y *cand) bool { return betterFor("job-1", minRemote, x, y) }
+		for i, a := range list {
+			if less(a, a) {
+				t.Fatalf("minRemote=%g: irreflexivity violated for %s", minRemote, a.v.name)
 			}
-			for _, c := range cands {
-				if less(a, b) && less(b, c) && !less(a, c) {
-					t.Fatalf("transitivity violated: %s < %s < %s, but !(%s < %s)",
-						a.v.name, b.v.name, c.v.name, a.v.name, c.v.name)
+			for j, b := range list {
+				if i != j && less(a, b) && less(b, a) {
+					t.Fatalf("minRemote=%g: asymmetry violated for (%s, %s)", minRemote, a.v.name, b.v.name)
+				}
+				for _, c := range list {
+					if less(a, b) && less(b, c) && !less(a, c) {
+						t.Fatalf("minRemote=%g: transitivity violated: %s < %s < %s, but !(%s < %s)",
+							minRemote, a.v.name, b.v.name, c.v.name, a.v.name, c.v.name)
+					}
 				}
 			}
 		}
 	}
+	checkStrictWeak(100.0, cands)
+	// Sub-second centisecond-rounding boundary counterexample (0.100 / 0.102 / 0.104):
+	// all three round to 10 cs, yet near=true must strictly precede near=false.
+	checkStrictWeak(0.100, []*cand{
+		mkCand("A", false, 0.100, 0.10, 0.50),
+		mkCand("B", false, 0.102, 0.30, 0.35),
+		mkCand("C", false, 0.104, 0.20, 0.41),
+		mkCand("origin", true, 0.100, 0.25, 0.40),
+	})
 }
 
 // Review BUG 11: startupPendingCPU must expire after cpuRampWindow (20s) even

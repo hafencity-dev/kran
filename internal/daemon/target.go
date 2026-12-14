@@ -51,19 +51,21 @@ type targetSide struct {
 }
 
 type tjob struct {
-	ID         string
-	Origin     string
-	Alloc      proto.Resources
-	Runtime    proto.RuntimeKind
-	Owner      proto.Owner
-	Argv       []string
-	Slot       *proto.SlotRef
-	manifest   *proto.Manifest
-	blobs      map[string]int64  // manifest file hash → size: what blob.put takes
-	sess       transport.Session // session that admitted it
-	reservedAt time.Time
-	busy       int // in-flight prestart operations (holds the reservation)
-	slotOps    int // those of them working in the slot
+	ID            string
+	Origin        string
+	Alloc         proto.Resources
+	Runtime       proto.RuntimeKind
+	Owner         proto.Owner
+	Argv          []string
+	Slot          *proto.SlotRef
+	acquiredSlot  proto.SlotRef // originally acquired slot (for older origins after diff-time swap)
+	slotCommitted bool          // true only after Commit (or Diff with plan.Committed) for current Slot
+	manifest      *proto.Manifest
+	blobs         map[string]int64  // manifest file hash → size: what blob.put takes
+	sess          transport.Session // session that admitted it
+	reservedAt    time.Time
+	busy          int // in-flight prestart operations (holds the reservation)
+	slotOps       int // those of them working in the slot
 	// canceled: the origin gave the job up (originCanceled) or a hold eviction
 	// ended it before start while an operation was in flight; the last one to
 	// finish releases (or stops) it.

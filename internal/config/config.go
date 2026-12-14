@@ -63,22 +63,21 @@ type AcceptConfig struct {
 	IOPressureWindow string `toml:"io_pressure_window"`
 	MaxJobs          int    `toml:"max_jobs"`
 	// SlotsPerRepo is how many workspace slots one repository may have
-	// here per location (SPEC §6.7); 0 = one per two CPUs, at least 4.
+	// here per location (SPEC §6.7); 0 = max(8, CPUs).
 	SlotsPerRepo int `toml:"slots_per_repo"`
 	// MeasuredBooking: book a flagged job at what kran measured for it,
 	// capped by the flag (SPEC §6.6); false books the flag. nil: true.
 	MeasuredBooking *bool `toml:"measured_booking"`
 	Nice            int   `toml:"nice"`
 	// CPUCap is what bounds a container job's CPUs here (SPEC §6.8):
-	// "pool" lets every job use every CPU kran may use on this machine
-	// (its CPUs less the reserve, one cpuset for all job containers) and
-	// divides them under contention by weights in proportion to the jobs'
-	// asks; "ask" (the default in this version, also "") caps each job at
-	// its ask (`docker run --cpus`), as kran did before; "share" is the
-	// pool with a ceiling per job, its share of the pool by ask beside the
-	// container jobs running there, rewritten as jobs start and end, so a
-	// job whose threads sleep and wake keeps its share against busy
-	// neighbours.
+	// "share" (the default when unset "") is the pool with a ceiling per job,
+	// its share of the pool by ask beside the container jobs running there,
+	// rewritten as jobs start and end, so a job whose threads sleep and wake
+	// keeps its share against busy neighbours; "pool" lets every job use
+	// every CPU kran may use on this machine (its CPUs less the reserve, one
+	// cpuset for all job containers) and divides them under contention by
+	// weights in proportion to the jobs' asks; "ask" caps each job at its
+	// ask (`docker run --cpus`).
 	CPUCap string `toml:"cpu_cap,omitempty"`
 	// CPUPool bounds the CPUs kran may use here (SPEC §6.8): the CPU pool
 	// and what jobs are booked against, as if the CPU reserve were at
@@ -189,7 +188,7 @@ type SubmitConfig struct {
 	// --no-rerun-evicted override it per job.
 	RerunEvicted bool `toml:"rerun_evicted"`
 	// ScansAtOnce is how many working trees this machine scans at once for
-	// jobs it places elsewhere (SPEC §6.7); 0 = the default, 2. Never
+	// jobs it places elsewhere (SPEC §6.7); 0 = the default, 4. Never
 	// written when unset: an older build refuses the key.
 	ScansAtOnce int `toml:"scans_at_once,omitempty"`
 }

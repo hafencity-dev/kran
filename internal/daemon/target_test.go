@@ -363,9 +363,13 @@ func TestStartRefusalClearsStartingChannel(t *testing.T) {
 	}, &acq); err != nil {
 		t.Fatalf("slot.acquire: %v", err)
 	}
+	b.daemon().target.mu.Lock()
+	b.daemon().target.jobs[jid].slotCommitted = true
+	b.daemon().target.mu.Unlock()
 	// Send job.start with the refused label; handleJobStart refuses it early.
 	err = peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
 		Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}, Labels: map[string]string{"deny": "yes"}},
+		Slot: acq.SlotRef,
 	}, nil)
 	if peerCode(err) != codeRefused {
 		t.Fatalf("start err = %v (code %q), want codeRefused", err, peerCode(err))
@@ -414,11 +418,15 @@ func TestCancelBetweenBeginStartAndExecStartNeverRunsDuplicate(t *testing.T) {
 	}, &acq); err != nil {
 		t.Fatalf("slot.acquire: %v", err)
 	}
+	b.daemon().target.mu.Lock()
+	b.daemon().target.jobs[jid].slotCommitted = true
+	b.daemon().target.mu.Unlock()
 
 	startErrCh := make(chan error, 1)
 	go func() {
 		startErrCh <- peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
 			Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+			Slot: acq.SlotRef,
 		}, nil)
 	}()
 	<-entered
@@ -495,10 +503,14 @@ func TestHoldEvictionDuringStartReturnsBusyNotUnknownJob(t *testing.T) {
 	}, &acq); err != nil {
 		t.Fatalf("slot.acquire: %v", err)
 	}
+	b.daemon().target.mu.Lock()
+	b.daemon().target.jobs[jid].slotCommitted = true
+	b.daemon().target.mu.Unlock()
 	startErrCh := make(chan error, 1)
 	go func() {
 		startErrCh <- peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
 			Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+			Slot: acq.SlotRef,
 		}, nil)
 	}()
 	<-entered
@@ -570,10 +582,14 @@ func TestDuplicateJobStartWhileInFlightReturnsUncertainNotBusy(t *testing.T) {
 	}, &acq); err != nil {
 		t.Fatalf("slot.acquire: %v", err)
 	}
+	b.daemon().target.mu.Lock()
+	b.daemon().target.jobs[jid].slotCommitted = true
+	b.daemon().target.mu.Unlock()
 	firstDone := make(chan error, 1)
 	go func() {
 		firstDone <- peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
 			Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+			Slot: acq.SlotRef,
 		}, nil)
 	}()
 	<-entered
@@ -581,6 +597,7 @@ func TestDuplicateJobStartWhileInFlightReturnsUncertainNotBusy(t *testing.T) {
 	// Second concurrent job.start while first is in flight: must be codeInternal (not codeBusy).
 	err = peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
 		Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+		Slot: acq.SlotRef,
 	}, nil)
 	if peerCode(err) != codeInternal {
 		t.Fatalf("duplicate start err = %v (code %q), want codeInternal", err, peerCode(err))
@@ -598,6 +615,7 @@ func TestDuplicateJobStartWhileInFlightReturnsUncertainNotBusy(t *testing.T) {
 
 	err = peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
 		Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+		Slot: acq.SlotRef,
 	}, nil)
 	if peerCode(err) != codeInternal {
 		t.Fatalf("duplicate start during in-flight hold-evicted start err = %v (code %q), want codeInternal", err, peerCode(err))
@@ -700,4 +718,130 @@ func TestSecondHeldClassJobWaitsForStartingEvictedLoan(t *testing.T) {
 	delete(bt.jobs, loanID)
 	bt.mu.Unlock()
 	close(startingCh)
+}
+
+// Review re-check BLOCK: a delayed job.start from an earlier released
+// reservation must NOT consume a replacement reservation of the same job ID
+// (rejected by slot generation mismatch and uncommitted-slot guard), and a
+// job.start before slot.commit must be rejected cleanly.
+func TestLateJobStartAgainstReplacementReservationRejected(t *testing.T) {
+	_, a, b := twoNodes(t)
+	sess, err := a.daemon().peers.session("b")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	ctx, cancel := testContext(10 * time.Second)
+	defer cancel()
+	jid := "0jlatestart1"
+
+	// Reservation 1: admit + acquire slot (gen 1), then release it.
+	if err := peerOneShot(ctx, sess, proto.PeerAdmit, jid, admitBody{
+		Origin: "a", Alloc: proto.Resources{CPUs: 1, Mem: 128 << 20},
+		Runtime: proto.RuntimeNative, RepoID: "repo1",
+	}, nil); err != nil {
+		t.Fatalf("admit 1: %v", err)
+	}
+	var acq1 slotAcquireReply
+	if err := peerOneShot(ctx, sess, proto.PeerSlotAcquire, jid, slotAcquireBody{
+		RepoID: "repo1", Runtime: proto.RuntimeNative,
+	}, &acq1); err != nil {
+		t.Fatalf("slot.acquire 1: %v", err)
+	}
+	if acq1.SlotRef.Gen == 0 {
+		t.Fatalf("expected non-zero Gen on acquire 1: %+v", acq1.SlotRef)
+	}
+	if err := peerOneShot(ctx, sess, proto.PeerSlotRelease, jid, nil, nil); err != nil {
+		t.Fatalf("slot.release 1: %v", err)
+	}
+
+	// Reservation 2: readmit same ID + acquire new slot (gen 2), NOT committed yet.
+	if err := peerOneShot(ctx, sess, proto.PeerAdmit, jid, admitBody{
+		Origin: "a", Alloc: proto.Resources{CPUs: 1, Mem: 128 << 20},
+		Runtime: proto.RuntimeNative, RepoID: "repo1",
+	}, nil); err != nil {
+		t.Fatalf("admit 2: %v", err)
+	}
+	var acq2 slotAcquireReply
+	if err := peerOneShot(ctx, sess, proto.PeerSlotAcquire, jid, slotAcquireBody{
+		RepoID: "repo1", Runtime: proto.RuntimeNative,
+	}, &acq2); err != nil {
+		t.Fatalf("slot.acquire 2: %v", err)
+	}
+	if acq2.SlotRef.Gen == acq1.SlotRef.Gen {
+		t.Fatalf("expected distinct Gen on acquire 2, both got %d", acq2.SlotRef.Gen)
+	}
+
+	// Replay delayed job.start from Reservation 1 (stale Gen 1): must fail codeNoReservation!
+	err = peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
+		Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+		Slot: acq1.SlotRef,
+	}, nil)
+	if peerCode(err) != codeNoReservation {
+		t.Fatalf("stale-gen start err = %v (code %q), want codeNoReservation", err, peerCode(err))
+	}
+
+	// Even with Gen 2, starting BEFORE slot.commit must fail codeBadRequest!
+	err = peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
+		Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+		Slot: acq2.SlotRef,
+	}, nil)
+	if peerCode(err) != codeBadRequest {
+		t.Fatalf("uncommitted start err = %v (code %q), want codeBadRequest", err, peerCode(err))
+	}
+
+	// Even after Reservation 2 IS committed, delayed Gen 1 start must STILL fail!
+	b.daemon().target.mu.Lock()
+	b.daemon().target.jobs[jid].slotCommitted = true
+	b.daemon().target.mu.Unlock()
+	err = peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
+		Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+		Slot: acq1.SlotRef,
+	}, nil)
+	if peerCode(err) != codeNoReservation {
+		t.Fatalf("stale-gen start after commit 2 err = %v (code %q), want codeNoReservation", err, peerCode(err))
+	}
+	if n, _, _ := b.exec.counts(); n != 0 {
+		t.Fatalf("Exec.Start ran %d times on stale/uncommitted starts!", n)
+	}
+}
+
+// Review re-check BUG: when handleJobAttach's waitStart times out while
+// j.starting is still open (start still in flight), it must return codeInternal
+// (uncertain), never codeUnknownJob.
+func TestAttachReturnsInternalWhenWaitStartTimesOutInFlight(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	// Short PrestartTimeout so waitStart returns quickly while start stays paused.
+	b.timing.PrestartTimeout = 50 * time.Millisecond
+	b.start()
+	a.start()
+	c.waitOnline("a", "b")
+
+	bt := b.daemon().target
+	jid := "0jattachwait"
+	starting := make(chan struct{})
+	bt.mu.Lock()
+	bt.jobs[jid] = &tjob{
+		ID: jid, Origin: "a", starting: starting, started: false,
+		phaseCh: make(chan struct{}), reservedAt: b.daemon().now(),
+	}
+	bt.mu.Unlock()
+	defer func() {
+		bt.mu.Lock()
+		delete(bt.jobs, jid)
+		bt.mu.Unlock()
+		close(starting)
+	}()
+
+	// waitStart bounds at PrestartTimeout + 5s, so keep a 7s ctx on the RPC.
+	sess, err := a.daemon().peers.session("b")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	ctx, cancel := testContext(8 * time.Second)
+	defer cancel()
+	err = peerOneShot(ctx, sess, proto.PeerJobAttach, jid, jobAttachBody{}, nil)
+	if peerCode(err) != codeInternal {
+		t.Fatalf("attach after timed-out waitStart err = %v (code %q), want codeInternal", err, peerCode(err))
+	}
 }

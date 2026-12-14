@@ -28,9 +28,9 @@ const (
 	// to 0% CPU / 100% free memory half the time under stress.
 	dockerStatsMaxAge = stressedProbeEvery + dockerStatsFresh
 	// dockerStatsFadeOut linearly decays resting-container lending from 100% at
-	// dockerStatsFresh (15s) to 0% at dockerStatsFadeOut (90s), avoiding an
-	// abrupt cliff under 30s stressed pacing while tightening conservatively as
-	// readings age.
+	// dockerStatsMaxAge (45s) to 0% at dockerStatsFadeOut (90s), keeping full
+	// lending across 30s stressed pacing while tightening conservatively as
+	// readings age further.
 	dockerStatsFadeOut = 3 * stressedProbeEvery
 	dockerCtxEvery     = 10 * time.Minute // the CLI's context (endpoint) rarely changes
 	// dockerFailuresToDown consecutive failed probes make a reachable

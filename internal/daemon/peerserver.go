@@ -318,12 +318,23 @@ func (t *targetSide) begin(id, origin string, usesSlot bool) (*tjob, error) {
 	return j, nil
 }
 
-// beginStart atomically validates the reservation, requires a committed slot,
-// prevents concurrent duplicate job.start RPCs, increments busy/slotOps, and
-// installs j.starting under a single t.mu critical section so a concurrent
-// job.cancel can never observe j.starting == nil and return Released: true
-// while job.start proceeds to Exec.Start.
-func (t *targetSide) beginStart(id, origin string) (*tjob, *proto.SlotRef, func(), error) {
+func slotRefMatches(req, have proto.SlotRef) bool {
+	if req.RepoID != have.RepoID || req.Index != have.Index || req.Path != have.Path {
+		return false
+	}
+	if have.Gen != 0 && req.Gen != have.Gen {
+		return false
+	}
+	return true
+}
+
+// beginStart atomically validates the reservation, binds job.start to the
+// reservation's committed slot (and generation, rejecting delayed starts from
+// earlier released reservations), prevents concurrent duplicate job.start RPCs,
+// increments busy/slotOps, and installs j.starting under a single t.mu critical
+// section so a concurrent job.cancel can never observe j.starting == nil and
+// return Released: true while job.start proceeds to Exec.Start.
+func (t *targetSide) beginStart(id, origin string, reqSlot proto.SlotRef) (*tjob, *proto.SlotRef, func(), error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	j := t.jobs[id]
@@ -351,6 +362,15 @@ func (t *targetSide) beginStart(id, origin string) (*tjob, *proto.SlotRef, func(
 		return nil, nil, nil, &peerError{Code: codeUnknownJob, Msg: fmt.Sprintf("job %s was canceled on %s", id, t.d.self)}
 	}
 	if j.Slot == nil {
+		return nil, nil, nil, &peerError{Code: codeBadRequest, Msg: "job.start before slot.commit"}
+	}
+	if reqSlot == (proto.SlotRef{}) {
+		return nil, nil, nil, &peerError{Code: codeBadRequest, Msg: "job.start missing slot"}
+	}
+	if !slotRefMatches(reqSlot, *j.Slot) && !slotRefMatches(reqSlot, j.acquiredSlot) {
+		return nil, nil, nil, &peerError{Code: codeNoReservation, Msg: fmt.Sprintf("%s: stale slot ref for job %s (got gen %d, have gen %d)", t.d.self, id, reqSlot.Gen, j.Slot.Gen)}
+	}
+	if !j.slotCommitted {
 		return nil, nil, nil, &peerError{Code: codeBadRequest, Msg: "job.start before slot.commit"}
 	}
 	slot := *j.Slot
@@ -433,6 +453,8 @@ func (t *targetSide) handleSlotAcquire(ps *peerSession, pc *peerConn, req rawPee
 		return
 	}
 	j.Slot = &slot
+	j.acquiredSlot = slot
+	j.slotCommitted = false
 	t.mu.Unlock()
 	if err := pc.respond(slotAcquireReply{SlotRef: slot, Sync: syncRevision}); err != nil {
 		t.mu.Lock()
@@ -532,6 +554,7 @@ func (t *targetSide) handleSlotDiff(ps *peerSession, pc *peerConn, req rawPeerRe
 	}
 	t.mu.Lock()
 	j.manifest, j.blobs = m, blobs
+	j.slotCommitted = plan.Committed
 	t.mu.Unlock()
 	pc.respond(plan)
 }
@@ -548,6 +571,7 @@ func (t *targetSide) adoptSlot(j *tjob, next proto.SlotRef) bool {
 		return false
 	}
 	j.Slot = &next
+	j.slotCommitted = false
 	t.mu.Unlock()
 	return true
 }
@@ -688,6 +712,11 @@ func (t *targetSide) handleSlotCommit(ps *peerSession, pc *peerConn, req rawPeer
 		pc.fail(codeInternal, "commit on %s: %v", t.d.self, err)
 		return
 	}
+	t.mu.Lock()
+	if t.jobs[j.ID] == j && j.Slot != nil && *j.Slot == *slot {
+		j.slotCommitted = true
+	}
+	t.mu.Unlock()
 	pc.respond(nil)
 }
 
@@ -707,7 +736,7 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		pc.fail(codeBadRequest, "malformed job.start")
 		return
 	}
-	j, slot, startDone, err := t.beginStart(req.JobID, ps.name())
+	j, slot, startDone, err := t.beginStart(req.JobID, ps.name(), b.Slot)
 	if err != nil {
 		failPeer(pc, err)
 		return
@@ -884,10 +913,16 @@ func (t *targetSide) handleJobAttach(ps *peerSession, pc *peerConn, req rawPeerR
 		t.waitStart(starting)
 	}
 	t.mu.Lock()
-	started := j.started
+	started, inFlight := j.started, j.starting != nil
 	t.mu.Unlock()
 	if !started {
-		pc.fail(codeUnknownJob, "job %s has not started on %s", req.JobID, t.d.self)
+		if inFlight {
+			// waitStart timed out or daemon is stopping while Exec.Start is
+			// still in flight: answer uncertain, never codeUnknownJob.
+			pc.fail(codeInternal, "job %s is still starting on %s", req.JobID, t.d.self)
+		} else {
+			pc.fail(codeUnknownJob, "job %s has not started on %s", req.JobID, t.d.self)
+		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(t.d.lifetime(), 30*time.Second)

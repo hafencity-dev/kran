@@ -2733,7 +2733,9 @@ ID, family; `-race` is its own variant of `go test`/`go build`, and so is
 runs of its own) the last 24 runs are kept (at most 64 groups, least recently
 updated dropped, persisted in the store's KV). From 3 runs on, each quantity
 replaces the family default, blended with it in log space (the default
-counts as 2 runs, 5 for memory):
+counts as 2 runs for duration/CPU; for memory the prior uses stepped weights
+that fade out completely by 6 runs: weight 3 for n < 3, 1.5 for 3 ≤ n < 6,
+and 0 for n ≥ 6):
 * duration: mean of the runs with the outer 10% clamped (median below 5);
 * cpu: that mean of cpu-seconds/wall × 1.5, at most 1.2 × the most any run
   used, at least 0.5; a container run capped at ≥ 1 CPU that used ≥ 92% of
@@ -2743,9 +2745,9 @@ counts as 2 runs, 5 for memory):
   without a cap of its own (the CPU pool, §6.8) and counts as its use;
 * memory, for a command without runs of its own: what the family's runs
   typically needed, the median peak × 1.5 (the family default blended in
-  with fading weight, dropping to 0 once a command or family has ≥ 6 runs,
-  so lightweight commands are not permanently pulled up toward static
-  4–6 GiB priors). A family is a coarse bucket of different commands; its
+  with stepped prior weights — 3 for n < 3, 1.5 for 3 ≤ n < 6, 0 for
+  n ≥ 6 — raising only, so lightweight commands are not permanently pulled
+  up toward static 4–6 GiB priors). A family is a coarse bucket of different commands; its
   high mark is one outlier (a docs build among wrapped scripts) and booked
   every new command after it. On the record of first runs the median ×
   1.5 booked 1.1 to 1.3 times their mean peak (the high mark: 2.6 to 3.8
@@ -2762,9 +2764,9 @@ counts as 2 runs, 5 for memory):
   a job with `--mem` (whose cap is at least its flag) are not bound so. The
   origin decides it; a node of any version books the alloc it is sent;
 * memory, as the prior a command's own runs are blended with (raising
-  only, fading linearly to zero once the command reaches 6 runs): the
-  largest peak (p90 from 10 runs) × 1.25, and at least 0.6 × the largest
-  peak (§6.3; an estimate never caps a job, §6.8).
+  only, using stepped weights 3 for n < 3, 1.5 for 3 ≤ n < 6, and 0 once
+  the command reaches 6 runs): the largest peak (p90 from 10 runs) × 1.25,
+  and at least 0.6 × the largest peak (§6.3; an estimate never caps a job, §6.8).
 
 Which runs teach what: successful runs everything; failed runs memory, and
 duration/cpu only when they ran at least half the expected duration (the
@@ -3907,7 +3909,8 @@ cache, as an older target does.
   * **Lending the share (`accept.cpu_share_lend`, on by default).** A
     ceiling a job does not use is room nobody else may use (measured: a
     mostly idle 4-ask job halved a lone job's ceiling, 29.7 s against 18.4
-    s alone). Every second the daemon reads each share job's use (its
+    s alone). Every 2 s (`shareTick`, plus event-driven kicks on job
+    start/exit) the daemon reads each share job's use (its
     supervisor's live reading). A job that has run its command (after its
     sync and setup, whose container its readings do not cover) for a whole
     window (15 s, longer than common pauses: with 5 s a job pausing 10 s

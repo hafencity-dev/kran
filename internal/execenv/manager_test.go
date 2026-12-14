@@ -1272,15 +1272,22 @@ func TestDockerInheritClonesVolDirsAndSkipsCheckCacheOnError(t *testing.T) {
 	wg.Wait()
 
 	// volumesIntact with transient API error must return (intact=true, verified=false).
+	expected := []string{"v1", "v2"}
 	cur.api = mkAPI(0, "", errors.New("engine temporarily busy"))
-	intact, verified := volumesIntact(context.Background(), cur)
+	intact, verified := volumesIntact(context.Background(), cur, expected)
 	if !intact || verified {
 		t.Fatalf("transient API error: intact=%v verified=%v, want true, false", intact, verified)
 	}
-	// volumesIntact with matching CreatedAt returns (intact=true, verified=true).
+	// volumesIntact inspects missing initial volume "v2" and backfills its generation.
 	cur.api = mkAPI(200, `{"CreatedAt":"2026-12-14T00:00:00Z"}`, nil)
-	intact, verified = volumesIntact(context.Background(), cur)
-	if !intact || !verified {
-		t.Fatalf("matching volume: intact=%v verified=%v, want true, true", intact, verified)
+	intact, verified = volumesIntact(context.Background(), cur, expected)
+	if !intact || !verified || cur.volBorn["v2"] != "2026-12-14T00:00:00Z" {
+		t.Fatalf("backfill expected volume: intact=%v verified=%v volBorn=%v", intact, verified, cur.volBorn)
+	}
+	// If "v2" is later recreated with a new CreatedAt, volumesIntact detects it!
+	cur.api = mkAPI(200, `{"CreatedAt":"2026-12-14T01:00:00Z"}`, nil)
+	intact, verified = volumesIntact(context.Background(), cur, expected)
+	if intact || !verified {
+		t.Fatalf("recreated volume: intact=%v verified=%v, want false, true", intact, verified)
 	}
 }

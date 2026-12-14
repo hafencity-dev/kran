@@ -57,7 +57,7 @@ type NodeConfig struct {
 	// HostTrimOffUntil: runtime.container.host_trim_off_until (zero: on).
 	HostTrimOffUntil time.Time
 	DiskReserve      int64 // accept.disk_reserve in bytes (0 = automatic)
-	SlotsPerRepo     int   // accept.slots_per_repo (0 = one per two CPUs, at least 4)
+	SlotsPerRepo     int   // accept.slots_per_repo (0 = max(8, CPUs))
 }
 
 type AcceptConfig struct {
@@ -66,7 +66,7 @@ type AcceptConfig struct {
 	ReserveMem  int64
 	MaxJobs     int
 	Nice        int
-	// CPUCap is accept.cpu_cap ("" = "ask" in this version; SPEC §6.8).
+	// CPUCap is accept.cpu_cap ("" defaults to "share"; SPEC §6.8).
 	CPUCap string
 	// CPUPool is accept.cpu_pool (0: none): the reserve in force is at
 	// least the machine's CPUs less this many (reserve.go).

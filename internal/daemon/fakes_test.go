@@ -126,18 +126,31 @@ func (s *fakeSched) Reject(id, node string, err error) scheduler.Ticket {
 	delete(s.alloc, id)
 	s.rejects = append(s.rejects, node)
 	s.rejErrs = append(s.rejErrs, err)
-	if s.rej[id] == nil {
-		s.rej[id] = map[string]bool{}
+	j, ok := s.jobs[id]
+	var ae *scheduler.AdmitError
+	busy := errors.As(err, &ae) && (ae.Code == "busy" || ae.Code == "max_jobs")
+	restricted := ok && (j.Spec.Req.Node == node || j.Spec.Req.Prefer == proto.PreferRemote || j.Spec.NoFallback)
+	if !(busy && restricted) {
+		if s.rej[id] == nil {
+			s.rej[id] = map[string]bool{}
+		}
+		s.rej[id][node] = true
 	}
-	s.rej[id][node] = true
 	rej := map[string]bool{}
 	for k := range s.rej[id] {
 		rej[k] = true
 	}
-	t := s.newTicket(s.jobs[id], rej)
+	t := s.newTicket(j, rej)
 	s.queue = append(s.queue, t)
 	s.mu.Unlock()
-	s.Kick()
+	if busy && restricted {
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			s.Kick()
+		}()
+	} else {
+		s.Kick()
+	}
 	return t
 }
 
@@ -695,7 +708,7 @@ func (x *fakeExec) AcquireSlot(ctx context.Context, repoID, hint string, rt prot
 			x.acquires++
 			p := filepath.Join(x.dir, "slots", repoID, fmt.Sprint(i))
 			os.MkdirAll(p, 0o755)
-			return proto.SlotRef{Node: x.node, RepoID: repoID, Index: i, Path: p}, nil
+			return proto.SlotRef{Node: x.node, RepoID: repoID, Index: i, Path: p, Gen: uint64(x.acquires)}, nil
 		}
 	}
 	return proto.SlotRef{}, errors.New("all slots busy")

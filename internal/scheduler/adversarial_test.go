@@ -316,3 +316,42 @@ func TestOversizeJobWaitsForLargerBusyPeerInsteadOfSmallerOrigin(t *testing.T) {
 		t.Fatalf("after cooldown: placed on %s, want big-server", pl2.Node)
 	}
 }
+
+// Review re-check BUG: a 16 GiB job on an empty 8 GiB origin with a 64 GiB
+// server holding 8 GiB for CI (so the job fits normally beside the hold:
+// 16 + 8 <= 64) must wait for the server's transient busy cooldown instead of
+// running alone on the 8 GiB origin.
+func TestOversizeGuardRespectsCapableBusyPeerWithHold(t *testing.T) {
+	clk := &fakeClock{t0}
+	laptop := smallOrigin(t0)
+	laptop.Info.Name = "laptop"
+	laptop.Info.MemTotal = 10 * gib
+	laptop.Reserve = proto.Resources{CPUs: 1, Mem: 2 * gib}
+	laptop.Capacity = proto.Resources{CPUs: 4, Mem: 8 * gib}
+	laptop.Metrics.MemAvailable = 9 * gib
+
+	server := gx10(t0)
+	server.Info.Name = "ci-server"
+	server.Self = false
+	server.Info.MemTotal = 72 * gib
+	server.Reserve = proto.Resources{CPUs: 2, Mem: 8 * gib}
+	server.Capacity = proto.Resources{CPUs: 18, Mem: 64 * gib}
+	server.Metrics.MemAvailable = 70 * gib
+	server.AcceptRule = &proto.AcceptRule{
+		Hold: &proto.AcceptHold{CPUs: 4, Mem: 8 * gib, For: []string{"class=ci"}},
+	}
+
+	s := schedAt(t, clk, "laptop", laptop, server)
+	pl := placed(t, s.Submit(newJob("med", "r", 4, 16*gib, 120)))
+	if pl.Node != "ci-server" {
+		t.Fatalf("initial placement = %+v, want ci-server", pl)
+	}
+	// Transient busy from ci-server: must wait for ci-server, NOT run alone on 8 GiB laptop!
+	tk := s.Reject("med", "ci-server", &AdmitError{Code: "busy", Reason: "ci-server: busy"})
+	pending(t, tk)
+	clk.Advance(busyBackoffBase + 10*time.Millisecond)
+	s.Tick(clk.Now())
+	if pl2 := placed(t, tk); pl2.Node != "ci-server" {
+		t.Fatalf("after cooldown: placed on %s, want ci-server", pl2.Node)
+	}
+}

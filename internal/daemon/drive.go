@@ -214,6 +214,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 // where kran's lending ended it (SPEC §6.1 step 8).
 func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket) {
 	var lastFail *prestartError
+	var failSummary *prestartError // remembered across subsequent busy retries for --no-fallback only
 	var lastBusy *prestartError
 	var w startWaits
 	rechecked := false
@@ -253,6 +254,8 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 				where = "trying " + p.Node
 			}
 			e.notice("fallback", fmt.Sprintf("%s failed before the job started (%v); %s", lastFail.node, lastFail.err, where))
+			failSummary = lastFail
+			lastFail = nil
 		} else if lastBusy != nil {
 			where := "running it here"
 			if !p.Local {
@@ -262,12 +265,12 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			lastBusy = nil
 		}
 		if p.Local {
-			if spec.Req.Prefer == proto.PreferRemote || (spec.NoFallback && (p.Fallback || lastFail != nil)) {
+			if spec.Req.Prefer == proto.PreferRemote || (spec.NoFallback && (p.Fallback || failSummary != nil)) {
 				reason := "no other node could take the job"
-				if lastFail != nil {
-					reason = fmt.Sprintf("%s failed before the job started: %v", lastFail.node, lastFail.err)
+				if failSummary != nil {
+					reason = fmt.Sprintf("%s failed before the job started: %v", failSummary.node, failSummary.err)
 				}
-				if p.Reason != "" && lastFail == nil {
+				if p.Reason != "" && failSummary == nil {
 					reason += " (" + p.Reason + ")"
 				}
 				e.finish(proto.Exit{Code: proto.ExitInfra, State: proto.JobInfraErr, Reason: reason + "; not running it locally because of --remote/--no-fallback"})
@@ -285,7 +288,7 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 				if !ok {
 					return
 				}
-				ticket, lastFail = t, nil
+				ticket, lastFail, failSummary, lastBusy = t, nil, nil, nil
 				w.reset()
 				continue
 			}
@@ -301,7 +304,7 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			if !ok {
 				return
 			}
-			ticket, lastFail = t, nil
+			ticket, lastFail, failSummary, lastBusy = t, nil, nil, nil
 			w.reset()
 			continue
 		}
@@ -394,7 +397,10 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 		}
 		if code == codeBusy || code == codeMaxJobs {
 			// Another origin filled the node first (our view of it lags by
-			// up to one metrics interval): it is busy, not broken.
+			// up to one metrics interval): it is busy, not broken. Route all
+			// placements (including --node, --remote, --no-fallback) through
+			// Reject so per-node transient busy cooldown (500ms..2s) and
+			// immediate UpdateNode wakeups apply uniformly (SPEC §6.1).
 			why := strings.TrimPrefix(pe.err.Error(), "admission: ")
 			if code == codeBusy {
 				// A job of the node's hold class names the loans there
@@ -404,20 +410,14 @@ func (d *Daemon) place(ctx context.Context, e *jobEntry, ticket scheduler.Ticket
 			e.unplace()
 			e.setState(proto.JobQueued, "waiting: "+why)
 			if spec.Req.Node == p.Node || spec.NoFallback || spec.Req.Prefer == proto.PreferRemote {
-				// The job may only run there: wait for room like any
-				// queued job instead of giving up.
-				d.deps.Sched.Release(e.id, nil)
 				e.notice("queued", "waiting: "+why)
-				if !d.pauseBeforeRequeue(ctx, e) {
-					return
-				}
-				j := e.snapshot()
-				ticket = d.deps.Sched.Submit(&j)
-				d.publishQueue()
-				continue
+				lastBusy = nil
+			} else {
+				lastBusy = pe
 			}
-			lastBusy = pe
+			lastFail = nil
 			ticket = d.deps.Sched.Reject(e.id, p.Node, &scheduler.AdmitError{Code: code, Reason: why})
+			d.publishQueue()
 			continue
 		}
 		if peerCode(pe.err) == codeRefused {

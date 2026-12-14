@@ -507,7 +507,13 @@ func betterFor(jobID string, minRemoteTotal float64, a, b *cand) bool {
 	if ka.isRemote != kb.isRemote {
 		return !ka.isRemote // origin wins exact ties
 	}
-	if ka.near && kb.near {
+	if ka.near != kb.near {
+		// Compare band membership explicitly before branching on intra-band
+		// vs out-of-band tie-breakers so rounding boundaries (e.g. 0.100s vs
+		// 0.102s vs 0.104s all rounding to 10 cs) can never form a cycle.
+		return ka.near
+	}
+	if ka.near {
 		if ka.utilBucket != kb.utilBucket {
 			return ka.utilBucket < kb.utilBucket
 		}
@@ -766,12 +772,11 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, views map[stri
 			if st.Status != proto.NodeOnline || !st.Accepts || st.AcceptRule.Refuses(v.name, j.accept) != "" {
 				continue
 			}
-			if st.AcceptRule.HeldFrom(j.accept) != (proto.Resources{}) {
-				continue
-			}
 			if !s.policyAllows(j, v.name) || (j.req.GPU && !s.gpuMatch(v.e)) || !s.needsMet(j, v.name) {
 				continue
 			}
+			hold := st.AcceptRule.HeldFrom(j.accept)
+			outside := hold != (proto.Resources{})
 			for _, rt := range v.rts {
 				if !osAny && wantOS != "" && rt.rt.OS != wantOS {
 					continue
@@ -785,7 +790,16 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, views map[stri
 				if !rt.usable(st, j.accept) || missingToolchain(rt.rt, j.req.Toolchains) != "" {
 					continue
 				}
-				if v.capMem(rt) > bestCandCap {
+				capM := v.capMem(rt)
+				if outside {
+					// A peer holding room back from j cannot run an oversize
+					// job alone (SPEC §6.12), but CAN run j normally when j
+					// structurally fits beside the held room.
+					if j.est.Mem+hold.Mem <= capM {
+						allOversize = false
+						break
+					}
+				} else if capM > bestCandCap {
 					allOversize = false
 					break
 				}

@@ -362,8 +362,9 @@ func (m *manager) ensureContainerReady(ctx context.Context, onPhase func(proto.P
 	}
 	dk.mu.Lock()
 	defer dk.mu.Unlock()
-	if dk.ready && m.now().Sub(dk.volCheckAt) >= volRecheck {
-		intact, verified := volumesIntact(ctx, dk)
+	expected := m.expectedVolumes()
+	if dk.ready && (len(dk.volBorn) < len(expected) || m.now().Sub(dk.volCheckAt) >= volRecheck) {
+		intact, verified := volumesIntact(ctx, dk, expected)
 		if !intact {
 			// Removed or recreated behind kran's back (docker volume rm, a
 			// prune, a cleanup): Docker recreates a missing named volume empty,
@@ -382,7 +383,13 @@ func (m *manager) ensureContainerReady(ctx context.Context, onPhase func(proto.P
 			return err
 		}
 		dk.ready = true
-		dk.volCheckAt = m.now()
+		if len(dk.volBorn) == len(expected) {
+			dk.volCheckAt = m.now()
+		} else {
+			// Initial inspection missed one or more volume generations; keep
+			// volCheckAt zero so the next call retries recording them.
+			dk.volCheckAt = time.Time{}
+		}
 	}
 	if m.useVolume() {
 		if err := m.ensureSync(ctx, dk); err != nil {
@@ -468,17 +475,31 @@ func volumeCreated(ctx context.Context, dk *dockerEnv, name string) (string, boo
 	return v.CreatedAt, true
 }
 
-// volumesIntact reports whether every volume prepareVolumes set up is
+// expectedVolumes returns the Docker volume names kran manages on this node.
+func (m *manager) expectedVolumes() []string {
+	vols := []string{m.volume("cache"), m.volume("tools")}
+	if m.useVolume() {
+		vols = append(vols, m.volume("slots"))
+	}
+	return vols
+}
+
+// volumesIntact reports whether every expected volume prepareVolumes set up is
 // still the same one (one API call each, no process). intact errs towards
 // true when it cannot tell (no API, Docker busy): a missing directory then
-// fails one job, as before. verified is true only when every volume was
-// conclusively inspected so callers avoid caching inconclusive checks.
-func volumesIntact(ctx context.Context, dk *dockerEnv) (intact, verified bool) {
+// fails one job, as before. verified is true only when every expected volume
+// was conclusively inspected and has a recorded CreatedAt generation (missing
+// initial generations are backfilled on success) so callers never cache an
+// incomplete verification.
+func volumesIntact(ctx context.Context, dk *dockerEnv, expected []string) (intact, verified bool) {
 	if dk.api == nil {
 		return true, false
 	}
+	if dk.volBorn == nil {
+		dk.volBorn = map[string]string{}
+	}
 	verified = true
-	for name, born := range dk.volBorn {
+	for _, name := range expected {
 		var v struct{ CreatedAt string }
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := dk.api.get(cctx, "/volumes/"+name, &v)
@@ -486,10 +507,16 @@ func volumesIntact(ctx context.Context, dk *dockerEnv) (intact, verified bool) {
 		switch {
 		case isNotFound(err):
 			return false, true // gone
-		case err != nil:
+		case err != nil || v.CreatedAt == "":
 			verified = false
 			continue
-		case v.CreatedAt != born:
+		}
+		born := dk.volBorn[name]
+		if born == "" {
+			dk.volBorn[name] = v.CreatedAt
+			continue
+		}
+		if v.CreatedAt != born {
 			return false, true // recreated
 		}
 	}

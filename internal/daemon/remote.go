@@ -246,6 +246,9 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		}
 		plan, err = d.remoteDiff(pctx, sess, rid, node, acq.Sync, m)
 		if err == nil {
+			if plan.Slot.Path != "" || plan.Slot.Gen != 0 {
+				slot = plan.Slot
+			}
 			var n int64
 			n, err = d.uploadBlobs(pctx, sess, e, node, m, plan)
 			sent += n
