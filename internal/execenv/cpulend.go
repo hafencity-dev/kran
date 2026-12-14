@@ -193,4 +193,6 @@ func (m *manager) lendWindow() time.Duration {
 }
 
 // lendOn reports whether this daemon lends shares.
-func (m *manager) lendOn() bool { return effectiveCPUCap(m.opts.CPUCap) == "share" && !m.opts.ShareNoLend }
+func (m *manager) lendOn() bool {
+	return effectiveCPUCap(m.opts.CPUCap) == "share" && !m.opts.ShareNoLend
+}

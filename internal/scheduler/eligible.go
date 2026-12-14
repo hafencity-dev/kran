@@ -276,6 +276,24 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 			return no(whyDisk, "%s", runtimeDiskReason(st, ok[0].rt, *short))
 		}
 		ok = kept
+		// Origin↔target parity (SPEC §6.3, "the first reading"): skip remote
+		// runtimes whose daemon has not read its host/VM memory yet instead
+		// of placing there only to bounce off Admit with busy.
+		kept = ok[:0:0]
+		unreadWhy := ""
+		for _, rv := range ok {
+			if why := firstReadingBusy(st, rv, now); why != "" {
+				if unreadWhy == "" {
+					unreadWhy = why
+				}
+				continue
+			}
+			kept = append(kept, rv)
+		}
+		if len(kept) == 0 && unreadWhy != "" {
+			return no(whyStatus, "%s", unreadWhy)
+		}
+		ok = kept
 	}
 	// Prefer native over container when both may run the job.
 	sort.SliceStable(ok, func(a, b int) bool {

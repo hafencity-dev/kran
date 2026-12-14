@@ -112,11 +112,12 @@ func (a AcceptConfig) measuredBooking() bool {
 
 // Defaults of what a node lends and how much may be asked for together
 // (SPEC §6.3): CPUs, an overcommitted one slows and kills nothing, at most
-// three times the CPUs kran may book; memory only where switched on, at
-// most a quarter over what kran may book.
+// three times the CPUs kran may book; memory up to 1.5x asks (guarded by
+// real live memory, MemCurve remaining-peak, lendStop, and closed-loop
+// squeeze).
 const (
 	defaultCPUAsks = 3.0
-	defaultMemAsks = 1.25
+	defaultMemAsks = 1.5
 )
 
 // cpuLend is how this node books a lending job's CPUs by its use

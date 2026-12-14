@@ -29,8 +29,8 @@ func TestAskLimitBesideAClassJob(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := AcceptConfig{CPUAsks: tc.cpuAsks, Rule: proto.AcceptRule{Hold: tc.hold}}
 			l := a.askLimit(capacity, tc.classUse)
-			if l.CPUs != tc.want || l.Mem != int64(1.25*float64(capacity.Mem)) {
-				t.Fatalf("ask limit %+v, want %g CPUs and 1.25 × memory", *l, tc.want)
+			if l.CPUs != tc.want || l.Mem != int64(1.5*float64(capacity.Mem)) {
+				t.Fatalf("ask limit %+v, want %g CPUs and 1.5 × memory", *l, tc.want)
 			}
 		})
 	}

@@ -41,9 +41,9 @@ func TestCPULendFollowsTheNodesFigures(t *testing.T) {
 		checks []check
 	}{
 		{"the default, 45 s and 90 s", figures(45, 90), nil, []check{
-			{44, 12},   // still its first measurement
-			{46, 9},    // the compile's 6 × 1.5
-			{118, 9},   // the compile's bucket (0-30 s) is within 90 s + 30 s
+			{44, 12},    // still its first measurement
+			{46, 9},     // the compile's 6 × 1.5
+			{118, 9},    // the compile's bucket (0-30 s) is within 90 s + 30 s
 			{122, 0.75}, // then max(0.5*1.5, 0.5+0.25)
 			{332, 0.75},
 			{334, 10.5}, // grows back at the next reading: 7 × 1.5
@@ -52,7 +52,7 @@ func TestCPULendFollowsTheNodesFigures(t *testing.T) {
 			{44, 12},
 			{118, 12}, // its first measurement is 2 minutes
 			{122, 9},
-			{328, 9},   // the compile's bucket is within 5 minutes + 30 s
+			{328, 9},    // the compile's bucket is within 5 minutes + 30 s
 			{332, 0.75}, // then max(0.5*1.5, 0.5+0.25)
 			{334, 10.5},
 		}},

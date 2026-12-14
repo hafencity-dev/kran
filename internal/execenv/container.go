@@ -48,10 +48,10 @@ type dockerEnv struct {
 	info   dockerInfo
 	cliEnv []string
 
-	mu      sync.Mutex
-	ready   bool              // volumes and image verified
-	sockGID int               // group of /var/run/docker.sock inside the Docker host
-	syncBin string            // kran binary path inside the sync container
+	mu         sync.Mutex
+	ready      bool              // volumes and image verified
+	sockGID    int               // group of /var/run/docker.sock inside the Docker host
+	syncBin    string            // kran binary path inside the sync container
 	syncAt     time.Time         // when the sync helper was last seen running with syncBin
 	volDirs    map[string]string // volume name → its directory on the Docker host
 	volBorn    map[string]string // volume name → CreatedAt when prepareVolumes set it up

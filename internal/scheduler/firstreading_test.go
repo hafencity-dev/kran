@@ -73,3 +73,44 @@ func TestAdmitIntoAVMWaitsForTheFirstReadingInside(t *testing.T) {
 		t.Fatalf("a VM job after the reading inside: %v", err)
 	}
 }
+
+// Origin↔target parity: the origin scheduler skips a remote peer whose daemon
+// has not yet taken its first host/VM memory reading (st.Unread) rather than
+// placing onto it only to bounce off Admit with busy. On a Mac with only
+// UnreadInside, native jobs are still eligible while container jobs skip it.
+func TestOriginSkipsUnreadPeerAndPlacesOnReadyPeer(t *testing.T) {
+	clk := &fakeClock{t0}
+	origin := smallOrigin(t0)
+	origin.Info.CPUs = 2
+	origin.Capacity = proto.Resources{CPUs: 2, Mem: 2 * gib}
+	origin.Metrics.MemAvailable = 2 * gib
+
+	peerA := gx10(t0)
+	peerA.Info.Name = "peer-a"
+	peerA.Info.StartedAt = t0
+	peerA.Unread = []string{proto.UnreadHost}
+
+	peerB := gx10(t0)
+	peerB.Info.Name = "peer-b"
+	peerB.Info.StartedAt = t0
+	peerB.Unread = nil
+
+	s := schedAt(t, clk, "here", origin, peerA, peerB)
+	pl := placed(t, s.Submit(newJob("j1", "x", 4, 8*gib, 120)))
+	if pl.Node != "peer-b" {
+		t.Fatalf("placed on %s, want peer-b (peer-a has UnreadHost)", pl.Node)
+	}
+	// Pinning explicitly to peer-a queues with a clear reason naming the missing reading.
+	tk := s.Submit(newJob("j2", "x", 4, 8*gib, 120, onNode("peer-a")))
+	pending(t, tk)
+	if r := reason(s, "j2"); !strings.Contains(r, "has not read its memory since its daemon started") {
+		t.Fatalf("reason for unread peer-a = %q", r)
+	}
+	// Once peer-a finishes its first reading, j2 places immediately.
+	peerA.Unread = nil
+	clk.Advance(time.Second)
+	s.UpdateNode(peerA)
+	if pl2 := placed(t, tk); pl2.Node != "peer-a" {
+		t.Fatalf("after first reading: placed on %s, want peer-a", pl2.Node)
+	}
+}

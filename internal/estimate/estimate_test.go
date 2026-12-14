@@ -513,3 +513,20 @@ func TestWrapperGetsNoLearnedNeedFromOtherWrappers(t *testing.T) {
 		t.Fatalf("the wrapper after three runs of 3 GiB: %+v", est)
 	}
 }
+
+// A lightweight command (256 MiB peak) in a heavy static-default family
+// (go test: 4 GiB default) must fade out the static prior completely by run 6
+// instead of staying permanently pulled up toward 4 GiB.
+func TestLightweightCommandFadesOutStaticPrior(t *testing.T) {
+	e := NewWithOptions(nil, Options{Self: "here"})
+	spec := proto.JobSpec{Argv: []string{"go", "test", "./pkg/tiny"}, Workspace: proto.Workspace{RepoID: "r"}}
+	fp := e.Fingerprint(&spec)
+	peak := int64(256 << 20)
+	for i := 0; i < 6; i++ {
+		e.Observe(finished(spec, fp, "here", proto.JobSucceeded, 30, 30, peak, t0.Add(time.Duration(i)*time.Minute)))
+	}
+	est := e.Estimate(&spec, fp, 20)
+	if est.Mem > 512<<20 {
+		t.Fatalf("after 6 runs at 256 MiB, estimate Mem = %d MiB (want <= 512 MiB, static prior faded)", est.Mem>>20)
+	}
+}

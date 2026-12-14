@@ -64,9 +64,11 @@ type tjob struct {
 	reservedAt time.Time
 	busy       int // in-flight prestart operations (holds the reservation)
 	slotOps    int // those of them working in the slot
-	// canceled: the origin gave the job up while an operation was in
-	// flight; the last one to finish releases (or stops) it.
-	canceled bool
+	// canceled: the origin gave the job up (originCanceled) or a hold eviction
+	// ended it before start while an operation was in flight; the last one to
+	// finish releases (or stops) it.
+	canceled       bool
+	originCanceled bool
 	// starting is open while a job.start runs Exec.Start: whether the job
 	// starts is not known until it closes.
 	starting chan struct{}
@@ -533,7 +535,7 @@ func (t *targetSide) waitVictims(j *tjob) (alive []string, freed int64, gone tim
 		alive = alive[:0]
 		t.mu.Lock()
 		for _, id := range victims {
-			if v := t.jobs[id]; v != nil && v.started && !v.ended {
+			if v := t.jobs[id]; v != nil && (v.started || v.starting != nil) && !v.ended {
 				alive = append(alive, id)
 			}
 		}
@@ -654,6 +656,7 @@ func (t *targetSide) cancelLocked(j *tjob, why string) {
 	}
 	if j.slotOps > 0 {
 		j.canceled = true
+		j.originCanceled = true
 		return
 	}
 	t.releaseLocked(j, why)

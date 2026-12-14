@@ -764,15 +764,21 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 		t.beforeExecStart(j.ID)
 	}
 	// Re-check cancellation right before handing off to Exec.Start: if a
-	// concurrent job.cancel arrived after beginStart (e.g. during waitVictims),
-	// abort cleanly without spawning the process.
+	// concurrent job.cancel or hold eviction arrived after beginStart (e.g.
+	// during waitVictims), abort cleanly without spawning the process.
 	t.mu.Lock()
 	alreadyCanceled := j.canceled
+	holdEnd := j.holdEnd
+	originCanceled := j.originCanceled
 	t.mu.Unlock()
 	if alreadyCanceled {
 		t.end(j, true)
 		startDone()
-		pc.fail(codeUnknownJob, "job %s was canceled on %s", j.ID, t.d.self)
+		if holdEnd != "" && !originCanceled {
+			pc.fail(codeBusy, "%s: %s", t.d.self, holdEnd)
+		} else {
+			pc.fail(codeUnknownJob, "job %s was canceled on %s", j.ID, t.d.self)
+		}
 		return
 	}
 	sample := t.d.deps.Prober.Sample()
@@ -817,14 +823,19 @@ func (t *targetSide) handleJobStart(ps *peerSession, pc *peerConn, req rawPeerRe
 	j.started = true
 	j.startedHere = true
 	j.startedAt = t.d.now()
-	canceled := j.canceled
+	delete(t.holdEnded, j.ID)
+	originCanceled = j.originCanceled
+	holdEnd = j.holdEnd
 	t.persistLocked()
 	// From here watch owns the slot and the allocation, also for a job the
 	// origin canceled while it was starting.
 	t.startWatchLocked(j)
+	if holdEnd != "" && !originCanceled {
+		t.killLoanLocked(j)
+	}
 	t.mu.Unlock()
 	startDone()
-	if canceled {
+	if originCanceled {
 		t.d.logf("target: job %s from %s was canceled while it started; stopping it", j.ID, j.Origin)
 		t.cancelProc(j, proc)
 		pc.fail(codeUnknownJob, "job %s was canceled on %s", j.ID, t.d.self)

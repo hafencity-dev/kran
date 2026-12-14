@@ -23,9 +23,10 @@ import (
 // resort, as before.
 
 // squeezeSettle: after ending a job in a squeeze the node ends the next
-// only after this long and after a reading taken since: what the first end
-// gave back is seen before another job is ended.
-const squeezeSettle = 15 * time.Second
+// only after this long, after the previous victim has exited, and after a
+// fresh reading taken since its exit: what the first end gave back is seen
+// before another job is ended, without stalling 15s while the OOM killer fires.
+const squeezeSettle = 3 * time.Second
 
 // squeezeFresh: a host reading older than this says nothing about a
 // squeeze now.

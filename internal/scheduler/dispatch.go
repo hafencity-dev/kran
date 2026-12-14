@@ -393,11 +393,16 @@ func (s *sched) candidate(j *sjob, v *nodeView, rt rtView, now time.Time) *cand 
 	return c
 }
 
-// capFloor is the default memory cap a job booked at mem gets at least
-// where the runtime has that much free at its start: twice its booking, at
-// least 8 GiB (proto.DefaultMemCap), at most the runtime's size.
+// capFloor is the free-memory admission floor for a first run booked at its
+// family's typical need: twice its booking, at least min(4 GiB, half the
+// runtime's usable memory), and at most the runtime's usable memory. This
+// protects first-run jobs from starting on packed nodes with tight caps while
+// not blocking lightweight (~500 MiB) jobs on moderate-memory peers (e.g.
+// 12-16 GiB machines with 5-6 GiB free).
 func capFloor(rt rtView, mem int64, v *nodeView) int64 {
-	return min(max(2*mem, 8*gib), v.capMem(rt))
+	capMem := v.capMem(rt)
+	base := min(4*gib, capMem/2)
+	return min(max(2*mem, base), capMem)
 }
 
 // capFloorShort says why a job booked at its family's typical need

@@ -36,7 +36,7 @@ type AcceptConfig struct {
 	// default, CPUs only; [] = nothing.
 	Lend *[]string `toml:"lend"`
 	// CPUAsks and MemAsks bound what the jobs here may ask for together,
-	// as a multiple of what kran may book (0 = the default: 3 and 1.25).
+	// as a multiple of what kran may book (0 = the default: 3 and 1.5).
 	CPUAsks float64 `toml:"cpu_asks"`
 	MemAsks float64 `toml:"mem_asks"`
 	// CPULendAfter and CPULendWindow: once a job here has been measured for
@@ -512,13 +512,13 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("accept.cpu_asks = %g; use 1 or more (0: the default, 3)", c.Accept.CPUAsks))
 	}
 	if c.Accept.MemAsks != 0 && c.Accept.MemAsks < 1 {
-		errs = append(errs, fmt.Errorf("accept.mem_asks = %g; use 1 or more (0: the default, 1.25)", c.Accept.MemAsks))
+		errs = append(errs, fmt.Errorf("accept.mem_asks = %g; use 1 or more (0: the default, 1.5)", c.Accept.MemAsks))
 	}
 	if _, err := ParseSize(c.Accept.ReserveMem); err != nil {
 		errs = append(errs, fmt.Errorf("accept.reserve_mem: %w", err))
 	}
 	if c.Submit.ScansAtOnce < 0 {
-		errs = append(errs, fmt.Errorf("submit.scans_at_once = %d; use 1 or more (0: the default, 2)", c.Submit.ScansAtOnce))
+		errs = append(errs, fmt.Errorf("submit.scans_at_once = %d; use 1 or more (0: the default, 4)", c.Submit.ScansAtOnce))
 	}
 	switch c.Submit.Prefer {
 	case "auto", "local", "remote":

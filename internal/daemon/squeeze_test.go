@@ -202,3 +202,58 @@ func TestSqueezeExit(t *testing.T) {
 		t.Fatalf("a finished job's exit %+v", ok)
 	}
 }
+
+// Once a squeezed victim has exited and a fresh reading taken after its exit
+// still shows available memory below headroom, squeezeLocked reclaims the next
+// youngest low-priority job after the short 3s settle window (not stalling 15s
+// while the kernel OOM killer fires).
+func TestSqueezeReclaimsAgainAfterShortSettleAndFreshReading(t *testing.T) {
+	c := newCluster(t, "b")
+	b := c.nodes["b"]
+	lend := []string{proto.LendCPUs, proto.LendMem}
+	b.cfg.Accept.Lend = &lend
+	b.prober.mu.Lock()
+	b.prober.info.OS = "linux"
+	b.prober.mu.Unlock()
+	d := b.start()
+
+	t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	d.target.mu.Lock()
+	defer d.target.mu.Unlock()
+	j1 := &tjob{ID: "low-old", Origin: "a", Priority: proto.PriorityLow, Rerun: true, started: true, startedAt: t0}
+	j2 := &tjob{ID: "low-new", Origin: "a", Priority: proto.PriorityLow, Rerun: true, started: true, startedAt: t0.Add(time.Minute)}
+	d.target.jobs[j1.ID] = j1
+	d.target.jobs[j2.ID] = j2
+
+	setReading := func(at time.Time, avail int64) {
+		b.prober.mu.Lock()
+		b.prober.m.Time = at
+		b.prober.m.MemAvailable = avail
+		b.prober.mu.Unlock()
+	}
+
+	// First squeeze kills low-new at t0+2m.
+	now := t0.Add(2 * time.Minute)
+	setReading(now, 1<<30)
+	d.target.squeezeLocked(now)
+	if j2.squeezeEnd == "" || j1.squeezeEnd != "" {
+		t.Fatalf("first squeeze: j2=%q j1=%q", j2.squeezeEnd, j1.squeezeEnd)
+	}
+
+	// Victim j2 exits at +1s; at +2s (before 3s settle) j1 must NOT be killed yet.
+	j2.ended = true
+	j2.endedAt = now.Add(time.Second)
+	setReading(now.Add(2*time.Second), 1<<30)
+	d.target.squeezeLocked(now.Add(2 * time.Second))
+	if j1.squeezeEnd != "" {
+		t.Fatalf("killed second victim before squeezeSettle: %q", j1.squeezeEnd)
+	}
+
+	// At +4s (> 3s settle, < 15s old settle) with a reading taken AFTER j2.endedAt:
+	// j1 must be reclaimed promptly!
+	setReading(now.Add(4*time.Second), 1<<30)
+	d.target.squeezeLocked(now.Add(4 * time.Second))
+	if j1.squeezeEnd == "" {
+		t.Fatalf("expected second squeeze after 4s settle + fresh post-exit reading, got none")
+	}
+}

@@ -54,8 +54,8 @@ func TestLendsTravelInStatus(t *testing.T) {
 					t.Fatalf("%s: lends %q booked %v in_use %v ask_limit %v mem_by_use %v, want %q, the figures and mem_by_use (R4)", who, n.Lends, n.Booked, n.InUse, n.AskLimit, n.MemByUse, tc.want)
 				}
 				capacity := n.Capacity
-				if n.AskLimit.CPUs != 3*capacity.CPUs || n.AskLimit.Mem != int64(1.25*float64(capacity.Mem)) {
-					t.Fatalf("%s: ask limit %+v for capacity %+v, want 3 × CPUs and 1.25 × memory", who, *n.AskLimit, capacity)
+				if n.AskLimit.CPUs != 3*capacity.CPUs || n.AskLimit.Mem != int64(1.5*float64(capacity.Mem)) {
+					t.Fatalf("%s: ask limit %+v for capacity %+v, want 3 × CPUs and 1.5 × memory", who, *n.AskLimit, capacity)
 				}
 				if n.CPULend == nil || *n.CPULend != tc.wantCPULend {
 					t.Fatalf("%s: cpu_lend %+v, want %+v", who, n.CPULend, tc.wantCPULend)

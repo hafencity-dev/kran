@@ -462,3 +462,79 @@ func TestCancelBetweenBeginStartAndExecStartNeverRunsDuplicate(t *testing.T) {
 	}
 	waitFor(t, 3*time.Second, "slot released", func() bool { return b.exec.heldSlots() == 0 })
 }
+
+// If a hold loan is evicted for the hold class while its handleJobStart is
+// paused before Exec.Start (after beginStart), handleJobStart must abort
+// without running Exec.Start and return codeBusy (so the origin cleanly
+// re-places without counting a failure), and waitVictims must wait for
+// starting victims until they have exited/released.
+func TestHoldEvictionDuringStartReturnsBusyNotUnknownJob(t *testing.T) {
+	_, a, b := twoNodes(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	b.daemon().target.beforeExecStart = func(id string) {
+		close(entered)
+		<-release
+	}
+	sess, err := a.daemon().peers.session("b")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	ctx, cancel := testContext(10 * time.Second)
+	defer cancel()
+	jid := "0jholdstart1"
+	if err := peerOneShot(ctx, sess, proto.PeerAdmit, jid, admitBody{
+		Origin: "a", Alloc: proto.Resources{CPUs: 1, Mem: 128 << 20},
+		Runtime: proto.RuntimeNative, RepoID: "repo1", Rerun: true,
+	}, nil); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	var acq slotAcquireReply
+	if err := peerOneShot(ctx, sess, proto.PeerSlotAcquire, jid, slotAcquireBody{
+		RepoID: "repo1", Runtime: proto.RuntimeNative,
+	}, &acq); err != nil {
+		t.Fatalf("slot.acquire: %v", err)
+	}
+	startErrCh := make(chan error, 1)
+	go func() {
+		startErrCh <- peerOneShot(ctx, sess, proto.PeerJobStart, jid, jobStartBody{
+			Spec: proto.JobSpec{ID: jid, Argv: []string{"true"}},
+		}, nil)
+	}()
+	<-entered
+
+	// Simulate endHoldLoansLocked evicting jid while it is between beginStart and Exec.Start.
+	bt := b.daemon().target
+	bt.mu.Lock()
+	j := bt.jobs[jid]
+	j.holdEnd = "b ended it to give held room to class"
+	j.holdEndAt = b.daemon().now()
+	j.canceled = true
+	bt.holdEnded[jid] = heldEnd{why: j.holdEnd, at: j.holdEndAt}
+	bt.mu.Unlock()
+
+	// A class job waiting on jid via waitVictims must see jid as alive while starting!
+	waitDone := make(chan []string, 1)
+	classJob := &tjob{ID: "0jclass01", victims: []string{jid}}
+	go func() {
+		alive, _, _ := bt.waitVictims(classJob)
+		waitDone <- alive
+	}()
+	select {
+	case alive := <-waitDone:
+		t.Fatalf("waitVictims returned early while victim was still in start: alive=%v", alive)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	close(release)
+	err = <-startErrCh
+	if peerCode(err) != codeBusy {
+		t.Fatalf("job.start err = %v (code %q), want codeBusy", err, peerCode(err))
+	}
+	if alive := <-waitDone; len(alive) != 0 {
+		t.Fatalf("waitVictims returned alive=%v after victim aborted", alive)
+	}
+	if n, _, _ := b.exec.counts(); n != 0 {
+		t.Fatalf("Exec.Start ran %d times after hold eviction!", n)
+	}
+}
