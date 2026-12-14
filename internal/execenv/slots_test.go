@@ -480,3 +480,60 @@ func TestReaperDeletionInterleavedWithAcquire(t *testing.T) {
 		}
 	}
 }
+
+// Adversarial Scenario 9: Mac sparse VM disk floor under concurrent slot
+// creation. Even when the Linux VM guest disk looks roomy (200 GiB free),
+// slotRoom must clamp available headroom to HostFree - proto.VMHostDiskFloor
+// so a burst of slot creations cannot breach the Mac's 30 GiB host disk floor.
+func TestConcurrentSlotCreationRespectsVMHostDiskFloor(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	hostFree := proto.VMHostDiskFloor + 15*gib // 15 GiB above 30 GiB floor
+	te := newTestEnv(t, func(o *Options, _ *tunables) {
+		o.SlotsPerRepo = 14
+		o.VMDisk = func() *proto.VMHostDisk {
+			return &proto.VMHostDisk{
+				Time:      now,
+				Files:     []string{"/Users/test/.colima/_lima/default/diffdisk"},
+				HostFree:  hostFree,
+				HostTotal: 500 * gib,
+				Apparent:  200 * gib,
+				Allocated: 100 * gib, // sparse: Grow() = 100 GiB > HostFree -> Bounds() == true
+			}
+		}
+	})
+	m := te.m
+	m.now = func() time.Time { return now }
+	m.pool.now = m.now
+	m.ct.mu.Lock()
+	m.ct.diskFree = 180 * gib
+	m.ct.diskTotal = 200 * gib
+	m.ct.diskAt = now
+	m.ct.mu.Unlock()
+
+	repo := strings.Repeat("ef", 32)
+	// Fill the 4 base slots with 10 GiB each so the pool knows the repo size.
+	for i := 0; i < 4; i++ {
+		s, err := m.pool.acquire(context.Background(), repo, "", locVolume)
+		if err != nil {
+			t.Fatalf("base slot %d: %v", i, err)
+		}
+		m.pool.setManifest(s, tenGiB)
+	}
+	// Guest disk has 180 GiB free (plenty for 10 extra slots!), but Mac host
+	// only has 15 GiB above VMHostDiskFloor -> only 1 extra 10 GiB slot fits!
+	made := 0
+	for i := 0; i < 8; i++ {
+		if _, err := tryAcquire(m.pool, repo, locVolume); err == nil {
+			made++
+		}
+	}
+	if made != 1 {
+		t.Fatalf("made %d extra slots with 15 GiB above Mac host disk floor (10 GiB/slot), want exactly 1", made)
+	}
+	// Drop host free right to the floor: zero additional headroom.
+	hostFree = proto.VMHostDiskFloor
+	free, res, _, ok := m.slotRoom(locVolume)
+	if !ok || free-res > 0 {
+		t.Fatalf("at VMHostDiskFloor: slotRoom returned free=%d res=%d ok=%v, want 0 headroom", free, res, ok)
+	}
+}

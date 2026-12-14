@@ -476,6 +476,9 @@ func (m *manager) slotRoom(loc slotLoc) (free, reserve int64, at time.Time, ok b
 			hostHeadroom := max(int64(0), h.HostFree-proto.VMHostDiskFloor)
 			if guestHeadroom := free - reserve; hostHeadroom < guestHeadroom {
 				free = reserve + hostHeadroom
+				if !h.Time.IsZero() && h.Time.Before(at) {
+					at = h.Time
+				}
 			}
 		}
 	}

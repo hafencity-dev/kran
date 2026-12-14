@@ -165,6 +165,10 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 		return no(whyIO, "%s", w)
 	}
 	if x := j.excluded[name]; x != nil && x.active(now) {
+		if x.busy {
+			return no(whyFailed, "busy (%s); tried again in %s",
+				x.msg, fmtDur(x.until.Sub(now).Seconds()))
+		}
 		return no(whyFailed, "failed to start this job (%s); backed off for %s, tried again in %s",
 			x.msg, fmtDur(x.wait.Seconds()), fmtDur(x.until.Sub(now).Seconds()))
 	}

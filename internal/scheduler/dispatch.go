@@ -648,7 +648,7 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 	}
 
 	if len(fits) == 0 {
-		return s.noFit(j, cands, whys, starving, now, holds)
+		return s.noFit(j, cands, whys, views, starving, now, holds)
 	}
 	// Held room on loan is the last choice: a job that fits anywhere
 	// without it goes there (SPEC §6.12).
@@ -687,11 +687,36 @@ func (s *sched) tryPlace(j *sjob, views map[string]*nodeView, names []string, no
 }
 
 // noFit handles a job that fits nowhere right now.
-func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, starving bool, now time.Time, holds map[string]hold) outcome {
+func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, views map[string]*nodeView, starving bool, now time.Time, holds map[string]hold) outcome {
 	allOversize := true
 	for _, c := range cands {
 		if !c.oversize {
 			allOversize = false
+		}
+	}
+	// Never classify a job as "larger than any node" while a peer that can
+	// hold its memory is merely sitting out a transient busy retry cooldown:
+	// otherwise a 500ms busy answer from a big server would force a big job to
+	// run alone on a small origin laptop.
+	if allOversize {
+		for _, w := range whys {
+			x := j.excluded[w.node]
+			if x == nil || !x.busy || !x.active(now) {
+				continue
+			}
+			v := views[w.node]
+			if v == nil {
+				continue
+			}
+			for _, rt := range v.rts {
+				if rt.usable(v.e.st, j.accept) && j.est.Mem <= v.capMem(rt) {
+					allOversize = false
+					break
+				}
+			}
+			if !allOversize {
+				break
+			}
 		}
 	}
 	if allOversize {
@@ -845,10 +870,21 @@ func (s *sched) place(j *sjob, c *cand, now time.Time, reason string) {
 	book := proto.Resources{CPUs: c.cpu, Mem: c.mem}
 	// A fallback is the origin taking the job while the nodes that failed
 	// it still sit out; once they are back, placing it anywhere is normal.
-	failed := j.activeExclusions(now)
+	// Transient busy cooldowns are not start failures (do not mark Fallback
+	// or count against FallbacksToday), though the busy peer is still named.
+	var failed, busyPeers []string
+	for _, n := range j.activeExclusions(now) {
+		if x := j.excluded[n]; x != nil && x.busy {
+			busyPeers = append(busyPeers, n)
+		} else {
+			failed = append(failed, n)
+		}
+	}
 	fallback := c.v.self && len(failed) > 0
 	if fallback {
 		reason = fmt.Sprintf("here: fallback after %s failed to start it (%s)", joinList(failed), j.excluded[failed[0]].msg)
+	} else if c.v.self && len(busyPeers) > 0 {
+		reason = fmt.Sprintf("here: %s was busy (%s)", joinList(busyPeers), j.excluded[busyPeers[0]].msg)
 	}
 	if c.underReserve && !fallback {
 		reason += "; " + c.v.underReserveNote(j, c.needMem, c.underReserveMem)

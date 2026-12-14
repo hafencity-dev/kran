@@ -203,19 +203,19 @@ enabled = true
 reserve_cpus = 2              # never scheduled; owner's headroom (`kran reserve` sets it from any linked machine, §6.13)
 reserve_mem = "8GiB"
 disk_reserve = ""             # free space kran keeps on the disks it fills (caches, idle slots); "" = max(25GiB, 20%), at most 50GiB; never below the disk floor
-slots_per_repo = 0            # workspace slots one repository may have here per location; 0 = one per two CPUs, at least 4 (§6.7)
+slots_per_repo = 0            # workspace slots one repository may have here per location; 0 = max(8, CPUs) (§6.7)
 lend = ["cpus"]               # what running jobs book and do not use, lent to other jobs: [] nothing, ["cpus"], ["cpus", "mem"] (§6.3)
 real_use_booking = true       # book memory by real use after the warm-up and lend the rest, whatever `lend` says of memory; false: memory as `lend` says (§6.3)
 cpu_asks = 3.0                # the CPUs jobs here asked for stay at most this × the CPUs kran may use (§6.3)
 cpu_lend_after = "45s"        # a job's CPU booking follows its use once measured this long (10s to 10m; §6.3); unknown to older kran
 cpu_lend_window = "90s"       # ... by the most CPUs it used within this window (30s to 30m; §6.3); unknown to older kran
-mem_asks = 1.25               # the memory jobs here asked for stays at most this × kran's memory (matters with "mem")
+mem_asks = 1.5                # the memory jobs here asked for stays at most this × kran's memory (matters with "mem")
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
 io_pressure_max = 50          # no new job while I/O pressure (PSI some avg10, %) stays above this for the window; 0 = off (§6.3)
 io_pressure_window = "60s"    # how long it must stay above
 measured_booking = true       # false: book a job's --cpus/--mem flag here, not its measured need (§6.6)
 nice = 10                     # remote jobs run niced
-cpu_cap = "ask"               # "ask" (this version's default): capped at its ask; "pool": a container job may use every CPU kran may use here (CPUs less the reserve), weighted by its ask; "share": the pool, each job under a ceiling of its share by ask beside the running jobs (§6.8); read at daemon start, unknown to older kran
+cpu_cap = "share"             # "share" (default when unset): elastic CPU pool with per-job ceilings weighted by ask and lending (§6.8); "ask": hard-capped at ask; "pool": uncapped shared pool weighted by ask; read at daemon start, unknown to older kran
 cpu_share_lend = true         # with "share": a job using well below its share lends the part above its ask until it needs it (§6.8); unknown to older kran
 cpu_pool = 0                  # CPUs kran may use here, as if the CPU reserve were at least the machine's CPUs less this; 0 = CPUs less the reserve (§6.8); unknown to older kran
 start_drained = false         # true: join drained until `kran resume` (§6.9)
@@ -232,7 +232,7 @@ prefer_elsewhere = false      # true: while a job of the class is booked here, j
 # class_at_once = 2           # with lend_to_restartable: 1 = the class runs one job at a time here, so all the held room a running one leaves is lent (a second ends loans); 2 = room for one more is kept from loans (§6.12); setting it pins this machine to this version or newer
 [submit]
 prefer = "auto"               # auto | local | remote
-# scans_at_once = 2           # working trees scanned at once for jobs placed elsewhere (§6.7), read at daemon start; setting it pins this machine to this version or newer (see below), so it stays commented out and kran never writes it
+# scans_at_once = 4           # working trees scanned at once for jobs placed elsewhere (§6.7), read at daemon start; setting it pins this machine to this version or newer (see below), so it stays commented out and kran never writes it
 rerun_evicted = false         # outer bound: with the repository's opt-in (.kran.toml rerun_evicted), start a job again when kran's memory lending ended it; only such a job runs on lent memory (§6.1 step 8, §6.3)
 [ui]
 listen = "127.0.0.1:7270"     # set "" to disable; "tailscale" binds tailscale IP
@@ -401,7 +401,14 @@ another directory and goes only with `--print-spec`.
    Any failure in a–c (before `running`) → automatic local fallback (if local
    is eligible), announced on one stderr line. A node that failed to start
    a job sits out for that job only for a backoff (1 min, doubling per
-   failure on that node, capped at 5 min); the waiting job is placed again
+   failure on that node, capped at 5 min); transient capacity refusals
+   (`busy`, `max_jobs`, `slots_busy`) are NOT failures: they use a short
+   retry cooldown (500 ms doubling up to 2 s), never count toward remote
+   attempt limits or node/tree circuit breakers, never mark a local placement
+   as `Fallback`, never trigger oversize "runs alone on the largest" onto a
+   smaller node while a capable peer sits out its busy cooldown, and clear
+   immediately when a newer node state update arrives (fresh metrics, a
+   job end, or freed workspace slots). The waiting job is placed again
    on every scheduler tick by the rules of a new job and takes any node with
    room, including that one once its backoff ended. Its wait reason names the
    backoff and when the node is tried again. Failed starts are counted
@@ -443,12 +450,23 @@ another directory and goes only with `--print-spec`.
    * Before `job.start` is sent nothing can start there: a failure falls
      back. The origin sends `job.start` only while a `kran run` is attached.
    * After `job.start` was sent (answered or not), only the target can
-     tell. The origin sends `job.cancel`; its answer `released` (the job
-     never started, and no `job.start` can start it any more; a start in
-     flight is waited for) allows the fallback, `started` makes the origin
-     follow the job to its exit (`BeforeStart` exits still fall back). A
+     tell. On the target, `job.start` atomically validates the reservation,
+     prevents concurrent duplicate starts, and installs its in-flight
+     `starting` barrier under `targetSide.mu` before any pre-start check or
+     `waitVictims` wait, re-checking cancellation (and hold-loan eviction)
+     right before `Exec.Start`. The origin sends `job.cancel`; its answer
+     `released` (the job never started, and no `job.start` can start it any
+     more; a start in flight is waited for) allows the fallback, `started`
+     makes the origin follow the job to its exit (`BeforeStart` exits still
+     fall back). When the target holds no in-memory reservation, `job.cancel`
+     returns `released` ONLY if `Exec.Attach` proves `ErrUnknownJob`
+     (`os.ErrNotExist`); unreadable or corrupt `spec.json` or I/O errors fail
+     as uncertain (`internal`) and never authorize duplicate execution. A
      `job.start` whose answer was lost is settled this way, and `job.attach`
      waits for a start in flight instead of answering "not started".
+     Hold-loan victims whose start is still in flight are awaited by
+     `waitVictims`, and a loan evicted before `Exec.Start` returns `busy`
+     rather than `unknown_job`.
    * Without an answer (the target unreachable until its lease expired)
      the job ends with 125 ("it may have started there"): the setup may
      have ended and the command started before contact was lost.
@@ -968,7 +986,8 @@ another directory and goes only with `--print-spec`.
   free than that trim left), the
   container runtime reports itself unavailable (jobs queue or go
   elsewhere, jobs that already hold a slot still start) until the running
-  container jobs ended and the trim ran, at most 15 minutes in all,
+  container jobs ended and the trim ran, at most 5 minutes in all
+  (`cachePauseMax`),
   waiting and trimming together; then container jobs start again (one that
   starts stops a trim still running; a trim is safe to interrupt) and the
   next pause comes an hour later at the earliest. Any end of the trim
@@ -978,7 +997,9 @@ another directory and goes only with `--print-spec`.
   container job never starts one, and counting from "never" meant the pause
   could not come: 2026-12-02, macbook-main, caches of 24.7 GB against a
   budget of 15 GiB and a Docker disk at its floor).
-  The pause also holds the caches to their budget. While jobs run only the
+  The pause also holds the caches to their budget when disk headroom is not
+  comfortably abundant (skipped while fresh Docker disk free is at least
+  twice its reserve). While jobs run only the
   live pass deletes, and it deletes Go's build cache alone, so a node that
   always runs a container job stays over its budget with every other kind
   of cache. When the last pass measured the caches (both volumes, the home
@@ -990,7 +1011,7 @@ another directory and goes only with `--print-spec`.
   exceeds the target does not stop jobs for nothing); and no full pass was
   started for six hours (the daemon's start counts), the same pause makes
   room for one: new container jobs wait until the running ones end, at most
-  15 minutes, and the full pass takes the exclusive lock, which is how it
+  5 minutes, and the full pass takes the exclusive lock, which is how it
   knows no entry is in use: every job container holds the shared lock for
   its lifetime. The reason reads `kran is trimming its caches on the Docker
   disk (they hold 23 GiB, over their budget of 15 GiB): since …`, and the
@@ -1030,7 +1051,7 @@ another directory and goes only with `--print-spec`.
   The same state is data beside `available: false` and that reason (which
   stays as it is: callers grep it): `hold` in the container runtime's
   status, `{"reason": "cache-trim", "since": <RFC 3339 UTC>, "until":
-  <RFC 3339 UTC, since + 15 min>, "free": <bytes free on the Docker disk as
+  <RFC 3339 UTC, since + 5 min>, "free": <bytes free on the Docker disk as
   last measured, 0 unknown>, "reserve": <bytes kran keeps there, 0
   unknown>, "trimming": <the trim runs>, "waiting": <running container
   jobs it waits for>}` (`proto.RuntimeHold`); no `hold` when it does not
@@ -1040,7 +1061,7 @@ another directory and goes only with `--print-spec`.
   `until` instead of taking it for gone. A pause that a live pass ends
   leaves the full trim overdue, so while the Docker disk keeps falling
   under the reserve a new pause can come about every 10 minutes: each is
-  a new hold with its own `since` and `until` (at most 15 minutes after
+  a new hold with its own `since` and `until` (at most 5 minutes after
   its `since`); a hold's `until` never moves.
   The trim runs in a container of the runner image with both volumes, as the
   node user, without network. It measures them (hard links once) and the
@@ -1419,7 +1440,7 @@ never has a booking lent, by any scheduler.
   none; kran never ends, pauses or throttles a job for CPUs). After a job
   has been measured for `accept.cpu_lend_after` (default 45 s), with its
   last reading at most 20 s old, its CPU booking is `min(ask, max(p ×
-  1.5, p + 1))`, `p` the most CPUs it used within the last
+  1.5, p + 0.25))` (`lendCPUMargin = 0.25`), `p` the most CPUs it used within the last
   `accept.cpu_lend_window` (default 90 s; peaks are kept per 30 s, so one
   counts for 90 to 120 s). It grows back at the next reading (below). A
   firm job and one of the node's hold class keep their CPU ask. The node
@@ -1580,7 +1601,7 @@ never has a booking lent, by any scheduler.
   their end (succeeded or failed; a canceled run stops early, an evicted
   attempt is no finished run). The curve's entry for an age bucket is
   p90, over the runs that lived into it, of the most each used from there
-  to its end, × 1.25, and it exists only where at least 20 of those runs
+  to its end, × 1.25, and it exists only where at least 10 of those runs
   lived (`MemCurveMinRuns`): the curve ends at the first bucket fewer
   reached, since it says nothing about an age few runs lived to. A
   command whose own runs (3 or more) needed more than the curve's first
@@ -1610,9 +1631,9 @@ never has a booking lent, by any scheduler.
   (above). The curve is the history taken at the job's age. What protects
   the lent room is unchanged, and the squeeze below is added to it.
   The memory the jobs there *asked* for stays at most
-  `accept.mem_asks` (default 1.25) × kran's capacity there, so a wave of
-  jobs growing back into their asks exceeds what kran may book by at
-  most a quarter: that is the most that can be lost at once. A container
+  `accept.mem_asks` (default 1.5) × kran's capacity there, guarded by live
+  available memory, remaining-peak `MemCurve`, `lendStop`, and closed-loop
+  squeeze. A container
   job with the Docker socket lends too: what it starts beside itself (a
   test database) is not its own reading, but it is in the runtime's
   measured available memory, which bounds every admission, and it ranks
@@ -1776,7 +1797,9 @@ never has a booking lent, by any scheduler.
   (2026-12-01: macbook-main, right after a restart, booked 14.9 GiB with
   1.3 GiB free; the room it held for a class was kept, the live memory was
   not). It answers **busy**, so an origin places the job elsewhere or asks
-  again, as for any busy answer. The node's state names what it has not
+  again, as for any busy answer, and origins also skip unread remote
+  runtimes directly during eligibility checks (`firstReadingBusy` parity)
+  instead of placing there only to bounce off admission. The node's state names what it has not
   read (`unread`: `host`, `inside:<runtime>`; absent: all read, or an older
   node). A reading inside a VM that fails after the first is not *unread*:
   the host stays the gate (guard, below), as before. Past 2 minutes
@@ -1849,7 +1872,8 @@ never has a booking lent, by any scheduler.
   low`, as it was admitted there: a priority changed later applies to
   waiting jobs only), may be started again (`rerun`: `--rerun-evicted`), and is neither
   firm nor of the node's hold class. One at a time: the next only after
-  15 s and a reading taken after the last such job was gone. A job of normal or high
+  3 s (`squeezeSettle`), after the previous victim has exited, and after a
+  fresh reading taken since its exit. A job of normal or high
   priority, a firm one, one of the hold class, one that may not be
   started again, and the machine's own local jobs are never ended so;
   with none to end the node logs it once a minute and the kernel's kill
@@ -2143,10 +2167,12 @@ applies to it. A runtime with memory of its own has a pool of its own:
   to 2 minutes after a failed read, and one container's read can fail by
   itself. What a container holds stands for 3 minutes after its last good
   reading, marked with its age (`runtime.others_age_s`, a container's
-  `age_s`). What is given back does not: nothing once the last stats read is
-  older than 15 s, and nothing for a container whose own figure that read did
-  not renew, so on a stressed machine the figure is there for 15 s after each
-  read and gone until the next, which only ever counts more. While the stats
+  `age_s`). What is given back stays at full strength up to 45 s
+  (`dockerStatsMaxAge = stressedProbeEvery + dockerStatsFresh`, covering
+  normal 30 s stressed pacing without dropping to zero between samples) and
+  decays smoothly linearly to zero between 45 s and 90 s
+  (`dockerStatsFadeOut = 3 × stressedProbeEvery`), and stays zero for a
+  container whose own figure that read did not renew. While the stats
   read is stale the node's `mem_available` for the runtime, which then knows
   nothing of what its containers use, is less what these ones hold: the
   scheduler takes their count less what they hold off that figure and off
@@ -2460,9 +2486,17 @@ inside shows less room than the older figure; the origin places the job
 again, as for any full node (§6.1 step 6).
 
 Scoring among admissible nodes — minimize expected completion:
-`wait + sync_bytes/bandwidth + setup_estimate + duration_estimate × speed(node) × slowdown(node)`
+`wait + sync_bytes/bandwidth + setup_estimate + duration_estimate × speed(node) × max(slowdown(node), loadContention(u))`
 where `speed` is learned per (fingerprint, node) and starts from the node's
-single-core benchmark ratio; `bandwidth` is measured on blob uploads (EWMA).
+single-core benchmark ratio; `bandwidth` is measured on blob uploads (EWMA);
+and `loadContention(u)` adds a convex real-load spread penalty on effective
+CPU utilization `u = (max(measuredBusyCPU, observedKranCPU) + pendingCPU) / totalCPUs`
+(flat `1.0` for `u ≤ 0.55`, rising smoothly via `1 + 1.5·(u−0.55)² + 3.0·max(0, u−0.85)²`
+capped at `5.0`, with `pendingCPU` damping jobs within their first 20 s ramp
+and in-pass placements so concurrent bursts spread proportionally across
+heterogeneous peers without saturating one machine before spilling over).
+Jobs start immediately whenever a feasible node fits (no speculative
+deferral hoping a busy node frees up sooner).
 `slowdown` is contention that free CPUs do not show (a node thrashing on
 memory runs every job slower with cores idle): `1 / (1 − stall)`, stall
 combined from independent sources as `1 − Π(1 − s)` and capped at 0.8 (5×).
@@ -2476,14 +2510,21 @@ container runtime takes the host's slowdown plus its own CPU saturation.
 Reasons name a slowdown of 1.2× or more: "mac (Linux container): 15.8
 CPUs free, est. 1m3s vs 2m32s here (slowed ~2.5x by memory pressure 40%,
 full swap)".
-Tie-break: origin first, then lowest load. Jobs with estimated duration under
-5 s or sync cost greater than estimated savings stay local; another node
-wins only when it finishes at least 5% (and 1 s) sooner. Only a measured
-duration (the command's own runs, or its repository's family) makes a job
-that short: a family default never does (unknown is not short, §6.6). A
-short job needs only memory on the origin (its CPUs may be overcommitted
-twice), except a job the origin holds room back from (§6.12): it must fit
-beside the held room by the ordinary rule.
+Tie-break: between remote peers within 3% expected completion, prefer lower
+effective utilization, then lower load, then a deterministic per-(jobID,
+node) FNV-64a hash (preventing independent origins from thundering-herding
+onto the alphabetically first peer); otherwise origin first, then native
+over container, then lowest load. Jobs with estimated duration under
+5 s or sync cost greater than estimated savings prefer local when the
+origin can start them immediately (using the relaxed `fitsShort` CPU
+allowance); if the origin cannot start them (e.g. below reserve or held
+room), they spill over to free remote peers instead of stalling locally.
+Another node wins over a fitting origin only when it finishes at least 5%
+(and 1 s) sooner. Only a measured duration (the command's own runs, or its
+repository's family) makes a job that short: a family default never does
+(unknown is not short, §6.6). A short job needs only memory on the origin
+(its CPUs may be overcommitted twice), except a job the origin holds room
+back from (§6.12): it must fit beside the held room by the ordinary rule.
 
 **Relieving a busy origin.** The score asks only which node finishes this
 job first, so a busy origin keeps jobs another node runs about as fast, and
@@ -2695,13 +2736,16 @@ replaces the family default, blended with it in log space (the default
 counts as 2 runs, 5 for memory):
 * duration: mean of the runs with the outer 10% clamped (median below 5);
 * cpu: that mean of cpu-seconds/wall × 1.5, at most 1.2 × the most any run
-  used, at least 0.5; a container run that used ≥ 85% of its CPU limit
-  and not more than 105% of it (a `--cpus` cap, `accept.cpu_cap = "ask"`)
-  counts as 1.5 × its use, so a low allocation can grow; one that used more
-  ran without a cap of its own (the CPU pool, §6.8) and counts as its use;
+  used, at least 0.5; a container run capped at ≥ 1 CPU that used ≥ 92% of
+  its CPU limit and not more than 102% of it (a `--cpus` cap,
+  `accept.cpu_cap = "ask"`) counts as 1.35 × its use, so a low allocation
+  can grow without ratcheting under elastic sharing; one that used more ran
+  without a cap of its own (the CPU pool, §6.8) and counts as its use;
 * memory, for a command without runs of its own: what the family's runs
-  typically needed, the median peak × 1.5 (the family default blended in,
-  raising only). A family is a coarse bucket of different commands; its
+  typically needed, the median peak × 1.5 (the family default blended in
+  with fading weight, dropping to 0 once a command or family has ≥ 6 runs,
+  so lightweight commands are not permanently pulled up toward static
+  4–6 GiB priors). A family is a coarse bucket of different commands; its
   high mark is one outlier (a docs build among wrapped scripts) and booked
   every new command after it. On the record of first runs the median ×
   1.5 booked 1.1 to 1.3 times their mean peak (the high mark: 2.6 to 3.8
@@ -2709,16 +2753,18 @@ counts as 2 runs, 5 for memory):
   than what the runtime has free at its start (§6.8), so such a job
   (`Estimate.typical`: no runs of its own, no `--mem`) is placed only where
   the runtime's free memory, its measured available memory less the owner's
-  reserve (not less what other jobs booked), also holds that floor
-  (`min(max(2 × booking, 8 GiB), the runtime's size)`); elsewhere it waits
-  with `<node> has 5.0 GiB free (less its reserve), and a first run booked
-  at its family's typical 2.0 GiB starts only where its memory cap of 8.0
+  reserve (not less what other jobs booked), also holds its calibrated
+  admission cap floor
+  (`min(max(2 × booking, min(4 GiB, capMem/2)), capMem)`); elsewhere it waits
+  with `<node> has 3.0 GiB free (less its reserve), and a first run booked
+  at its family's typical 2.0 GiB starts only where its memory cap of 4.0
   GiB is free`. A native job on Linux (no cap of its own in kran.slice) and
   a job with `--mem` (whose cap is at least its flag) are not bound so. The
   origin decides it; a node of any version books the alloc it is sent;
 * memory, as the prior a command's own runs are blended with (raising
-  only): the largest peak (p90 from 10 runs) × 1.25, and at least 0.6 ×
-  the largest peak (§6.3; an estimate never caps a job, §6.8).
+  only, fading linearly to zero once the command reaches 6 runs): the
+  largest peak (p90 from 10 runs) × 1.25, and at least 0.6 × the largest
+  peak (§6.3; an estimate never caps a job, §6.8).
 
 Which runs teach what: successful runs everything; failed runs memory, and
 duration/cpu only when they ran at least half the expected duration (the
@@ -2871,7 +2917,7 @@ cache, as an older target does.
   for each such path in the workspace.
 * Scans at a time: every job placed on another machine scans its tree, and
   unbounded those scans read one disk at once (2026-12-01: the daemon was
-  the largest reader of an origin's saturated disk). The origin runs **2
+  the largest reader of an origin's saturated disk). The origin runs **4
   scans at a time** (`submit.scans_at_once`, §5), oldest request first, and
   **one of a tree** (root, repository ID, includes, excludes). A request joins
   only a scan that has **not started**: requests made while a tree is being scanned wait together
@@ -2918,21 +2964,23 @@ cache, as an older target does.
   are taken as before.
 * **Slots per repository follow the machine.** A node may hold
   `accept.slots_per_repo` slots of one repository per location (its own
-  disk; the Docker volume on macOS); 0, the default, means one per two
-  CPUs of the node, at least 4 (4 was a constant before: a 28-CPU
+  disk; the Docker volume on macOS); 0, the default, means `max(8, CPUs)`
+  (4 was a constant before, then `max(4, CPUs/2)`: a 28-CPU
   machine ran at most four jobs of one repository at 24 % CPU busy while
   jobs of that repository waited). A slot costs disk: the repository's
   files, cloned from the blob store where the file system can
   (`clonefile`/`FICLONE`, else copied), plus what its setup installs
   (`node_modules`, `.venv`) and the build caches kept in it. So beyond 4
   slots a new one is made only while the disk it lives on keeps its
-  reserve (§6.2) free after it and after every slot not on the disk's
-  last reading yet: each slot made and not filled yet, and, where the
-  disk was read before now (the Docker disk, every few minutes), each
-  slot made after that reading. Each counts as large as its repository's
-  files (the largest manifest synced into one of its slots since the
-  daemon started); while that is not known (after a restart, a
-  repository new here) the repository gets no more than 4. This is a
+  reserve (§6.2) free — and on macOS sparse VM disks, also keeps the host
+  volume above `proto.VMHostDiskFloor` (30 GiB) — after it and after every
+  slot not on the disk's last reading yet: each slot made and not filled
+  yet, and, where the disk was read before now (the Docker disk, every few
+  minutes), each slot made after that reading. Each counts as large as its
+  repository's files (the largest manifest synced into one of its slots,
+  persisted in `slot.json` as `last_bytes` across daemon restarts); while
+  that is not known (a repository never filled here yet) the repository
+  gets no more than 4. This is a
   lower estimate of a slot: what setup installs and the build caches kept
   in it are not counted, which the reserve has to cover; below that the
   repository keeps the slots it has. A new slot is seeded from the blob store,
@@ -3782,11 +3830,13 @@ cache, as an older target does.
   (and kran.slice's) business, and kran says when it struck:
 * CPUs (`accept.cpu_cap`; `ctrCPUArgs`, `cpupool.go`). An ask (`--cpus`,
   a rule's `cpus`, the estimate) places a job and weighs it against other
-  jobs; it is never a cap. With `"pool"` a container job is not capped at
-  its ask. In this version `"pool"` is switched on per machine (`cpu_cap =
-  "pool"`, then a daemon restart) and `"ask"` is the default, so the
-  version installs as a plain upgrade; a later version makes `"pool"` the
-  default once every machine runs it:
+  jobs; it is never a cap unless `cpu_cap = "ask"` is configured explicitly.
+  When unset (`""`), `accept.cpu_cap` defaults to `"share"` (elastic CPU
+  pool with differentiated per-job ceilings weighted by ask and unused-share
+  lending, protecting gate/latency jobs while letting jobs burst into idle
+  cores; periodic rebalance runs every 2 s plus event-driven kicks on job
+  start/exit). Explicit `"ask"` (hard-capped at ask) and `"pool"` (uncapped
+  shared pool weighted by ask) remain supported per machine:
   * **Weight in proportion to the ask.** Its cgroup `cpu.weight` is 100
     per CPU of its limit (`Requirements.LimitsFor`: booking or flag,
     whichever is more; at least one CPU), 25 per CPU when niced
@@ -4037,9 +4087,9 @@ cache, as an older target does.
   a named volume with. A `--rm` container is then removed by the engine;
   another stays stopped. A rerun of an evicted job starts only after this.
   A hung engine never hangs a job's end: each docker call of a step's end
-  is bounded (20 s, the CLI killed at the bound), and so the whole end is:
+  is bounded (10 s, `dockerFinishCallMax`, the CLI killed at the bound), and so the whole end is:
   four calls, the attach record's read (10 s), the stop (45 s) and the
-  other jobs' records within it (10 s), 145 s at most (review F-9).
+  other jobs' records within it (10 s), 105 s at most (review F-9).
   A foreground container (one the job attached to: the node reads the
   job's record) that still runs after its job ended and is not kept on
   purpose is named at once (the scan is made due by the job's end; the
