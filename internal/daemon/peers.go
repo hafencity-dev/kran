@@ -56,6 +56,8 @@ type peer struct {
 	uses          map[transport.Session]int
 	useDone       map[transport.Session]chan struct{}
 	subscribed    transport.Session
+	subGen        uint64 // monotonic generation of active subscribe goroutine
+	subClose      func() // closes the active metrics.subscribe stream when superseded
 	st            peerStatus
 	hasStatus     bool
 	lastSeen      time.Time
@@ -637,9 +639,15 @@ func (p *peer) stop(closeInbound bool) transport.Session {
 	p.mu.Lock()
 	out, in := p.out, p.in
 	prevIn, pendingIn := p.prevIn, p.pendingIn
+	prevSubClose := p.subClose
 	p.out, p.in, p.prevIn, p.pendingIn = nil, nil, nil, nil
+	p.subscribed, p.subClose = nil, nil
+	p.subGen++
 	p.notifyLocked()
 	p.mu.Unlock()
+	if prevSubClose != nil {
+		prevSubClose()
+	}
 	if out != nil {
 		out.Close()
 	}
@@ -927,11 +935,13 @@ func (p *peer) connectLoop() {
 		p.applyLoadHint(metrics.Stressed(d.deps.Prober.Sample(), d.nodeInfo()))
 		p.push(true)
 
+		canPromote := hello.ConfirmPromotion
 		for {
-			newSess, newHello, promoted := p.waitSessionOrPromote(sess)
+			newSess, newHello, promoted := p.waitSessionOrPromote(sess, canPromote)
 			if !promoted {
 				break
 			}
+			canPromote = newHello.ConfirmPromotion
 			oldSess, oldUntrack := sess, untrack
 			untrack = d.trackSession(newSess)
 			sess = newSess
@@ -1120,13 +1130,14 @@ func (p *peer) retireSession(s transport.Session, untrack func()) {
 
 // waitSessionOrPromote waits for sess or p.ctx to end. When connected over a
 // non-direct address (e.g. Tailscale/Wi-Fi) while a direct LAN address is also
-// configured, it periodically checks whether the direct address is reachable
-// and, while idle, dials AND hello-validates the direct candidate before
-// swapping. If TCP, SSH, bridge, or hello fails, sess stays completely untouched.
-func (p *peer) waitSessionOrPromote(sess transport.Session) (transport.Session, proto.Hello, bool) {
+// configured and the existing peer's hello advertised ConfirmPromotion, it
+// periodically checks whether the direct address is reachable and, while idle,
+// dials AND hello-validates the direct candidate before swapping. If TCP, SSH,
+// bridge, or hello fails, sess stays completely untouched.
+func (p *peer) waitSessionOrPromote(sess transport.Session, canPromote bool) (transport.Session, proto.Hello, bool) {
 	d := p.m.d
 	interval := d.t.FastLinkProbe
-	if interval <= 0 || d.deps.FastLinkProbeFn == nil || d.deps.Dialer == nil {
+	if !canPromote || interval <= 0 || d.deps.FastLinkProbeFn == nil || d.deps.Dialer == nil {
 		select {
 		case <-sess.Done():
 		case <-p.ctx.Done():
@@ -1233,17 +1244,31 @@ func (p *peer) ensureSubscription() {
 		p.mu.Unlock()
 		return
 	}
+	p.subGen++
+	gen := p.subGen
+	prevClose := p.subClose
+	p.subClose = nil
 	p.subscribed = s
 	p.mu.Unlock()
-	go p.subscribe(s)
+	if prevClose != nil {
+		prevClose()
+	}
+	go p.subscribe(s, gen)
 }
 
-func (p *peer) subscribe(s transport.Session) {
+func (p *peer) isActiveSub(s transport.Session, gen uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.subGen == gen && p.activeLocked() == s
+}
+
+func (p *peer) subscribe(s transport.Session, gen uint64) {
 	d := p.m.d
 	defer func() {
 		p.mu.Lock()
-		if p.subscribed == s {
+		if p.subGen == gen {
 			p.subscribed = nil
+			p.subClose = nil
 		}
 		p.mu.Unlock()
 		if p.ctx.Err() == nil {
@@ -1251,7 +1276,7 @@ func (p *peer) subscribe(s transport.Session) {
 		}
 	}()
 	for p.ctx.Err() == nil && s.Err() == nil {
-		if p.active() != s {
+		if !p.isActiveSub(s, gen) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(p.ctx, 15*time.Second)
@@ -1267,6 +1292,14 @@ func (p *peer) subscribe(s transport.Session) {
 			}
 			continue
 		}
+		p.mu.Lock()
+		if p.subGen != gen || p.activeLocked() != s {
+			p.mu.Unlock()
+			pc.Close()
+			return
+		}
+		p.subClose = func() { pc.Close() }
+		p.mu.Unlock()
 		stop := context.AfterFunc(p.ctx, func() { pc.Close() })
 		for {
 			pc.SetReadDeadline(time.Now().Add(3*d.t.MetricsEvery + 5*time.Second))
@@ -1275,6 +1308,10 @@ func (p *peer) subscribe(s transport.Session) {
 				break
 			}
 			p.mu.Lock()
+			if p.subGen != gen || p.activeLocked() != s {
+				p.mu.Unlock()
+				break
+			}
 			p.st = st
 			p.hasStatus = true
 			p.lastSeen = d.now()
@@ -1285,6 +1322,11 @@ func (p *peer) subscribe(s transport.Session) {
 		}
 		stop()
 		pc.Close()
+		p.mu.Lock()
+		if p.subGen == gen {
+			p.subClose = nil
+		}
+		p.mu.Unlock()
 	}
 }
 
@@ -1435,7 +1477,12 @@ func (d *Daemon) hello(ctx context.Context, s transport.Session) (proto.Hello, e
 }
 
 func (d *Daemon) helloBody() proto.Hello {
-	return proto.Hello{Node: d.target.offeredInfo(), Protocol: protocolString(), Peers: d.peers.names()}
+	return proto.Hello{
+		Node:             d.target.offeredInfo(),
+		Protocol:         protocolString(),
+		Peers:            d.peers.names(),
+		ConfirmPromotion: !d.omitConfirmPromotion,
+	}
 }
 
 // applyRemoteLive copies the live usage a target reports into our jobs.

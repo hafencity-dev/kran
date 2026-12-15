@@ -61,14 +61,17 @@ func (p *peer) maybeMeasureClock() {
 	p.mu.Lock()
 	s := p.activeLocked()
 	due := s != nil && !p.clockBusy && (p.clockAt.IsZero() || d.now().Sub(p.clockAt) >= d.t.ClockEvery)
+	var release func()
 	if due {
 		p.clockBusy = true
+		release = p.acquireLocked(s)
 	}
 	p.mu.Unlock()
 	if !due {
 		return
 	}
 	go func() {
+		defer release()
 		best, ok := measureClock(p.ctx, s)
 		p.mu.Lock()
 		p.clockBusy = false

@@ -140,6 +140,8 @@ type testNode struct {
 	admitHidesLabels bool
 	// omitLeaseInfo: this node publishes no lease, as a kran older than it.
 	omitLeaseInfo bool
+	// omitConfirmPromotion: this node omits Hello.ConfirmPromotion, as an older peer.
+	omitConfirmPromotion bool
 	// loopbackProbe overrides the closed-port probe (nil: a node whose
 	// ports refuse, whatever the machine running the tests does).
 	loopbackProbe func(context.Context) proto.LoopbackRefusal
@@ -272,6 +274,7 @@ func (n *testNode) start() *Daemon {
 	d.peerMethodsOff = n.methodsOff
 	d.admitHidesLabels = n.admitHidesLabels
 	d.omitLeaseInfo = n.omitLeaseInfo
+	d.omitConfirmPromotion = n.omitConfirmPromotion
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- d.Run(ctx) }()

@@ -23,6 +23,11 @@ type Hello struct {
 	Node     NodeInfo `json:"node"`
 	Protocol string   `json:"protocol"` // "major.minor"
 	Peers    []string `json:"peers,omitempty"`
+	// ConfirmPromotion reports that this daemon holds same-run replacement
+	// inbound sessions pending until the peer sends its first post-hello
+	// stream, so a dialer may safely validate a direct-LAN candidate while
+	// keeping the existing link alive. Older peers omit this (false).
+	ConfirmPromotion bool `json:"confirm_promotion,omitempty"`
 }
 
 // Peer method names.

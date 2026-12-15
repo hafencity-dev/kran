@@ -128,7 +128,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 			// still redialing must find it.
 			go d.cancelWithoutCLI(ctx, e)
 		}
-		if err := d.followRemote(ctx, e, p, nil, nil); err != nil {
+		if err := d.followRemote(ctx, e, p, nil, nil, nil); err != nil {
 			var pe *prestartError
 			if errors.As(err, &pe) {
 				// The target says nothing of the command ran: the
@@ -173,7 +173,7 @@ func (d *Daemon) drive(ctx context.Context, e *jobEntry, mode driveMode) {
 		}
 		if unsettled {
 			p := scheduler.Placement{JobID: e.id, Node: prev.Node, Runtime: prev.Runtime, Alloc: prev.Alloc}
-			err := d.followRemote(ctx, e, p, nil, nil)
+			err := d.followRemote(ctx, e, p, nil, nil, nil)
 			var pe *prestartError
 			if err == nil || !errors.As(err, &pe) {
 				var ev *evictedError

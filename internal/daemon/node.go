@@ -254,6 +254,8 @@ type Daemon struct {
 	stopOnce  sync.Once
 	// omitLeaseInfo: tests: publish no lease, as a kran older than it.
 	omitLeaseInfo bool
+	// omitConfirmPromotion: tests: omit Hello.ConfirmPromotion, as an older peer.
+	omitConfirmPromotion bool
 	stopReq       chan struct{} // closed when asked to stop (handover to a managed daemon)
 	// testBeforeAccept and testAfterAccept: tests: run around the moment a
 	// job's placement is taken (acceptPlacement), to hold a job there.
@@ -506,13 +508,14 @@ func (d *Daemon) announceStop() {
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, p := range d.peers.list() {
-		s := p.active()
+		s, release := p.borrowActive()
 		if s == nil {
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer release()
 			peerOneShot(ctx, s, proto.PeerNodeRestarting, "", proto.NodeRestarting{HoldMillis: hold.Milliseconds()}, nil)
 		}()
 	}

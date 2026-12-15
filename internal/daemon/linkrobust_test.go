@@ -705,13 +705,24 @@ func TestFastLinkPromotionLostHelloResponsePreservesHealthyOverlay(t *testing.T)
 		t.Fatalf("DropsToday = %d, want 0", drops)
 	}
 
-	// Verify real remote work still runs seamlessly over the intact overlay.
+	// Verify real remote work still runs seamlessly over the intact overlay
+	// (explicitly checking remote node b with no local fallback).
 	ws := workspaceDir(t, map[string]string{"f": "x"})
 	ctx, cancel := testContext(10 * time.Second)
 	defer cancel()
-	res, err := runCLI(ctx, a.sock(), shSpec(ws, "echo still-alive"), cliOpts{})
+	spec := shSpec(ws, "echo still-alive")
+	spec.Req.Prefer = proto.PreferRemote
+	res, err := runCLI(ctx, a.sock(), spec, cliOpts{})
 	if err != nil || res.exit == nil || res.exit.Code != 0 || strings.TrimSpace(res.out()) != "still-alive" {
 		t.Fatalf("remote job failed on intact overlay: err=%v exit=%+v out=%q", err, res.exit, res.out())
+	}
+	if res.exit.Node != "b" || len(res.decisions) != 1 || res.decisions[0].Mode != "remote" || res.decisions[0].Node != "b" {
+		t.Fatalf("expected single remote run on b without fallback, got exit.Node=%q decisions=%+v notices=%+v", res.exit.Node, res.decisions, res.notices)
+	}
+	for _, n := range res.notices {
+		if strings.Contains(strings.ToLower(n.Message), "fallback") || strings.Contains(n.Message, "locally") {
+			t.Fatalf("unexpected fallback notice on intact overlay: %+v", n)
+		}
 	}
 
 	// Once hello responses get through, promotion completes cleanly on both sides.
@@ -841,7 +852,9 @@ func TestFastLinkPromotionDoesNotInterruptJobStartedDuringBlockedDial(t *testing
 	}
 	doneCh := make(chan jobOut, 1)
 	go func() {
-		res, err := runCLI(ctx, a.sock(), shSpec(ws, "sleep 0.2 && echo finished-on-old"), cliOpts{})
+		spec := shSpec(ws, "sleep 0.2 && echo finished-on-old")
+		spec.Req.Prefer = proto.PreferRemote
+		res, err := runCLI(ctx, a.sock(), spec, cliOpts{})
 		doneCh <- jobOut{res: res, err: err}
 	}()
 
@@ -866,16 +879,20 @@ func TestFastLinkPromotionDoesNotInterruptJobStartedDuringBlockedDial(t *testing
 		t.Fatalf("old session closed while in-flight job was still scanning: origA=%v origB=%v", origA.Err(), origB.Err())
 	}
 
-	// Let workspace scan finish and verify the job runs to exit 0 cleanly with
-	// zero link-drop notices.
+	// Let workspace scan finish and verify the job runs to exit 0 cleanly on b
+	// with zero link-drop or fallback notices.
 	close(bs.unblock)
 	got := <-doneCh
 	if got.err != nil || got.res.exit == nil || got.res.exit.Code != 0 || strings.TrimSpace(got.res.out()) != "finished-on-old" {
 		t.Fatalf("in-flight job failed across promotion: err=%v exit=%+v out=%q", got.err, got.res.exit, got.res.out())
 	}
+	if got.res.exit.Node != "b" || len(got.res.decisions) != 1 || got.res.decisions[0].Mode != "remote" || got.res.decisions[0].Node != "b" {
+		t.Fatalf("expected single remote run on b without fallback, got exit.Node=%q decisions=%+v notices=%+v", got.res.exit.Node, got.res.decisions, got.res.notices)
+	}
 	for _, n := range got.res.notices {
-		if strings.Contains(n.Message, "dropped") || strings.Contains(n.Message, "reattached") {
-			t.Fatalf("unexpected link-drop notice during promotion: %+v", n)
+		if strings.Contains(n.Message, "dropped") || strings.Contains(n.Message, "reattached") ||
+			strings.Contains(strings.ToLower(n.Message), "fallback") || strings.Contains(n.Message, "locally") {
+			t.Fatalf("unexpected link-drop or fallback notice during promotion: %+v", n)
 		}
 	}
 
@@ -888,5 +905,390 @@ func TestFastLinkPromotionDoesNotInterruptJobStartedDuringBlockedDial(t *testing
 	}
 	if drops := a.daemon().peers.get("b").nodeState().Link.DropsToday; drops != 0 {
 		t.Fatalf("DropsToday = %d, want 0", drops)
+	}
+}
+
+// closeOnNextAcceptSess simulates a retiring peer closing the old session the
+// exact instant the remote peer's post-scan job.admit stream arrives (after
+// the remote peer already passed sess.Err() == nil).
+type closeOnNextAcceptSess struct {
+	transport.Session
+	addr  string
+	armed atomic.Bool
+	fired atomic.Bool
+}
+
+func (s *closeOnNextAcceptSess) RemoteAddr() string { return s.addr }
+func (s *closeOnNextAcceptSess) Accept() (net.Conn, error) {
+	c, err := s.Session.Accept()
+	if err != nil {
+		return nil, err
+	}
+	if s.armed.Load() && s.fired.CompareAndSwap(false, true) {
+		c.Close()
+		s.Session.Close()
+		return nil, errors.New("session retired as admit arrived")
+	}
+	return c, nil
+}
+
+type reverseRetireDialer struct {
+	inner     PeerDialer
+	lanUp     atomic.Bool
+	mu        sync.Mutex
+	firstSess *closeOnNextAcceptSess
+}
+
+func (d *reverseRetireDialer) Dial(ctx context.Context, p PeerConfig) (transport.Session, error) {
+	wantLAN := len(p.Addresses) == 1 && p.Addresses[0] == "10.77.0.2:22"
+	s, err := d.inner.Dial(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if wantLAN || d.lanUp.Load() {
+		return addrSess{Session: s, addr: "10.77.0.2:22"}, nil
+	}
+	ws := &closeOnNextAcceptSess{Session: s, addr: "100.90.84.115:22"}
+	d.mu.Lock()
+	if d.firstSess == nil {
+		d.firstSess = ws
+	}
+	d.mu.Unlock()
+	return ws, nil
+}
+
+// Review Round-3 BLOCK 1: when inbound peer B finishes scanning on A's old
+// session and A closes that session right as B sends job.admit (after B saw
+// sess.Err() == nil), B transparently retries job.admit on the active
+// replacement session instead of failing/requeuing the placement.
+func TestFastLinkPromotionReverseDirectionAdmissionRetriesCleanly(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	a.prober.info.StartedAt = time.Now().Add(-time.Hour).UTC()
+	b.prober.info.StartedAt = time.Now().Add(-time.Hour).UTC()
+	b.place = preferRemote("a")
+	a.timing.FastLinkProbe = 25 * time.Millisecond
+	rd := &reverseRetireDialer{inner: memDialer{c.net, "a"}}
+	a.dialer = rd
+	a.fastLinkProbe = func(_ context.Context, addr string) bool {
+		return addr == "10.77.0.2:22" && rd.lanUp.Load()
+	}
+	a.peers.set([]PeerConfig{{
+		Name: "b", ID: "b-id",
+		Addresses: []string{"10.77.0.2:22", "100.90.84.115:22"},
+		Direction: "outbound",
+	}})
+	b.peers.set([]PeerConfig{{Name: "a", ID: "a-id", Addresses: []string{"mem"}, Direction: "inbound"}})
+
+	// Gate B's workspace scan so B holds origB while A promotes.
+	scanGate := make(chan struct{})
+	scanned := make(chan struct{}, 1)
+	b.scanner.scanGate = scanGate
+	b.scanner.scanned = scanned
+	b.start()
+	a.start()
+
+	waitFor(t, 3*time.Second, "initial overlay link", func() bool {
+		sa := a.daemon().peers.get("b").active()
+		sb := b.daemon().peers.get("a").active()
+		return sa != nil && sa.RemoteAddr() == "100.90.84.115:22" && sb != nil
+	})
+	origB := b.daemon().peers.get("a").active()
+	// Hold a local borrow on A's origA temporarily so A does not retire origA
+	// before B finishes Scan (so B sees sess.Err() == nil after Scan and hits
+	// the exact mid-admit retirement race!).
+	origA, releaseHold, err := a.daemon().peers.borrowSession("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseHold()
+
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(15 * time.Second)
+	defer cancel()
+	type jobOut struct {
+		res *cliResult
+		err error
+	}
+	doneCh := make(chan jobOut, 1)
+	go func() {
+		spec := shSpec(ws, "echo reverse-ok")
+		spec.Req.Prefer = proto.PreferRemote
+		res, err := runCLI(ctx, b.sock(), spec, cliOpts{})
+		doneCh <- jobOut{res: res, err: err}
+	}()
+
+	select {
+	case <-scanned:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reverse job did not enter workspace scan on b")
+	}
+
+	// Promote A -> B while B is scanning; release our temporary hold on origA
+	// ONLY after arming closeOnNextAcceptSess, OR keep origA alive until B's
+	// job.admit hits Accept()!
+	releaseHold()
+	// Re-borrow on A? Better: arm closeOnNextAcceptSess right after promotion
+	// while B is still scanning, and keep a borrow on A's origA until B wakes!
+	// Actually, release origA first? No, waitSessionOrPromote checks uses==0!
+	// So releaseHold() lets promotion run, then wait for B to confirm newIn.
+	rd.lanUp.Store(true)
+	waitFor(t, 3*time.Second, "b switched to promoted replacement session", func() bool {
+		sa := a.daemon().peers.get("b").active()
+		sb := b.daemon().peers.get("a").active()
+		return sa != nil && sa.RemoteAddr() == "10.77.0.2:22" && sb != nil && sb != origB
+	})
+	// Arm closeOnNextAcceptSess so even if origA is still open when B finishes
+	// Scan (sess.Err() == nil), B's job.admit stream immediately closes origA.
+	rd.mu.Lock()
+	fs := rd.firstSess
+	rd.mu.Unlock()
+	fs.armed.Store(true)
+
+	close(scanGate)
+	got := <-doneCh
+	if !fs.fired.Load() {
+		t.Fatal("expected mid-admit session retirement to fire on old session")
+	}
+	if got.err != nil || got.res.exit == nil || got.res.exit.Code != 0 || strings.TrimSpace(got.res.out()) != "reverse-ok" {
+		t.Fatalf("reverse-direction job failed across promotion: err=%v exit=%+v out=%q", got.err, got.res.exit, got.res.out())
+	}
+	if got.res.exit.Node != "a" || len(got.res.decisions) != 1 || got.res.decisions[0].Mode != "remote" || got.res.decisions[0].Node != "a" {
+		t.Fatalf("expected single remote decision on a without requeue/fallback, got exit.Node=%q decisions=%+v notices=%+v", got.res.exit.Node, got.res.decisions, got.res.notices)
+	}
+	for _, n := range got.res.notices {
+		if strings.Contains(strings.ToLower(n.Message), "fallback") || strings.Contains(n.Message, "locally") {
+			t.Fatalf("unexpected fallback notice: %+v", n)
+		}
+	}
+	_ = origA
+}
+
+type stallDeadlineConn struct {
+	net.Conn
+	stall    *atomic.Bool
+	mu       sync.Mutex
+	deadline time.Time
+}
+
+func (c *stallDeadlineConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	c.mu.Unlock()
+	return c.Conn.SetReadDeadline(t)
+}
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "i/o timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+func (c *stallDeadlineConn) Read(p []byte) (int, error) {
+	if c.stall.Load() {
+		c.mu.Lock()
+		dl := c.deadline
+		c.mu.Unlock()
+		if !dl.IsZero() {
+			if d := time.Until(dl); d > 0 {
+				time.Sleep(d)
+			}
+			return 0, timeoutErr{}
+		}
+	}
+	return c.Conn.Read(p)
+}
+
+type stallJobSess struct {
+	transport.Session
+	addr  string
+	stall *atomic.Bool
+}
+
+func (s stallJobSess) RemoteAddr() string { return s.addr }
+func (s stallJobSess) Open(ctx context.Context) (net.Conn, error) {
+	c, err := s.Session.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &stallDeadlineConn{Conn: c, stall: s.stall}, nil
+}
+
+type stallPromoteDialer struct {
+	inner       PeerDialer
+	dialEntered chan struct{}
+	unblockDial chan struct{}
+	blockOnce   sync.Once
+	stallOld    atomic.Bool
+}
+
+func (d *stallPromoteDialer) Dial(ctx context.Context, p PeerConfig) (transport.Session, error) {
+	wantLAN := len(p.Addresses) == 1 && p.Addresses[0] == "10.77.0.2:22"
+	if wantLAN {
+		d.blockOnce.Do(func() {
+			close(d.dialEntered)
+			select {
+			case <-d.unblockDial:
+			case <-ctx.Done():
+			}
+		})
+		s, err := d.inner.Dial(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return addrSess{Session: s, addr: "10.77.0.2:22"}, nil
+	}
+	s, err := d.inner.Dial(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return stallJobSess{Session: s, addr: "100.90.84.115:22", stall: &d.stallOld}, nil
+}
+
+// Review Round-3 BLOCK 2: when a pre-promotion job running on the draining
+// overlay session stalls past StreamSilence, pumpJob must close ONLY that
+// draining overlay session and NEVER close the healthy promoted direct-LAN
+// session.
+func TestSilentDrainingStreamClosesOnlyItsOwnSession(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	a.prober.info.StartedAt = time.Now().Add(-time.Hour).UTC()
+	b.prober.info.StartedAt = time.Now().Add(-time.Hour).UTC()
+	a.place = preferRemote("b")
+	a.timing.FastLinkProbe = 25 * time.Millisecond
+	a.timing.StreamSilence = 180 * time.Millisecond
+	var lanUp atomic.Bool
+	a.fastLinkProbe = func(_ context.Context, addr string) bool {
+		return addr == "10.77.0.2:22" && lanUp.Load()
+	}
+	sd := &stallPromoteDialer{
+		inner:       memDialer{c.net, "a"},
+		dialEntered: make(chan struct{}),
+		unblockDial: make(chan struct{}),
+	}
+	a.dialer = sd
+	a.peers.set([]PeerConfig{{
+		Name: "b", ID: "b-id",
+		Addresses: []string{"10.77.0.2:22", "100.90.84.115:22"},
+		Direction: "outbound",
+	}})
+	b.peers.set([]PeerConfig{{Name: "a", ID: "a-id", Addresses: []string{"mem"}, Direction: "inbound"}})
+	b.start()
+	a.start()
+
+	waitFor(t, 3*time.Second, "initial overlay link", func() bool {
+		sa := a.daemon().peers.get("b").active()
+		sb := b.daemon().peers.get("a").active()
+		return sa != nil && sa.RemoteAddr() == "100.90.84.115:22" && sb != nil
+	})
+	origA := a.daemon().peers.get("b").active()
+
+	// Block promotion in Dial, start a job on origA, wait until it is streaming
+	// stdout on origA, then complete promotion to 10.77.0.2:22.
+	lanUp.Store(true)
+	select {
+	case <-sd.dialEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("promotion dial did not start")
+	}
+
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(15 * time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	var startOnce sync.Once
+	type jobOut struct {
+		res *cliResult
+		err error
+	}
+	doneCh := make(chan jobOut, 1)
+	go func() {
+		spec := shSpec(ws, "echo tick1; sleep 0.6; echo tick2")
+		spec.Req.Prefer = proto.PreferRemote
+		res, err := runCLI(ctx, a.sock(), spec, cliOpts{
+			hook: func(_ client.RunSession, ft proto.FrameType, p []byte, r *cliResult) error {
+				if ft == proto.FrameStdout && reachedLine(r, p, "tick1") {
+					startOnce.Do(func() { close(started) })
+				}
+				return nil
+			},
+		})
+		doneCh <- jobOut{res: res, err: err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("job did not produce initial stdout on origA")
+	}
+
+	close(sd.unblockDial)
+	waitFor(t, 3*time.Second, "promoted to direct LAN 10.77.0.2:22", func() bool {
+		sa := a.daemon().peers.get("b").active()
+		return sa != nil && sa.RemoteAddr() == "10.77.0.2:22"
+	})
+	promotedA := a.daemon().peers.get("b").active()
+
+	// Stall the draining overlay session past StreamSilence!
+	sd.stallOld.Store(true)
+
+	// origA must close from StreamSilence, while promotedA stays 100% open!
+	waitFor(t, 3*time.Second, "stalled draining overlay closed", func() bool {
+		return origA.Err() != nil
+	})
+	if promotedA.Err() != nil || a.daemon().peers.get("b").active() != promotedA {
+		t.Fatalf("silent draining stream closed healthy promoted LAN session: promotedErr=%v active=%v", promotedA.Err(), a.daemon().peers.get("b").active())
+	}
+
+	got := <-doneCh
+	if got.err != nil || got.res.exit == nil || got.res.exit.Code != 0 || !strings.Contains(got.res.out(), "tick2") {
+		t.Fatalf("job did not reattach and finish on promoted LAN session: err=%v exit=%+v out=%q", got.err, got.res.exit, got.res.out())
+	}
+	if got.res.exit.Node != "b" {
+		t.Fatalf("expected job to finish on b, got %q", got.res.exit.Node)
+	}
+	if promotedA.Err() != nil || a.daemon().peers.get("b").active() != promotedA {
+		t.Fatalf("promoted LAN session disturbed after job finished: err=%v", promotedA.Err())
+	}
+}
+
+// Review Round-3 BLOCK 3: an upgraded dialer must NOT attempt live side-by-side
+// fast-link promotion against an older peer whose hello did not advertise
+// ConfirmPromotion (otherwise a lost candidate hello reply could trigger the
+// older peer to close the healthy overlay session).
+func TestFastLinkPromotionSkippedForOlderPeerWithoutConfirmPromotion(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	a.prober.info.StartedAt = time.Now().Add(-time.Hour).UTC()
+	b.prober.info.StartedAt = time.Now().Add(-time.Hour).UTC()
+	b.omitConfirmPromotion = true
+	a.timing.FastLinkProbe = 25 * time.Millisecond
+	a.fastLinkProbe = func(_ context.Context, addr string) bool {
+		return addr == "10.77.0.2:22"
+	}
+	sd := &stagedPromoteDialer{inner: memDialer{c.net, "a"}}
+	sd.lanMode.Store(3) // would succeed immediately if attempted
+	a.dialer = sd
+	a.peers.set([]PeerConfig{{
+		Name: "b", ID: "b-id",
+		Addresses: []string{"10.77.0.2:22", "100.90.84.115:22"},
+		Direction: "outbound",
+	}})
+	b.peers.set([]PeerConfig{{Name: "a", ID: "a-id", Addresses: []string{"mem"}, Direction: "inbound"}})
+	b.start()
+	a.start()
+
+	waitFor(t, 3*time.Second, "initial overlay link to older peer", func() bool {
+		sa := a.daemon().peers.get("b").active()
+		return sa != nil && sa.RemoteAddr() == "100.90.84.115:22"
+	})
+	origA := a.daemon().peers.get("b").active()
+
+	time.Sleep(180 * time.Millisecond)
+	if n := sd.lanTries.Load(); n != 0 {
+		t.Fatalf("attempted %d live promotion dials against older peer without ConfirmPromotion, want 0", n)
+	}
+	if cur := a.daemon().peers.get("b").active(); cur != origA || origA.Err() != nil {
+		t.Fatalf("overlay to older peer disturbed: cur=%v err=%v", cur, origA.Err())
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/scheduler"
+	"github.com/hafencity-dev/kran/internal/transport"
 	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
@@ -164,22 +165,40 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		repoID = spec.Workspace.RepoID
 	}
 
-	actx, cancel := rpc(30 * time.Second)
-	err = peerOneShot(actx, sess, proto.PeerAdmit, rid, admitBody{Origin: d.self, Alloc: p.Alloc, Runtime: p.Runtime,
+	admit := admitBody{Origin: d.self, Alloc: p.Alloc, Runtime: p.Runtime,
 		Duration: job.Estimate.Duration, RepoID: spec.Workspace.RepoID, Owner: spec.Owner, Argv: spec.Argv,
 		Facts: true, Labels: admitLabels(d, spec.Labels), Node: spec.Req.Node,
 		Firm: spec.Req.Firm, LearnedMem: job.Estimate.LearnedMem, MemCurve: job.Estimate.MemCurve, NoDocker: spec.Req.NoDocker, Rerun: spec.MayBorrow(),
 		HoldLoan: p.HoldLoan, HoldEvicted: spec.Req.HoldEvicted,
 		HoldEvictedRan: spec.Req.HoldEvictedRan, Priority: spec.Priority, Needs: spec.Req.Needs,
-		WaitedS: waitedSince(d.now(), job.QueuedAt)}, nil)
+		WaitedS: waitedSince(d.now(), job.QueuedAt)}
+	actx, cancel := rpc(30 * time.Second)
+	err = peerOneShot(actx, sess, proto.PeerAdmit, rid, admit, nil)
 	cancel()
+	// If the session closed right as job.admit went out (e.g. a peer retired
+	// an old inbound session after fast-link promotion while we scanned) and a
+	// replacement session is already active, retry admission transparently on
+	// the replacement. targetSide.admit is idempotent for (origin, rid).
+	if err != nil && peerCode(err) == "" && pctx.Err() == nil {
+		if s2, rel2, berr := d.peers.borrowSession(node); berr == nil {
+			if s2 != sess {
+				release()
+				sess, release = s2, rel2
+				actx, cancel = rpc(30 * time.Second)
+				err = peerOneShot(actx, sess, proto.PeerAdmit, rid, admit, nil)
+				cancel()
+			} else {
+				rel2()
+			}
+		}
+	}
 	if peerCode(err) == codeJobStarted {
 		// Restarted before we persisted the start: it runs; follow it.
 		e.mu.Lock()
 		e.started = true
 		e.mu.Unlock()
 		release()
-		return d.followRemote(ctx, e, p, nil, nil)
+		return d.followRemote(ctx, e, p, nil, nil, nil)
 	}
 	if err != nil {
 		return fail(fmt.Errorf("admission: %w", err))
@@ -360,7 +379,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		// the job runs anywhere else.
 		d.logf("job %s: job.start on %s: %v; asking %s whether the job started", e.id, node, err, node)
 		release()
-		ferr := d.followRemote(ctx, e, p, nil, nil)
+		ferr := d.followRemote(ctx, e, p, nil, nil, nil)
 		var pe *prestartError
 		if errors.As(ferr, &pe) {
 			return fail(fmt.Errorf("start: %w", err))
@@ -372,7 +391,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		e.outbox.put(proto.FrameSignal, mustJSON(proto.Signal{Name: "TERM"}))
 	}
 	e.setState(proto.JobSetup, "")
-	return d.followRemote(ctx, e, p, pc, release)
+	return d.followRemote(ctx, e, p, pc, sess, release)
 }
 
 // scanNoticeAfter: a scan of the working tree that has run this long is
@@ -425,10 +444,11 @@ func mustJSON(v any) []byte {
 
 // followRemote streams the started job until it exits, reattaching after
 // connection loss within the lease window. pc may be nil (attach first).
-// releaseSess (optional) releases the session borrow associated with pc once
-// pc closes. It returns a *prestartError only if the connection was lost for
-// good before the command started running.
-func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Placement, pc *peerConn, releaseSess func()) error {
+// sess is the session backing pc (so StreamSilence closes only that exact
+// session, never a promoted replacement), and releaseSess releases its borrow
+// once pc closes. It returns a *prestartError only if the connection was lost
+// for good before the command started running.
+func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Placement, pc *peerConn, sess transport.Session, releaseSess func()) error {
 	defer func() {
 		if releaseSess != nil {
 			releaseSess()
@@ -444,7 +464,7 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 	for {
 		if pc == nil {
 			var err error
-			pc, releaseSess, err = d.reattachRemote(ctx, e, node, lastContact)
+			pc, sess, releaseSess, err = d.reattachRemote(ctx, e, node, lastContact)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil
@@ -502,9 +522,10 @@ func (d *Daemon) followRemote(ctx context.Context, e *jobEntry, p scheduler.Plac
 				droppedAt = time.Time{}
 			}
 		}
-		res := d.pumpJob(ctx, e, node, pc, &lastContact)
+		res := d.pumpJob(ctx, e, node, sess, pc, &lastContact)
 		pc.Close()
 		pc = nil
+		sess = nil
 		if releaseSess != nil {
 			releaseSess()
 			releaseSess = nil
@@ -667,7 +688,7 @@ func (d *Daemon) giveUpAt(node string, last time.Time) time.Time {
 // retrying until the give-up point (giveUpAt). The point is asked again on
 // every try: a node that announces a restart moves it, and so does an attach
 // sent, which may have renewed the lease although its answer was lost.
-func (d *Daemon) reattachRemote(ctx context.Context, e *jobEntry, node string, lastContact time.Time) (*peerConn, func(), error) {
+func (d *Daemon) reattachRemote(ctx context.Context, e *jobEntry, node string, lastContact time.Time) (*peerConn, transport.Session, func(), error) {
 	var lastErr error
 	started := d.now()
 	sent := lastContact
@@ -678,14 +699,14 @@ func (d *Daemon) reattachRemote(ctx context.Context, e *jobEntry, node string, l
 			if lastErr != nil {
 				msg += fmt.Sprintf(" (last error: %v)", lastErr)
 			}
-			return nil, nil, errors.New(msg)
+			return nil, nil, nil, errors.New(msg)
 		}
 		actx, cancel := context.WithDeadline(ctx, deadline)
 		sess, release, err := d.peers.borrowWaitSession(actx, node)
 		if err != nil {
 			cancel()
 			if ctx.Err() != nil {
-				return nil, nil, ctx.Err()
+				return nil, nil, nil, ctx.Err()
 			}
 			lastErr = err
 			continue
@@ -701,19 +722,19 @@ func (d *Daemon) reattachRemote(ctx context.Context, e *jobEntry, node string, l
 			pc.stdinWindow = info.StdinWindow
 			d.peers.clearAway(node)
 			d.logf("job %s: reattached to %s at offset %d", e.id, node, e.targetOffset())
-			return pc, release, nil
+			return pc, sess, release, nil
 		}
 		release()
 		if peerCode(err) != "" {
 			sent = prevSent // the node answered an error: it renewed nothing
 		}
 		if peerCode(err) == codeUnknownJob {
-			return nil, nil, &peerError{Code: codeUnknownJob, Msg: fmt.Sprintf("%s no longer knows the job; it probably restarted and lost it: %v", node, err)}
+			return nil, nil, nil, &peerError{Code: codeUnknownJob, Msg: fmt.Sprintf("%s no longer knows the job; it probably restarted and lost it: %v", node, err)}
 		}
 		lastErr = err
 		select {
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			return nil, nil, nil, ctx.Err()
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
@@ -725,7 +746,7 @@ type pumpResult struct {
 }
 
 // pumpJob moves frames on one job stream until it ends.
-func (d *Daemon) pumpJob(ctx context.Context, e *jobEntry, node string, pc *peerConn, lastContact *time.Time) pumpResult {
+func (d *Daemon) pumpJob(ctx context.Context, e *jobEntry, node string, sess transport.Session, pc *peerConn, lastContact *time.Time) pumpResult {
 	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan pumpResult, 2)
@@ -865,10 +886,11 @@ func (d *Daemon) pumpJob(ctx context.Context, e *jobEntry, node string, pc *peer
 	<-readerDone
 	select {
 	case <-silent:
-		// Silence on a stream means the session is most likely half-open;
-		// drop it so the peer manager redials at once.
-		if s, err := d.peers.session(node); err == nil {
-			s.Close()
+		// Silence on a stream means its session is most likely half-open;
+		// drop that exact session (never a replacement session that already
+		// superseded it via fast-link promotion).
+		if sess != nil {
+			sess.Close()
 		}
 	default:
 	}

@@ -137,7 +137,7 @@ func TestPumpJobStopsReadingBeforeReturning(t *testing.T) {
 	}()
 	pc := newPeerConn(failingWrites{originSide})
 	last := d.now()
-	res := d.pumpJob(context.Background(), e, "b", pc, &last)
+	res := d.pumpJob(context.Background(), e, "b", nil, pc, &last)
 	if res.err == nil {
 		t.Fatalf("pump ended without the write error: %+v", res)
 	}
