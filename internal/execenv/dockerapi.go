@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -63,6 +65,56 @@ func (d *dockerAPI) get(ctx context.Context, path string, v any) error {
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
+func (d *dockerAPI) postJSON(ctx context.Context, path string, body any) error {
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker"+path, r)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := d.hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("docker api %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		var e struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(b, &e) == nil && e.Message != "" {
+			return &dockerError{status: resp.StatusCode, msg: e.Message}
+		}
+		return &dockerError{status: resp.StatusCode, msg: strings.TrimSpace(string(b))}
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return nil
+}
+
+// updateCPUs updates a running container's CPU quota directly over the Docker
+// Engine HTTP API (equivalent to `docker update --cpus`), avoiding CLI process
+// forks on every CPU share rebalance.
+func (d *dockerAPI) updateCPUs(ctx context.Context, name string, cpus float64) error {
+	nano := int64(math.Round(cpus * 1e9))
+	if nano < 10_000_000 { // 0.01 CPU minimum (Docker --cpus unit)
+		nano = 10_000_000
+	}
+	uctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return d.postJSON(uctx, "/containers/"+url.PathEscape(name)+"/update", struct {
+		NanoCpus int64 `json:"NanoCpus"`
+	}{NanoCpus: nano})
+}
+
 type dockerError struct {
 	status int
 	msg    string
@@ -71,8 +123,8 @@ type dockerError struct {
 func (e *dockerError) Error() string { return fmt.Sprintf("docker: %s (HTTP %d)", e.msg, e.status) }
 
 func isNotFound(err error) bool {
-	de, ok := err.(*dockerError)
-	return ok && de.status == http.StatusNotFound
+	var de *dockerError
+	return errors.As(err, &de) && de.status == http.StatusNotFound
 }
 
 type dockerVersion struct {

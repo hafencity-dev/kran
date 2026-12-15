@@ -41,6 +41,10 @@ const (
 	// shareUnknown: an applied ceiling not known (an update that failed);
 	// it equals no target.
 	shareUnknown = -1
+	// shareStartGrace: how long a freshly started container may return 404
+	// ("No such container") while Docker finishes creating it before the
+	// rebalance loop logs a "not set yet" line. Retries still happen cleanly.
+	shareStartGrace = 15 * time.Second
 )
 
 // shareCeilings computes every job's ceiling (CPUs) from the asks of the
@@ -113,6 +117,9 @@ type cpuShare struct {
 	// setupGone: jobs whose own container took a ceiling, so their setup
 	// container has ended and is no longer updated.
 	setupGone map[string]bool
+	// trackedAt: when each job joined/started tracking in the share (used to
+	// suppress transient startup 404 log noise while Docker creates containers).
+	trackedAt map[string]time.Time
 }
 
 // shareMember is one job that counts in the share.
@@ -167,6 +174,25 @@ func (m *manager) shareInitLocked() {
 	if m.share.starting == nil {
 		m.share.starting, m.share.applied = map[string]float64{}, map[string]float64{}
 	}
+	if m.share.trackedAt == nil {
+		m.share.trackedAt = map[string]time.Time{}
+	}
+}
+
+// shareJobActive reports whether job id is still tracked and not done.
+// Callers may hold m.share.mu (maintains lock order share.mu -> jobsMu).
+func (m *manager) shareJobActive(id string) bool {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	js := m.jobs[id]
+	return js != nil && !js.isDone()
+}
+
+func isContainerNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	return isNotFound(err) || strings.Contains(err.Error(), "No such container")
 }
 
 // shareJoin counts a starting job and returns the ceiling its container
@@ -179,6 +205,7 @@ func (m *manager) shareJoin(id string, ask, pool float64) float64 {
 	m.shareInitLocked()
 	m.share.pool = pool
 	m.share.starting[id] = ask
+	m.share.trackedAt[id] = m.now()
 	delete(m.share.setupGone, id)
 	asks := map[string]float64{}
 	for mid, mm := range m.shareMembersLocked() {
@@ -194,7 +221,9 @@ func (m *manager) shareJoin(id string, ask, pool float64) float64 {
 // shrink to make room.
 func (m *manager) shareTracked(id string) {
 	m.share.mu.Lock()
+	m.shareInitLocked()
 	delete(m.share.starting, id)
+	m.share.trackedAt[id] = m.now()
 	m.share.mu.Unlock()
 	m.shareKick()
 }
@@ -206,6 +235,7 @@ func (m *manager) shareLeave(id string) {
 	_, a := m.share.applied[id]
 	delete(m.share.starting, id)
 	delete(m.share.applied, id)
+	delete(m.share.trackedAt, id)
 	delete(m.share.setupGone, id) // the same id may start here again, with a setup of its own
 	m.share.mu.Unlock()
 	if s || a {
@@ -277,6 +307,7 @@ func (m *manager) shareRebalanceFrom(ctx context.Context, tick bool) {
 	for id := range m.share.applied { // jobs that ended: forget them
 		if _, ok := members[id]; !ok {
 			delete(m.share.applied, id)
+			delete(m.share.trackedAt, id)
 			delete(m.share.setupGone, id)
 		}
 	}
@@ -379,21 +410,34 @@ func (m *manager) shareRebalanceFrom(ctx context.Context, tick bool) {
 	var done, failed []string
 	for _, c := range changes {
 		if err := m.cpuUpdate(ctx, c.id, c.to); err != nil {
-			// Not known any more: the setup container may have taken it
-			// while the job's own did not exist yet, so every later pass
-			// sends again until that one takes a ceiling (never a delete:
-			// shareLeave still finds the entry).
+			// Check whether the job already ended while cpuUpdate ran: never
+			// re-insert an exited job into applied or keep retrying it.
 			m.share.mu.Lock()
-			if _, ok := m.share.applied[c.id]; ok || members[c.id].tracked {
-				m.share.applied[c.id] = shareUnknown
+			active := m.shareJobActive(c.id)
+			if !active {
+				delete(m.share.applied, c.id)
+				delete(m.share.trackedAt, c.id)
+				delete(m.share.setupGone, c.id)
+				m.share.mu.Unlock()
+				continue
 			}
+			// Still active (e.g. setup container ran while main container has
+			// not been created yet): mark unknown so a later pass applies the
+			// ceiling once the container appears.
+			m.share.applied[c.id] = shareUnknown
+			tAt := m.share.trackedAt[c.id]
+			inGrace := isContainerNotFound(err) && !tAt.IsZero() && m.now().Sub(tAt) < shareStartGrace
 			m.share.mu.Unlock()
 			pending = true
-			failed = append(failed, c.id+": "+err.Error())
+			if !inGrace {
+				failed = append(failed, c.id+": "+err.Error())
+			}
 			continue
 		}
 		m.share.mu.Lock()
-		m.share.applied[c.id] = c.to
+		if m.shareJobActive(c.id) {
+			m.share.applied[c.id] = c.to
+		}
 		m.share.mu.Unlock()
 		done = append(done, c.id+" "+strconv.FormatFloat(c.to, 'f', 2, 64))
 	}
@@ -457,15 +501,24 @@ func (m *manager) cpuUpdate(ctx context.Context, id string, cpus float64) error 
 	if dk == nil {
 		return &shareErr{why}
 	}
-	fig := strconv.FormatFloat(cpus, 'f', 2, 64)
 	name := m.ns + "-job-" + id
 	m.share.mu.Lock()
 	gone := m.share.setupGone[id]
 	m.share.mu.Unlock()
-	if !gone {
-		dk.run(ctx, nil, "update", "--cpus", fig, name+"-setup") // gone after its setup: not an error
+	var err error
+	if dk.api != nil {
+		// Direct Engine API over unix socket: ~1ms and zero CLI process forks.
+		if !gone {
+			_ = dk.api.updateCPUs(ctx, name+"-setup", cpus) // gone after its setup: not an error
+		}
+		err = dk.api.updateCPUs(ctx, name, cpus)
+	} else {
+		fig := strconv.FormatFloat(cpus, 'f', 2, 64)
+		if !gone {
+			dk.run(ctx, nil, "update", "--cpus", fig, name+"-setup") // gone after its setup: not an error
+		}
+		_, err = dk.run(ctx, nil, "update", "--cpus", fig, name)
 	}
-	_, err := dk.run(ctx, nil, "update", "--cpus", fig, name)
 	if err == nil {
 		m.share.mu.Lock()
 		if m.share.setupGone == nil {

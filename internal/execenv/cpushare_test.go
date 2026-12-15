@@ -2,9 +2,14 @@ package execenv
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -380,5 +385,111 @@ func TestShareSetupMarkGoesWithTheJob(t *testing.T) {
 	defer r.m.share.mu.Unlock()
 	if r.m.share.setupGone["a"] {
 		t.Fatal("a new start of the same id kept the old mark")
+	}
+}
+
+func TestDockerAPIUpdateCPUsUsesHTTPPostNanoCpus(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]int64
+	status := http.StatusOK
+	respBody := `{"Warnings":null}`
+	api := &dockerAPI{
+		hc: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				gotMethod, gotPath = r.Method, r.URL.Path
+				b, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(b, &gotBody)
+				return &http.Response{
+					StatusCode: status,
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+	if err := api.updateCPUs(context.Background(), "kran-job-abc", 1.75); err != nil {
+		t.Fatalf("updateCPUs 200: %v", err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/containers/kran-job-abc/update" {
+		t.Fatalf("request = %s %s, want POST /containers/kran-job-abc/update", gotMethod, gotPath)
+	}
+	if gotBody["NanoCpus"] != 1750000000 {
+		t.Fatalf("NanoCpus = %d, want 1750000000", gotBody["NanoCpus"])
+	}
+
+	status = http.StatusNotFound
+	respBody = `{"message":"No such container: kran-job-abc"}`
+	err := api.updateCPUs(context.Background(), "kran-job-abc", 1.75)
+	if !isNotFound(err) {
+		t.Fatalf("404 err = %v, want isNotFound=true", err)
+	}
+}
+
+func TestShareStartup404SuppressesSpamAndExitedJobNotReinserted(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	var logs []string
+	var failErr error = &dockerError{status: http.StatusNotFound, msg: "No such container: kran-job-a"}
+	r := newShareRig("share")
+	r.m.now = func() time.Time { return now }
+	r.m.logf = func(format string, args ...any) {
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+	r.m.tun.cpuUpdate = func(_ context.Context, id string, cpus float64) error {
+		if id == "a" && failErr != nil {
+			return failErr
+		}
+		r.mu.Lock()
+		r.set[id] = cpus
+		r.mu.Unlock()
+		return nil
+	}
+
+	r.start("b", 4, 24)
+	r.start("a", 4, 24) // a tracked at t=0, container not created yet (404)
+	r.start("c", 4, 24) // triggers rebalance (a: 12 -> 8) while a is in startup grace
+	if !r.m.shareDue() {
+		t.Fatal("expected pending=true while starting container returns 404")
+	}
+	for _, l := range logs {
+		if strings.Contains(l, "not set yet") {
+			t.Fatalf("unexpected startup-grace log spam: %q", l)
+		}
+	}
+
+	// Past startup grace (20s later), persistent 404 DOES log "not set yet".
+	now = now.Add(20 * time.Second)
+	r.m.shareRebalance(context.Background())
+	foundWarn := false
+	for _, l := range logs {
+		if strings.Contains(l, "not set yet") {
+			foundWarn = true
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("expected 'not set yet' log after startup grace, got logs=%v", logs)
+	}
+
+	// If job "a" exits while cpuUpdate returns 404, it must NOT be re-inserted
+	// into applied or leave pending=true.
+	r.m.tun.cpuUpdate = func(_ context.Context, id string, cpus float64) error {
+		if id == "a" {
+			r.m.jobsMu.Lock()
+			delete(r.m.jobs, "a")
+			r.m.jobsMu.Unlock()
+			r.m.shareLeave("a")
+			return &dockerError{status: http.StatusNotFound, msg: "No such container: kran-job-a"}
+		}
+		return nil
+	}
+	now = now.Add(10 * time.Second)
+	r.m.shareRebalance(context.Background())
+	if r.m.shareDue() {
+		t.Fatal("exited job left pending=true")
+	}
+	r.m.share.mu.Lock()
+	_, stillApplied := r.m.share.applied["a"]
+	r.m.share.mu.Unlock()
+	if stillApplied {
+		t.Fatal("exited job was re-inserted into share.applied")
 	}
 }
