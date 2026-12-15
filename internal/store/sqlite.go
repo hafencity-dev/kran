@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -357,8 +358,13 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 		return fmt.Errorf("set many prepare: %w", err)
 	}
 	defer stmt.Close()
-	for k, v := range pairs {
-		if _, err := stmt.ExecContext(ctx, k, v, now); err != nil {
+	keys := make([]string, 0, len(pairs))
+	for k := range pairs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if _, err := stmt.ExecContext(ctx, k, pairs[k], now); err != nil {
 			return fmt.Errorf("set %s: %w", k, err)
 		}
 	}

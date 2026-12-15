@@ -95,11 +95,12 @@ func (d *Daemon) recheckLoopback(ctx context.Context, nodes []string) bool {
 			if p == nil {
 				continue
 			}
-			sess, err := d.peers.session(node)
+			sess, release, err := d.peers.borrowSession(node)
 			if err == nil {
 				actx, cancel := context.WithTimeout(ctx, proto.LoopbackRecheck+5*time.Second)
 				err = peerOneShot(actx, sess, proto.PeerNodeLoopback, "", nil, &r)
 				cancel()
+				release()
 			}
 			if err != nil {
 				d.logf("closed-port reading of %s not taken again: %v", node, err)

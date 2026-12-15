@@ -42,8 +42,9 @@ func (d *Daemon) trimLeft(ctx context.Context, name string, req proto.TrimLeftRe
 	}
 	req.Node = ""
 	var res proto.TrimLeftResult
-	sess, err := d.peers.session(name)
+	sess, release, err := d.peers.borrowSession(name)
 	if err == nil {
+		defer release()
 		actx, cancel := context.WithTimeout(ctx, trimAskTimeout)
 		err = peerOneShot(actx, sess, proto.PeerNodeTrimLeft, "", req, &res)
 		cancel()

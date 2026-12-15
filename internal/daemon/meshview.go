@@ -143,11 +143,15 @@ func (d *Daemon) askMesh(ctx context.Context, p *peer) {
 // askMeshNodes asks one peer for the machines it links.
 func (d *Daemon) askMeshNodes(ctx context.Context, p *peer, e *viaEntry) {
 	now := d.now()
+	s, release := p.borrowActive()
+	if s == nil {
+		return
+	}
+	defer release()
 	d.mesh.mu.Lock()
-	s := p.active()
 	skip := !e.old.IsZero() && e.oldSess == s && now.Sub(e.old) < meshOldRetry
 	d.mesh.mu.Unlock()
-	if s == nil || skip {
+	if skip {
 		return
 	}
 	actx, cancel := context.WithTimeout(ctx, d.t.MeshAsk)
@@ -169,11 +173,15 @@ func (d *Daemon) askMeshNodes(ctx context.Context, p *peer, e *viaEntry) {
 // askMeshJobs asks one peer for its own running and waiting jobs.
 func (d *Daemon) askMeshJobs(ctx context.Context, p *peer, e *viaEntry) {
 	now := d.meshNow()
+	s, release := p.borrowActive()
+	if s == nil {
+		return
+	}
+	defer release()
 	d.mesh.mu.Lock()
-	s := p.active()
 	skip := !e.jobsOld.IsZero() && e.jobsOldSess == s && now.Sub(e.jobsOld) < meshOldRetry
 	d.mesh.mu.Unlock()
-	if s == nil || skip {
+	if skip {
 		return
 	}
 	actx, cancel := context.WithTimeout(ctx, d.t.MeshAsk)
@@ -603,8 +611,9 @@ func (d *Daemon) drainThrough(ctx context.Context, name, via string, on, here bo
 			fmt.Sprintf("%s is linked only with %s, so nothing goes there from here anyway; --here applies to directly linked machines", name, via), ""}
 	}
 	var res proto.DrainResult
-	sess, err := d.peers.session(via)
+	sess, release, err := d.peers.borrowSession(via)
 	if err == nil {
+		defer release()
 		actx, cancel := context.WithTimeout(ctx, drainAskTimeout+10*time.Second)
 		err = peerOneShot(actx, sess, proto.PeerMeshDrain, "", meshDrainBody{On: on, Node: name}, &res)
 		cancel()

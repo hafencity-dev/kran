@@ -57,8 +57,9 @@ func (d *Daemon) trim(ctx context.Context, name string, req proto.TrimRequest) (
 		defer cancel()
 		return peerOneShot(actx, sess, proto.PeerNodeTrim, "", req, &res)
 	}
-	sess, err := d.peers.session(name)
+	sess, release, err := d.peers.borrowSession(name)
 	if err == nil {
+		defer release()
 		err = ask(sess)
 	}
 	if err == nil {

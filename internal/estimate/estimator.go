@@ -98,6 +98,7 @@ type estimator struct {
 	flushWG    sync.WaitGroup
 	obsWG      sync.WaitGroup
 	closed     bool
+	closeDone  chan struct{}
 }
 
 func (e *estimator) now() time.Time {
@@ -727,14 +728,18 @@ func (e *estimator) Flush() {
 	e.mu.Lock()
 	t := e.flushTimer
 	e.flushTimer = nil
-	closed := e.closed
+	canFlush := e.st != nil && !e.closed
+	if canFlush {
+		e.obsWG.Add(1)
+	}
 	e.mu.Unlock()
 	if t != nil && t.Stop() {
 		e.flushWG.Done()
 	}
-	if e.st == nil || closed {
+	if !canFlush {
 		return
 	}
+	defer e.obsWG.Done()
 	ctx, cancel := storeCtx()
 	defer cancel()
 	e.flushKV(ctx)
@@ -742,20 +747,25 @@ func (e *estimator) Flush() {
 
 // Close establishes a shutdown barrier: blocks any new persistence or timer
 // registrations, cancels any pending timer, waits for all in-flight
-// observations and timer callbacks to drain, and performs one final KV flush
-// before returning so the caller may safely close the underlying store.
+// observations, explicit flushes, and timer callbacks to drain, and performs
+// one final KV flush before returning so the caller may safely close the
+// underlying store. Concurrent Close callers wait for the first caller's final
+// flush to complete.
 func (e *estimator) Close() {
 	e.mu.Lock()
 	if e.closed {
+		done := e.closeDone
 		e.mu.Unlock()
-		e.obsWG.Wait()
-		e.flushWG.Wait()
+		<-done
 		return
 	}
 	e.closed = true
+	done := make(chan struct{})
+	e.closeDone = done
 	t := e.flushTimer
 	e.flushTimer = nil
 	e.mu.Unlock()
+	defer close(done)
 	if t != nil && t.Stop() {
 		e.flushWG.Done()
 	}

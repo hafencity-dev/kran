@@ -50,7 +50,11 @@ type peer struct {
 
 	mu            sync.Mutex
 	out, in       transport.Session
-	outRun, inRun time.Time // the peer daemon's start time each session's hello gave
+	outRun, inRun time.Time           // the peer daemon's start time each session's hello gave
+	prevIn        []transport.Session // replaced same-run inbound sessions kept open for fallback/draining
+	pendingIn     []pendingInbound    // same-run inbound sessions waiting for first post-hello stream
+	uses          map[transport.Session]int
+	useDone       map[transport.Session]chan struct{}
 	subscribed    transport.Session
 	st            peerStatus
 	hasStatus     bool
@@ -84,6 +88,11 @@ type peer struct {
 type awayNote struct {
 	until time.Time
 	sess  transport.Session
+}
+
+type pendingInbound struct {
+	s   transport.Session
+	run time.Time
 }
 
 var errIncompatible = errors.New("incompatible kran version")
@@ -289,21 +298,66 @@ func (m *peerManager) session(name string) (transport.Session, error) {
 	return nil, &transportError{fmt.Errorf("%s is not connected (%s)", name, reason)}
 }
 
+// borrowSession atomically acquires a live session to name and records a
+// local user against it under p.mu so fast-link retirement will not close the
+// session while this caller is still using it.
+func (m *peerManager) borrowSession(name string) (transport.Session, func(), error) {
+	p := m.get(name)
+	if p == nil {
+		return nil, nil, fmt.Errorf("%s is not a linked node", name)
+	}
+	p.mu.Lock()
+	if s := p.activeLocked(); s != nil {
+		rel := p.acquireLocked(s)
+		p.mu.Unlock()
+		return s, rel, nil
+	}
+	reason := p.lastErr
+	p.mu.Unlock()
+	return nil, nil, &transportError{fmt.Errorf("%s is not connected (%s)", name, reason)}
+}
+
+// retainSession adds an extra borrower reference on an already-borrowed
+// session (e.g. for an asynchronous cancel goroutine spawned from a borrower).
+func (m *peerManager) retainSession(name string, s transport.Session) func() {
+	p := m.get(name)
+	if p == nil || s == nil {
+		return func() {}
+	}
+	p.mu.Lock()
+	rel := p.acquireLocked(s)
+	p.mu.Unlock()
+	return rel
+}
+
 // waitSession waits for a live session to name, asking the connector to
 // retry right away.
 func (m *peerManager) waitSession(ctx context.Context, name string) (transport.Session, error) {
+	s, rel, err := m.borrowWaitSession(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	rel()
+	return s, nil
+}
+
+// borrowWaitSession waits for a live session to name and borrows it atomically
+// under p.mu so retirement cannot close it before the caller finishes.
+func (m *peerManager) borrowWaitSession(ctx context.Context, name string) (transport.Session, func(), error) {
 	for {
 		p := m.get(name)
 		if p == nil {
-			return nil, fmt.Errorf("%s is not a linked node", name)
+			return nil, nil, fmt.Errorf("%s is not a linked node", name)
 		}
 		p.mu.Lock()
 		s := p.activeLocked()
+		if s != nil {
+			rel := p.acquireLocked(s)
+			p.mu.Unlock()
+			return s, rel, nil
+		}
 		ch := p.changed
 		p.mu.Unlock()
-		if s != nil {
-			return s, nil
-		}
 		select {
 		case p.kick <- struct{}{}:
 		default:
@@ -311,7 +365,7 @@ func (m *peerManager) waitSession(ctx context.Context, name string) (transport.S
 		select {
 		case <-ch:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
@@ -385,26 +439,45 @@ func (m *peerManager) clearAway(name string) {
 
 // attachInbound registers a session a peer opened to us (after its hello);
 // run is the peer daemon's start time from that hello.
-func (m *peerManager) attachInbound(name string, s transport.Session, run time.Time) {
+//
+// When we already hold a live inbound session from the same peer daemon run
+// (e.g. a fast-link promotion candidate), s stays pending until the peer sends
+// a post-hello stream on s (confirmInbound), confirming it received our hello
+// response. A lost or timed-out hello response therefore leaves the existing
+// session untouched. Returns true if s was installed as p.in immediately.
+func (m *peerManager) attachInbound(name string, s transport.Session, run time.Time) bool {
 	p := m.get(name)
 	if p == nil {
-		return
+		return false
 	}
 	p.mu.Lock()
 	oldIn := p.in
-	sameRun := oldIn != nil && oldIn != s && !p.inRun.IsZero() && p.inRun.Equal(run)
+	restarted := !p.inRun.IsZero() && run.After(p.inRun)
+	sameRun := oldIn != nil && oldIn != s && oldIn.Err() == nil && !restarted
+	if sameRun {
+		p.pendingIn = append(p.pendingIn, pendingInbound{s: s, run: run})
+		p.mu.Unlock()
+		p.watchInboundDone(s)
+		return false
+	}
+	var toClose []transport.Session
+	if oldIn != nil && oldIn != s {
+		toClose = append(toClose, oldIn)
+	}
+	toClose = append(toClose, p.prevIn...)
+	for _, pi := range p.pendingIn {
+		toClose = append(toClose, pi.s)
+	}
+	p.prevIn = nil
+	p.pendingIn = nil
 	p.in, p.inRun = s, run
 	p.notifyLocked()
 	stale := p.staleLocked(p.out, p.outRun, run)
 	outDown := p.out == nil || stale != nil
 	p.mu.Unlock()
-	if oldIn != nil && oldIn != s {
-		if sameRun {
-			// Same peer daemon run (e.g. fast-link promotion): retire the
-			// replaced session gently once in-flight RPCs on it drain.
-			go m.d.retireSession(name, oldIn, nil)
-		} else {
-			oldIn.Close()
+	for _, old := range toClose {
+		if old != s {
+			old.Close()
 		}
 	}
 	if stale != nil {
@@ -418,18 +491,98 @@ func (m *peerManager) attachInbound(name string, s transport.Session, run time.T
 	}
 	p.ensureSubscription()
 	p.push(true)
+	p.watchInboundDone(s)
+	return true
+}
+
+// confirmInbound promotes a pending same-run inbound session to p.in on the
+// peer's first post-hello stream. The replaced session is kept open in
+// p.prevIn (so the dialer retires it only after draining active work, and we
+// can fall back to it if s drops while oldIn is still alive).
+func (m *peerManager) confirmInbound(name string, s transport.Session) {
+	p := m.get(name)
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	idx := -1
+	for i, cand := range p.pendingIn {
+		if cand.s == s {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || s.Err() != nil {
+		p.mu.Unlock()
+		return
+	}
+	cand := p.pendingIn[idx]
+	p.pendingIn = append(p.pendingIn[:idx], p.pendingIn[idx+1:]...)
+	if p.in != nil && p.in != s && p.in.Err() == nil {
+		p.prevIn = append(p.prevIn, p.in)
+	}
+	p.in = s
+	if !cand.run.IsZero() && p.inRun.IsZero() {
+		p.inRun = cand.run
+	}
+	p.notifyLocked()
+	p.mu.Unlock()
+	p.ensureSubscription()
+	p.push(true)
+}
+
+func (p *peer) watchInboundDone(s transport.Session) {
 	go func() {
 		<-s.Done()
 		p.mu.Lock()
+		changed := false
+		restored := false
 		if p.in == s {
-			p.in = nil
+			p.in = p.popLivePrevInLocked()
+			restored = p.in != nil
+			changed = true
 			p.notifyLocked()
+		} else {
+			p.prevIn = removeSession(p.prevIn, s)
+			p.pendingIn = removePendingInbound(p.pendingIn, s)
 		}
 		p.mu.Unlock()
-		if p.ctx.Err() == nil { // an unlinked peer must not reappear
+		if restored && p.ctx.Err() == nil {
+			p.ensureSubscription()
+		}
+		if changed && p.ctx.Err() == nil { // an unlinked peer must not reappear
 			p.push(true)
 		}
 	}()
+}
+
+func (p *peer) popLivePrevInLocked() transport.Session {
+	for len(p.prevIn) > 0 {
+		last := p.prevIn[len(p.prevIn)-1]
+		p.prevIn = p.prevIn[:len(p.prevIn)-1]
+		if last != nil && last.Err() == nil {
+			return last
+		}
+	}
+	return nil
+}
+
+func removeSession(list []transport.Session, target transport.Session) []transport.Session {
+	for i, s := range list {
+		if s == target {
+			return append(list[:i], list[i+1:]...)
+		}
+	}
+	return list
+}
+
+func removePendingInbound(list []pendingInbound, target transport.Session) []pendingInbound {
+	for i, pi := range list {
+		if pi.s == target {
+			return append(list[:i], list[i+1:]...)
+		}
+	}
+	return list
 }
 
 func (m *peerManager) recordFailure(name string, err error) {
@@ -483,11 +636,18 @@ func (p *peer) stop(closeInbound bool) transport.Session {
 	p.cancel()
 	p.mu.Lock()
 	out, in := p.out, p.in
-	p.out, p.in = nil, nil
+	prevIn, pendingIn := p.prevIn, p.pendingIn
+	p.out, p.in, p.prevIn, p.pendingIn = nil, nil, nil, nil
 	p.notifyLocked()
 	p.mu.Unlock()
 	if out != nil {
 		out.Close()
+	}
+	for _, s := range prevIn {
+		s.Close()
+	}
+	for _, pi := range pendingIn {
+		pi.s.Close()
 	}
 	if in != nil && closeInbound {
 		in.Close()
@@ -497,6 +657,49 @@ func (p *peer) stop(closeInbound bool) transport.Session {
 		in = nil
 	}
 	return in
+}
+
+func (p *peer) acquireLocked(s transport.Session) func() {
+	if p.uses == nil {
+		p.uses = map[transport.Session]int{}
+	}
+	p.uses[s]++
+	var once sync.Once
+	return func() {
+		once.Do(func() { p.releaseSession(s) })
+	}
+}
+
+func (p *peer) releaseSession(s transport.Session) {
+	p.mu.Lock()
+	if n := p.uses[s]; n <= 1 {
+		delete(p.uses, s)
+		if ch, ok := p.useDone[s]; ok {
+			close(ch)
+			delete(p.useDone, s)
+		}
+	} else {
+		p.uses[s] = n - 1
+	}
+	p.mu.Unlock()
+}
+
+func (p *peer) borrowActive() (transport.Session, func()) {
+	p.mu.Lock()
+	s := p.activeLocked()
+	if s == nil {
+		p.mu.Unlock()
+		return nil, func() {}
+	}
+	rel := p.acquireLocked(s)
+	p.mu.Unlock()
+	return s, rel
+}
+
+func (p *peer) sessionUses(s transport.Session) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.uses[s]
 }
 
 // staleLocked returns s when it belongs to an earlier run of the peer
@@ -694,11 +897,24 @@ func (p *peer) connectLoop() {
 		p.lastErr = ""
 		p.incompatible = ""
 		p.notifyLocked()
-		stale := p.staleLocked(p.in, p.inRun, hello.Node.StartedAt)
+		var staleIn []transport.Session
+		if stale := p.staleLocked(p.in, p.inRun, hello.Node.StartedAt); stale != nil {
+			staleIn = append(staleIn, stale)
+		}
+		if !p.inRun.IsZero() && hello.Node.StartedAt.After(p.inRun) {
+			staleIn = append(staleIn, p.prevIn...)
+			for _, pi := range p.pendingIn {
+				staleIn = append(staleIn, pi.s)
+			}
+			p.prevIn = nil
+			p.pendingIn = nil
+		}
 		p.mu.Unlock()
-		if stale != nil {
+		if len(staleIn) > 0 {
 			d.logf("peers: %s restarted; closing the connection from its previous run", p.cfg.Name)
-			stale.Close()
+			for _, stale := range staleIn {
+				stale.Close()
+			}
 		}
 		after := ""
 		if failures > 1 {
@@ -741,7 +957,7 @@ func (p *peer) connectLoop() {
 			p.ensureSubscription()
 			p.applyLoadHint(metrics.Stressed(d.deps.Prober.Sample(), d.nodeInfo()))
 			p.push(true)
-			go d.retireSession(p.cfg.Name, oldSess, oldUntrack)
+			go p.retireSession(oldSess, oldUntrack)
 		}
 		untrack()
 		p.mu.Lock()
@@ -833,30 +1049,69 @@ func (d *Daemon) sessionHasTargetWork(s transport.Session) bool {
 	return false
 }
 
-// retireSession closes an already-replaced peer session once no active work
-// uses it (at most 10 s grace), so live fast-link promotion never cuts an
-// in-flight prestart RPC or running stream.
-func (d *Daemon) retireSession(name string, s transport.Session, untrack func()) {
+// retireSession closes an already-replaced outbound peer session once every
+// active local borrower, target job/reservation, and non-subscribe server RPC
+// on s has finished. It imposes no hard cutoff so long-running jobs or slow
+// workspace scans that already acquired s complete undisturbed.
+func (p *peer) retireSession(s transport.Session, untrack func()) {
+	d := p.m.d
 	defer func() {
 		s.Close()
 		if untrack != nil {
 			untrack()
 		}
 	}()
-	deadline := time.NewTimer(10 * time.Second)
-	defer deadline.Stop()
+	// Give the peer a brief window to receive our post-hello confirmation on
+	// the replacement session and deliver any RPCs already in flight on s.
+	quiesce := max(2*s.RTT(), 100*time.Millisecond)
+	if quiesce > 2*time.Second {
+		quiesce = 2 * time.Second
+	}
+	qt := time.NewTimer(quiesce)
+	select {
+	case <-qt.C:
+	case <-s.Done():
+		qt.Stop()
+		return
+	case <-p.ctx.Done():
+		qt.Stop()
+		return
+	}
+
 	tk := time.NewTicker(50 * time.Millisecond)
 	defer tk.Stop()
 	for {
-		if d.peerIdleForPromote(name) && !d.sessionHasTargetWork(s) {
+		p.mu.Lock()
+		uses := p.uses[s]
+		var waitCh chan struct{}
+		if uses > 0 {
+			if p.useDone == nil {
+				p.useDone = map[transport.Session]chan struct{}{}
+			}
+			waitCh = p.useDone[s]
+			if waitCh == nil {
+				waitCh = make(chan struct{})
+				p.useDone[s] = waitCh
+			}
+		}
+		p.mu.Unlock()
+		if uses == 0 && !d.sessionHasTargetWork(s) && !d.sessionHasActiveRPC(s) {
 			return
+		}
+		if waitCh != nil {
+			select {
+			case <-waitCh:
+			case <-s.Done():
+				return
+			case <-p.ctx.Done():
+				return
+			}
+			continue
 		}
 		select {
 		case <-s.Done():
 			return
-		case <-d.lifetime().Done():
-			return
-		case <-deadline.C:
+		case <-p.ctx.Done():
 			return
 		case <-tk.C:
 		}
@@ -907,14 +1162,14 @@ func (p *peer) waitSessionOrPromote(sess transport.Session) (transport.Session, 
 			cfg.Addresses = append([]string(nil), p.cfg.Addresses...)
 			p.mu.Unlock()
 			better := betterTierAddresses(cfg.Addresses, curAddr)
-			if len(better) == 0 || !d.peerIdleForPromote(name) {
+			if len(better) == 0 || p.sessionUses(sess) > 0 || !d.peerIdleForPromote(name) {
 				continue
 			}
 			for _, addr := range better {
 				if !d.deps.FastLinkProbeFn(p.ctx, addr) {
 					continue
 				}
-				if !d.peerIdleForPromote(name) {
+				if p.sessionUses(sess) > 0 || !d.peerIdleForPromote(name) {
 					break
 				}
 				candCfg := cfg

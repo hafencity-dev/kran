@@ -267,6 +267,7 @@ type Daemon struct {
 	connMu   sync.Mutex
 	conns    map[net.Conn]struct{} // hijacked run sessions and peer conns
 	sessions map[transport.Session]struct{}
+	sessRPCs map[transport.Session]int // active non-subscribe server RPCs per session
 
 	infoMu   sync.Mutex
 	info     proto.NodeInfo
@@ -329,6 +330,7 @@ func New(deps Deps) (*Daemon, error) {
 		logf:     deps.Logf,
 		conns:    map[net.Conn]struct{}{},
 		sessions: map[transport.Session]struct{}{},
+		sessRPCs: map[transport.Session]int{},
 		stopReq:  make(chan struct{}),
 	}
 	if d.cfg.Accept.RootlessEngine {
@@ -537,6 +539,27 @@ func (d *Daemon) trackSession(s transport.Session) func() {
 		delete(d.sessions, s)
 		d.connMu.Unlock()
 	}
+}
+
+func (d *Daemon) beginSessionRPC(s transport.Session) func() {
+	d.connMu.Lock()
+	d.sessRPCs[s]++
+	d.connMu.Unlock()
+	return func() {
+		d.connMu.Lock()
+		if n := d.sessRPCs[s]; n <= 1 {
+			delete(d.sessRPCs, s)
+		} else {
+			d.sessRPCs[s] = n - 1
+		}
+		d.connMu.Unlock()
+	}
+}
+
+func (d *Daemon) sessionHasActiveRPC(s transport.Session) bool {
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	return d.sessRPCs[s] > 0
 }
 
 func (d *Daemon) clientAlive(pid int) bool { return d.deps.ClientAlive(pid) }

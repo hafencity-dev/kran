@@ -578,10 +578,12 @@ func TestEstimatorBatchesAndCoalescesKVWrites(t *testing.T) {
 	t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	for i := 0; i < 6; i++ {
 		node := "here"
+		wall := 30.0
 		if i%2 == 1 {
 			node = "remote"
+			wall = 60.0 // 2x slower than origin so reloaded speed ratio != default 1.0
 		}
-		j := finished(spec, fp, node, proto.JobSucceeded, 30, 30, 512<<20, t0.Add(time.Duration(i)*time.Minute))
+		j := finished(spec, fp, node, proto.JobSucceeded, wall, wall, 512<<20, t0.Add(time.Duration(i)*time.Minute))
 		j.Usage.MemByAge = []int64{400 << 20, 512 << 20}
 		e.Observe(j)
 	}
@@ -614,9 +616,9 @@ func TestEstimatorBatchesAndCoalescesKVWrites(t *testing.T) {
 	if est.Source != "repo:go-test" {
 		t.Fatalf("fresh fingerprint estimate = %+v, want repo:go-test from persisted groupKV", est)
 	}
-	// Remote ran at 2x slower (60s vs 30s) in a test below; verify speed ratio loaded.
-	if sp := e2.Speed(freshFP, "remote"); sp <= 0 {
-		t.Fatalf("reloaded family speed = %v", sp)
+	// Remote ran at 2x slower (60s vs 30s): reloaded familySpeedKey must yield > 1.2 (not default 1.0).
+	if sp := e2.Speed(freshFP, "remote"); sp <= 1.2 {
+		t.Fatalf("reloaded family speed = %v, want > 1.2 (proving familySpeedKey persisted)", sp)
 	}
 }
 
@@ -713,10 +715,10 @@ func TestEstimatorAutonomousRetryAndCloseShutdownBarrier(t *testing.T) {
 	}()
 	<-entered // guaranteed inside blocked AddSample
 
-	// Concurrent Observe racing with Close().
+	// Concurrent Observe and explicit Flush racing with Close().
 	stopSpam := make(chan struct{})
 	var spamWG sync.WaitGroup
-	spamWG.Add(1)
+	spamWG.Add(2)
 	go func() {
 		defer spamWG.Done()
 		for i := 0; ; i++ {
@@ -728,25 +730,50 @@ func TestEstimatorAutonomousRetryAndCloseShutdownBarrier(t *testing.T) {
 			}
 		}
 	}()
+	go func() {
+		defer spamWG.Done()
+		f := e.(interface{ Flush() })
+		for {
+			select {
+			case <-stopSpam:
+				return
+			default:
+				f.Flush()
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
 
 	closeDone := make(chan struct{})
+	closeDone2 := make(chan struct{})
 	go func() {
 		e.(interface{ Close() }).Close()
 		close(closeDone)
 	}()
+	// Concurrent second Close() caller must also wait until the first caller's
+	// drain and final flush finish.
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		e.(interface{ Close() }).Close()
+		close(closeDone2)
+	}()
 
-	// Close() must stay blocked until the in-flight AddSample unblocks.
+	// Both Close() callers must stay blocked until the in-flight AddSample unblocks.
 	select {
 	case <-closeDone:
 		t.Fatal("Close() returned while an observation was still blocked inside the store")
+	case <-closeDone2:
+		t.Fatal("concurrent Close() returned before the first Close() finished draining")
 	case <-time.After(60 * time.Millisecond):
 	}
 
 	close(blockCh)
-	select {
-	case <-closeDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("Close() did not return after blocked store unblocked")
+	for name, ch := range map[string]chan struct{}{"first": closeDone, "second": closeDone2} {
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s Close() did not return after blocked store unblocked", name)
+		}
 	}
 	fs.closed.Store(true)
 	close(stopSpam)

@@ -301,16 +301,20 @@ func (d *Daemon) drainAs(ctx context.Context, name string, on, here bool, forNam
 		defer cancel()
 		return peerOneShot(actx, sess, proto.PeerNodeDrain, "", nodeDrainBody{On: on, For: forName}, &ans)
 	}
-	sess, err := d.peers.session(name)
+	sess, release, err := d.peers.borrowSession(name)
 	if err == nil {
 		err = ask(sess)
+		release()
 	}
 	if sess != nil && err != nil && peerCode(err) == "" {
 		// Not the peer's answer but the link (a session replaced after a
 		// restart, a connection lost): once more on a fresh session.
 		wctx, cancel := context.WithTimeout(ctx, drainRetryWait)
-		if s2, werr := d.peers.waitSession(wctx, name); werr == nil && s2 != sess {
-			err = ask(s2)
+		if s2, rel2, werr := d.peers.borrowWaitSession(wctx, name); werr == nil {
+			if s2 != sess {
+				err = ask(s2)
+			}
+			rel2()
 		}
 		cancel()
 	}

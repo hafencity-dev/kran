@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/store"
 	"github.com/hafencity-dev/kran/internal/transport"
+	"github.com/hafencity-dev/kran/internal/workspace"
 )
 
 // hintSession records the load hints the daemon gives a session.
@@ -582,5 +585,308 @@ func TestSubmitSendsHeartbeatsWhilePersistenceSlow(t *testing.T) {
 	}
 	if res.exit == nil || res.exit.Code != 0 || strings.TrimSpace(res.out()) != "ok" {
 		t.Fatalf("unexpected result: exit=%+v out=%q", res.exit, res.out())
+	}
+}
+
+// dropHelloReplyConn lets the peer receive hello and write its full JSON reply
+// line (so the receiver runs attachInbound), then drops the reply before the
+// dialer reads it.
+type dropHelloReplyConn struct {
+	net.Conn
+	onDropped func()
+	once      sync.Once
+}
+
+func (c *dropHelloReplyConn) Read(p []byte) (int, error) {
+	c.once.Do(func() {
+		// Drain the receiver's response line first so we know pc.respond
+		// succeeded and attachInbound executed on the receiver.
+		br := bufio.NewReader(c.Conn)
+		_, _ = br.ReadBytes('\n')
+		if c.onDropped != nil {
+			c.onDropped()
+		}
+	})
+	return 0, io.EOF
+}
+
+type dropHelloReplySess struct {
+	transport.Session
+	addr      string
+	onDropped func()
+}
+
+func (s dropHelloReplySess) RemoteAddr() string { return s.addr }
+func (s dropHelloReplySess) Open(ctx context.Context) (net.Conn, error) {
+	c, err := s.Session.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &dropHelloReplyConn{Conn: c, onDropped: s.onDropped}, nil
+}
+
+type dropReplyPromoteDialer struct {
+	inner     PeerDialer
+	dropReply atomic.Bool
+	dropped   atomic.Int64
+	tsDials   atomic.Int64
+}
+
+func (d *dropReplyPromoteDialer) Dial(ctx context.Context, p PeerConfig) (transport.Session, error) {
+	wantLAN := len(p.Addresses) == 1 && p.Addresses[0] == "10.77.0.2:22"
+	s, err := d.inner.Dial(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if wantLAN {
+		if d.dropReply.Load() {
+			return dropHelloReplySess{
+				Session:   s,
+				addr:      "10.77.0.2:22",
+				onDropped: func() { d.dropped.Add(1) },
+			}, nil
+		}
+		return addrSess{Session: s, addr: "10.77.0.2:22"}, nil
+	}
+	d.tsDials.Add(1)
+	return addrSess{Session: s, addr: "100.90.84.115:22"}, nil
+}
+
+// Review Round-2 BLOCK 1: if a promotion candidate's hello response is lost
+// AFTER the receiver has accepted hello and called attachInbound, neither side
+// may close or disturb the existing healthy overlay session.
+func TestFastLinkPromotionLostHelloResponsePreservesHealthyOverlay(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	a.prober.info.StartedAt = time.Now().Add(-time.Hour).UTC()
+	b.prober.info.StartedAt = time.Now().Add(-time.Hour).UTC()
+	a.place = preferRemote("b")
+	a.timing.FastLinkProbe = 30 * time.Millisecond
+	a.fastLinkProbe = func(_ context.Context, addr string) bool {
+		return addr == "10.77.0.2:22"
+	}
+	dd := &dropReplyPromoteDialer{inner: memDialer{c.net, "a"}}
+	dd.dropReply.Store(true)
+	a.dialer = dd
+	a.peers.set([]PeerConfig{{
+		Name: "b", ID: "b-id",
+		Addresses: []string{"10.77.0.2:22", "100.90.84.115:22"},
+		Direction: "outbound",
+	}})
+	b.peers.set([]PeerConfig{{Name: "a", ID: "a-id", Addresses: []string{"mem"}, Direction: "inbound"}})
+	b.start()
+	a.start()
+
+	waitFor(t, 3*time.Second, "initial overlay connected on both sides", func() bool {
+		sa := a.daemon().peers.get("b").active()
+		sb := b.daemon().peers.get("a").active()
+		return sa != nil && sa.RemoteAddr() == "100.90.84.115:22" && sb != nil
+	})
+	origA := a.daemon().peers.get("b").active()
+	origB := b.daemon().peers.get("a").active()
+
+	// Let at least 2 promotion attempts reach b's handleHello + attachInbound
+	// and then lose the hello response on the wire.
+	waitFor(t, 3*time.Second, "hello responses dropped after receiver attachInbound", func() bool {
+		return dd.dropped.Load() >= 2
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	if origA.Err() != nil || a.daemon().peers.get("b").active() != origA {
+		t.Fatalf("healthy overlay destroyed on dialer after lost hello reply: err=%v active=%v", origA.Err(), a.daemon().peers.get("b").active())
+	}
+	if origB.Err() != nil || b.daemon().peers.get("a").active() != origB {
+		t.Fatalf("healthy overlay destroyed on receiver after lost hello reply: err=%v active=%v", origB.Err(), b.daemon().peers.get("a").active())
+	}
+	if dd.tsDials.Load() != 1 {
+		t.Fatalf("overlay redialed %d times, want 1", dd.tsDials.Load())
+	}
+	if drops := a.daemon().peers.get("b").nodeState().Link.DropsToday; drops != 0 {
+		t.Fatalf("DropsToday = %d, want 0", drops)
+	}
+
+	// Verify real remote work still runs seamlessly over the intact overlay.
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(10 * time.Second)
+	defer cancel()
+	res, err := runCLI(ctx, a.sock(), shSpec(ws, "echo still-alive"), cliOpts{})
+	if err != nil || res.exit == nil || res.exit.Code != 0 || strings.TrimSpace(res.out()) != "still-alive" {
+		t.Fatalf("remote job failed on intact overlay: err=%v exit=%+v out=%q", err, res.exit, res.out())
+	}
+
+	// Once hello responses get through, promotion completes cleanly on both sides.
+	dd.dropReply.Store(false)
+	waitFor(t, 3*time.Second, "promoted to direct LAN 10.77.0.2:22", func() bool {
+		sa := a.daemon().peers.get("b").active()
+		sb := b.daemon().peers.get("a").active()
+		return sa != nil && sa.RemoteAddr() == "10.77.0.2:22" && sb != nil && sb != origB
+	})
+	waitFor(t, 3*time.Second, "old overlay session retired cleanly", func() bool {
+		return origA.Err() != nil
+	})
+	if drops := a.daemon().peers.get("b").nodeState().Link.DropsToday; drops != 0 {
+		t.Fatalf("DropsToday = %d after clean promotion, want 0", drops)
+	}
+}
+
+type blockingPromoteDialer struct {
+	inner       PeerDialer
+	dialEntered chan struct{}
+	unblockDial chan struct{}
+	blockOnce   sync.Once
+}
+
+func (d *blockingPromoteDialer) Dial(ctx context.Context, p PeerConfig) (transport.Session, error) {
+	wantLAN := len(p.Addresses) == 1 && p.Addresses[0] == "10.77.0.2:22"
+	if wantLAN {
+		d.blockOnce.Do(func() {
+			close(d.dialEntered)
+			select {
+			case <-d.unblockDial:
+			case <-ctx.Done():
+			}
+		})
+		s, err := d.inner.Dial(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return addrSess{Session: s, addr: "10.77.0.2:22"}, nil
+	}
+	s, err := d.inner.Dial(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return addrSess{Session: s, addr: "100.90.84.115:22"}, nil
+}
+
+type blockingScanner struct {
+	workspace.Scanner
+	entered chan struct{}
+	unblock chan struct{}
+	once    sync.Once
+}
+
+func (s *blockingScanner) Scan(ctx context.Context, ws proto.Workspace, inc, exc []string) (*proto.Manifest, error) {
+	s.once.Do(func() {
+		close(s.entered)
+		select {
+		case <-s.unblock:
+		case <-ctx.Done():
+		}
+	})
+	return s.Scanner.Scan(ctx, ws, inc, exc)
+}
+
+// Review Round-2 BLOCK 2: a job that acquires the existing session during a
+// blocked promotion dial and is still scanning its workspace (before job.admit
+// reaches the target) must NOT have its session retired under it; it completes
+// cleanly without link-drop notices and the old session retires once it finishes.
+func TestFastLinkPromotionDoesNotInterruptJobStartedDuringBlockedDial(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	a.prober.info.StartedAt = time.Now().Add(-time.Hour).UTC()
+	b.prober.info.StartedAt = time.Now().Add(-time.Hour).UTC()
+	a.place = preferRemote("b")
+	var lanUp atomic.Bool
+	a.timing.FastLinkProbe = 25 * time.Millisecond
+	a.fastLinkProbe = func(_ context.Context, addr string) bool {
+		return addr == "10.77.0.2:22" && lanUp.Load()
+	}
+	bd := &blockingPromoteDialer{
+		inner:       memDialer{c.net, "a"},
+		dialEntered: make(chan struct{}),
+		unblockDial: make(chan struct{}),
+	}
+	a.dialer = bd
+	bs := &blockingScanner{
+		Scanner: a.scanner,
+		entered: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	a.realScan = bs
+	a.peers.set([]PeerConfig{{
+		Name: "b", ID: "b-id",
+		Addresses: []string{"10.77.0.2:22", "100.90.84.115:22"},
+		Direction: "outbound",
+	}})
+	b.peers.set([]PeerConfig{{Name: "a", ID: "a-id", Addresses: []string{"mem"}, Direction: "inbound"}})
+	b.start()
+	a.start()
+
+	waitFor(t, 3*time.Second, "initial overlay link", func() bool {
+		sa := a.daemon().peers.get("b").active()
+		sb := b.daemon().peers.get("a").active()
+		return sa != nil && sa.RemoteAddr() == "100.90.84.115:22" && sb != nil
+	})
+	origA := a.daemon().peers.get("b").active()
+	origB := b.daemon().peers.get("a").active()
+
+	// Trigger promotion and wait until connectLoop is past the idle check and
+	// blocked inside direct Dial.
+	lanUp.Store(true)
+	select {
+	case <-bd.dialEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("promotion dial did not start")
+	}
+
+	// Start a real remote job while promotion is blocked in Dial. It borrows
+	// origA and blocks inside workspace Scan before job.admit reaches b.
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(15 * time.Second)
+	defer cancel()
+	type jobOut struct {
+		res *cliResult
+		err error
+	}
+	doneCh := make(chan jobOut, 1)
+	go func() {
+		res, err := runCLI(ctx, a.sock(), shSpec(ws, "sleep 0.2 && echo finished-on-old"), cliOpts{})
+		doneCh <- jobOut{res: res, err: err}
+	}()
+
+	select {
+	case <-bs.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("job did not enter workspace scan")
+	}
+
+	// Unblock promotion while the job is still scanning (zero reservations on b).
+	close(bd.unblockDial)
+	waitFor(t, 3*time.Second, "promotion swapped active session to direct LAN", func() bool {
+		sa := a.daemon().peers.get("b").active()
+		return sa != nil && sa.RemoteAddr() == "10.77.0.2:22"
+	})
+
+	// Wait past the retirement quiesce period while the job is still scanning:
+	// origA and origB MUST stay open for the in-flight job!
+	time.Sleep(250 * time.Millisecond)
+	if origA.Err() != nil || origB.Err() != nil {
+		close(bs.unblock)
+		t.Fatalf("old session closed while in-flight job was still scanning: origA=%v origB=%v", origA.Err(), origB.Err())
+	}
+
+	// Let workspace scan finish and verify the job runs to exit 0 cleanly with
+	// zero link-drop notices.
+	close(bs.unblock)
+	got := <-doneCh
+	if got.err != nil || got.res.exit == nil || got.res.exit.Code != 0 || strings.TrimSpace(got.res.out()) != "finished-on-old" {
+		t.Fatalf("in-flight job failed across promotion: err=%v exit=%+v out=%q", got.err, got.res.exit, got.res.out())
+	}
+	for _, n := range got.res.notices {
+		if strings.Contains(n.Message, "dropped") || strings.Contains(n.Message, "reattached") {
+			t.Fatalf("unexpected link-drop notice during promotion: %+v", n)
+		}
+	}
+
+	// Once the job ends, origA must retire cleanly and the peer stays on 10.77.0.2:22.
+	waitFor(t, 3*time.Second, "old session retired after job completion", func() bool {
+		return origA.Err() != nil
+	})
+	if cur := a.daemon().peers.get("b").active(); cur == nil || cur.RemoteAddr() != "10.77.0.2:22" {
+		t.Fatalf("expected active direct LAN session after retirement, got %v", cur)
+	}
+	if drops := a.daemon().peers.get("b").nodeState().Link.DropsToday; drops != 0 {
+		t.Fatalf("DropsToday = %d, want 0", drops)
 	}
 }

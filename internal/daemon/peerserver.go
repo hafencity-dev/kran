@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -26,9 +27,21 @@ type peerSession struct {
 	mu      sync.Mutex
 	remote  string
 	inbound bool
+	// confirmed is set once an inbound session has been installed as p.in
+	// (immediately on initial/restart hello, or on the first post-hello stream
+	// for same-run replacement sessions such as fast-link promotion).
+	confirmed atomic.Bool
+	helloCh   chan struct{}
+	helloOnce sync.Once
 	// bound is the name the peer's key was linked as, from the forced
 	// command ("" for links made by an older kran).
 	bound string
+}
+
+func (ps *peerSession) finishHello() {
+	if ps.helloCh != nil {
+		ps.helloOnce.Do(func() { close(ps.helloCh) })
+	}
 }
 
 func (ps *peerSession) name() string {
@@ -63,7 +76,8 @@ func (d *Daemon) ServePeerConn(c net.Conn) {
 	}
 	untrack := d.trackSession(s)
 	defer untrack()
-	ps := &peerSession{s: s, inbound: true, bound: bound}
+	ps := &peerSession{s: s, inbound: true, bound: bound, helloCh: make(chan struct{})}
+	defer ps.finishHello()
 	d.acceptStreams(ps)
 }
 
@@ -105,6 +119,23 @@ func (d *Daemon) servePeerStream(ps *peerSession, c net.Conn) {
 	if req.Method != proto.PeerHello && ps.name() == "" {
 		pc.fail(codeHelloFirst, "send hello first")
 		return
+	}
+	if req.Method != proto.PeerHello && ps.inbound && !ps.confirmed.Load() {
+		if ps.helloCh != nil {
+			select {
+			case <-ps.helloCh:
+			case <-ps.s.Done():
+				return
+			}
+		}
+		if !ps.confirmed.Load() {
+			d.peers.confirmInbound(ps.name(), ps.s)
+			ps.confirmed.Store(true)
+		}
+	}
+	if req.Method != proto.PeerMetricsSubscribe {
+		endRPC := d.beginSessionRPC(ps.s)
+		defer endRPC()
 	}
 	if req.JobID != "" && !validID(req.JobID) {
 		pc.fail(codeBadRequest, "invalid job id")
@@ -198,13 +229,18 @@ func (d *Daemon) handleHello(ps *peerSession, pc *peerConn, req rawPeerRequest) 
 		ps.remote = name
 	}
 	ps.mu.Unlock()
+	if first && ps.inbound {
+		defer ps.finishHello()
+	}
 	if err := pc.respond(d.helloBody()); err != nil {
 		return
 	}
 	if first && ps.inbound {
 		d.logf("peer: %s connected", name)
 		d.peers.setHelloLease(name, h.Node.LeaseTTLSeconds)
-		d.peers.attachInbound(name, ps.s, h.Node.StartedAt)
+		if d.peers.attachInbound(name, ps.s, h.Node.StartedAt) {
+			ps.confirmed.Store(true)
+		}
 	}
 }
 

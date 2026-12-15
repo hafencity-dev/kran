@@ -318,14 +318,15 @@ func TestSetManyWritesAllPairsAtomically(t *testing.T) {
 		t.Fatalf("Get(b) after update = (%q, %v, %v), want 22", got, ok, err)
 	}
 	// Inject a failing statement mid-batch and confirm the entire transaction rolls back.
-	if _, err := st.DB().Exec(`CREATE TRIGGER fail_bad_kv BEFORE INSERT ON kv WHEN NEW.key = 'bad' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
+	// SetMany sorts keys deterministically so "aaa_rolled_back" always inserts before "zzz_bad" fails.
+	if _, err := st.DB().Exec(`CREATE TRIGGER fail_bad_kv BEFORE INSERT ON kv WHEN NEW.key = 'zzz_bad' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetMany(ctx, map[string]string{"rolled_back": "should_not_exist", "bad": "boom"}); err == nil {
+	if err := b.SetMany(ctx, map[string]string{"aaa_rolled_back": "should_not_exist", "zzz_bad": "boom"}); err == nil {
 		t.Fatal("SetMany succeeded despite trigger failure")
 	}
-	if got, ok, err := st.Get(ctx, "rolled_back"); ok || err != nil {
-		t.Fatalf("SetMany did not roll back: Get(rolled_back) = (%q, %v, %v)", got, ok, err)
+	if got, ok, err := st.Get(ctx, "aaa_rolled_back"); ok || err != nil {
+		t.Fatalf("SetMany did not roll back: Get(aaa_rolled_back) = (%q, %v, %v)", got, ok, err)
 	}
 }
 

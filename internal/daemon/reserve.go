@@ -313,15 +313,19 @@ func (d *Daemon) setReserve(ctx context.Context, name string, b reserveBody, thr
 		defer cancel()
 		return peerOneShot(actx, sess, proto.PeerNodeReserve, "", b, &res)
 	}
-	sess, err := d.peers.session(name)
+	sess, release, err := d.peers.borrowSession(name)
 	if err == nil {
 		err = ask(sess)
+		release()
 	}
 	if sess != nil && err != nil && peerCode(err) == "" {
 		// The link, not the peer's answer: once more on a fresh session.
 		wctx, cancel := context.WithTimeout(ctx, drainRetryWait)
-		if s2, werr := d.peers.waitSession(wctx, name); werr == nil && s2 != sess {
-			err = ask(s2)
+		if s2, rel2, werr := d.peers.borrowWaitSession(wctx, name); werr == nil {
+			if s2 != sess {
+				err = ask(s2)
+			}
+			rel2()
 		}
 		cancel()
 	}
@@ -355,8 +359,9 @@ func (d *Daemon) setReserve(ctx context.Context, name string, b reserveBody, thr
 // peer via (SPEC §6.10, §6.13).
 func (d *Daemon) reserveThrough(ctx context.Context, name, via string, b reserveBody) (proto.ReserveResult, error) {
 	var res proto.ReserveResult
-	sess, err := d.peers.session(via)
+	sess, release, err := d.peers.borrowSession(via)
 	if err == nil {
+		defer release()
 		mb := b
 		mb.Node = name
 		actx, cancel := context.WithTimeout(ctx, drainAskTimeout+10*time.Second)
