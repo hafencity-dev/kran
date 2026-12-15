@@ -134,7 +134,10 @@ func (d *Daemon) servePeerStream(ps *peerSession, c net.Conn) {
 		}
 	}
 	if req.Method != proto.PeerMetricsSubscribe {
-		endRPC := d.beginSessionRPC(ps.s)
+		endRPC, ok := d.tryBeginSessionRPC(ps.s)
+		if !ok {
+			return
+		}
 		defer endRPC()
 	}
 	if req.JobID != "" && !validID(req.JobID) {

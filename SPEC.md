@@ -112,6 +112,27 @@ targets linux/darwin × arm64/amd64.
   other direction's session closes that older session at once: after a
   reboot that took the network down before the daemon, it would otherwise
   look alive until the keepalive gives up.
+* **Direct-LAN priority and live link promotion**: configured peer
+  addresses are ranked by locality tier (direct private/point-to-point LAN
+  addresses ahead of overlay/VPN such as Tailscale `100.64.0.0/10` /
+  `fd7a:115c:a1e0::/48`, public IPs, and hostnames), keeping the last
+  remembered winner first within its own tier. While connected on a
+  non-direct address to a peer whose existing session hello advertised
+  `confirm_promotion` (additive `omitempty`), the dialer probes reachable
+  direct-LAN addresses every 2 minutes when idle, validates a candidate
+  (`Dial` + `hello`) before swapping `p.out`, and retires the replaced
+  session only after a brief quiesce window and once all local borrowers,
+  target reservations/jobs, and active non-subscribe server RPCs on that
+  session drain to zero (atomically sealing the retiring session against new
+  server RPCs before closing, with no hard cutoff). On the receiving peer,
+  same-run replacement inbound sessions stay pending until the dialer sends
+  its first post-hello stream so a lost or timed-out `hello` reply never
+  disturbs the healthy existing session. If a session closes during a local
+  workspace scan or mid-admission (transport error without a peer error
+  code) while a replacement session is already active, `runRemote` switches
+  to or transparently retries `job.admit` once on the replacement session.
+  `StreamSilence` closes only the job stream's own backing session, never a
+  promoted replacement.
 * **Reconnects**: exponential backoff with jitter from 1 s, capped at
   20 s; it starts over when the peer dials in or this machine's
   addresses change. A job waiting for the peer may retry sooner, but never

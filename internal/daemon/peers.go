@@ -45,6 +45,9 @@ type peer struct {
 
 	// pushMu orders push's snapshot and its reading by the node watch.
 	pushMu sync.Mutex
+	// subApplyMu serializes applying metrics/live updates from subscribe so a
+	// superseded subscriber goroutine can never overwrite newer live job usage.
+	subApplyMu sync.Mutex
 	// snap: tests replace the snapshot (nil: nodeState).
 	snap func() proto.NodeState
 
@@ -1046,27 +1049,16 @@ func (d *Daemon) peerIdleForPromote(name string) bool {
 	return true
 }
 
-// sessionHasTargetWork reports whether any active target reservation or job
-// belongs to s.
-func (d *Daemon) sessionHasTargetWork(s transport.Session) bool {
-	d.target.mu.Lock()
-	defer d.target.mu.Unlock()
-	for _, j := range d.target.jobs {
-		if !j.ended && j.sess == s {
-			return true
-		}
-	}
-	return false
-}
-
 // retireSession closes an already-replaced outbound peer session once every
 // active local borrower, target job/reservation, and non-subscribe server RPC
-// on s has finished. It imposes no hard cutoff so long-running jobs or slow
-// workspace scans that already acquired s complete undisturbed.
+// on s has finished. It atomically seals s against new server RPCs before
+// closing and imposes no hard cutoff so long-running jobs or slow workspace
+// scans that already acquired s complete undisturbed.
 func (p *peer) retireSession(s transport.Session, untrack func()) {
 	d := p.m.d
 	defer func() {
 		s.Close()
+		d.clearRetiringSession(s)
 		if untrack != nil {
 			untrack()
 		}
@@ -1105,7 +1097,7 @@ func (p *peer) retireSession(s transport.Session, untrack func()) {
 			}
 		}
 		p.mu.Unlock()
-		if uses == 0 && !d.sessionHasTargetWork(s) && !d.sessionHasActiveRPC(s) {
+		if uses == 0 && d.trySealSessionForRetire(s) {
 			return
 		}
 		if waitCh != nil {
@@ -1307,9 +1299,11 @@ func (p *peer) subscribe(s transport.Session, gen uint64) {
 			if err := pc.readJSON(&st); err != nil {
 				break
 			}
+			p.subApplyMu.Lock()
 			p.mu.Lock()
 			if p.subGen != gen || p.activeLocked() != s {
 				p.mu.Unlock()
+				p.subApplyMu.Unlock()
 				break
 			}
 			p.st = st
@@ -1319,6 +1313,7 @@ func (p *peer) subscribe(s transport.Session, gen uint64) {
 			p.push(false)
 			d.history.add(p.cfg.Name, st.Metrics)
 			d.applyRemoteLive(p.cfg.Name, st.Allocs)
+			p.subApplyMu.Unlock()
 		}
 		stop()
 		pc.Close()

@@ -266,10 +266,11 @@ type Daemon struct {
 	stopping atomic.Bool // graceful shutdown in progress: CLI drops are not cancels
 	wg       sync.WaitGroup
 
-	connMu   sync.Mutex
-	conns    map[net.Conn]struct{} // hijacked run sessions and peer conns
-	sessions map[transport.Session]struct{}
-	sessRPCs map[transport.Session]int // active non-subscribe server RPCs per session
+	connMu       sync.Mutex
+	conns        map[net.Conn]struct{} // hijacked run sessions and peer conns
+	sessions     map[transport.Session]struct{}
+	sessRPCs     map[transport.Session]int  // active non-subscribe server RPCs per session
+	retiringSess map[transport.Session]bool // sessions sealed for retirement (no new RPCs admitted)
 
 	infoMu   sync.Mutex
 	info     proto.NodeInfo
@@ -330,10 +331,11 @@ func New(deps Deps) (*Daemon, error) {
 		t:        deps.Timing,
 		now:      deps.Now,
 		logf:     deps.Logf,
-		conns:    map[net.Conn]struct{}{},
-		sessions: map[transport.Session]struct{}{},
-		sessRPCs: map[transport.Session]int{},
-		stopReq:  make(chan struct{}),
+		conns:        map[net.Conn]struct{}{},
+		sessions:     map[transport.Session]struct{}{},
+		sessRPCs:     map[transport.Session]int{},
+		retiringSess: map[transport.Session]bool{},
+		stopReq:      make(chan struct{}),
 	}
 	if d.cfg.Accept.RootlessEngine {
 		// Opted in, not read yet: shown and waited for, never placed on.
@@ -540,12 +542,20 @@ func (d *Daemon) trackSession(s transport.Session) func() {
 	return func() {
 		d.connMu.Lock()
 		delete(d.sessions, s)
+		delete(d.retiringSess, s)
 		d.connMu.Unlock()
 	}
 }
 
-func (d *Daemon) beginSessionRPC(s transport.Session) func() {
+// tryBeginSessionRPC admits a non-subscribe server RPC on s unless s has been
+// sealed for retirement or is already closed. Paired with
+// trySealSessionForRetire under lock order d.target.mu -> d.connMu.
+func (d *Daemon) tryBeginSessionRPC(s transport.Session) (func(), bool) {
 	d.connMu.Lock()
+	if s.Err() != nil || d.retiringSess[s] {
+		d.connMu.Unlock()
+		return nil, false
+	}
 	d.sessRPCs[s]++
 	d.connMu.Unlock()
 	return func() {
@@ -556,13 +566,34 @@ func (d *Daemon) beginSessionRPC(s transport.Session) func() {
 			d.sessRPCs[s] = n - 1
 		}
 		d.connMu.Unlock()
-	}
+	}, true
 }
 
-func (d *Daemon) sessionHasActiveRPC(s transport.Session) bool {
+// trySealSessionForRetire atomically verifies (under d.target.mu -> d.connMu)
+// that s has neither active target reservations/jobs nor in-flight server RPCs.
+// When both are zero, it permanently marks s in d.retiringSess before releasing
+// either lock, so no new job.admit can succeed on s before s.Close() runs.
+func (d *Daemon) trySealSessionForRetire(s transport.Session) bool {
+	d.target.mu.Lock()
+	defer d.target.mu.Unlock()
+	for _, j := range d.target.jobs {
+		if !j.ended && j.sess == s {
+			return false
+		}
+	}
 	d.connMu.Lock()
 	defer d.connMu.Unlock()
-	return d.sessRPCs[s] > 0
+	if d.sessRPCs[s] > 0 {
+		return false
+	}
+	d.retiringSess[s] = true
+	return true
+}
+
+func (d *Daemon) clearRetiringSession(s transport.Session) {
+	d.connMu.Lock()
+	delete(d.retiringSess, s)
+	d.connMu.Unlock()
 }
 
 func (d *Daemon) clientAlive(pid int) bool { return d.deps.ClientAlive(pid) }

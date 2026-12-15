@@ -1292,3 +1292,58 @@ func TestFastLinkPromotionSkippedForOlderPeerWithoutConfirmPromotion(t *testing.
 		t.Fatalf("overlay to older peer disturbed: cur=%v err=%v", cur, origA.Err())
 	}
 }
+
+// Review Round-4 BLOCK 1: trySealSessionForRetire and tryBeginSessionRPC must
+// linearize retirement against concurrent admission/reservation creation so a
+// session can NEVER be sealed while an RPC is in flight or after a reservation
+// is recorded, and no new RPC can begin once sealed.
+func TestTrySealSessionForRetireLinearizesWithConcurrentRPCAndReservation(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	b.start()
+	a.start()
+	c.waitOnline("a", "b")
+
+	d := a.daemon()
+	s := d.peers.get("b").active()
+	if s == nil {
+		t.Fatal("expected active session")
+	}
+
+	// 1. Active RPC prevents sealing.
+	endRPC, ok := d.tryBeginSessionRPC(s)
+	if !ok {
+		t.Fatal("tryBeginSessionRPC failed on healthy session")
+	}
+	if d.trySealSessionForRetire(s) {
+		t.Fatal("trySealSessionForRetire succeeded while RPC was in flight")
+	}
+
+	// 2. Reservation created during that RPC still prevents sealing after RPC ends.
+	d.target.mu.Lock()
+	d.target.jobs["0jsealtest"] = &tjob{ID: "0jsealtest", Origin: "b", sess: s}
+	d.target.mu.Unlock()
+	endRPC()
+	if d.trySealSessionForRetire(s) {
+		t.Fatal("trySealSessionForRetire succeeded while active target reservation existed")
+	}
+	// New RPCs (e.g. slot.acquire for that reservation) must still be admitted!
+	endRPC2, ok := d.tryBeginSessionRPC(s)
+	if !ok {
+		t.Fatal("tryBeginSessionRPC rejected RPC for active reservation after unsealed check")
+	}
+	endRPC2()
+
+	// 3. Once reservation ends and zero RPCs are active, sealing succeeds and
+	//    permanently rejects subsequent RPCs on that retiring session.
+	d.target.mu.Lock()
+	delete(d.target.jobs, "0jsealtest")
+	d.target.mu.Unlock()
+	if !d.trySealSessionForRetire(s) {
+		t.Fatal("trySealSessionForRetire failed when session was idle")
+	}
+	if _, ok := d.tryBeginSessionRPC(s); ok {
+		t.Fatal("tryBeginSessionRPC admitted RPC after session was sealed for retirement")
+	}
+	d.clearRetiringSession(s)
+}
