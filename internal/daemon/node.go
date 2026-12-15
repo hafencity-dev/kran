@@ -542,7 +542,6 @@ func (d *Daemon) trackSession(s transport.Session) func() {
 	return func() {
 		d.connMu.Lock()
 		delete(d.sessions, s)
-		delete(d.retiringSess, s)
 		d.connMu.Unlock()
 	}
 }

@@ -1347,3 +1347,121 @@ func TestTrySealSessionForRetireLinearizesWithConcurrentRPCAndReservation(t *tes
 	}
 	d.clearRetiringSession(s)
 }
+
+// delayedDoneSess wraps a Session so Close() returns immediately while Done()
+// stays open and Err() returns nil until releaseDone is closed (reproducing
+// transport.session's asynchronous watch() close).
+type delayedDoneSess struct {
+	transport.Session
+	done        chan struct{}
+	closed      chan struct{}
+	closeOnce   sync.Once
+	releaseDone chan struct{}
+	errMu       sync.Mutex
+	err         error
+}
+
+func newDelayedDoneSess(inner transport.Session) *delayedDoneSess {
+	return &delayedDoneSess{
+		Session:     inner,
+		done:        make(chan struct{}),
+		closed:      make(chan struct{}),
+		releaseDone: make(chan struct{}),
+	}
+}
+
+func (s *delayedDoneSess) Close() error {
+	s.closeOnce.Do(func() {
+		close(s.closed)
+		go func() {
+			<-s.releaseDone
+			s.errMu.Lock()
+			s.err = errors.New("session closed")
+			s.errMu.Unlock()
+			close(s.done)
+		}()
+	})
+	return nil
+}
+
+func (s *delayedDoneSess) Done() <-chan struct{} { return s.done }
+func (s *delayedDoneSess) Err() error {
+	s.errMu.Lock()
+	defer s.errMu.Unlock()
+	return s.err
+}
+
+// Review Round-5 BLOCK: retireSession must keep d.retiringSess[s] sealed (and
+// defer untrack) until <-s.Done() completes, so a stream resuming between
+// Close() returning and transport.session's async watch() closing Done() cannot
+// slip past tryBeginSessionRPC with s.Err() == nil.
+func TestRetireSessionKeepsSealUntilDoneCloses(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	b.start()
+	a.start()
+	c.waitOnline("a", "b")
+
+	d := a.daemon()
+	p := d.peers.get("b")
+	realSess := p.active()
+	if realSess == nil {
+		t.Fatal("expected active session")
+	}
+	ds := newDelayedDoneSess(realSess)
+	untracked := make(chan struct{})
+	untrack := d.trackSession(ds)
+	retired := make(chan struct{})
+	go func() {
+		p.retireSession(ds, func() {
+			untrack()
+			close(untracked)
+		})
+		close(retired)
+	}()
+
+	// Wait until retireSession seals ds and calls ds.Close().
+	select {
+	case <-ds.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retireSession did not close delayed session")
+	}
+	time.Sleep(40 * time.Millisecond)
+
+	// ds.Close() has returned, but ds.Done() has NOT closed yet and ds.Err() is nil.
+	if ds.Err() != nil {
+		t.Fatalf("expected ds.Err() == nil before releaseDone, got %v", ds.Err())
+	}
+	if _, ok := d.tryBeginSessionRPC(ds); ok {
+		close(ds.releaseDone)
+		t.Fatal("tryBeginSessionRPC admitted RPC between Close() and Done()")
+	}
+	select {
+	case <-untracked:
+		close(ds.releaseDone)
+		t.Fatal("untrack ran before Done() closed")
+	default:
+	}
+
+	// Once Done() closes, ds.Err() is non-nil, seal clears, and untrack runs.
+	close(ds.releaseDone)
+	select {
+	case <-retired:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retireSession did not finish after Done() closed")
+	}
+	select {
+	case <-untracked:
+	default:
+		t.Fatal("expected untrack to run after Done() closed")
+	}
+	if _, ok := d.tryBeginSessionRPC(ds); ok {
+		t.Fatal("tryBeginSessionRPC admitted RPC after Done() closed")
+	}
+	d.connMu.Lock()
+	stillSealed := d.retiringSess[ds]
+	d.connMu.Unlock()
+	if stillSealed {
+		t.Fatal("retiringSess entry leaked after Done() closed")
+	}
+}

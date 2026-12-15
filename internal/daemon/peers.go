@@ -1058,6 +1058,7 @@ func (p *peer) retireSession(s transport.Session, untrack func()) {
 	d := p.m.d
 	defer func() {
 		s.Close()
+		<-s.Done()
 		d.clearRetiringSession(s)
 		if untrack != nil {
 			untrack()
