@@ -124,11 +124,13 @@ var scoreSetting = regexp.MustCompile(`OOMScoreAdjust=\s*[-+0-9]`)
 func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
-	var flagAt, callers, apiAt, envAt, raiseAt, updateAt []string
+	var flagAt, callers, apiAt, envAt, raiseAt, updateAt, apiUpdateAt []string
 	raiser := filepath.Join("internal", "oomscore", "oomscore_linux.go") + ":Raise"
-	// The CPU share's ceilings (cpushare.go) are the one `docker update`,
-	// and it names --cpus alone: no kill-order setting.
+	// The CPU share's ceilings (cpushare.go / dockerapi.go) are the one
+	// container update (CLI fallback `--cpus` and Engine API `NanoCpus` alone):
+	// no kill-order setting.
 	shareUpdater := filepath.Join("internal", "execenv", "cpushare.go") + ":cpuUpdate"
+	shareAPIUpdater := filepath.Join("internal", "execenv", "dockerapi.go") + ":updateCPUs"
 	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -175,6 +177,10 @@ func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 					case v == "KRAN_INIT_OOM_SCORE":
 						envAt = append(envAt, rel+":"+fn)
 					case strings.Contains(v, "/update"):
+						if rel+":"+fn == shareAPIUpdater && v == "/update" && onlyNanoCPUsAPI(fd) {
+							apiUpdateAt = append(apiUpdateAt, rel+":"+fn)
+							return true
+						}
 						t.Errorf("%s: %s calls Docker's update API: %q", fset.Position(x.Pos()), fn, v)
 					}
 				case *ast.Ident:
@@ -212,6 +218,9 @@ func TestOOMScoreOnlyAtCreateGuard(t *testing.T) {
 	}
 	if len(updateAt) == 0 {
 		t.Errorf("no docker update --cpus in %s: the guard no longer sees the CPU share", shareUpdater)
+	}
+	if len(apiUpdateAt) != 1 {
+		t.Errorf("expected exactly 1 NanoCpus-only /update call in %s, got %q", shareAPIUpdater, apiUpdateAt)
 	}
 	if want := []string{filepath.Join("internal", "execenv", "container.go") + ":ctrLimitArgs"}; !reflect.DeepEqual(flagAt, want) {
 		t.Errorf("--oom-score-adj appears at %q, want only %q", flagAt, want)
@@ -758,4 +767,51 @@ func onlyCPUs(call *ast.CallExpr) bool {
 		}
 	}
 	return true
+}
+
+// onlyNanoCPUsAPI reports whether fd posts to Docker's /update API with a
+// struct literal containing only a single NanoCpus field (no kill-order or
+// memory fields).
+func onlyNanoCPUsAPI(fd *ast.FuncDecl) bool {
+	if fd == nil {
+		return false
+	}
+	var posts int
+	ok := true
+	ast.Inspect(fd, func(n ast.Node) bool {
+		call, isCall := n.(*ast.CallExpr)
+		if !isCall {
+			return true
+		}
+		sel, isSel := call.Fun.(*ast.SelectorExpr)
+		if !isSel || sel.Sel.Name != "postJSON" {
+			return true
+		}
+		posts++
+		if len(call.Args) != 3 {
+			ok = false
+			return false
+		}
+		cl, isLit := call.Args[2].(*ast.CompositeLit)
+		if !isLit {
+			ok = false
+			return false
+		}
+		st, isStruct := cl.Type.(*ast.StructType)
+		if !isStruct || st.Fields == nil || len(st.Fields.List) != 1 {
+			ok = false
+			return false
+		}
+		f := st.Fields.List[0]
+		if len(f.Names) != 1 || f.Names[0].Name != "NanoCpus" {
+			ok = false
+			return false
+		}
+		if f.Tag == nil || f.Tag.Value != "`json:\"NanoCpus\"`" {
+			ok = false
+			return false
+		}
+		return true
+	})
+	return posts == 1 && ok
 }
