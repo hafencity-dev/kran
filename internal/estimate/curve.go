@@ -189,8 +189,13 @@ func (e *estimator) MemoryEvicted(job *proto.Job) {
 	e.mu.Lock()
 	cg := e.curveGroupLocked(curveIDOf(&job.Spec, jobCPUs(job)))
 	cg.Evicted = e.now().Unix()
+	canPersist := e.st != nil && !e.closed
+	if canPersist {
+		e.obsWG.Add(1)
+	}
 	e.mu.Unlock()
-	if e.st != nil {
+	if canPersist {
+		defer e.obsWG.Done()
 		ctx, cancel := storeCtx()
 		defer cancel()
 		e.flushKV(ctx)

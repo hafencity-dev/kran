@@ -407,11 +407,14 @@ func (m *manager) shareRebalanceFrom(ctx context.Context, tick bool) {
 		return changes[i].id < changes[j].id
 	})
 	pending := false
+	rebalanceSurvivors := false
 	var done, failed []string
 	for _, c := range changes {
 		if err := m.cpuUpdate(ctx, c.id, c.to); err != nil {
 			// Check whether the job already ended while cpuUpdate ran: never
-			// re-insert an exited job into applied or keep retrying it.
+			// re-insert an exited job into applied or keep retrying it, and
+			// trigger a fresh pass so surviving jobs reclaim its share even if
+			// shareLeave runs after applied[c.id] was deleted here.
 			m.share.mu.Lock()
 			active := m.shareJobActive(c.id)
 			if !active {
@@ -419,6 +422,7 @@ func (m *manager) shareRebalanceFrom(ctx context.Context, tick bool) {
 				delete(m.share.trackedAt, c.id)
 				delete(m.share.setupGone, c.id)
 				m.share.mu.Unlock()
+				rebalanceSurvivors = true
 				continue
 			}
 			// Still active (e.g. setup container ran while main container has
@@ -437,9 +441,16 @@ func (m *manager) shareRebalanceFrom(ctx context.Context, tick bool) {
 		m.share.mu.Lock()
 		if m.shareJobActive(c.id) {
 			m.share.applied[c.id] = c.to
+			if m.share.setupGone == nil {
+				m.share.setupGone = map[string]bool{}
+			}
+			m.share.setupGone[c.id] = true // its own container runs: setup has ended
 		}
 		m.share.mu.Unlock()
 		done = append(done, c.id+" "+strconv.FormatFloat(c.to, 'f', 2, 64))
+	}
+	if rebalanceSurvivors {
+		m.shareKick()
 	}
 	m.share.mu.Lock()
 	m.share.pending = pending || held
@@ -505,28 +516,18 @@ func (m *manager) cpuUpdate(ctx context.Context, id string, cpus float64) error 
 	m.share.mu.Lock()
 	gone := m.share.setupGone[id]
 	m.share.mu.Unlock()
-	var err error
 	if dk.api != nil {
 		// Direct Engine API over unix socket: ~1ms and zero CLI process forks.
 		if !gone {
 			_ = dk.api.updateCPUs(ctx, name+"-setup", cpus) // gone after its setup: not an error
 		}
-		err = dk.api.updateCPUs(ctx, name, cpus)
-	} else {
-		fig := strconv.FormatFloat(cpus, 'f', 2, 64)
-		if !gone {
-			dk.run(ctx, nil, "update", "--cpus", fig, name+"-setup") // gone after its setup: not an error
-		}
-		_, err = dk.run(ctx, nil, "update", "--cpus", fig, name)
+		return dk.api.updateCPUs(ctx, name, cpus)
 	}
-	if err == nil {
-		m.share.mu.Lock()
-		if m.share.setupGone == nil {
-			m.share.setupGone = map[string]bool{}
-		}
-		m.share.setupGone[id] = true // its own container runs: the setup has ended
-		m.share.mu.Unlock()
+	fig := strconv.FormatFloat(cpus, 'f', 2, 64)
+	if !gone {
+		dk.run(ctx, nil, "update", "--cpus", fig, name+"-setup") // gone after its setup: not an error
 	}
+	_, err := dk.run(ctx, nil, "update", "--cpus", fig, name)
 	return err
 }
 

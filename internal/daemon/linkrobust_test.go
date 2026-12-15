@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/hafencity-dev/kran/internal/client"
 	"github.com/hafencity-dev/kran/internal/proto"
+	"github.com/hafencity-dev/kran/internal/store"
 	"github.com/hafencity-dev/kran/internal/transport"
 )
 
@@ -426,5 +428,159 @@ func TestFastLinkPromotionSwitchesFromTailscaleToDirectLANWhenIdle(t *testing.T)
 	})
 	if drops := a.daemon().peers.get("b").nodeState().Link.DropsToday; drops != 0 {
 		t.Fatalf("intentional fast-link promotion counted %d drops, want 0", drops)
+	}
+}
+
+type brokenHelloSess struct {
+	transport.Session
+	addr string
+}
+
+func (s brokenHelloSess) RemoteAddr() string { return s.addr }
+func (s brokenHelloSess) Open(ctx context.Context) (net.Conn, error) {
+	return nil, errors.New("bridge hello stream failed")
+}
+
+type stagedPromoteDialer struct {
+	inner    PeerDialer
+	lanMode  atomic.Int32 // 0=tailscale, 1=dial fails (SSH/bridge), 2=hello fails, 3=direct succeeds
+	lanTries atomic.Int64
+	tsDials  atomic.Int64
+}
+
+func (d *stagedPromoteDialer) Dial(ctx context.Context, p PeerConfig) (transport.Session, error) {
+	wantLAN := len(p.Addresses) == 1 && p.Addresses[0] == "10.77.0.2:22"
+	if wantLAN {
+		d.lanTries.Add(1)
+		switch d.lanMode.Load() {
+		case 1:
+			return nil, errors.New("ssh handshake failed on stale private IP")
+		case 2:
+			s, err := d.inner.Dial(ctx, p)
+			if err != nil {
+				return nil, err
+			}
+			return brokenHelloSess{Session: s, addr: "10.77.0.2:22"}, nil
+		case 3:
+			s, err := d.inner.Dial(ctx, p)
+			if err != nil {
+				return nil, err
+			}
+			return addrSess{Session: s, addr: "10.77.0.2:22"}, nil
+		}
+	}
+	d.tsDials.Add(1)
+	s, err := d.inner.Dial(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return addrSess{Session: s, addr: "100.90.84.115:22"}, nil
+}
+
+// Review BLOCK 2: fast-link promotion must validate TCP + SSH + bridge + hello
+// on the direct candidate BEFORE touching the healthy overlay session.
+func TestFastLinkPromotionPreservesHealthyLinkOnDialOrHelloFailure(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	a.timing.FastLinkProbe = 30 * time.Millisecond
+	a.fastLinkProbe = func(_ context.Context, addr string) bool {
+		return addr == "10.77.0.2:22"
+	}
+	sd := &stagedPromoteDialer{inner: memDialer{c.net, "a"}}
+	sd.lanMode.Store(1) // TCP probe succeeds, SSH/bridge dial fails
+	a.dialer = sd
+	a.peers.set([]PeerConfig{{
+		Name: "b", ID: "b-id",
+		Addresses: []string{"10.77.0.2:22", "100.90.84.115:22"},
+		Direction: "outbound",
+	}})
+	b.peers.set([]PeerConfig{{Name: "a", ID: "a-id", Addresses: []string{"mem"}, Direction: "inbound"}})
+	b.start()
+	a.start()
+
+	waitFor(t, 3*time.Second, "initial Tailscale session", func() bool {
+		s := a.daemon().peers.get("b").active()
+		return s != nil && s.RemoteAddr() == "100.90.84.115:22"
+	})
+	origSess := a.daemon().peers.get("b").active()
+
+	// Phase 1: SSH/bridge fails on direct IP -> healthy Tailscale session stays untouched.
+	waitFor(t, 2*time.Second, "direct dial tried in mode 1", func() bool { return sd.lanTries.Load() >= 2 })
+	if cur := a.daemon().peers.get("b").active(); cur != origSess {
+		t.Fatalf("healthy overlay session replaced when direct dial failed")
+	}
+	if sd.tsDials.Load() != 1 {
+		t.Fatalf("overlay redialed %d times during failed direct dial, want 1", sd.tsDials.Load())
+	}
+
+	// Phase 2: Dial succeeds, hello fails -> healthy Tailscale session STILL untouched.
+	triesBefore := sd.lanTries.Load()
+	sd.lanMode.Store(2)
+	waitFor(t, 2*time.Second, "direct hello tried in mode 2", func() bool { return sd.lanTries.Load() >= triesBefore+2 })
+	if cur := a.daemon().peers.get("b").active(); cur != origSess {
+		t.Fatalf("healthy overlay session replaced when direct hello failed")
+	}
+
+	// Phase 3: Direct dial + hello succeed -> live swap to 10.77.0.2:22 with 0 drops.
+	sd.lanMode.Store(3)
+	waitFor(t, 3*time.Second, "promoted to validated direct LAN", func() bool {
+		s := a.daemon().peers.get("b").active()
+		return s != nil && s.RemoteAddr() == "10.77.0.2:22"
+	})
+	if drops := a.daemon().peers.get("b").nodeState().Link.DropsToday; drops != 0 {
+		t.Fatalf("DropsToday = %d after validated promotion, want 0", drops)
+	}
+}
+
+type slowPutStore struct {
+	store.Store
+	delay time.Duration
+	once  sync.Once
+}
+
+func (s *slowPutStore) PutJob(ctx context.Context, j *proto.Job) error {
+	s.once.Do(func() {
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+		}
+	})
+	return s.Store.PutJob(ctx, j)
+}
+
+// Review BLOCK 3: when job submission persistence blocks longer than the CLI's
+// initial silence timeout (client.RecvTimeout), pre-submit heartbeats keep the
+// run session alive so the CLI receives the job ID instead of timing out.
+func TestSubmitSendsHeartbeatsWhilePersistenceSlow(t *testing.T) {
+	origRecv := client.RecvTimeout
+	client.RecvTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { client.RecvTimeout = origRecv })
+
+	c := newCluster(t, "a")
+	a := c.nodes["a"]
+	a.timing.Heartbeat = 40 * time.Millisecond
+	a.customStore = &slowPutStore{Store: a.store, delay: 450 * time.Millisecond}
+	a.start()
+
+	ws := workspaceDir(t, map[string]string{"f": "x"})
+	ctx, cancel := testContext(10 * time.Second)
+	defer cancel()
+	var heartbeats int
+	res, err := runCLI(ctx, a.sock(), shSpec(ws, "echo ok"), cliOpts{
+		hook: func(_ client.RunSession, ft proto.FrameType, _ []byte, r *cliResult) error {
+			if ft == proto.FrameHeartbeat && r.jobID == "" {
+				heartbeats++
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("runCLI timed out or failed during slow submit persistence: %v", err)
+	}
+	if heartbeats == 0 {
+		t.Fatal("expected at least one pre-submit heartbeat before job ID arrived")
+	}
+	if res.exit == nil || res.exit.Code != 0 || strings.TrimSpace(res.out()) != "ok" {
+		t.Fatalf("unexpected result: exit=%+v out=%q", res.exit, res.out())
 	}
 }

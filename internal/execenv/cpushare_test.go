@@ -423,6 +423,11 @@ func TestDockerAPIUpdateCPUsUsesHTTPPostNanoCpus(t *testing.T) {
 	if !isNotFound(err) {
 		t.Fatalf("404 err = %v, want isNotFound=true", err)
 	}
+	for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		if err := api.updateCPUs(context.Background(), "kran-job-abc", bad); err == nil {
+			t.Errorf("updateCPUs(%v) succeeded, want error", bad)
+		}
+	}
 }
 
 func TestShareStartup404SuppressesSpamAndExitedJobNotReinserted(t *testing.T) {
@@ -469,14 +474,16 @@ func TestShareStartup404SuppressesSpamAndExitedJobNotReinserted(t *testing.T) {
 		t.Fatalf("expected 'not set yet' log after startup grace, got logs=%v", logs)
 	}
 
-	// If job "a" exits while cpuUpdate returns 404, it must NOT be re-inserted
-	// into applied or leave pending=true.
+	// If job "a" exits (done closed before shareLeave runs) while cpuUpdate
+	// returns 404, it must NOT be re-inserted into applied, must NOT leave
+	// pending=true, and MUST kick a fresh rebalance pass for survivors!
+	r.m.share.kick = make(chan struct{}, 1)
 	r.m.tun.cpuUpdate = func(_ context.Context, id string, cpus float64) error {
 		if id == "a" {
 			r.m.jobsMu.Lock()
+			close(r.m.jobs["a"].done)
 			delete(r.m.jobs, "a")
 			r.m.jobsMu.Unlock()
-			r.m.shareLeave("a")
 			return &dockerError{status: http.StatusNotFound, msg: "No such container: kran-job-a"}
 		}
 		return nil
@@ -486,10 +493,41 @@ func TestShareStartup404SuppressesSpamAndExitedJobNotReinserted(t *testing.T) {
 	if r.m.shareDue() {
 		t.Fatal("exited job left pending=true")
 	}
+	select {
+	case <-r.m.share.kick:
+	default:
+		t.Fatal("expected rebalance kick for surviving jobs after pruning exited job")
+	}
 	r.m.share.mu.Lock()
 	_, stillApplied := r.m.share.applied["a"]
+	_, stillSetupGone := r.m.share.setupGone["a"]
 	r.m.share.mu.Unlock()
-	if stillApplied {
-		t.Fatal("exited job was re-inserted into share.applied")
+	if stillApplied || stillSetupGone {
+		t.Fatalf("exited job left state: applied=%v setupGone=%v", stillApplied, stillSetupGone)
+	}
+	// Calling shareLeave afterwards is a safe no-op.
+	r.m.shareLeave("a")
+
+	// Also verify a succeeding cpuUpdate racing with exit cannot resurrect setupGone!
+	r.m.tun.cpuUpdate = func(_ context.Context, id string, cpus float64) error {
+		if id == "c" {
+			r.m.jobsMu.Lock()
+			close(r.m.jobs["c"].done)
+			delete(r.m.jobs, "c")
+			r.m.jobsMu.Unlock()
+			r.m.shareLeave("c")
+		}
+		return nil
+	}
+	r.m.share.mu.Lock()
+	r.m.share.applied["c"] = 1 // force an update for c
+	r.m.share.mu.Unlock()
+	r.m.shareRebalance(context.Background())
+	r.m.share.mu.Lock()
+	_, cApplied := r.m.share.applied["c"]
+	_, cSetupGone := r.m.share.setupGone["c"]
+	r.m.share.mu.Unlock()
+	if cApplied || cSetupGone {
+		t.Fatalf("exited job resurrected on success: applied=%v setupGone=%v", cApplied, cSetupGone)
 	}
 }

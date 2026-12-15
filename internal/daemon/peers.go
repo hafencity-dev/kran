@@ -391,14 +391,22 @@ func (m *peerManager) attachInbound(name string, s transport.Session, run time.T
 		return
 	}
 	p.mu.Lock()
-	if p.in != nil && p.in != s {
-		p.in.Close()
-	}
+	oldIn := p.in
+	sameRun := oldIn != nil && oldIn != s && !p.inRun.IsZero() && p.inRun.Equal(run)
 	p.in, p.inRun = s, run
 	p.notifyLocked()
 	stale := p.staleLocked(p.out, p.outRun, run)
 	outDown := p.out == nil || stale != nil
 	p.mu.Unlock()
+	if oldIn != nil && oldIn != s {
+		if sameRun {
+			// Same peer daemon run (e.g. fast-link promotion): retire the
+			// replaced session gently once in-flight RPCs on it drain.
+			go m.d.retireSession(name, oldIn, nil)
+		} else {
+			oldIn.Close()
+		}
+	}
 	if stale != nil {
 		m.d.logf("peers: %s restarted; closing the connection to its previous run", name)
 		stale.Close()
@@ -703,17 +711,43 @@ func (p *peer) connectLoop() {
 		p.applyLoadHint(metrics.Stressed(d.deps.Prober.Sample(), d.nodeInfo()))
 		p.push(true)
 
-		promoted := p.waitSessionOrPromote(sess)
+		for {
+			newSess, newHello, promoted := p.waitSessionOrPromote(sess)
+			if !promoted {
+				break
+			}
+			oldSess, oldUntrack := sess, untrack
+			untrack = d.trackSession(newSess)
+			sess = newSess
+			p.mu.Lock()
+			if p.ctx.Err() != nil {
+				p.mu.Unlock()
+				newSess.Close()
+				untrack()
+				sess, untrack = oldSess, oldUntrack
+				break
+			}
+			if p.out == oldSess {
+				p.out, p.outRun = newSess, newHello.Node.StartedAt
+				p.helloLease = newHello.Node.LeaseTTLSeconds
+				p.lastErr = ""
+				p.incompatible = ""
+				p.notifyLocked()
+			}
+			p.mu.Unlock()
+			connected = d.now()
+			d.notable("info", p.cfg.Name, "", "connected to %s via %s (rtt %s) (promoted from %s)", p.cfg.Name, newSess.RemoteAddr(), newSess.RTT().Round(time.Millisecond), oldSess.RemoteAddr())
+			go d.servePeerSession(newSess, p.cfg.Name)
+			p.ensureSubscription()
+			p.applyLoadHint(metrics.Stressed(d.deps.Prober.Sample(), d.nodeInfo()))
+			p.push(true)
+			go d.retireSession(p.cfg.Name, oldSess, oldUntrack)
+		}
 		untrack()
 		p.mu.Lock()
 		if p.out == sess {
 			p.out = nil
 			p.notifyLocked()
-		}
-		if promoted {
-			p.mu.Unlock()
-			attempt = 0
-			continue
 		}
 		reason := "connection lost"
 		if err := sess.Err(); err != nil && p.ctx.Err() == nil {
@@ -786,21 +820,64 @@ func (d *Daemon) peerIdleForPromote(name string) bool {
 	return true
 }
 
+// sessionHasTargetWork reports whether any active target reservation or job
+// belongs to s.
+func (d *Daemon) sessionHasTargetWork(s transport.Session) bool {
+	d.target.mu.Lock()
+	defer d.target.mu.Unlock()
+	for _, j := range d.target.jobs {
+		if !j.ended && j.sess == s {
+			return true
+		}
+	}
+	return false
+}
+
+// retireSession closes an already-replaced peer session once no active work
+// uses it (at most 10 s grace), so live fast-link promotion never cuts an
+// in-flight prestart RPC or running stream.
+func (d *Daemon) retireSession(name string, s transport.Session, untrack func()) {
+	defer func() {
+		s.Close()
+		if untrack != nil {
+			untrack()
+		}
+	}()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	tk := time.NewTicker(50 * time.Millisecond)
+	defer tk.Stop()
+	for {
+		if d.peerIdleForPromote(name) && !d.sessionHasTargetWork(s) {
+			return
+		}
+		select {
+		case <-s.Done():
+			return
+		case <-d.lifetime().Done():
+			return
+		case <-deadline.C:
+			return
+		case <-tk.C:
+		}
+	}
+}
+
 // waitSessionOrPromote waits for sess or p.ctx to end. When connected over a
 // non-direct address (e.g. Tailscale/Wi-Fi) while a direct LAN address is also
 // configured, it periodically checks whether the direct address is reachable
-// and, once the peer has no active jobs, closes sess cleanly so connectLoop
-// redials the fast link immediately without counting a link drop.
-func (p *peer) waitSessionOrPromote(sess transport.Session) bool {
+// and, while idle, dials AND hello-validates the direct candidate before
+// swapping. If TCP, SSH, bridge, or hello fails, sess stays completely untouched.
+func (p *peer) waitSessionOrPromote(sess transport.Session) (transport.Session, proto.Hello, bool) {
 	d := p.m.d
 	interval := d.t.FastLinkProbe
-	if interval <= 0 || d.deps.FastLinkProbeFn == nil {
+	if interval <= 0 || d.deps.FastLinkProbeFn == nil || d.deps.Dialer == nil {
 		select {
 		case <-sess.Done():
 		case <-p.ctx.Done():
 			sess.Close()
 		}
-		return false
+		return nil, proto.Hello{}, false
 	}
 	p.mu.Lock()
 	addrs := append([]string(nil), p.cfg.Addresses...)
@@ -813,34 +890,51 @@ func (p *peer) waitSessionOrPromote(sess transport.Session) bool {
 		case <-p.ctx.Done():
 			sess.Close()
 		}
-		return false
+		return nil, proto.Hello{}, false
 	}
 	tk := time.NewTicker(interval)
 	defer tk.Stop()
 	for {
 		select {
 		case <-sess.Done():
-			return false
+			return nil, proto.Hello{}, false
 		case <-p.ctx.Done():
 			sess.Close()
-			return false
+			return nil, proto.Hello{}, false
 		case <-tk.C:
 			p.mu.Lock()
-			addrs = append([]string(nil), p.cfg.Addresses...)
+			cfg := p.cfg
+			cfg.Addresses = append([]string(nil), p.cfg.Addresses...)
 			p.mu.Unlock()
-			better := betterTierAddresses(addrs, curAddr)
+			better := betterTierAddresses(cfg.Addresses, curAddr)
 			if len(better) == 0 || !d.peerIdleForPromote(name) {
 				continue
 			}
 			for _, addr := range better {
-				if d.deps.FastLinkProbeFn(p.ctx, addr) {
-					if !d.peerIdleForPromote(name) {
-						break
-					}
-					d.notable("info", name, "", "peers: %s: direct address %s is reachable; switching from %s", name, addr, curAddr)
-					sess.Close()
-					return true
+				if !d.deps.FastLinkProbeFn(p.ctx, addr) {
+					continue
 				}
+				if !d.peerIdleForPromote(name) {
+					break
+				}
+				candCfg := cfg
+				candCfg.Addresses = []string{addr}
+				candCfg.PreferredAddress = addr
+				dctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
+				candSess, err := d.deps.Dialer.Dial(dctx, candCfg)
+				var hello proto.Hello
+				if err == nil {
+					hello, err = d.hello(dctx, candSess)
+					if err != nil {
+						candSess.Close()
+					}
+				}
+				cancel()
+				if err != nil {
+					// Direct candidate failed SSH/bridge/hello: keep healthy sess untouched!
+					continue
+				}
+				return candSess, hello, true
 			}
 		}
 	}

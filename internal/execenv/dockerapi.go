@@ -104,6 +104,9 @@ func (d *dockerAPI) postJSON(ctx context.Context, path string, body any) error {
 // Engine HTTP API (equivalent to `docker update --cpus`), avoiding CLI process
 // forks on every CPU share rebalance.
 func (d *dockerAPI) updateCPUs(ctx context.Context, name string, cpus float64) error {
+	if math.IsNaN(cpus) || math.IsInf(cpus, 0) || cpus <= 0 {
+		return fmt.Errorf("docker update %s: invalid cpu ceiling %v", name, cpus)
+	}
 	nano := int64(math.Round(cpus * 1e9))
 	if nano < 10_000_000 { // 0.01 CPU minimum (Docker --cpus unit)
 		nano = 10_000_000

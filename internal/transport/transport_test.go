@@ -503,10 +503,11 @@ func TestAddressTierAndDirectLANPreferredOverTailscale(t *testing.T) {
 		{"127.0.0.1:22", 0},
 		{"[fe80::1]:22", 0},
 		{"[fd12:3456::1]:22", 0},
-		{"100.90.84.115:22", 1},       // Tailscale CGNAT
-		{"100.64.0.1:22", 1},          // CGNAT
-		{"[fd7a:115c:a1e0::1]:22", 1}, // Tailscale IPv6 ULA
-		{"2.29.162.5:22", 1},          // public IP
+		{"100.90.84.115:22", 1},                  // Tailscale CGNAT
+		{"100.64.0.1:22", 1},                     // CGNAT
+		{"[fd7a:115c:a1e0::1]:22", 1},            // Tailscale IPv6 ULA
+		{"[fd7a:115c:a1e0::1%tailscale0]:22", 1}, // Zoned Tailscale IPv6 ULA
+		{"2.29.162.5:22", 1},                     // public IP
 		{"lokalaise-dev-studio.local:22", 1},
 	}
 	for _, tc := range cases {

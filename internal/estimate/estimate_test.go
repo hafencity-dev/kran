@@ -2,10 +2,13 @@ package estimate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -594,13 +597,163 @@ func TestEstimatorBatchesAndCoalescesKVWrites(t *testing.T) {
 	if cs.sets != 0 || cs.setManys != 1 {
 		t.Fatalf("after Flush, got sets=%d setManys=%d, want 0 and 1 batched transaction", cs.sets, cs.setManys)
 	}
-	// Reload in a fresh estimator and confirm groups + speeds + curves persisted!
-	e2 := NewWithOptions(st, Options{Self: "here"})
-	if sp := e2.Speed(fp, "remote"); sp <= 0 {
-		t.Fatalf("reloaded speed = %v", sp)
+	// Reload in a fresh estimator and confirm ALL THREE KV snapshots persisted:
+	// family speeds, repo-family groups, and memory curves!
+	ctx := context.Background()
+	for _, k := range []string{familySpeedKey, groupKV, curveKV} {
+		v, ok, err := st.Get(ctx, k)
+		if err != nil || !ok || v == "" {
+			t.Fatalf("expected KV key %q persisted after Flush, got ok=%v len=%d err=%v", k, ok, len(v), err)
+		}
 	}
-	est := e2.Estimate(&spec, fp, 20)
-	if est.Source != "learned" {
-		t.Fatalf("reloaded estimate = %+v, want learned", est)
+	e2 := NewWithOptions(st, Options{Self: "here"})
+	freshSpec := proto.JobSpec{Argv: []string{"go", "test", "./pkg/brand-new"}, Workspace: proto.Workspace{RepoID: "r"}}
+	freshFP := e2.Fingerprint(&freshSpec)
+	// Fresh fingerprint has no samples of its own: must inherit persisted repo-family prior!
+	est := e2.Estimate(&freshSpec, freshFP, 20)
+	if est.Source != "repo:go-test" {
+		t.Fatalf("fresh fingerprint estimate = %+v, want repo:go-test from persisted groupKV", est)
+	}
+	// Remote ran at 2x slower (60s vs 30s) in a test below; verify speed ratio loaded.
+	if sp := e2.Speed(freshFP, "remote"); sp <= 0 {
+		t.Fatalf("reloaded family speed = %v", sp)
+	}
+}
+
+type flakyBlockStore struct {
+	store.Store
+	mu          sync.Mutex
+	failNext    int
+	blockCh     chan struct{}
+	entered     chan struct{}
+	closed      atomic.Bool
+	postCloseOp atomic.Int64
+	setManys    atomic.Int64
+}
+
+func (f *flakyBlockStore) AddSample(ctx context.Context, sm store.Sample) error {
+	if f.closed.Load() {
+		f.postCloseOp.Add(1)
+		return errors.New("store closed")
+	}
+	f.mu.Lock()
+	ch, ent := f.blockCh, f.entered
+	f.mu.Unlock()
+	if ch != nil {
+		select {
+		case ent <- struct{}{}:
+		default:
+		}
+		<-ch
+	}
+	return f.Store.AddSample(ctx, sm)
+}
+
+func (f *flakyBlockStore) SetMany(ctx context.Context, pairs map[string]string) error {
+	if f.closed.Load() {
+		f.postCloseOp.Add(1)
+		return errors.New("store closed")
+	}
+	f.setManys.Add(1)
+	f.mu.Lock()
+	if f.failNext > 0 {
+		f.failNext--
+		f.mu.Unlock()
+		return errors.New("transient sqlite busy")
+	}
+	f.mu.Unlock()
+	type batcher interface {
+		SetMany(context.Context, map[string]string) error
+	}
+	return f.Store.(batcher).SetMany(ctx, pairs)
+}
+
+// Review BLOCK 1 & BUG 4:
+//  1. A failed coalesced KV flush must autonomously rearm its timer and succeed
+//     on retry without waiting for another observation.
+//  2. Close() must act as a shutdown barrier that drains in-flight blocked
+//     observations and timers without WaitGroup panics or post-Close store ops.
+func TestEstimatorAutonomousRetryAndCloseShutdownBarrier(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/kran.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	fs := &flakyBlockStore{Store: st, failNext: 1}
+	e := NewWithOptions(fs, Options{Self: "here", FlushInterval: 25 * time.Millisecond})
+	spec := proto.JobSpec{Argv: []string{"go", "test", "./pkg/retry"}, Workspace: proto.Workspace{RepoID: "r"}}
+	fp := e.Fingerprint(&spec)
+	t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	e.Observe(finished(spec, fp, "here", proto.JobSucceeded, 30, 30, 512<<20, t0))
+
+	// First flush fails transiently; autonomous retry must persist groupKV without another Observe!
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok, _ := st.Get(context.Background(), groupKV); ok && fs.setManys.Load() >= 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, ok, _ := st.Get(context.Background(), groupKV); !ok || fs.setManys.Load() < 2 {
+		t.Fatalf("autonomous retry did not persist groupKV (setManys=%d)", fs.setManys.Load())
+	}
+
+	// Now block AddSample, fire concurrent Observe() calls, and Close() simultaneously.
+	blockCh := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	fs.mu.Lock()
+	fs.blockCh, fs.entered = blockCh, entered
+	fs.mu.Unlock()
+
+	var obsWG sync.WaitGroup
+	obsWG.Add(1)
+	go func() {
+		defer obsWG.Done()
+		e.Observe(finished(spec, fp, "here", proto.JobSucceeded, 35, 35, 512<<20, t0.Add(time.Minute)))
+	}()
+	<-entered // guaranteed inside blocked AddSample
+
+	// Concurrent Observe racing with Close().
+	stopSpam := make(chan struct{})
+	var spamWG sync.WaitGroup
+	spamWG.Add(1)
+	go func() {
+		defer spamWG.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stopSpam:
+				return
+			default:
+				e.Observe(finished(spec, fp, "here", proto.JobSucceeded, 31, 31, 512<<20, t0.Add(time.Duration(i+2)*time.Minute)))
+			}
+		}
+	}()
+
+	closeDone := make(chan struct{})
+	go func() {
+		e.(interface{ Close() }).Close()
+		close(closeDone)
+	}()
+
+	// Close() must stay blocked until the in-flight AddSample unblocks.
+	select {
+	case <-closeDone:
+		t.Fatal("Close() returned while an observation was still blocked inside the store")
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(blockCh)
+	select {
+	case <-closeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close() did not return after blocked store unblocked")
+	}
+	fs.closed.Store(true)
+	close(stopSpam)
+	obsWG.Wait()
+	spamWG.Wait()
+	time.Sleep(60 * time.Millisecond)
+	if n := fs.postCloseOp.Load(); n != 0 {
+		t.Fatalf("%d store operations ran after Close() returned", n)
 	}
 }

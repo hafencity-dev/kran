@@ -90,10 +90,14 @@ type estimator struct {
 	curves      map[string]*curveGroup
 	curveSeq    uint64
 	curvesDirty bool
-	// flushTimer + flushWG coalesce KV writes when opts.FlushInterval > 0 and
-	// let Flush() wait cleanly for any already-fired callback before shutdown.
+	// flushTimer + flushWG + obsWG + closed provide a shutdown barrier:
+	// every obsWG/flushWG Add(1) runs under e.mu only when !e.closed, so
+	// Close() sets closed=true under e.mu before waiting, eliminating any
+	// WaitGroup misuse panic or post-Close store writes.
 	flushTimer *time.Timer
 	flushWG    sync.WaitGroup
+	obsWG      sync.WaitGroup
+	closed     bool
 }
 
 func (e *estimator) now() time.Time {
@@ -148,7 +152,7 @@ func (e *estimator) entry(fp string) *fpEntry {
 		return en
 	}
 	en := &fpEntry{used: e.tick}
-	if e.st != nil && fp != "" {
+	if e.st != nil && !e.closed && fp != "" {
 		ctx, cancel := storeCtx()
 		s, err := e.st.Samples(ctx, fp, window)
 		cancel()
@@ -661,9 +665,14 @@ func (e *estimator) Observe(job *proto.Job) {
 	if len(en.samples) > window {
 		en.samples = en.samples[:window]
 	}
+	canPersist := e.st != nil && !e.closed
+	if canPersist {
+		e.obsWG.Add(1)
+	}
 	e.mu.Unlock()
 
-	if e.st != nil {
+	if canPersist {
+		defer e.obsWG.Done()
 		ctx, cancel := storeCtx()
 		defer cancel()
 		if err := e.st.AddSample(ctx, s); err != nil {
@@ -681,35 +690,76 @@ type kvBatcher interface {
 	SetMany(ctx context.Context, pairs map[string]string) error
 }
 
-// scheduleFlush arms a single coalescing timer to persist dirty KV snapshots.
-func (e *estimator) scheduleFlush() {
-	e.mu.Lock()
+// scheduleFlushLocked arms a single coalescing timer to persist dirty KV
+// snapshots. Callers hold e.mu.
+func (e *estimator) scheduleFlushLocked() {
+	if e.closed || e.st == nil || e.opts.FlushInterval <= 0 {
+		return
+	}
 	if e.flushTimer == nil && (e.speedDirty || e.groupsDirty || e.curvesDirty) {
 		e.flushWG.Add(1)
 		e.flushTimer = time.AfterFunc(e.opts.FlushInterval, func() {
 			defer e.flushWG.Done()
 			e.mu.Lock()
 			e.flushTimer = nil
+			if e.closed {
+				e.mu.Unlock()
+				return
+			}
 			e.mu.Unlock()
 			ctx, cancel := storeCtx()
 			defer cancel()
 			e.flushKV(ctx)
 		})
 	}
+}
+
+// scheduleFlush arms a single coalescing timer to persist dirty KV snapshots.
+func (e *estimator) scheduleFlush() {
+	e.mu.Lock()
+	e.scheduleFlushLocked()
 	e.mu.Unlock()
 }
 
-// Flush cancels any pending coalesced KV timer, waits for any in-flight timer
-// callback to complete, and writes all dirty estimator snapshots immediately.
-// Safe to call multiple times or on shutdown before st.Close().
+// Flush cancels any pending coalesced KV timer and writes all dirty estimator
+// snapshots immediately (safe to call mid-run; does not close the estimator).
 func (e *estimator) Flush() {
 	e.mu.Lock()
+	t := e.flushTimer
+	e.flushTimer = nil
+	closed := e.closed
+	e.mu.Unlock()
+	if t != nil && t.Stop() {
+		e.flushWG.Done()
+	}
+	if e.st == nil || closed {
+		return
+	}
+	ctx, cancel := storeCtx()
+	defer cancel()
+	e.flushKV(ctx)
+}
+
+// Close establishes a shutdown barrier: blocks any new persistence or timer
+// registrations, cancels any pending timer, waits for all in-flight
+// observations and timer callbacks to drain, and performs one final KV flush
+// before returning so the caller may safely close the underlying store.
+func (e *estimator) Close() {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		e.obsWG.Wait()
+		e.flushWG.Wait()
+		return
+	}
+	e.closed = true
 	t := e.flushTimer
 	e.flushTimer = nil
 	e.mu.Unlock()
 	if t != nil && t.Stop() {
 		e.flushWG.Done()
 	}
+	e.obsWG.Wait()
 	e.flushWG.Wait()
 	if e.st == nil {
 		return
@@ -779,6 +829,9 @@ func (e *estimator) flushKV(ctx context.Context) {
 		if hadCurves {
 			e.curvesDirty = true
 		}
+		// Autonomously retry failed coalesced writes instead of waiting for
+		// another observation.
+		e.scheduleFlushLocked()
 		e.mu.Unlock()
 	}
 }

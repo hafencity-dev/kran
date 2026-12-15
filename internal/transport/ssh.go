@@ -102,7 +102,7 @@ func AddressTier(addr string) int {
 	if err != nil {
 		return 1
 	}
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	if cgnatPrefix.Contains(ip) || tailscaleV6Prefix.Contains(ip) {
 		return 1
 	}

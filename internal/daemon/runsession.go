@@ -80,6 +80,31 @@ func (d *Daemon) serveRun(conn net.Conn, br *bufio.Reader, clientPID int) {
 	if err != nil {
 		return
 	}
+	ctx, cancel := context.WithCancel(d.lifetime())
+	// Start transport heartbeats BEFORE blocking submit/estimate/persist work
+	// so a slow SQLite write (>10s under heavy bursts) never trips the CLI's
+	// initial silence watchdog (client.RecvTimeout) before the job ID arrives.
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		tk := time.NewTicker(d.t.Heartbeat)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+				if rc.write(proto.FrameHeartbeat, nil) != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		cancel()
+		<-hbDone
+	}()
 	var e *jobEntry
 	var offset int64
 	reattach := false
@@ -125,9 +150,6 @@ func (d *Daemon) serveRun(conn net.Conn, br *bufio.Reader, clientPID int) {
 	}
 	defer e.detach(clientPID)
 
-	ctx, cancel := context.WithCancel(d.lifetime())
-	defer cancel()
-
 	// Spool → CLI.
 	go func() {
 		defer cancel()
@@ -159,23 +181,6 @@ func (d *Daemon) serveRun(conn net.Conn, br *bufio.Reader, clientPID int) {
 			// the command itself, so no exit frame may follow.
 			if ft == proto.FrameExit || ft == proto.FrameError {
 				return
-			}
-		}
-	}()
-
-	// Heartbeats to the CLI.
-	go func() {
-		tk := time.NewTicker(d.t.Heartbeat)
-		defer tk.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tk.C:
-				if rc.write(proto.FrameHeartbeat, nil) != nil {
-					cancel()
-					return
-				}
 			}
 		}
 	}()

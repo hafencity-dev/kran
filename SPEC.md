@@ -265,7 +265,7 @@ before going back to an older version.
 [[peer]]
 name = "mac"
 id = "…"                      # node ID (random 16-byte hex, generated at setup)
-addresses = ["100.64.0.2:22", "192.168.1.20:22"]  # direct LAN addresses tried ahead of overlay/public; fastest in each tier remembered; idle overlay links re-promote to reachable direct LAN addresses every 2 min
+addresses = ["100.64.0.2:22", "192.168.1.20:22"]  # direct LAN addresses tried ahead of overlay/public; last winner remembered and tried first within its tier; idle overlay links validate and promote to reachable direct LAN addresses every 2 min
 user = "acme"
 host_key = "ssh-ed25519 AAAA…"
 kran_path = "/Users/dev/.local/bin/kran"

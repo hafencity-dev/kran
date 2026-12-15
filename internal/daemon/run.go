@@ -119,7 +119,9 @@ func run(ctx context.Context, opts Options) error {
 			return 0
 		},
 	})
-	if f, ok := est.(interface{ Flush() }); ok {
+	if c, ok := est.(interface{ Close() }); ok {
+		defer c.Close()
+	} else if f, ok := est.(interface{ Flush() }); ok {
 		defer f.Flush()
 	}
 	sched := scheduler.New(schedulerOptions(cfg, est.Speed, logf))
