@@ -255,7 +255,7 @@ host_trim_off_until = ""      # RFC 3339: no trim for the host under a Mac's VM 
 **`submit.scans_at_once` pins a machine to this version or newer.** Older
 builds refuse unknown keys, which no change here can alter: with the key set,
 an older daemon does not start and an older `kran run` ignores the whole file,
-with a notice. So the key is read only when present (the default is 2), and no
+with a notice. So the key is read only when present (the default is 4), and no
 installer, `kran setup` step or `kran doctor` fix line writes or advises it; a
 file kran rewrites gains it only if the owner had set it. Remove the line
 before going back to an older version.
@@ -265,7 +265,7 @@ before going back to an older version.
 [[peer]]
 name = "mac"
 id = "…"                      # node ID (random 16-byte hex, generated at setup)
-addresses = ["100.64.0.2:22", "192.168.1.20:22"]  # tried in order, fastest wins and is remembered
+addresses = ["100.64.0.2:22", "192.168.1.20:22"]  # direct LAN addresses tried ahead of overlay/public; fastest in each tier remembered; idle overlay links re-promote to reachable direct LAN addresses every 2 min
 user = "acme"
 host_key = "ssh-ed25519 AAAA…"
 kran_path = "/Users/dev/.local/bin/kran"
@@ -3883,8 +3883,10 @@ cache, as an older target does.
     container job also gets a quota: its ask plus a part of what the asks
     of the container jobs running or starting there leave of the pool, the
     part in proportion to the ask (an ask under one CPU weighs one; an ask
-    counts at least half a CPU), rounded down to 1/100 CPU, rewritten with
-    `docker update --cpus` for every running job (and its setup container
+    counts at least half a CPU), rounded down to 1/100 CPU, rewritten via
+    the Docker Engine HTTP API (`POST /containers/{name}/update` with `NanoCpus`,
+    falling back to `docker update --cpus` when no unix socket API is present)
+    for every running job (and its setup container
     while that runs) whenever one starts or ends, the lowered ones first
     (`cpushare.go`). A job alone gets the whole pool. While the asks fit the
     pool (kran books by ask) the ceilings sum to it and each is at least the
@@ -3896,7 +3898,9 @@ cache, as an older target does.
     until the next start or end. A start counts the jobs still starting
     under the same lock it records itself, so two that start together each
     see the other. An update that fails (the job's container is still being
-    set up) is tried again every few seconds; the passes run in a loop the
+    set up) is tried again every few seconds (suppressing expected startup
+    404 log noise during the first 15 s and never re-inserting an already
+    finished job); the passes run in a loop the
     manager owns, one at a time. After a daemon restart the restored jobs'
     ceilings are set again from the new start's cap mode, never left at a
     stale small value (another mode: the whole pool they were planned
