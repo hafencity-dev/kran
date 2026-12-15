@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -80,22 +81,61 @@ func (d *Dialer) remember(name, addr string) {
 	d.mu.Unlock()
 }
 
-func (d *Dialer) order(p Peer) []string {
-	pref := d.Preferred(p.Name)
-	out := make([]string, 0, len(p.Addresses))
-	if pref != "" {
-		for _, a := range p.Addresses {
-			if a == pref {
+var (
+	cgnatPrefix       = netip.MustParsePrefix("100.64.0.0/10")
+	tailscaleV6Prefix = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
+
+// AddressTier classifies a peer address by expected link locality:
+//   - 0: direct local/private LAN, point-to-point Ethernet, link-local, or loopback
+//     (RFC1918 10/8, 172.16/12, 192.168/16, ULA fc00::/7 except Tailscale, fe80::/10, 127/8).
+//   - 1: overlay/VPN (Tailscale CGNAT 100.64/10 & fd7a:115c:a1e0::/48), public IPs, and hostnames.
+//
+// Tier 0 always precedes Tier 1 in address racing so a stale Tailscale/Wi-Fi
+// winner never holds a 300 ms head start over a direct Ethernet cable.
+func AddressTier(addr string) int {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return 1
+	}
+	ip = ip.Unmap()
+	if cgnatPrefix.Contains(ip) || tailscaleV6Prefix.Contains(ip) {
+		return 1
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return 0
+	}
+	return 1
+}
+
+// OrderAddresses orders addrs with direct LAN addresses (tier 0) ahead of
+// overlay/public/DNS addresses (tier 1), preferring preferred first within its
+// own tier while preserving configured order otherwise.
+func OrderAddresses(addrs []string, preferred string) []string {
+	out := make([]string, 0, len(addrs))
+	for tier := 0; tier <= 1; tier++ {
+		if preferred != "" && AddressTier(preferred) == tier {
+			for _, a := range addrs {
+				if a == preferred {
+					out = append(out, a)
+				}
+			}
+		}
+		for _, a := range addrs {
+			if a != preferred && AddressTier(a) == tier {
 				out = append(out, a)
 			}
 		}
 	}
-	for _, a := range p.Addresses {
-		if a != pref {
-			out = append(out, a)
-		}
-	}
 	return out
+}
+
+func (d *Dialer) order(p Peer) []string {
+	return OrderAddresses(p.Addresses, d.Preferred(p.Name))
 }
 
 // HostKeyCallback pins the host key given in authorized_keys format.

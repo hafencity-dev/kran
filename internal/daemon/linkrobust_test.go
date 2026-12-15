@@ -354,3 +354,77 @@ func TestLinkDropLineWording(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+type addrSess struct {
+	transport.Session
+	addr string
+}
+
+func (s addrSess) RemoteAddr() string { return s.addr }
+
+type promoteDialer struct {
+	inner     PeerDialer
+	lanUp     *atomic.Bool
+	dialCount atomic.Int64
+}
+
+func (d *promoteDialer) Dial(ctx context.Context, p PeerConfig) (transport.Session, error) {
+	s, err := d.inner.Dial(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	d.dialCount.Add(1)
+	if d.lanUp.Load() {
+		return addrSess{Session: s, addr: "10.77.0.2:22"}, nil
+	}
+	return addrSess{Session: s, addr: "100.90.84.115:22"}, nil
+}
+
+// When connected over a Tier-1 overlay/Tailscale address while a direct Tier-0
+// LAN address is configured, connectLoop periodically probes the direct address
+// and promotes immediately once reachable and idle, without recording a drop.
+func TestFastLinkPromotionSwitchesFromTailscaleToDirectLANWhenIdle(t *testing.T) {
+	c := newCluster(t, "a", "b")
+	a, b := c.nodes["a"], c.nodes["b"]
+	var lanUp atomic.Bool
+	a.timing.FastLinkProbe = 40 * time.Millisecond
+	a.fastLinkProbe = func(_ context.Context, addr string) bool {
+		return addr == "10.77.0.2:22" && lanUp.Load()
+	}
+	pd := &promoteDialer{inner: memDialer{c.net, "a"}, lanUp: &lanUp}
+	a.dialer = pd
+	a.peers.set([]PeerConfig{{
+		Name: "b", ID: "b-id",
+		Addresses: []string{"10.77.0.2:22", "100.90.84.115:22"},
+		Direction: "outbound",
+	}})
+	b.peers.set([]PeerConfig{{Name: "a", ID: "a-id", Addresses: []string{"mem"}, Direction: "inbound"}})
+	b.start()
+	a.start()
+
+	waitFor(t, 3*time.Second, "initial Tailscale link", func() bool {
+		s := a.daemon().peers.get("b").active()
+		return s != nil && s.RemoteAddr() == "100.90.84.115:22"
+	})
+
+	// Hold an active job entry targeting b: promotion must wait until idle.
+	fakeEntry := &jobEntry{id: "0jholdpromote", job: proto.Job{Node: "b", State: proto.JobRunning}}
+	a.daemon().jobs.add(fakeEntry)
+	lanUp.Store(true)
+	time.Sleep(150 * time.Millisecond)
+	if s := a.daemon().peers.get("b").active(); s == nil || s.RemoteAddr() != "100.90.84.115:22" {
+		t.Fatalf("promoted while job active on b: addr=%v", s)
+	}
+
+	// Release active job: promotion must switch cleanly to 10.77.0.2:22 with 0 drops.
+	a.daemon().jobs.mu.Lock()
+	delete(a.daemon().jobs.active, fakeEntry.id)
+	a.daemon().jobs.mu.Unlock()
+	waitFor(t, 3*time.Second, "promoted to direct LAN 10.77.0.2:22", func() bool {
+		s := a.daemon().peers.get("b").active()
+		return s != nil && s.RemoteAddr() == "10.77.0.2:22"
+	})
+	if drops := a.daemon().peers.get("b").nodeState().Link.DropsToday; drops != 0 {
+		t.Fatalf("intentional fast-link promotion counted %d drops, want 0", drops)
+	}
+}

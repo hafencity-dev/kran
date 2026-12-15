@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -702,16 +703,17 @@ func (p *peer) connectLoop() {
 		p.applyLoadHint(metrics.Stressed(d.deps.Prober.Sample(), d.nodeInfo()))
 		p.push(true)
 
-		select {
-		case <-sess.Done():
-		case <-p.ctx.Done():
-			sess.Close()
-		}
+		promoted := p.waitSessionOrPromote(sess)
 		untrack()
 		p.mu.Lock()
 		if p.out == sess {
 			p.out = nil
 			p.notifyLocked()
+		}
+		if promoted {
+			p.mu.Unlock()
+			attempt = 0
+			continue
 		}
 		reason := "connection lost"
 		if err := sess.Err(); err != nil && p.ctx.Err() == nil {
@@ -731,6 +733,115 @@ func (p *peer) connectLoop() {
 		var ok bool
 		if attempt, ok = p.waitRetry(p.backoff(attempt), attempt, time.Now()); !ok {
 			return
+		}
+	}
+}
+
+// probeTCPAddr checks whether addr accepts a TCP connection within 500 ms.
+func probeTCPAddr(ctx context.Context, addr string) bool {
+	pctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	var nd net.Dialer
+	c, err := nd.DialContext(pctx, "tcp", addr)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// betterTierAddresses returns configured addresses strictly better (lower
+// locality tier, e.g. direct RFC1918 LAN) than current.
+func betterTierAddresses(addrs []string, current string) []string {
+	curTier := transport.AddressTier(current)
+	if curTier == 0 {
+		return nil
+	}
+	var out []string
+	for _, a := range addrs {
+		if transport.AddressTier(a) < curTier {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// peerIdleForPromote reports whether no active jobs are using peer name in
+// either direction, so switching its session to a faster direct link disturbs
+// zero running or syncing jobs.
+func (d *Daemon) peerIdleForPromote(name string) bool {
+	for _, e := range d.jobs.list() {
+		snap := e.snapshot()
+		if !snap.State.Terminal() && snap.Node == name {
+			return false
+		}
+	}
+	d.target.mu.Lock()
+	defer d.target.mu.Unlock()
+	for _, j := range d.target.jobs {
+		if !j.ended && j.Origin == name {
+			return false
+		}
+	}
+	return true
+}
+
+// waitSessionOrPromote waits for sess or p.ctx to end. When connected over a
+// non-direct address (e.g. Tailscale/Wi-Fi) while a direct LAN address is also
+// configured, it periodically checks whether the direct address is reachable
+// and, once the peer has no active jobs, closes sess cleanly so connectLoop
+// redials the fast link immediately without counting a link drop.
+func (p *peer) waitSessionOrPromote(sess transport.Session) bool {
+	d := p.m.d
+	interval := d.t.FastLinkProbe
+	if interval <= 0 || d.deps.FastLinkProbeFn == nil {
+		select {
+		case <-sess.Done():
+		case <-p.ctx.Done():
+			sess.Close()
+		}
+		return false
+	}
+	p.mu.Lock()
+	addrs := append([]string(nil), p.cfg.Addresses...)
+	name := p.cfg.Name
+	p.mu.Unlock()
+	curAddr := sess.RemoteAddr()
+	if len(betterTierAddresses(addrs, curAddr)) == 0 {
+		select {
+		case <-sess.Done():
+		case <-p.ctx.Done():
+			sess.Close()
+		}
+		return false
+	}
+	tk := time.NewTicker(interval)
+	defer tk.Stop()
+	for {
+		select {
+		case <-sess.Done():
+			return false
+		case <-p.ctx.Done():
+			sess.Close()
+			return false
+		case <-tk.C:
+			p.mu.Lock()
+			addrs = append([]string(nil), p.cfg.Addresses...)
+			p.mu.Unlock()
+			better := betterTierAddresses(addrs, curAddr)
+			if len(better) == 0 || !d.peerIdleForPromote(name) {
+				continue
+			}
+			for _, addr := range better {
+				if d.deps.FastLinkProbeFn(p.ctx, addr) {
+					if !d.peerIdleForPromote(name) {
+						break
+					}
+					d.notable("info", name, "", "peers: %s: direct address %s is reachable; switching from %s", name, addr, curAddr)
+					sess.Close()
+					return true
+				}
+			}
 		}
 	}
 }

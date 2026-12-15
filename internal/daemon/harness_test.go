@@ -144,6 +144,8 @@ type testNode struct {
 	// rootlessProbe overrides the rootless-engine probe (nil: none; it
 	// runs only where cfg.Accept.RootlessEngine is on).
 	rootlessProbe func(context.Context) proto.RootlessEngine
+	// fastLinkProbe overrides TCP probing for fast-link promotion.
+	fastLinkProbe func(context.Context, string) bool
 
 	mu     sync.Mutex
 	d      *Daemon
@@ -251,11 +253,12 @@ func (n *testNode) start() *Daemon {
 		Logf:    n.logf(),
 		Timing:  n.timing,
 
-		ClientAlive:   n.clientAlive,
-		NetSignature:  n.netSignature(),
-		LoopbackProbe: n.probeLoopback(),
-		RootlessProbe: n.rootlessProbe,
-		Slice:         n.slice,
+		ClientAlive:     n.clientAlive,
+		NetSignature:    n.netSignature(),
+		LoopbackProbe:   n.probeLoopback(),
+		RootlessProbe:   n.rootlessProbe,
+		FastLinkProbeFn: n.fastLinkProbe,
+		Slice:           n.slice,
 	})
 	if err != nil {
 		n.t.Fatal(err)

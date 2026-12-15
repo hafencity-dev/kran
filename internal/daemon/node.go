@@ -92,6 +92,10 @@ type Timing struct {
 	// RootlessRetry: how soon the rootless-engine probe runs again while
 	// it reads "unknown" (SPEC §6.15).
 	RootlessRetry time.Duration
+	// FastLinkProbe: how often a peer connected over an overlay/public address
+	// (tier 1) checks whether a configured direct LAN address (tier 0) is
+	// reachable so it can switch back without waiting for a link drop (2 min).
+	FastLinkProbe time.Duration
 }
 
 // DefaultTiming are the production values.
@@ -127,6 +131,7 @@ func DefaultTiming() Timing {
 		MeshAsk:          3 * time.Second,
 		LoopbackEvery:    30 * time.Minute,
 		RootlessRetry:    2 * time.Minute,
+		FastLinkProbe:    2 * time.Minute,
 	}
 }
 
@@ -177,7 +182,10 @@ type Deps struct {
 	RootlessProbe func(context.Context) proto.RootlessEngine
 	Now           func() time.Time
 	Logf          func(format string, args ...any)
-	Timing        Timing
+	// FastLinkProbeFn tests whether a higher-tier direct peer address accepts
+	// TCP connections (nil: 500 ms net.DialTimeout).
+	FastLinkProbeFn func(ctx context.Context, addr string) bool
+	Timing          Timing
 }
 
 // Daemon is one node's daemon.
@@ -297,6 +305,12 @@ func New(deps Deps) (*Daemon, error) {
 	}
 	if deps.Timing.RootlessRetry <= 0 {
 		deps.Timing.RootlessRetry = DefaultTiming().RootlessRetry
+	}
+	if deps.Timing.FastLinkProbe <= 0 {
+		deps.Timing.FastLinkProbe = DefaultTiming().FastLinkProbe
+	}
+	if deps.FastLinkProbeFn == nil {
+		deps.FastLinkProbeFn = probeTCPAddr
 	}
 	if deps.RootlessProbe == nil {
 		if p, ok := deps.Exec.(execenv.RootlessProber); ok {

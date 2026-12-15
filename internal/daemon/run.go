@@ -234,20 +234,10 @@ func (s sshDialer) Dial(ctx context.Context, p PeerConfig) (transport.Session, e
 	return sess, nil
 }
 
-// orderAddresses puts preferred first (if it is one of addrs).
+// orderAddresses orders addrs with direct LAN addresses ahead of overlay/public
+// addresses, placing preferred first within its own locality tier.
 func orderAddresses(addrs []string, preferred string) []string {
-	out := make([]string, 0, len(addrs))
-	for _, a := range addrs {
-		if a == preferred {
-			out = append(out, a)
-		}
-	}
-	for _, a := range addrs {
-		if a != preferred {
-			out = append(out, a)
-		}
-	}
-	return out
+	return transport.OrderAddresses(addrs, preferred)
 }
 
 // linuxBinary is the Linux kran for the container runtime's sync helper on

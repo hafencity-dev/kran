@@ -297,6 +297,11 @@ direction = "both"
 	if got := orderAddresses(ps[0].Addresses, ps[0].PreferredAddress); got[0] != "192.168.1.20:22" || len(got) != 2 {
 		t.Fatalf("order %v", got)
 	}
+	// A stale Tailscale preferred address must not outrank a direct RFC1918 LAN address.
+	devAddrs := []string{"10.77.0.2:22", "100.90.84.115:22", "192.168.178.130:22", "devmac.local:22"}
+	if got := orderAddresses(devAddrs, "100.90.84.115:22"); got[0] != "10.77.0.2:22" || got[1] != "192.168.178.130:22" || got[2] != "100.90.84.115:22" {
+		t.Fatalf("order with tailscale preferred = %v, want direct LAN first", got)
+	}
 }
 
 func TestResolveUIListen(t *testing.T) {

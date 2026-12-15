@@ -491,3 +491,53 @@ func TestListenUnix(t *testing.T) {
 	}
 	l2.Close()
 }
+
+func TestAddressTierAndDirectLANPreferredOverTailscale(t *testing.T) {
+	cases := []struct {
+		addr string
+		want int
+	}{
+		{"10.77.0.2:22", 0},
+		{"192.168.178.130:22", 0},
+		{"172.16.5.10:22", 0},
+		{"127.0.0.1:22", 0},
+		{"[fe80::1]:22", 0},
+		{"[fd12:3456::1]:22", 0},
+		{"100.90.84.115:22", 1},       // Tailscale CGNAT
+		{"100.64.0.1:22", 1},          // CGNAT
+		{"[fd7a:115c:a1e0::1]:22", 1}, // Tailscale IPv6 ULA
+		{"2.29.162.5:22", 1},          // public IP
+		{"lokalaise-dev-studio.local:22", 1},
+	}
+	for _, tc := range cases {
+		if got := AddressTier(tc.addr); got != tc.want {
+			t.Errorf("AddressTier(%q) = %d, want %d", tc.addr, got, tc.want)
+		}
+	}
+
+	// Even when a Tailscale address won an earlier race, direct RFC1918 LAN
+	// addresses must be ordered ahead of it so a node never stays glued to a
+	// slow Wi-Fi/Tailscale path after a direct cable link is available.
+	addrs := []string{"10.77.0.2:22", "100.90.84.115:22", "192.168.178.130:22", "lokalaise-dev-studio.local:22"}
+	got := OrderAddresses(addrs, "100.90.84.115:22")
+	want := []string{"10.77.0.2:22", "192.168.178.130:22", "100.90.84.115:22", "lokalaise-dev-studio.local:22"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("OrderAddresses = %v, want %v", got, want)
+	}
+
+	// Within the same tier, preferred still wins first place.
+	got2 := OrderAddresses(addrs, "192.168.178.130:22")
+	want2 := []string{"192.168.178.130:22", "10.77.0.2:22", "100.90.84.115:22", "lokalaise-dev-studio.local:22"}
+	if strings.Join(got2, ",") != strings.Join(want2, ",") {
+		t.Fatalf("OrderAddresses same-tier = %v, want %v", got2, want2)
+	}
+
+	// Dialer.order must apply the same locality preference even when winners
+	// cached a Tailscale address.
+	d := &Dialer{}
+	d.remember("devmac", "100.90.84.115:22")
+	gotDial := d.order(Peer{Name: "devmac", Addresses: addrs})
+	if strings.Join(gotDial, ",") != strings.Join(want, ",") {
+		t.Fatalf("Dialer.order = %v, want %v", gotDial, want)
+	}
+}
