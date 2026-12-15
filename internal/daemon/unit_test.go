@@ -462,3 +462,38 @@ func TestKeepaliveFromEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactArchivedSpecDeduplicatesAndBoundsLargeShellScripts(t *testing.T) {
+	// Small commands stay byte-for-byte intact (aside from clearing Env).
+	small := proto.JobSpec{
+		Argv:  []string{"bash", "-c", "go test ./..."},
+		Shell: "go test ./...",
+		Env:   map[string]string{"FOO": "bar"},
+	}
+	compactArchivedSpec(&small)
+	if small.Env != nil || small.Shell != "go test ./..." || small.Argv[2] != "go test ./..." {
+		t.Fatalf("small spec unexpectedly altered: %+v", small)
+	}
+
+	// Large 38 KiB wrapper scripts (e.g. db-tests) drop the duplicate Spec.Shell
+	// and bound Argv elements to ~4 KiB while keeping both prefix and package tail.
+	bigScript := "set -eo pipefail; " + strings.Repeat("TestLongName|", 3000) + " './kernel/ai'"
+	big := proto.JobSpec{
+		Argv:  []string{"bash", "-c", bigScript},
+		Shell: bigScript,
+		Env:   map[string]string{"SECRET": "1"},
+	}
+	compactArchivedSpec(&big)
+	if big.Env != nil {
+		t.Fatal("Env not cleared")
+	}
+	if big.Shell != "" {
+		t.Fatalf("redundant large Shell not cleared (len=%d)", len(big.Shell))
+	}
+	if len(big.Argv[2]) > maxArchivedArgBytes+64 {
+		t.Fatalf("large Argv[2] not bounded: len=%d", len(big.Argv[2]))
+	}
+	if !strings.HasPrefix(big.Argv[2], "set -eo pipefail;") || !strings.HasSuffix(big.Argv[2], "'./kernel/ai'") {
+		t.Fatalf("bounded Argv[2] lost head/tail context: %q", big.Argv[2][:80]+"..."+big.Argv[2][len(big.Argv[2])-40:])
+	}
+}

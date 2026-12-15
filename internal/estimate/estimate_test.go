@@ -1,6 +1,7 @@
 package estimate
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -528,5 +529,78 @@ func TestLightweightCommandFadesOutStaticPrior(t *testing.T) {
 	est := e.Estimate(&spec, fp, 20)
 	if est.Mem > 512<<20 {
 		t.Fatalf("after 6 runs at 256 MiB, estimate Mem = %d MiB (want <= 512 MiB, static prior faded)", est.Mem>>20)
+	}
+}
+
+type countingBatchStore struct {
+	store.Store
+	sets     int
+	setManys int
+}
+
+func (c *countingBatchStore) Set(ctx context.Context, k, v string) error {
+	c.sets++
+	return c.Store.Set(ctx, k, v)
+}
+
+func (c *countingBatchStore) SetMany(ctx context.Context, pairs map[string]string) error {
+	c.setManys++
+	type batcher interface {
+		SetMany(context.Context, map[string]string) error
+	}
+	if b, ok := c.Store.(batcher); ok {
+		return b.SetMany(ctx, pairs)
+	}
+	for k, v := range pairs {
+		if err := c.Store.Set(ctx, k, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Coalesced + batched estimator persistence must collapse a burst of job
+// completions into a single SetMany transaction on Flush (cutting SQLite write
+// lock contention by >90%) while persisting all learned state faithfully.
+func TestEstimatorBatchesAndCoalescesKVWrites(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/kran.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cs := &countingBatchStore{Store: st}
+	e := NewWithOptions(cs, Options{Self: "here", FlushInterval: time.Hour})
+	spec := proto.JobSpec{Argv: []string{"go", "test", "./pkg/a"}, Workspace: proto.Workspace{RepoID: "r"}}
+	fp := e.Fingerprint(&spec)
+	t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 6; i++ {
+		node := "here"
+		if i%2 == 1 {
+			node = "remote"
+		}
+		j := finished(spec, fp, node, proto.JobSucceeded, 30, 30, 512<<20, t0.Add(time.Duration(i)*time.Minute))
+		j.Usage.MemByAge = []int64{400 << 20, 512 << 20}
+		e.Observe(j)
+	}
+	if cs.sets != 0 || cs.setManys != 0 {
+		t.Fatalf("with FlushInterval=1h, expected 0 KV writes before Flush, got sets=%d setManys=%d", cs.sets, cs.setManys)
+	}
+	type flusher interface{ Flush() }
+	f, ok := e.(flusher)
+	if !ok {
+		t.Fatal("estimator does not implement Flush()")
+	}
+	f.Flush()
+	if cs.sets != 0 || cs.setManys != 1 {
+		t.Fatalf("after Flush, got sets=%d setManys=%d, want 0 and 1 batched transaction", cs.sets, cs.setManys)
+	}
+	// Reload in a fresh estimator and confirm groups + speeds + curves persisted!
+	e2 := NewWithOptions(st, Options{Self: "here"})
+	if sp := e2.Speed(fp, "remote"); sp <= 0 {
+		t.Fatalf("reloaded speed = %v", sp)
+	}
+	est := e2.Estimate(&spec, fp, 20)
+	if est.Source != "learned" {
+		t.Fatalf("reloaded estimate = %+v, want learned", est)
 	}
 }

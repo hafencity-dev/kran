@@ -1,7 +1,6 @@
 package estimate
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -334,26 +333,6 @@ func (e *estimator) evictGroupLocked() {
 		}
 	}
 	delete(e.groups, oldest)
-}
-
-// saveGroups persists the tier when it changed.
-func (e *estimator) saveGroups(ctx context.Context) {
-	e.saveMu.Lock()
-	defer e.saveMu.Unlock()
-	e.mu.Lock()
-	var b []byte
-	var err error
-	if e.groupsDirty {
-		e.groupsDirty = false
-		b, err = json.Marshal(e.groups)
-	}
-	e.mu.Unlock()
-	if err != nil || b == nil {
-		return
-	}
-	if err := e.st.Set(ctx, groupKV, string(b)); err != nil {
-		e.opts.Logf("estimate: save repo-family history: %v", err)
-	}
 }
 
 func (e *estimator) loadGroups() {

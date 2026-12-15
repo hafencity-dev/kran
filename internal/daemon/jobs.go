@@ -8,6 +8,7 @@ import (
 	"sort"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hafencity-dev/kran/internal/proto"
 	"github.com/hafencity-dev/kran/internal/scheduler"
@@ -299,14 +300,57 @@ func (e *jobEntry) snapshot() proto.Job {
 	return cloneJob(e.job)
 }
 
+const (
+	// maxArchivedArgBytes bounds individual argv/shell strings persisted for
+	// terminal jobs in kran.db (preventing 38 KiB+ generated test wrapper
+	// scripts from duplicating into ~80 KiB rows and bloating SQLite/RAM).
+	maxArchivedArgBytes = 4096
+	archivedArgHead     = 3584
+	archivedArgTail     = 256
+	archivedArgEllipsis = " … [truncated] … "
+)
+
+func boundArchivedString(s string) string {
+	if len(s) <= maxArchivedArgBytes {
+		return s
+	}
+	head := archivedArgHead
+	for head > 0 && !utf8.RuneStart(s[head]) {
+		head--
+	}
+	tailStart := len(s) - archivedArgTail
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	if head >= tailStart {
+		return s
+	}
+	return s[:head] + archivedArgEllipsis + s[tailStart:]
+}
+
+// compactArchivedSpec strips private env and redundant/oversized wrapper script
+// payloads from a cloned terminal job before writing it to history. Small
+// commands stay byte-for-byte intact; live in-memory job specs are untouched.
+func compactArchivedSpec(spec *proto.JobSpec) {
+	spec.Env = nil
+	if len(spec.Shell) > 512 && len(spec.Argv) >= 2 && spec.Argv[len(spec.Argv)-1] == spec.Shell {
+		spec.Shell = ""
+	} else if len(spec.Shell) > maxArchivedArgBytes {
+		spec.Shell = boundArchivedString(spec.Shell)
+	}
+	for i, a := range spec.Argv {
+		if len(a) > maxArchivedArgBytes {
+			spec.Argv[i] = boundArchivedString(a)
+		}
+	}
+}
+
 func (e *jobEntry) persistLocked() {
 	j := cloneJob(e.job)
 	if j.State.Terminal() {
-		// History is kept for days; the forwarded env (secret-filtered,
-		// but personal) is only needed while the job may still run.
-		j.Spec.Env = nil
+		compactArchivedSpec(&j.Spec)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := e.d.deps.Store.PutJob(ctx, &j); err != nil {
 		e.d.logf("store: save job %s: %v", e.id, err)

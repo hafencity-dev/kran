@@ -43,6 +43,11 @@ type Options struct {
 	// Now is the clock of the careful time after a lending end (curve.go);
 	// nil: time.Now.
 	Now func() time.Time
+	// FlushInterval coalesces estimator KV snapshot writes (family speeds,
+	// repo-family groups, and memory curves) into a single batched transaction
+	// at most once per interval. Zero flushes immediately on every Observe
+	// (still batched in one transaction). Call Flush() on shutdown when > 0.
+	FlushInterval time.Duration
 }
 
 // NewWithOptions is New with node-aware priors. st may be nil (estimates are
@@ -74,8 +79,9 @@ type estimator struct {
 	// famSpeed[family][node] is the duration ratio node/origin learned
 	// across all fingerprints of a family: a better prior for a new
 	// fingerprint than the CPU benchmark.
-	famSpeed map[string]map[string]*ewma
-	self     string
+	famSpeed   map[string]map[string]*ewma
+	speedDirty bool
+	self       string
 	// groups is the repo-family tier (group.go), keyed by groupID.
 	groups      map[string]*group
 	groupSeq    uint64
@@ -84,6 +90,10 @@ type estimator struct {
 	curves      map[string]*curveGroup
 	curveSeq    uint64
 	curvesDirty bool
+	// flushTimer + flushWG coalesce KV writes when opts.FlushInterval > 0 and
+	// let Flush() wait cleanly for any already-fired callback before shutdown.
+	flushTimer *time.Timer
+	flushWG    sync.WaitGroup
 }
 
 func (e *estimator) now() time.Time {
@@ -126,7 +136,7 @@ func (e *estimator) selfName() string {
 }
 
 func storeCtx() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), 3*time.Second)
+	return context.WithTimeout(context.Background(), 10*time.Second)
 }
 
 // entry returns the cached samples of fp, loading them from the store.
@@ -651,7 +661,6 @@ func (e *estimator) Observe(job *proto.Job) {
 	if len(en.samples) > window {
 		en.samples = en.samples[:window]
 	}
-	fs := e.familySpeedJSONLocked(s)
 	e.mu.Unlock()
 
 	if e.st != nil {
@@ -660,13 +669,117 @@ func (e *estimator) Observe(job *proto.Job) {
 		if err := e.st.AddSample(ctx, s); err != nil {
 			e.opts.Logf("estimate: record sample for %s: %v", fp, err)
 		}
-		if fs != "" {
-			if err := e.st.Set(ctx, familySpeedKey, fs); err != nil {
-				e.opts.Logf("estimate: save speeds: %v", err)
+		if e.opts.FlushInterval > 0 {
+			e.scheduleFlush()
+		} else {
+			e.flushKV(ctx)
+		}
+	}
+}
+
+type kvBatcher interface {
+	SetMany(ctx context.Context, pairs map[string]string) error
+}
+
+// scheduleFlush arms a single coalescing timer to persist dirty KV snapshots.
+func (e *estimator) scheduleFlush() {
+	e.mu.Lock()
+	if e.flushTimer == nil && (e.speedDirty || e.groupsDirty || e.curvesDirty) {
+		e.flushWG.Add(1)
+		e.flushTimer = time.AfterFunc(e.opts.FlushInterval, func() {
+			defer e.flushWG.Done()
+			e.mu.Lock()
+			e.flushTimer = nil
+			e.mu.Unlock()
+			ctx, cancel := storeCtx()
+			defer cancel()
+			e.flushKV(ctx)
+		})
+	}
+	e.mu.Unlock()
+}
+
+// Flush cancels any pending coalesced KV timer, waits for any in-flight timer
+// callback to complete, and writes all dirty estimator snapshots immediately.
+// Safe to call multiple times or on shutdown before st.Close().
+func (e *estimator) Flush() {
+	e.mu.Lock()
+	t := e.flushTimer
+	e.flushTimer = nil
+	e.mu.Unlock()
+	if t != nil && t.Stop() {
+		e.flushWG.Done()
+	}
+	e.flushWG.Wait()
+	if e.st == nil {
+		return
+	}
+	ctx, cancel := storeCtx()
+	defer cancel()
+	e.flushKV(ctx)
+}
+
+// flushKV serializes all dirty estimator KV blobs and writes them together in
+// a single SQLite transaction when supported.
+func (e *estimator) flushKV(ctx context.Context) {
+	if e.st == nil {
+		return
+	}
+	e.saveMu.Lock()
+	defer e.saveMu.Unlock()
+
+	pairs := map[string]string{}
+	var hadSpeed, hadGroups, hadCurves bool
+	e.mu.Lock()
+	if e.speedDirty {
+		if b, err := json.Marshal(e.famSpeed); err == nil {
+			pairs[familySpeedKey] = string(b)
+			e.speedDirty = false
+			hadSpeed = true
+		}
+	}
+	if e.groupsDirty {
+		if b, err := json.Marshal(e.groups); err == nil {
+			pairs[groupKV] = string(b)
+			e.groupsDirty = false
+			hadGroups = true
+		}
+	}
+	if e.curvesDirty {
+		if b, err := json.Marshal(e.curves); err == nil {
+			pairs[curveKV] = string(b)
+			e.curvesDirty = false
+			hadCurves = true
+		}
+	}
+	e.mu.Unlock()
+	if len(pairs) == 0 {
+		return
+	}
+
+	var err error
+	if b, ok := e.st.(kvBatcher); ok {
+		err = b.SetMany(ctx, pairs)
+	} else {
+		for k, v := range pairs {
+			if serr := e.st.Set(ctx, k, v); serr != nil && err == nil {
+				err = serr
 			}
 		}
-		e.saveGroups(ctx)
-		e.saveCurves(ctx)
+	}
+	if err != nil {
+		e.opts.Logf("estimate: save snapshots: %v", err)
+		e.mu.Lock()
+		if hadSpeed {
+			e.speedDirty = true
+		}
+		if hadGroups {
+			e.groupsDirty = true
+		}
+		if hadCurves {
+			e.curvesDirty = true
+		}
+		e.mu.Unlock()
 	}
 }
 
@@ -698,17 +811,7 @@ func (e *estimator) updateFamilySpeedLocked(s store.Sample, prev []store.Sample)
 		m[s.Node] = w
 	}
 	w.add(clampSpeed(s.WallSeconds / onSelf.V))
-}
-
-func (e *estimator) familySpeedJSONLocked(s store.Sample) string {
-	if s.Node == e.selfName() || s.WallSeconds <= 0 {
-		return ""
-	}
-	b, err := json.Marshal(e.famSpeed)
-	if err != nil {
-		return ""
-	}
-	return string(b)
+	e.speedDirty = true
 }
 
 func (e *estimator) loadFamilySpeed() {

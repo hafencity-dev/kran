@@ -291,6 +291,34 @@ func TestKV(t *testing.T) {
 	}
 }
 
+func TestSetManyWritesAllPairsAtomically(t *testing.T) {
+	st, _ := openTest(t)
+	ctx := context.Background()
+	type batcher interface {
+		SetMany(ctx context.Context, pairs map[string]string) error
+	}
+	b, ok := st.(batcher)
+	if !ok {
+		t.Fatal("sqliteStore does not implement SetMany")
+	}
+	if err := b.SetMany(ctx, map[string]string{"a": "1", "b": "2", "c": "3"}); err != nil {
+		t.Fatalf("SetMany: %v", err)
+	}
+	for k, want := range map[string]string{"a": "1", "b": "2", "c": "3"} {
+		got, ok, err := st.Get(ctx, k)
+		if !ok || err != nil || got != want {
+			t.Fatalf("Get(%q) = (%q, %v, %v), want %q", k, got, ok, err, want)
+		}
+	}
+	// Overwrite subset in a second batch.
+	if err := b.SetMany(ctx, map[string]string{"b": "22"}); err != nil {
+		t.Fatalf("SetMany update: %v", err)
+	}
+	if got, ok, err := st.Get(ctx, "b"); !ok || err != nil || got != "22" {
+		t.Fatalf("Get(b) after update = (%q, %v, %v), want 22", got, ok, err)
+	}
+}
+
 func TestPackageOwnedTables(t *testing.T) {
 	st, _ := openTest(t)
 	db := st.DB()

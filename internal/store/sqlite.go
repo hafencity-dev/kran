@@ -335,3 +335,35 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 	}
 	return nil
 }
+
+// SetMany writes multiple KV pairs inside a single SQLite transaction so
+// periodic estimator snapshots do not contend serially for multiple commits.
+func (s *sqliteStore) SetMany(ctx context.Context, pairs map[string]string) error {
+	if len(pairs) == 0 {
+		return nil
+	}
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("set many: %w", err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixNano()
+	stmt, err := tx.PrepareContext(ctx, `
+INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
+	if err != nil {
+		return fmt.Errorf("set many prepare: %w", err)
+	}
+	defer stmt.Close()
+	for k, v := range pairs {
+		if _, err := stmt.ExecContext(ctx, k, v, now); err != nil {
+			return fmt.Errorf("set %s: %w", k, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("set many commit: %w", err)
+	}
+	return nil
+}

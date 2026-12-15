@@ -1,7 +1,6 @@
 package estimate
 
 import (
-	"context"
 	"encoding/json"
 	"math"
 	"sort"
@@ -194,7 +193,7 @@ func (e *estimator) MemoryEvicted(job *proto.Job) {
 	if e.st != nil {
 		ctx, cancel := storeCtx()
 		defer cancel()
-		e.saveCurves(ctx)
+		e.flushKV(ctx)
 	}
 }
 
@@ -205,25 +204,6 @@ func jobCPUs(job *proto.Job) float64 {
 		return job.Alloc.CPUs
 	}
 	return job.Estimate.CPUs
-}
-
-func (e *estimator) saveCurves(ctx context.Context) {
-	e.saveMu.Lock()
-	defer e.saveMu.Unlock()
-	e.mu.Lock()
-	var b []byte
-	var err error
-	if e.curvesDirty {
-		e.curvesDirty = false
-		b, err = json.Marshal(e.curves)
-	}
-	e.mu.Unlock()
-	if err != nil || b == nil {
-		return
-	}
-	if err := e.st.Set(ctx, curveKV, string(b)); err != nil {
-		e.opts.Logf("estimate: save use curves: %v", err)
-	}
 }
 
 func (e *estimator) loadCurves() {

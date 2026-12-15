@@ -108,12 +108,20 @@ func run(ctx context.Context, opts Options) error {
 	// The estimator's speed prior reads nodes' benchmark scores from the
 	// daemon, which exists only after the estimator: late-bound.
 	var dref atomic.Pointer[Daemon]
-	est := estimate.NewWithOptions(st, estimate.Options{Self: cfg.Name, Logf: logf, Score: func(node string) float64 {
-		if d := dref.Load(); d != nil {
-			return d.singleCoreScore(node)
-		}
-		return 0
-	}})
+	est := estimate.NewWithOptions(st, estimate.Options{
+		Self:          cfg.Name,
+		Logf:          logf,
+		FlushInterval: 5 * time.Second,
+		Score: func(node string) float64 {
+			if d := dref.Load(); d != nil {
+				return d.singleCoreScore(node)
+			}
+			return 0
+		},
+	})
+	if f, ok := est.(interface{ Flush() }); ok {
+		defer f.Flush()
+	}
 	sched := scheduler.New(schedulerOptions(cfg, est.Speed, logf))
 
 	// KRAN_NAMESPACE (development and test installs next to a real one)
