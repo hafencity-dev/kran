@@ -22,6 +22,9 @@ await page.addInitScript(() => {
 })
 await page.goto(base)
 await page.waitForSelector('.berth')
+const nodeCount = await page.locator('.berth').count()
+await page.locator('.jump a[href="#running"]').click()
+await page.waitForSelector('.running:not(.preview)')
 await page.waitForTimeout(3000)
 const r = await page.evaluate(async secs => {
   window.__long.length = 0
@@ -46,11 +49,11 @@ const r = await page.evaluate(async secs => {
     longTasks: window.__long.length,
     longTaskMs: Math.round(window.__long.reduce((a, b) => a + b, 0)),
     domNodes: document.getElementsByTagName('*').length,
-    nodes: document.querySelectorAll('.berth').length,
+
     running: document.querySelectorAll('.running tbody tr').length,
-    waiting: document.querySelectorAll('.qitem').length,
+    waiting: Number(document.querySelector('.job-tabs [href="#waiting"] .num')?.textContent),
     heapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1e6) : null,
   }
 }, seconds)
-console.log(JSON.stringify(r, null, 2))
+console.log(JSON.stringify({ nodes: nodeCount, ...r }, null, 2))
 await browser.close()

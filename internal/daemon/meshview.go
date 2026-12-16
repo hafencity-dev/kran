@@ -522,6 +522,7 @@ func (d *Daemon) viaNodes() []proto.NodeState {
 			added[name] = true
 			v := n
 			v.Via = r.name
+			v.ViaStale = !r.fresh
 			v.Link = proto.LinkInfo{}
 			v.Guests, v.AllocatedJobs = nil, nil
 			if !r.fresh {

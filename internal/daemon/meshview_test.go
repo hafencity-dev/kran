@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +109,30 @@ func TestMeshViewMarksAMachineNotSeenWhenItsPeerIsOffline(t *testing.T) {
 	if b.Free != (proto.Resources{}) || b.FreeByRuntime != nil || b.Running != 0 {
 		t.Fatalf("b shown with room while not seen: %+v", b)
 	}
+}
+
+// Missing relay updates and a current report of an offline machine need
+// different explanations in the dashboard. Exercise the wire format too.
+func TestMeshViewDistinguishesStaleRelay(t *testing.T) {
+	c := newCluster(t, "a", "b", "c")
+	linkOnly(c, [2]string{"a", "c"}, [2]string{"c", "b"})
+	startAll(c, "a", "c")
+	a := c.nodes["a"]
+	check := func(b proto.NodeState, want bool) {
+		t.Helper()
+		data, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), `"via_stale":true`) != want {
+			t.Fatalf("want via_stale=%t for %s", want, b.Reason)
+		}
+	}
+	check(waitVia(t, a, "b", "c", proto.NodeOffline, "seen through c"), false)
+	c.nodes["c"].stop()
+	check(waitVia(t, a, "b", "c", proto.NodeOffline, "not seen:"), true)
+	c.nodes["c"].start()
+	check(waitVia(t, a, "b", "c", proto.NodeOffline, "seen through c"), false)
 }
 
 // TestMeshViewHasNoLoops: in a ring a–b–c–a with d linked to b and c, a

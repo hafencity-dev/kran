@@ -47,6 +47,7 @@ export interface NodeInfo {
 export interface RuntimeMetrics {
   cpu_busy: number
   mem_available: number
+  vm_disk?: { time: string; host_free: number; host_total: number; apparent: number; allocated: number }
   // the runtime's own kernel, read from inside it (a runtime with memory of its own)
   inside?: { time: string; mem_total: number; mem_available: number; mem_free: number }
 }
@@ -88,6 +89,9 @@ export interface NodeState {
   metrics: NodeMetrics
   status: NodeStatus
   reason?: string
+  via?: string
+  via_stale?: boolean
+  runtime_guard?: Partial<Record<RuntimeKind, string>>
   self: boolean
   link: LinkInfo
   capacity: Resources
@@ -98,6 +102,7 @@ export interface NodeState {
   // what a job gets in a runtime with memory of its own (a Linux VM); absent otherwise
   free_by_runtime?: Partial<Record<RuntimeKind, Resources>>
   running: number
+  io_gate?: { above: boolean }
   accepts: boolean
   last_seen?: string
   // what its kran jobs use now, measured (absent: an older machine); allocated is what they were admitted with
@@ -194,6 +199,9 @@ export interface Job {
   runtime?: RuntimeKind
   local: boolean
   fallback: boolean
+  placed_at?: string
+  place_reason?: string
+  disk_short?: boolean
   reason?: string
   estimate: Estimate
   alloc: Resources

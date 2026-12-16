@@ -1,88 +1,116 @@
+import { useLayoutEffect, useState } from 'preact/hooks'
+import { counts, status, type Page } from '../dashboard'
+import { clock, duration, validTime } from '../format'
 import { store, type Snapshot } from '../store'
-import { clock, duration } from '../format'
-import { CopyCommand, useNow } from './bits'
+import { CopyCommand, Icon, useNow } from './bits'
 
-export function Header({ snap }: { snap: Snapshot }) {
-  const nav: [string, string, number | null][] = [
-    ['machines', 'Machines', snap.nodes.length],
-    ['running', 'Running', snap.placed.length + snap.meshPlaced.length],
-    ['waiting', 'Waiting', snap.queued.length + snap.meshQueued.length],
-    ['history', 'History', null],
+function Theme() {
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem('kran.theme') || 'system'
+    } catch {
+      return 'system'
+    }
+  })
+  const next = theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system'
+  const label = 'Theme: ' + theme + '. Switch to ' + next
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme
+  }, [theme])
+  return (
+    <button
+      class="btn btn-quiet btn-icon theme"
+      title={label}
+      aria-label={label}
+      onClick={() => {
+        setTheme(next)
+        try {
+          localStorage.setItem('kran.theme', next)
+        } catch {
+          /* tab only */
+        }
+      }}
+    >
+      <Icon name={theme === 'system' ? 'machines' : theme === 'dark' ? 'moon' : 'sun'} />
+    </button>
+  )
+}
+
+export function Header({ snap, page }: { snap: Snapshot; page: Page }) {
+  const { active, waiting } = counts(snap)
+  const tab = page === 'waiting' || page === 'last-known' ? 'running' : page
+  const nav = [
+    ['overview', 'grid', 'Overview'],
+    ['running', 'jobs', 'Jobs'],
+    ['history', 'history', 'History'],
   ]
   return (
     <header class="top">
       <div class="top-inner">
-        <a class="brand" href="#machines" aria-label={`kran on ${snap.self || 'this machine'}`}>
+        <a class="brand" href="#overview" aria-label="kran overview">
           <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
-            <path d="M5 27V5h22v4H9.5v18z" />
-            <rect x="16" y="14" width="11" height="13" rx="1.5" />
+            <path d="M3 28V4h26v5H8v19z" />
+            <rect x="16" y="14" width="12" height="14" rx="1.5" />
           </svg>
-          <span class="brand-word">kran</span>
-          {snap.self && <span class="brand-node">{snap.self}</span>}
+          kran
         </a>
-        <nav class="jump" aria-label="Sections">
-          {nav.map(([id, label, n]) => (
-            <a key={id} href={`#${id}`}>
+        <nav class="jump" aria-label="Dashboard">
+          {nav.map(([id, icon, label]) => (
+            <a key={id} href={'#' + id} aria-current={tab === id ? 'page' : undefined}>
+              <Icon name={icon} />
               {label}
-              {n != null && <span class="num count">{n}</span>}
+              {id === 'running' && <span class="count num">{active + waiting}</span>}
             </a>
           ))}
         </nav>
         <ConnStatus snap={snap} />
+        <Theme />
       </div>
     </header>
   )
 }
 
 function ConnStatus({ snap }: { snap: Snapshot }) {
-  const now = useNow()
-  const since = snap.lastEventAt ? Math.round((now - snap.lastEventAt) / 1000) : 0
-  let text = 'Live'
-  let cls = 'live'
-  switch (snap.conn) {
-    case 'connecting':
-      text = 'Connecting'
-      cls = 'wait'
-      break
-    case 'reconnecting':
-      text = 'Reconnecting'
-      cls = 'wait'
-      break
-    case 'stale':
-      text = `No updates for ${duration(since)}`
-      cls = 'warn'
-      break
-    case 'down':
-      text = 'Daemon not answering'
-      cls = 'bad'
-      break
-    case 'unauthorized':
-      text = 'Needs a token'
-      cls = 'bad'
-      break
+  const labels = {
+    connecting: 'Connecting',
+    live: 'Local feed live',
+    stale: 'Feed delayed',
+    reconnecting: 'Reconnecting',
+    down: 'Disconnected',
+    unauthorized: 'Needs token',
   }
   return (
-    <p class={`conn conn-${cls}`} role="status">
-      <span class="conn-dot" aria-hidden="true" />
-      {text}
-    </p>
+    <div class="source">
+      <span class="source-name">{snap.self}</span>
+      <span class={'conn conn-' + snap.conn} role="status">
+        <i class="dot" />
+        {labels[snap.conn]}
+      </span>
+    </div>
   )
 }
 
-/** Explains a broken connection and what to do; the last data stays visible but dimmed. */
 export function Banner({ snap }: { snap: Snapshot }) {
   const now = useNow()
   if (snap.conn === 'unauthorized') {
     return (
       <div class="banner banner-bad" role="alert">
         <p>
-          <strong>This dashboard needs a token.</strong> The daemon only shows its data to links that carry one. On {snap.self || 'the machine running kran'}, run
+          <strong>This dashboard needs a token.</strong> The daemon only shows its data to links that carry one. On{' '}
+          {snap.self || 'the machine running kran'}, run
         </p>
         <CopyCommand cmd="kran ui --print-url" />
         <p>and open the link it prints.{snap.connDetail ? ` (${snap.connDetail})` : ''}</p>
       </div>
     )
   }
+  if (snap.loaded && (snap.conn === 'stale' || snap.conn === 'reconnecting'))
+    return (
+      <div class="banner notice" role="status">
+        <Icon name="retry" /> Showing the last snapshot from {clock(new Date(snap.lastEventAt).toISOString())}. Waiting for the local daemon to
+        reconnect.
+      </div>
+    )
   if (snap.conn !== 'down') return null
   const wait = Math.max(0, Math.ceil((snap.retryAt - now) / 1000))
   return (
@@ -104,94 +132,170 @@ export function Banner({ snap }: { snap: Snapshot }) {
   )
 }
 
-export function Today({ snap }: { snap: Snapshot }) {
-  const st = snap.stats
-  const now = useNow()
-  if (!st) return null
-  const byNode = Object.entries(st.cpu_seconds_by_node ?? {})
-    .filter(([, v]) => v > 0)
-    .sort((a, b) => b[1] - a[1])
-  const top = byNode[0]?.[1] ?? 0
-  const self = snap.self || 'this machine'
-  const extras: string[] = []
-  if (st.fallbacks_today) extras.push(`${st.fallbacks_today} fell back to running here when the other machine failed`)
-  if (st.failed_infra_today) extras.push(`${st.failed_infra_today} ended because kran lost track of ${st.failed_infra_today === 1 ? 'it' : 'them'}`)
-  const mesh = meshWords(snap)
+export function Notices({ snap }: { snap: Snapshot }) {
+  const { unknown, omitted } = counts(snap)
+  const relays = [...new Set(snap.nodes.filter((n) => status(n) === 'unknown').map((n) => n.via))]
+  if (!unknown && !snap.lastKnown.length && !omitted) return null
   return (
-    <section class="today" aria-label="Today">
-      <div class="today-text">
-        <p class="lede">
-          {st.jobs_today === 0 ? (
-            mesh ? (
-              `Nothing was sent from ${self} today.`
-            ) : (
-              'No jobs have gone through kran today.'
-            )
-          ) : (
-            <>
-              Today kran ran <span class="num">{st.jobs_today}</span> jobs and moved <span class="num">{st.offloaded_today}</span> of them off {self}
-              {st.saved_seconds_today > 0 ? (
-                <>
-                  , saving about <span class="num">{duration(st.saved_seconds_today)}</span> of waiting here
-                </>
-              ) : null}
-              .
-            </>
-          )}
-        </p>
-        {extras.length > 0 && <p class="lede-extra">{extras.join('. ')}.</p>}
-        {mesh && <p class="lede-extra lede-mesh">{mesh}</p>}
-        {snap.activity.length > 0 && (
-          <ul class="activity" aria-label="Recent mesh events">
-            {snap.activity.slice(0, 3).map(a => (
-              <li key={`${a.time}-${a.msg}`} class={`act-${a.level}`}>
-                <span class="num muted">{clock(new Date(a.time).toISOString())}</span> {a.msg}
-                <span class="sr-only">, {duration((now - a.time) / 1000)} ago</span>
-              </li>
-            ))}
-          </ul>
+    <aside class="notice" role="status">
+      <Icon name="infra_error" />
+      <div>
+        {unknown > 0 && (
+          <p>
+            <strong>Updates delayed via {relays.join(', ')}.</strong> {unknown === 1 ? 'One machine has' : unknown + ' machines have'} no current
+            status. Job reports arrive separately.
+          </p>
+        )}
+        {snap.lastKnown.length > 0 && (
+          <p>
+            {snap.lastKnown.length} {snap.lastKnown.length === 1 ? 'older job report is' : 'older job reports are'} excluded from live counts.{' '}
+            <a href="#last-known">Last known jobs →</a>
+          </p>
+        )}
+        {omitted > 0 && (
+          <p>
+            Additional jobs outside this view ·{' '}
+            {Object.entries(snap.meshMore)
+              .map(([name, n]) => n + ' from ' + name)
+              .join(', ')}
+            .
+          </p>
         )}
       </div>
-      {byNode.length > 0 && (
-        <figure class="cpu-by-node">
-          <figcaption>CPU time used by kran jobs today</figcaption>
-          <table class="hbars">
-            <tbody>
-              {byNode.map(([name, v]) => (
-                <tr key={name}>
-                  <th scope="row">{name}</th>
-                  <td class="hbar-cell">
-                    <span class="hbar" style={{ width: `${(v / top) * 100}%` }} />
-                  </td>
-                  <td class="r num">{duration(v)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </figure>
-      )}
+    </aside>
+  )
+}
+
+export function Overview({ snap }: { snap: Snapshot }) {
+  const { active, waiting, unknown, offline } = counts(snap)
+  const here = [...snap.placed, ...snap.meshPlaced].filter((j) => j.node === snap.self).length
+  const down = [unknown && unknown + ' unknown', offline && offline + ' offline'].filter(Boolean).join(' · ')
+  const s = snap.stats
+  const over = [...snap.placed, ...snap.meshPlaced].filter((j) => {
+    const start = validTime(j.started_at)
+    return start && j.estimate.duration_s > 0 && (snap.lastEventAt - start) / 1000 > j.estimate.duration_s * 1.1
+  }).length
+  return (
+    <section class="summary num" aria-label="Overview">
+      <h1 class="sr-only">Overview</h1>
+      <div class="metric reachable">
+        <span>
+          <Icon name="server" /> Reachable
+        </span>
+        <strong>
+          {snap.nodes.length - offline - unknown}
+          <small> / {snap.nodes.length}</small>
+        </strong>
+        <p>{down || 'All machines reporting'}</p>
+      </div>
+      <a class="metric active" href="#running">
+        <span>
+          <Icon name="running" /> Active jobs
+        </span>
+        <strong>{active}</strong>
+        <p>
+          {here} here{over > 0 && ' · ' + over + ' over estimate'}
+        </p>
+      </a>
+      <a class="metric pending" href="#waiting">
+        <span>
+          <Icon name="queued" /> Waiting
+        </span>
+        <strong>{waiting}</strong>
+        <p>{waiting ? <Oldest snap={snap} /> : unknown ? 'No wait reported' : 'Queue clear'}</p>
+      </a>
+      <a class="metric saved" href="#history">
+        <span>
+          <Icon name="speed" /> Time saved today
+        </span>
+        <strong>{s?.saved_seconds_today ? '≈ ' + duration(s.saved_seconds_today) : '0 s'}</strong>
+        <p>{s?.jobs_today ? s.offloaded_today + ' offloaded from ' + snap.self : 'No jobs sent from ' + snap.self}</p>
+      </a>
     </section>
   )
 }
 
-/**
- * What runs and waits on every machine this one sees, when other machines
- * sent any of it: "Now 15 jobs run, 3 of them here, and 4 wait, sent from
- * gx10 and this machine." Empty when only this machine's own jobs exist.
- */
-function meshWords(snap: Snapshot): string {
-  if (snap.meshPlaced.length + snap.meshQueued.length === 0) return ''
-  const placed = [...snap.placed, ...snap.meshPlaced]
-  const queued = snap.queued.length + snap.meshQueued.length
-  const here = placed.filter(j => j.node && j.node === snap.self).length
-  const from = new Set<string>()
-  for (const j of [...snap.meshPlaced, ...snap.meshQueued]) if (j.origin) from.add(j.origin)
-  const origins = [...from].sort()
-  if (snap.placed.length + snap.queued.length > 0) origins.push('this machine')
-  const list = origins.length > 1 ? `${origins.slice(0, -1).join(', ')} and ${origins[origins.length - 1]}` : origins[0]
-  const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`
+function Oldest({ snap }: { snap: Snapshot }) {
+  const now = useNow()
+  const times = [...snap.queued, ...snap.meshQueued].map((j) => validTime(j.queued_at)).filter(Number.isFinite)
+  return <>{times.length ? 'Longest wait ' + duration(Math.max(0, now - Math.min(...times)) / 1000) : 'View queue'}</>
+}
+
+export function Today({ snap }: { snap: Snapshot }) {
+  const s = snap.stats
+  if (!s) return null
+  const cpus = Object.entries(s.cpu_seconds_by_node ?? {})
+    .filter(([, v]) => v > 0)
+    .sort((a, b) => b[1] - a[1])
   return (
-    `Now ${n(placed.length, 'job runs', 'jobs run')}${placed.length > 0 ? `, ${here === 0 ? 'none' : here} of them here,` : ''}` +
-    ` and ${n(queued, 'waits', 'wait')} across the machines shown, sent from ${list}.`
+    <>
+      <h1>History</h1>
+      <p class="subtitle">
+        Jobs submitted from <strong>{snap.self}</strong>. Each machine keeps its own history.
+      </p>
+      <div class="today">
+        <div>
+          <h3>Today on {snap.self}</h3>
+          <dl class="totals num">
+            <div>
+              <dt>Jobs</dt>
+              <dd>{s.jobs_today}</dd>
+            </div>
+            <div>
+              <dt>Offloaded</dt>
+              <dd>{s.offloaded_today}</dd>
+            </div>
+            <div>
+              <dt>Est. time saved</dt>
+              <dd>{duration(s.saved_seconds_today)}</dd>
+            </div>
+            <div>
+              <dt>Local fallbacks</dt>
+              <dd>{s.fallbacks_today ?? 0}</dd>
+            </div>
+            <div>
+              <dt>kran errors</dt>
+              <dd>{s.failed_infra_today ?? 0}</dd>
+            </div>
+          </dl>
+        </div>
+        {cpus.length > 0 && (
+          <figure class="cpu-by-node">
+            <figcaption>CPU time by machine</figcaption>
+            <table class="hbars">
+              <tbody>
+                {cpus.map(([name, v]) => (
+                  <tr key={name}>
+                    <th scope="row">{name}</th>
+                    <td class="hbar-cell">
+                      <span class="hbar" style={{ width: (v / cpus[0][1]) * 100 + '%' }} />
+                    </td>
+                    <td class="r num">{duration(v)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </figure>
+        )}
+      </div>
+    </>
+  )
+}
+
+export function Activity({ snap }: { snap: Snapshot }) {
+  if (!snap.activity.length) return null
+  return (
+    <section class="section">
+      <div class="section-head">
+        <h2>Recent events</h2>
+      </div>
+      <ul class="activity">
+        {snap.activity.slice(0, 6).map((a, index) => (
+          <li key={index} class={'act-' + a.level}>
+            <span class="num muted">{clock(new Date(a.time).toISOString())}</span> {a.msg}
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }

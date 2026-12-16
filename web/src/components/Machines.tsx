@@ -1,11 +1,12 @@
+import { status } from '../dashboard'
 import { memo } from 'preact/compat'
 import { useState } from 'preact/hooks'
 import { drainNode, resumeNode, setReserve } from '../actions'
-import { ago, bytes, command, cores, duration, gib, ms, osLabel, pct, rate, shortCommand } from '../format'
+import { ago, bytes, command, cores, duration, gib, ms, osLabel, pct, rate, shortCommand, validTime } from '../format'
 import type { Sample, Snapshot } from '../store'
 import type { Job, NodeState, OwnerKind } from '../types'
-import { CopyCommand, ownerKindLabel, ownerKinds, stateLabel, useNow } from './bits'
-import { originWords, otherOrigin, startedAt } from './Jobs'
+import { CopyCommand, Icon, ownerKindLabel, ownerKinds, stateLabel, useNow } from './bits'
+import { JobCommand, originWords, otherOrigin, startedAt } from './Jobs'
 import { Sparkline } from './Sparkline'
 
 interface Props {
@@ -26,16 +27,36 @@ export function Machines({ snap, onOpenJob }: Props) {
     if (arr) arr.push(j)
     else byNode.set(k, [j])
   }
-  const kinds = new Set<OwnerKind>(all.map(j => j.spec.owner.kind))
-  const alone = snap.nodes.length <= 1
+  const [filter, setFilter] = useState('All')
+  const rows = snap.nodes.filter((n) => {
+    if (filter === 'With jobs') return byNode.has(n.info.name) || (n.status !== 'offline' && n.running > 0)
+    if (filter === 'Issues') return n.status !== 'online' || limitation(n) || slow(n)
+    return true
+  })
   return (
-    <section class="section machines" id="machines" aria-labelledby="machines-h">
+    <section class="section machines" aria-labelledby="machines-h">
       <div class="section-head">
-        <h2 id="machines-h">Machines</h2>
-        <Legend kinds={kinds} />
+        <h2 id="machines-h">
+          Machines <span class="count num">{rows.length}</span>
+        </h2>
+        <div class="segmented" role="group" aria-label="Filter machines">
+          {['All', 'With jobs', 'Issues'].map((f) => (
+            <button type="button" key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}>
+              {f}
+            </button>
+          ))}
+        </div>
       </div>
       <div class="berths">
-        {snap.nodes.map(n => (
+        <div class="machine-grid columns" aria-hidden="true">
+          <span>Machine</span>
+          <span>Status</span>
+          <span>Jobs</span>
+          <span>CPU busy</span>
+          <span>Memory used</span>
+          <span>Connection</span>
+        </div>
+        {rows.map((n) => (
           <Berth
             key={n.info.name}
             node={n}
@@ -45,14 +66,19 @@ export function Machines({ snap, onOpenJob }: Props) {
             onOpenJob={onOpenJob}
           />
         ))}
-      </div>
-      {alone && (
-        <div class="teach">
-          <p>
-            Only {snap.self || 'this machine'} is here, so every job runs locally. Link another machine you can reach over SSH and heavy jobs move to
-            whichever has room:
+        {!rows.length && (
+          <p class="quiet-empty">
+            No machines match this filter.{' '}
+            <button class="btn btn-small" onClick={() => setFilter('All')}>
+              Show all
+            </button>
           </p>
-          <CopyCommand cmd="kran link <host>" />
+        )}
+      </div>
+      {snap.nodes.length <= 1 && (
+        <div class="teach">
+          <p>Link another machine to share work across your devices.</p>
+          <CopyCommand cmd="kran link" />
         </div>
       )}
     </section>
@@ -65,8 +91,8 @@ function Legend({ kinds }: { kinds: Set<OwnerKind> }) {
   return (
     <ul class="legend" aria-label="Legend">
       {ownerKinds
-        .filter(k => kinds.has(k))
-        .map(k => (
+        .filter((k) => kinds.has(k))
+        .map((k) => (
           <li key={k}>
             <span class={`swatch own-${k}`} aria-hidden="true" />
             {ownerKindLabel[k]}
@@ -96,7 +122,33 @@ function Legend({ kinds }: { kinds: Set<OwnerKind> }) {
   )
 }
 
-const statusText: Record<string, string> = { online: 'Online', offline: 'Offline', draining: 'Draining', degraded: 'Degraded' }
+function slow(n: NodeState) {
+  return n.link?.connected && (n.link.rtt_ms ?? 0) >= 3000
+}
+
+function limitation(n: NodeState) {
+  if (n.status === 'offline') return
+  if (n.io_gate?.above) return { label: 'High I/O', reason: 'New jobs are paused while disk activity is high.' }
+  if (!n.accepts) return { label: 'Local only', reason: 'This machine does not accept remote jobs.' }
+  const problems = n.info.runtimes?.filter((r) => r.problem)
+  if (problems?.length) return { label: 'Runtime issue', reason: problems.map((r) => r.reason || r.kind + ' unavailable').join(' · ') }
+  // VMHostDisk.Short and Fresh (SPEC §6.3). The VM can have plenty of
+  // room while the volume holding its disk file prevents another job.
+  const disk = n.metrics?.runtimes?.container?.vm_disk
+  if (disk && disk.host_total > 0) {
+    const age = validTime(n.metrics.time) - validTime(disk.time)
+    const GiB = 2 ** 30
+    if (age >= -5000 && age <= 90000 && disk.apparent - disk.allocated >= GiB && disk.host_free < 30 * GiB) {
+      return {
+        label: 'Low disk',
+        reason:
+          'New Linux VM jobs are paused. The host has ' + (Math.floor((10 * disk.host_free) / GiB) / 10).toFixed(1) + ' GiB free and needs 30 GiB.',
+      }
+    }
+  }
+}
+
+const statusText: Record<string, string> = { unknown: 'Unknown', online: 'Online', offline: 'Offline', draining: 'Draining', degraded: 'Degraded' }
 
 type OpenJob = (j: Job) => void
 
@@ -116,104 +168,214 @@ const Berth = memo(function Berth({
   const i = n.info
   const m = n.metrics
   const offline = n.status === 'offline'
-  const gpu = i.gpus?.[0]
-  // A container runtime with memory of its own: not on the machine's own
-  // kernel (another OS, or another total memory than the machine has).
+  const [expanded, setExpanded] = useState(false)
+  const state = status(n)
+  const unknown = state === 'unknown'
+  const count = offline ? jobs.length : Math.max(n.running, jobs.length)
+  const issue = limitation(n)
+  const device = i.os === 'darwin' ? (/book/i.test(i.name + i.hostname) ? 'laptop' : 'machines') : 'server'
   const vm = i.runtimes?.find(
-    r => r.kind === 'container' && r.available && (r.os !== i.os || (r.mem > 0 && i.mem_total > 0 && r.mem !== i.mem_total)),
+    (r) => r.kind === 'container' && r.available && (r.os !== i.os || (r.mem > 0 && i.mem_total > 0 && r.mem !== i.mem_total)),
   )
-  const vmLive = m?.runtimes?.container
-  // What a job there would be admitted with now; the strips above show
-  // the machine itself (what a native job gets).
-  const vmFree = n.free_by_runtime?.container
+  const room = n.free_by_runtime?.container
+  const reason = n.via ? n.reason?.replace('seen through ' + n.via, '').replace(/^: /, '') : n.reason
+  const id = 'details-' + i.name
   return (
-    <article class={`berth is-${n.status}${n.self ? ' is-self' : ''}`} aria-labelledby={`node-${i.name}`}>
-      <div class="berth-id">
-        <h3 id={`node-${i.name}`} class="node-name">
-          {i.name}
-        </h3>
-        <p class="node-status">
-          <span class={`dot dot-${n.status}`} aria-hidden="true" />
-          <span>{statusText[n.status] ?? n.status}</span>
-          {n.self && <span class="tag">this machine</span>}
-        </p>
-        {n.reason && <NodeReason node={n} />}
-        {i.runtimes?.filter(r => r.problem && r.reason).map(r => (
-          <p class="node-reason" key={r.kind}>
-            Cannot run container jobs: {r.reason}
-          </p>
-        ))}
-        <p class="node-spec">
-          {i.os_version || osLabel(i.os, i.arch)}, {i.arch}
-        </p>
-        <p class="node-spec">
-          {i.cpus} cores{i.perf_cpus && i.perf_cpus !== i.cpus ? ` (${i.perf_cpus} performance)` : ''}, {bytes(i.mem_total)}
-        </p>
-        {gpu && (
-          <p class="node-spec">
-            {gpu.model}
-            {gpu.unified ? ', unified memory' : gpu.mem_total ? `, ${bytes(gpu.mem_total)}` : ''}
-          </p>
+    <article class={'berth is-' + state + (expanded ? ' expanded' : '')}>
+      <button
+        class="machine-grid machine-toggle"
+        type="button"
+        aria-label={[
+          i.name,
+          statusText[state],
+          count ? count + ' jobs reported' : offline ? 'No job report' : 'No jobs',
+          n.via ? 'via ' + n.via : n.self ? 'This machine' : null,
+          !offline && 'CPU ' + pct(m?.cpu_busy),
+          !offline && 'Memory used ' + bytes(m?.mem_used),
+          issue?.label,
+        ]
+          .filter(Boolean)
+          .join(', ')}
+        aria-expanded={expanded}
+        aria-controls={expanded ? id : undefined}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <span class="identity">
+          <span class="device">
+            <Icon name={device} />
+          </span>
+          <span>
+            <span class="node-title">
+              <span class="node-name">{i.name}</span>
+              {n.self && <span class="tag">You</span>}
+            </span>
+            <span class="os">
+              {i.os ? osLabel(i.os, i.arch) : 'Platform unknown'}
+              {i.cpus > 0 && ' · ' + i.cpus + ' cores'}
+            </span>
+          </span>
+        </span>
+        <span class="status-col">
+          <span class="node-status">
+            <i class="dot" />
+            {statusText[state] ?? state}
+          </span>
+          {issue && !offline && <span class="small-warning">{issue.label}</span>}
+        </span>
+        <span class={'node-jobs num' + (count ? ' has-jobs' : '')}>
+          <span>{count || (offline ? '–' : 0)}</span>
+          <span class="mobile-label">{count === 1 ? ' job' : ' jobs'}</span>
+          {offline && !!count && <span class="reported"> reported</span>}
+        </span>
+        {offline ? (
+          <span class="last-update">
+            <LastReport node={n} unknown={unknown} />
+          </span>
+        ) : (
+          <>
+            <Meter type="cpu" value={m?.cpu_busy} label="CPU" />
+            <Meter
+              type="memory"
+              value={i.mem_total && m ? m.mem_used / i.mem_total : undefined}
+              label="Memory"
+              text={i.mem_total && m ? gib(m.mem_used) + ' / ' + bytes(i.mem_total) : '–'}
+            />
+          </>
         )}
-        <p class="node-spec node-link">
+        <span class={'link-info num' + (slow(n) ? ' slow' : '')}>
           {n.self ? (
-            'Jobs start here without syncing'
+            <>
+              <Icon name="machines" />
+              Local
+            </>
+          ) : n.via ? (
+            <>
+              <Icon name="via" />
+              via {n.via}
+            </>
           ) : n.link?.connected ? (
             <>
-              {ms(n.link.rtt_ms)} away, {rate(n.link.bandwidth_bps)}
+              <Icon name="signal" />
+              {n.link.rtt_ms ? ms(n.link.rtt_ms) : 'Direct'}
+              {slow(n) && ' · slow'}
             </>
           ) : (
-            'Not connected'
+            'No link'
           )}
-        </p>
-      </div>
-
-      <div class="berth-strips">
-        <Strip kind="cpu" node={n} self={self} jobs={jobs} onOpenJob={onOpenJob} />
-        <Strip kind="mem" node={n} self={self} jobs={jobs} onOpenJob={onOpenJob} />
-        {jobs.length > 0 && <OnNode jobs={jobs} self={self} here={!!n.self} onOpen={onOpenJob} />}
-        {!offline && <Bookings node={n} />}
-        {vm && !offline && (
-          <p class="vm-note">
-            Linux jobs run in its Docker VM: {vm.cpus} cores, {bytes(vm.mem)}
-            {vmFree
-              ? `; a job there gets up to ${cores(vmFree.cpus)} cores and ${bytes(vmFree.mem)} now`
-              : vmLive
-                ? `, ${bytes(vmLive.mem_available)} available there now`
-                : ''}
-            .
-          </p>
-        )}
-      </div>
-
-      <div class="berth-vitals">
-        <div class="vital">
-          <span class="vital-label">CPU busy</span>
-          <span class="vital-value num">{offline ? '–' : pct(m?.cpu_busy)}</span>
-          <Sparkline samples={samples} pick={s => s.cpu} max={1} label="CPU busy" format={v => pct(v)} />
+        </span>
+        <span class="chevron">
+          <Icon name="down" />
+        </span>
+      </button>
+      {expanded && (
+        <div class="machine-detail" id={id}>
+          {unknown ? (
+            <p class="explain">
+              No recent machine report via {n.via}. Jobs below come from their submitting machines. Resource readings are unavailable.
+            </p>
+          ) : (
+            reason && <p class="explain">{reason}</p>
+          )}
+          {offline && !unknown && !!jobs.length && <p>Other machines still report jobs here. Their status may change when the link returns.</p>}
+          {issue?.reason && <p class="explain">{issue.reason}</p>}
+          {slow(n) && (
+            <p class="explain">
+              The round trip to {i.name} takes {ms(n.link.rtt_ms)}. Status requests may time out after 3 seconds.
+            </p>
+          )}
+          <div class="machine-body">
+            <div class="allocations">
+              {!offline && (
+                <>
+                  <h3>Job capacity</h3>
+                  <Strip kind="cpu" node={n} self={self} jobs={jobs} onOpenJob={onOpenJob} />
+                  <Strip kind="mem" node={n} self={self} jobs={jobs} onOpenJob={onOpenJob} />
+                  <Legend kinds={new Set(jobs.map((j) => j.spec.owner.kind))} />
+                  <Bookings node={n} />
+                  {vm && (
+                    <p class="vm-note">
+                      Linux VM · {vm.cpus} cores · {bytes(vm.mem)}
+                      {room && !issue && n.status !== 'draining' && (
+                        <strong>
+                          {' '}
+                          · {cores(room.cpus)} cores and {bytes(room.mem)} available for a job
+                        </strong>
+                      )}
+                      {n.runtime_guard?.container && ' (' + n.runtime_guard.container + ')'}
+                    </p>
+                  )}
+                </>
+              )}
+              {jobs.length > 0 && (
+                <>
+                  <h3>Reported jobs</h3>
+                  <OnNode jobs={jobs} self={self} here={!!n.self} onOpen={onOpenJob} />
+                </>
+              )}
+              {!offline && n.running > jobs.length && (
+                <p>
+                  {n.running - jobs.length} more jobs reported by {i.name} without individual job details.
+                </p>
+              )}
+              {offline && !jobs.length && <p>No current job reports.</p>}
+            </div>
+            <div class="berth-vitals">
+              <h3>System</h3>
+              <p>
+                {i.os_version || osLabel(i.os, i.arch)} · {bytes(i.mem_total)} RAM
+                {i.gpus?.[0] && ' · ' + i.gpus[0].model + (i.gpus[0].unified ? ' (unified)' : '')}
+                {i.perf_cpus > 0 && i.perf_cpus !== i.cpus && ' · ' + i.perf_cpus + ' performance cores'}
+              </p>
+              {n.via ? (
+                <p>Reported through {n.via}</p>
+              ) : (
+                n.link?.connected && (
+                  <p>
+                    Direct link · {ms(n.link.rtt_ms)} · {rate(n.link.bandwidth_bps)}
+                  </p>
+                )
+              )}
+              {!offline && (
+                <>
+                  <div class="vital">
+                    CPU {pct(m?.cpu_busy)}
+                    <Sparkline samples={samples} pick={(s) => s.cpu} max={1} label="CPU busy" format={pct} />
+                  </div>
+                  <div class="vital mem-vital">
+                    RAM {bytes(m?.mem_used)}
+                    <Sparkline samples={samples} pick={(s) => s.mem} max={i.mem_total} label="Memory used" format={bytes} />
+                  </div>
+                  <VitalsList node={n} />
+                </>
+              )}
+            </div>
+          </div>
+          {!offline && (
+            <div class="node-actions">
+              <NodeAction node={n} />
+              <ReserveControl node={n} />
+            </div>
+          )}
         </div>
-        <div class="vital">
-          <span class="vital-label">Memory used</span>
-          <span class="vital-value num">{offline ? '–' : `${gib(m?.mem_used ?? 0)} of ${bytes(i.mem_total)}`}</span>
-          <Sparkline samples={samples} pick={s => s.mem} max={i.mem_total} label="Memory used" format={v => bytes(v)} />
-        </div>
-        {!offline && <VitalsList node={n} />}
-        <div class="node-actions">
-          <NodeAction node={n} />
-          {!offline && <ReserveControl node={n} />}
-        </div>
-      </div>
+      )}
     </article>
   )
 })
 
-function NodeReason({ node: n }: { node: NodeState }) {
-  const now = useNow()
+function LastReport({ node, unknown }: { node: NodeState; unknown: boolean }) {
+  const age = ago(node.last_seen, useNow())
+  return <>{age === '–' ? 'No recent report' : (unknown ? 'Last update ' : 'Last seen ') + age}</>
+}
+
+function Meter({ type, label, value, text }: { type: string; label: string; value?: number; text?: string }) {
   return (
-    <p class="node-reason">
-      {n.reason}
-      {n.status === 'offline' && n.last_seen ? <span class="muted"> Last seen {ago(n.last_seen, now)}.</span> : null}
-    </p>
+    <span class={'meter ' + type}>
+      <span class="mobile-label">{label}</span>
+      <span class="track">
+        <span style={{ width: Math.min(100, Math.max(0, (value || 0) * 100)) + '%' }} />
+      </span>
+      <span class="num">{text ?? pct(value).replace(' ', '')}</span>
+    </span>
   )
 }
 
@@ -280,8 +442,8 @@ function Bookings({ node: n }: { node: NodeState }) {
     <p class="vm-note booking-note">
       {b && lent ? (
         <>
-          Jobs here asked for {cores(a.cpus)} cores and {bytes(a.mem)}, are booked at {cores(b.cpus)} cores and {bytes(b.mem)}, use{' '}
-          {cores(u.cpus)} cores and {bytes(u.mem)}.{' '}
+          Jobs here asked for {cores(a.cpus)} cores and {bytes(a.mem)}, are booked at {cores(b.cpus)} cores and {bytes(b.mem)}, use {cores(u.cpus)}{' '}
+          cores and {bytes(u.mem)}.{' '}
         </>
       ) : (
         <>
@@ -310,7 +472,7 @@ function ReserveControl({ node: n }: { node: NodeState }) {
   if (!open)
     return (
       <button type="button" class="btn btn-small" onClick={() => (setCpus(String(n.reserve.cpus)), setMem(gibOf(n.reserve.mem)), setOpen(true))}>
-        Keep free on {name}…
+        Edit reserve…
       </button>
     )
   const c = Number(cpus)
@@ -320,18 +482,18 @@ function ReserveControl({ node: n }: { node: NodeState }) {
     <form
       class="reserve-form"
       aria-label={`What ${name} keeps free from kran's jobs`}
-      onSubmit={async e => {
+      onSubmit={async (e) => {
         e.preventDefault()
         if (valid && (await setReserve(n, { cpus: c, memGiB: g }))) setOpen(false)
       }}
     >
       <label>
         Cores
-        <input type="number" min="0" step="1" inputMode="numeric" value={cpus} onInput={e => setCpus((e.target as HTMLInputElement).value)} />
+        <input type="number" min="0" step="1" inputMode="numeric" value={cpus} onInput={(e) => setCpus((e.target as HTMLInputElement).value)} />
       </label>
       <label>
         GiB
-        <input type="number" min="0" step="0.5" inputMode="decimal" value={mem} onInput={e => setMem((e.target as HTMLInputElement).value)} />
+        <input type="number" min="0" step="0.5" inputMode="decimal" value={mem} onInput={(e) => setMem((e.target as HTMLInputElement).value)} />
       </label>
       <button type="submit" class="btn btn-small" disabled={!valid}>
         Keep free
@@ -382,22 +544,20 @@ function Strip({ kind, node: n, self, jobs, onOpenJob }: { kind: 'cpu' | 'mem'; 
   const cap = val(n.capacity)
   const reserve = val(n.reserve)
   const alloc = val(n.allocated)
-  const offline = n.status === 'offline'
-  const free = offline ? 0 : val(n.free)
+  const free = val(n.free)
   // Other origins' jobs are as their origin showed them, up to a round
   // behind the machine's own allocation: a stale one is listed but not
   // drawn, and only the allocation and this machine's own jobs (live)
   // can say the machine is overcommitted.
-  const drawn = jobs.filter(j => !(j.stale && otherOrigin(j, self)))
-  const jobsSum = drawn.reduce((s, j) => s + val(j.alloc), 0)
-  const ownSum = jobs.filter(j => !otherOrigin(j, self)).reduce((s, j) => s + val(j.alloc), 0)
+  const jobsSum = jobs.reduce((s, j) => s + val(j.alloc), 0)
+  const ownSum = jobs.filter((j) => !otherOrigin(j, self)).reduce((s, j) => s + val(j.alloc), 0)
   const used = Math.max(alloc, jobsSum)
-  const outside = offline ? 0 : Math.max(0, cap - used - free)
-  const total = Math.max(cap, used + outside + free) + reserve
-  const segs: Seg[] = drawn.map(j => ({ key: `${j.origin}/${j.spec.id}`, v: val(j.alloc), cls: '', job: j }))
+  const outside = Math.max(0, cap - used - free)
+  const total = Math.max(1, Math.max(cap, used + outside + free) + reserve)
+  const segs: Seg[] = jobs.map((j) => ({ key: `${j.origin}/${j.spec.id}`, v: val(j.alloc), cls: '', job: j }))
   // Jobs of machines this one does not see (or an older kran) run here
   // too; this daemon only sees them as part of the node's allocation.
-  const others = offline ? 0 : Math.max(0, alloc - jobsSum)
+  const others = Math.max(0, alloc - jobsSum)
   if (others > (cpu ? 0.05 : 64 * 1024 * 1024)) segs.push({ key: 'others', v: others, cls: 'seg-others' })
   if (outside > 0) segs.push({ key: 'outside', v: outside, cls: 'seg-outside' })
   if (free > 0) segs.push({ key: 'free', v: free, cls: 'seg-free' })
@@ -406,36 +566,23 @@ function Strip({ kind, node: n, self, jobs, onOpenJob }: { kind: 'cpu' | 'mem'; 
   const unit = cpu ? 'cores' : 'GiB'
   const overBy = Math.max(alloc, ownSum) - cap
   const over = overBy > 0
-  const summary = offline
-    ? `${n.info.name} is offline`
-    : `${fmt(used)} ${unit} allocated to ${drawn.length} ${drawn.length === 1 ? 'job' : 'jobs'}${others > 0 ? ' and more from machines not listed here' : ''}${over ? `, ${fmt(overBy)} over capacity` : ''}, ${fmt(free)} free, ${fmt(reserve)} kept for you`
+  const summary = `${fmt(used)} ${unit} allocated to ${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}${others > 0 ? ' and more from machines not listed here' : ''}${over ? `, ${fmt(overBy)} over capacity` : ''}, ${fmt(free)} free, ${fmt(reserve)} kept for you`
   let x = 0
   return (
     <div class={`strip-row strip-${kind}`}>
       <div class="strip-head">
         <span class="strip-label">{cpu ? 'CPU' : 'Memory'}</span>
         <span class="strip-sum num" aria-hidden="true">
-          {offline ? (
-            'offline'
-          ) : (
-            <>
-              <b>{fmt(free)}</b> of {fmt(cap)} {unit} free
-              {over && (
-                <span class="over">
-                  , {cpu ? 'oversubscribed' : 'overcommitted'} by {fmt(overBy)}
-                </span>
-              )}
-            </>
+          <b>{fmt(free)}</b> of {fmt(cap)} {unit} free
+          {over && (
+            <span class="over">
+              , {cpu ? 'oversubscribed' : 'overcommitted'} by {fmt(overBy)}
+            </span>
           )}
         </span>
       </div>
-      <div
-        class={`strip${offline ? ' strip-off' : ''}`}
-        role="group"
-        aria-label={`${cpu ? 'CPU' : 'Memory'}: ${summary}`}
-        style={cpu ? { '--cells': String(total) } : undefined}
-      >
-        {segs.map(s => {
+      <div class="strip" role="group" aria-label={`${cpu ? 'CPU' : 'Memory'}: ${summary}`} style={cpu ? { '--cells': String(total) } : undefined}>
+        {segs.map((s) => {
           const left = (x / total) * 100
           const width = (s.v / total) * 100
           x += s.v
@@ -472,7 +619,7 @@ function JobBlock({
   const phase = j.state !== 'running'
   const cmd = command(j.spec.argv, j.spec.shell)
   const label = `${cmd}, ${stateLabel[j.state].toLowerCase()} for ${j.spec.owner.name}${other ? `, ${originWords(j, self)}` : ''}. Allocated ${cores(j.alloc.cpus)} cores and ${bytes(j.alloc.mem)}${j.live ? `, using ${cores(j.live.cpus)} cores and ${bytes(j.live.mem)}` : ''}.`
-  const cls = `seg blk own-${j.spec.owner.kind}${phase ? ' blk-phase' : ''}${other ? ' blk-other' : ''}${other && j.stale ? ' blk-stale' : ''}`
+  const cls = `seg blk own-${j.spec.owner.kind}${phase ? ' blk-phase' : ''}${other ? ' blk-other' : ''}`
   const tip = (
     <span class={`tip${right ? ' tip-right' : ''}`} aria-hidden="true">
       <code>{cmd}</code>
@@ -508,12 +655,12 @@ function OnNode({ jobs, self, here, onOpen }: { jobs: Job[]; self: string; here:
   const shown = jobs.slice(0, ON_NODE)
   return (
     <ul class="onnode" aria-label={here ? 'Jobs running on this machine' : 'Jobs running there'}>
-      {shown.map(j => (
+      {shown.map((j) => (
         <OnNodeRow key={`${j.origin}/${j.spec.id}`} job={j} self={self} onOpen={onOpen} />
       ))}
       {jobs.length > ON_NODE && (
         <li class="onnode-more muted">
-          and {jobs.length - ON_NODE} more under <a href="#running">Running</a>
+          and {jobs.length - ON_NODE} more under <a href="#running">Jobs</a>
         </li>
       )}
     </ul>
@@ -533,13 +680,9 @@ function OnNodeRow({ job: j, self, onOpen }: { job: Job; self: string; onOpen: O
           onClick={() => onOpen(j)}
           title={`${cmd} (${j.spec.owner.name}${other ? `, ${originWords(j, self)}` : ''})`}
         >
-          <code>{cmd}</code>
+          <JobCommand job={j} />
         </button>
-        {other ? (
-          <span class={`on-origin${j.stale ? ' is-stale-row' : ''}`}>of {other}</span>
-        ) : (
-          <span class="on-origin on-origin-self">from here</span>
-        )}
+        {other ? <span class="on-origin">of {other}</span> : <span class="on-origin on-origin-self">from here</span>}
       </span>
       {j.state === 'running' && j.live ? (
         <>

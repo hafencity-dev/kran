@@ -80,11 +80,11 @@ async function assertRowsVisible(p) {
         if (!painted || r.height < 12 || r.width < 60 || !el.innerText.trim()) out.push(`${sel} #${i + 1} is not visible (${Math.round(r.width)}x${Math.round(r.height)}, painted=${painted})`)
       })
     }
-    check('.berth', count('machines-h') || document.querySelectorAll('.berth').length)
-    check('.running tbody tr', count('running-h'))
-    check('.qitem', Math.min(count('waiting-h'), 40))
+    if (document.querySelector('#machines-h')) check('.berth', count('machines-h'))
+    if (document.querySelector('#running-h')) check('.running tbody tr', Math.min(count('running-h'), document.querySelector('.preview') ? 5 : Infinity))
+    if (document.querySelector('#waiting-h')) check('.qitem', Math.min(count('waiting-h'), 40))
     check('.history tbody tr', null)
-    if (count('waiting-h') > 0 && !document.querySelector('.qreason')?.innerText.includes('waiting')) out.push('queue rows show no wait reason')
+    if (count('waiting-h') > 0 && !document.querySelector('.qreason')?.innerText.trim()) out.push('queue rows show no wait reason')
     return out
   })
   if (problems.length) throw new Error('rows not visible:\n' + problems.join('\n'))
@@ -94,15 +94,25 @@ await Promise.all(
   ['desktop', 'phone'].flatMap(size => ['light', 'dark'].map(scheme => shot(`${size}-${scheme}`, size, scheme, settle))),
 )
 
+for (const tab of ['running', 'waiting', 'history']) {
+  await shot('desktop-' + tab + '-dark', 'desktop', 'dark', async p => {
+    await p.goto(base + '#' + tab)
+    await p.waitForSelector('#' + tab + '-h')
+    await assertRowsVisible(p)
+  }, false)
+}
+
 await shot('desktop-drawer-dark', 'desktop', 'dark', async p => {
   await settle(p)
-  await p.locator('.running .cmd-link').first().click()
+  await p.locator('.jump a[href="#running"]').click()
+  await p.locator('.running:not(.preview) .is-own .cmd-link').first().click()
   await p.waitForSelector('.log-body .ll')
   await p.waitForTimeout(1500)
 }, false)
 
 await shot('phone-drawer-light', 'phone', 'light', async p => {
   await settle(p)
+  await p.locator('.jump a[href="#history"]').click()
   await p.locator('.history .cmd-link').first().click()
   await p.waitForSelector('.log-body .ll')
   await p.waitForTimeout(800)
@@ -110,13 +120,15 @@ await shot('phone-drawer-light', 'phone', 'light', async p => {
 
 await shot('desktop-tooltip-light', 'desktop', 'light', async p => {
   await settle(p)
+  await p.locator('.berth:has(.has-jobs):not(.is-offline) .machine-toggle').first().click()
   await p.locator('.strip-cpu .blk').first().hover()
   await p.waitForTimeout(300)
 }, false)
 
 await shot('desktop-confirm-light', 'desktop', 'light', async p => {
   await settle(p)
-  await p.locator('.berth .btn').nth(1).click()
+  await p.locator('.is-online .machine-toggle').first().click()
+  await p.locator('.node-actions .btn').first().click()
   await p.waitForSelector('dialog.confirm[open]')
 }, false)
 

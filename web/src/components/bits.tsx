@@ -23,6 +23,20 @@ export const useNow = () => useContext(NowContext)
 // Icons (16px grid, currentColor).
 
 const paths: Record<string, string> = {
+  grid: 'M2 2h4.5v4.5H2zm7.5 0H14v4.5H9.5zM2 9.5h4.5V14H2zm7.5 0H14V14H9.5z',
+  jobs: 'M2 3h12v10H2zM4.5 6l2 2-2 2m4 0h3',
+  history: 'M2 7a6 6 0 1 1 1 4M2 3.5V7h3.5M8 5v3l2.2 1.4',
+  machines: 'M1.5 2h13v9h-13zM5 14h6m-3 0v-3',
+  server: 'M2 2h12v4.6H2zM2 9.4h12V14H2zM4.4 4.3h.3m-.3 7.4h.3',
+  laptop: 'M2.5 10.5V3h11v7.5M1 11h14l-1 2H2z',
+  speed: 'M2 12a6.5 6.5 0 1 1 12 0H2zm6-2 3-4',
+  arrow: 'M2 8h12m-5-5 5 5-5 5',
+  down: 'M4 6l4 4 4-4',
+  moon: 'M13.8 9.5A6 6 0 0 1 6.5 2.2a6 6 0 1 0 7.3 7.3z',
+  sun: 'M11 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM8 1v1m0 12v1M1 8h1m12 0h1M3 3l.7.7m8.6 8.6.7.7M3 13l.7-.7m8.6-8.6.7-.7',
+  signal: 'M2 13v-2m4 2V8m4 5V5m4 8V2',
+  via: 'M2 2v6h11m-4-4 4 4-4 4',
+  search: 'M11.5 6.8a4.8 4.8 0 1 1-9.6 0 4.8 4.8 0 0 1 9.6 0zM10.3 10.3l3.8 3.8',
   running: 'M4 3.5v9l8-4.5z',
   syncing: 'M3 6h8.5L9 3.5M13 10H4.5L7 12.5',
   setup: 'M10.5 2.5a3 3 0 0 0-3.2 4L2.8 11a1.2 1.2 0 0 0 1.7 1.7l4.5-4.5a3 3 0 0 0 4-3.2l-1.8 1.8-1.7-.4-.4-1.7z',
@@ -42,8 +56,23 @@ const paths: Record<string, string> = {
 export function Icon({ name, label }: { name: keyof typeof paths | string; label?: string }) {
   const filled = name === 'running'
   return (
-    <svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden={label ? undefined : 'true'} role={label ? 'img' : undefined} aria-label={label}>
-      <path d={paths[name] ?? paths.queued} fill={filled ? 'currentColor' : 'none'} stroke="currentColor" stroke-width={filled ? 0 : 1.6} stroke-linecap="round" stroke-linejoin="round" />
+    <svg
+      class="icon"
+      viewBox="0 0 16 16"
+      width="16"
+      height="16"
+      aria-hidden={label ? undefined : 'true'}
+      role={label ? 'img' : undefined}
+      aria-label={label}
+    >
+      <path
+        d={paths[name] ?? paths.queued}
+        fill={filled ? 'currentColor' : 'none'}
+        stroke="currentColor"
+        stroke-width={filled ? 0 : 1.6}
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
     </svg>
   )
 }
@@ -110,11 +139,11 @@ const toastListeners = new Set<(t: Toast[]) => void>()
 export function toast(text: string, opts: { hint?: string; bad?: boolean } = {}) {
   const t = { id: ++toastSeq, text, ...opts }
   toasts = [...toasts, t].slice(-3)
-  toastListeners.forEach(fn => fn(toasts))
+  toastListeners.forEach((fn) => fn(toasts))
   window.setTimeout(
     () => {
-      toasts = toasts.filter(x => x.id !== t.id)
-      toastListeners.forEach(fn => fn(toasts))
+      toasts = toasts.filter((x) => x.id !== t.id)
+      toastListeners.forEach((fn) => fn(toasts))
     },
     opts.bad ? 9000 : 4000,
   )
@@ -128,7 +157,7 @@ export function Toasts() {
   }, [])
   return (
     <div class="toasts" role="status" aria-live="polite">
-      {list.map(t => (
+      {list.map((t) => (
         <div key={t.id} class={`toast${t.bad ? ' bad' : ''}`}>
           <p>{t.text}</p>
           {t.hint && <p class="toast-hint">{t.hint}</p>}
@@ -150,7 +179,7 @@ interface Ask {
 let ask: ((a: Ask) => void) | null = null
 
 export function confirmAction(title: string, body: ComponentChildren, action: string): Promise<boolean> {
-  return new Promise(resolve => {
+  return new Promise((resolve) => {
     if (!ask) return resolve(window.confirm(title))
     ask({ title, body, action, resolve })
   })
@@ -160,7 +189,7 @@ export function ConfirmHost() {
   const ref = useRef<HTMLDialogElement>(null)
   const [cur, setCur] = useState<Ask | null>(null)
   useEffect(() => {
-    ask = a => setCur(a)
+    ask = (a) => setCur(a)
     return () => {
       ask = null
     }
@@ -175,9 +204,9 @@ export function ConfirmHost() {
     setCur(null)
   }
   return (
-    <dialog ref={ref} class="confirm" aria-labelledby="confirm-title" onCancel={e => (e.preventDefault(), done(false))}>
+    <dialog ref={ref} class="confirm" aria-labelledby="confirm-title" onCancel={(e) => (e.preventDefault(), done(false))}>
       {cur && (
-        <form method="dialog" onSubmit={e => (e.preventDefault(), done(true))}>
+        <form method="dialog" onSubmit={(e) => (e.preventDefault(), done(true))}>
           <h2 id="confirm-title">{cur.title}</h2>
           <div class="confirm-body">{cur.body}</div>
           <div class="confirm-actions">

@@ -4552,7 +4552,10 @@ with what it sees through others, so the view reaches exactly one hop.
 * When the peer is not connected or has not answered for 3 `MeshEvery`,
   the machine is shown `offline` with `not seen: only c links it, and it has
   not answered since …` (or `c and d link it, and none has answered since …`), with nothing
-  free and no running jobs. Relays that answered recently go first: a
+  free and no running jobs. In this case only, `via_stale: true` tells the
+  dashboard to show the machine as **Unknown**, with the relay and time
+  of the last report. A current report of an offline machine still shows
+  **Offline**. Relays that answered recently go first: a
   machine two peers link is shown live, and paused, through the one that
   answers.
 * A drain or resume of it (§6.9: CLI, `kran top`, the dashboard) goes to
@@ -4617,7 +4620,9 @@ mesh already run each other's commands (a link is that trust; §9, "What a link 
   shows in the machine it runs on, whoever sent it, by owner, so every
   machine's dashboard looks like the origin's; what a machine's allocation
   holds beyond the jobs shown is "other machines' jobs not listed here".
-  A stale job of another origin is listed there but not drawn, and only
+  The dashboard counts only current job reports as active or waiting.
+  A stale job of another origin is listed under Last known with the time
+  of the report and left out of the resource strips, and only
   the allocation and this machine's own jobs say a machine is
   overcommitted (another origin's list may be a round behind). A click
   on another origin's job leads to its row (the filter is switched off

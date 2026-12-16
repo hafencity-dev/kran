@@ -38,6 +38,7 @@ export interface Snapshot {
   meshPlaced: Job[]
   /** other origins' queued jobs (by origin, in each origin's order), shown only */
   meshQueued: Job[]
+  lastKnown: Job[]
   /** per origin, active jobs its answer left out */
   meshMore: Record<string, number>
   stats?: Stats
@@ -353,8 +354,10 @@ class Store {
     const nodes = [...this.nodes.values()].sort((a, b) => Number(b.self) - Number(a.self) || a.info.name.localeCompare(b.info.name))
     const byOrigin = (a: Job, b: Job) =>
       a.origin.localeCompare(b.origin) || (a.queue_pos ?? 0) - (b.queue_pos ?? 0) || (a.spec.id < b.spec.id ? -1 : 1)
-    const meshPlaced = this.mesh.filter(j => isPlaced(j.state)).sort(byOrigin)
-    const meshQueued = this.mesh.filter(j => j.state === 'queued').sort(byOrigin)
+    const current = this.mesh.filter(j => !j.stale)
+    const lastKnown = this.mesh.filter(j => j.stale).sort(byOrigin)
+    const meshPlaced = current.filter(j => isPlaced(j.state)).sort(byOrigin)
+    const meshQueued = current.filter(j => j.state === 'queued').sort(byOrigin)
     return {
       conn: this.conn,
       connDetail: this.connDetail,
@@ -370,6 +373,7 @@ class Store {
       finished,
       meshPlaced,
       meshQueued,
+      lastKnown,
       meshMore: this.meshMore,
       stats: this.stats,
       owners: this.owners,

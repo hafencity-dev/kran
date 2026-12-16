@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "shoot": "node scripts/shoot.mjs"
+    "shoot": "node scripts/shoot.mjs",
+    "test": "npm run build && node --test scripts/dashboard.test.mjs"
   },
   "dependencies": {
     "preact": "^10.29.8"

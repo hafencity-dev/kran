@@ -5,7 +5,7 @@ import { bytes, clock, command, duration, validTime } from '../format'
 import { store } from '../store'
 import type { Job, NodeState } from '../types'
 import { OwnerChip, StateBadge } from './bits'
-import { where } from './Jobs'
+import { JobCommand, where } from './Jobs'
 
 type Result = '' | 'succeeded' | 'failed' | 'canceled' | 'infra' | 'fallback'
 
@@ -32,7 +32,7 @@ export function History({ jobs, nodes, onOpen }: { jobs: Job[]; nodes: NodeState
   useEffect(() => {
     let live = true
     api.jobs({ limit: 300, owner: owner || undefined, node: node || undefined }).then(
-      list => live && list && store.mergeJobs(list),
+      (list) => live && list && store.mergeJobs(list),
       () => {
         /* history is best effort; the live state still shows recent jobs */
       },
@@ -46,16 +46,17 @@ export function History({ jobs, nodes, onOpen }: { jobs: Job[]; nodes: NodeState
     const m = new Map<string, string>()
     for (const j of jobs) m.set(j.spec.owner.id, j.spec.owner.name)
     return [...m].sort((a, b) => a[1].localeCompare(b[1]))
-  }, [jobs.length])
+  }, [jobs])
 
   const nodeOptions = useMemo(() => {
-    const s = new Set(nodes.map(n => n.info.name))
+    const s = new Set(nodes.map((n) => n.info.name))
     for (const j of jobs) if (j.node) s.add(j.node)
     return [...s].sort()
-  }, [jobs.length, nodes.length])
+  }, [jobs, nodes])
 
+  useEffect(() => setLimit(PAGE), [owner, node, text, result])
   const q = text.trim().toLowerCase()
-  const filtered = jobs.filter(j => {
+  const filtered = jobs.filter((j) => {
     if (owner && j.spec.owner.id !== owner) return false
     if (node && j.node !== node) return false
     switch (result) {
@@ -70,7 +71,17 @@ export function History({ jobs, nodes, onOpen }: { jobs: Job[]; nodes: NodeState
       default:
         if (j.state !== result) return false
     }
-    if (q && !command(j.spec.argv, j.spec.shell).toLowerCase().includes(q) && !j.spec.workspace.name.toLowerCase().includes(q)) return false
+    if (
+      q &&
+      ![
+        command(j.spec.argv, j.spec.shell),
+        j.spec.workspace.name,
+        j.spec.workspace.branch,
+        j.spec.id,
+        ...Object.entries(j.spec.labels ?? {}).map(([k, v]) => k + '=' + v),
+      ].some((v) => v?.toLowerCase().includes(q))
+    )
+      return false
     return true
   })
   const shown = filtered.slice(0, limit)
@@ -79,12 +90,12 @@ export function History({ jobs, nodes, onOpen }: { jobs: Job[]; nodes: NodeState
   return (
     <section class="section" id="history" aria-labelledby="history-h">
       <div class="section-head">
-        <h2 id="history-h">History</h2>
+        <h2 id="history-h">Finished jobs</h2>
       </div>
-      <form class="filters" onSubmit={e => e.preventDefault()} aria-label="Filter history">
+      <form class="filters" onSubmit={(e) => e.preventDefault()} aria-label="Filter history">
         <label>
           <span>Owner</span>
-          <select value={owner} onChange={e => setOwner((e.currentTarget as HTMLSelectElement).value)}>
+          <select value={owner} onChange={(e) => setOwner((e.currentTarget as HTMLSelectElement).value)}>
             <option value="">Everyone</option>
             {ownerOptions.map(([id, name]) => (
               <option key={id} value={id}>
@@ -95,9 +106,9 @@ export function History({ jobs, nodes, onOpen }: { jobs: Job[]; nodes: NodeState
         </label>
         <label>
           <span>Machine</span>
-          <select value={node} onChange={e => setNode((e.currentTarget as HTMLSelectElement).value)}>
+          <select value={node} onChange={(e) => setNode((e.currentTarget as HTMLSelectElement).value)}>
             <option value="">All machines</option>
-            {nodeOptions.map(n => (
+            {nodeOptions.map((n) => (
               <option key={n} value={n}>
                 {n}
               </option>
@@ -106,8 +117,8 @@ export function History({ jobs, nodes, onOpen }: { jobs: Job[]; nodes: NodeState
         </label>
         <label>
           <span>Result</span>
-          <select value={result} onChange={e => setResult((e.currentTarget as HTMLSelectElement).value as Result)}>
-            {(Object.keys(resultLabel) as Result[]).map(r => (
+          <select value={result} onChange={(e) => setResult((e.currentTarget as HTMLSelectElement).value as Result)}>
+            {(Object.keys(resultLabel) as Result[]).map((r) => (
               <option key={r} value={r}>
                 {resultLabel[r]}
               </option>
@@ -116,7 +127,12 @@ export function History({ jobs, nodes, onOpen }: { jobs: Job[]; nodes: NodeState
         </label>
         <label class="grow">
           <span>Command</span>
-          <input type="search" value={text} placeholder="go test, vitest, a repo name" onInput={e => setText((e.currentTarget as HTMLInputElement).value)} />
+          <input
+            type="search"
+            value={text}
+            placeholder="Search command, repo, branch or ID"
+            onInput={(e) => setText((e.currentTarget as HTMLInputElement).value)}
+          />
         </label>
         {filtering && (
           <button
@@ -137,7 +153,11 @@ export function History({ jobs, nodes, onOpen }: { jobs: Job[]; nodes: NodeState
         {filtered.length === jobs.length ? `${jobs.length} finished jobs` : `${filtered.length} of ${jobs.length} finished jobs match`}
       </p>
       {filtered.length === 0 ? (
-        <p class="quiet-empty">{jobs.length === 0 ? 'No job has finished yet. They show up here with their result, time and resources.' : 'No finished job matches these filters.'}</p>
+        <p class="quiet-empty">
+          {jobs.length === 0
+            ? 'No job has finished yet. They show up here with their result, time and resources.'
+            : 'No finished job matches these filters.'}
+        </p>
       ) : (
         <div class="table-wrap">
           <table class="jobs history">
@@ -162,7 +182,7 @@ export function History({ jobs, nodes, onOpen }: { jobs: Job[]; nodes: NodeState
               </tr>
             </thead>
             <tbody>
-              {shown.map(j => (
+              {shown.map((j) => (
                 <HistoryRow key={j.spec.id} job={j} onOpen={onOpen} />
               ))}
             </tbody>
@@ -180,17 +200,18 @@ export function History({ jobs, nodes, onOpen }: { jobs: Job[]; nodes: NodeState
 
 const HistoryRow = memo(function HistoryRow({ job: j, onOpen }: { job: Job; onOpen: (id: string) => void }) {
   const cmd = command(j.spec.argv, j.spec.shell)
-  const took = j.usage?.wall_seconds || (validTime(j.ended_at) && validTime(j.started_at) ? (validTime(j.ended_at) - validTime(j.started_at)) / 1000 : 0)
+  const took =
+    j.usage?.wall_seconds || (validTime(j.ended_at) && validTime(j.started_at) ? (validTime(j.ended_at) - validTime(j.started_at)) / 1000 : 0)
   const est = j.estimate?.duration_s ?? 0
   const delta = est > 0 && took > 0 ? took / est - 1 : null
   return (
-    <tr onClick={e => !(e.target as HTMLElement).closest('button') && onOpen(j.spec.id)}>
+    <tr onClick={(e) => !(e.target as HTMLElement).closest('button') && onOpen(j.spec.id)}>
       <td class="cell-result" data-label="Result">
         <StateBadge job={j} />
       </td>
       <td class="cell-cmd" data-label="Command">
         <button type="button" class="cmd-link" onClick={() => onOpen(j.spec.id)} title={cmd}>
-          <code>{cmd}</code>
+          <JobCommand job={j} />
         </button>
         <span class="sub">
           {j.spec.workspace.name}

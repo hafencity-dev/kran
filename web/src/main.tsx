@@ -1,20 +1,16 @@
 import { render } from 'preact'
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks'
 import { initToken } from './api'
 import { ConfirmHost, NowProvider, Toasts } from './components/bits'
-import { Banner, Header, Today } from './components/Header'
+import { Banner, Header, Overview, Today, Notices } from './components/Header'
 import { History } from './components/History'
 import { JobDrawer } from './components/JobDrawer'
-import { otherOrigin, Running, showJob, Waiting } from './components/Jobs'
+import { Jobs, otherOrigin, showJob } from './components/Jobs'
 import { Machines } from './components/Machines'
+import { route } from './dashboard'
 import { store, useSnapshot } from './store'
 import type { Job } from './types'
 import './styles.css'
-
-// Deep link: #job=<id> opens that job's details.
-function readJobHash(): string | null {
-  return new URLSearchParams(location.hash.replace(/^#/, '')).get('job')
-}
 
 const MINE_KEY = 'kran.jobs.mine'
 
@@ -28,8 +24,7 @@ function readMine(): boolean {
 
 function App() {
   const snap = useSnapshot()
-  const [open, setOpen] = useState<string | null>(readJobHash)
-  // Every machine's jobs by default; "this machine's only" is remembered.
+  const [{ page, job: open }, navigate] = useState(route)
   const [mine, setMineState] = useState(readMine)
   const setMine = useCallback((v: boolean) => {
     setMineState(v)
@@ -42,58 +37,82 @@ function App() {
   const scope = useMemo(() => ({ self: snap.self, mine, setMine }), [snap.self, mine, setMine])
 
   useEffect(() => {
-    const onHash = () => setOpen(readJobHash())
+    const onHash = () => navigate(route())
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0)
+    document.getElementById('content')?.focus({ preventScroll: true })
+  }, [page])
 
-  const openJob = useCallback((id: string) => {
-    history.pushState(null, '', `#job=${encodeURIComponent(id)}`)
-    setOpen(id)
-  }, [])
-  // A job in a machine's strip: this machine's opens its details; another
-  // origin's has none here and leads to its row (shown first if the
-  // filter hid it).
+  const openJob = useCallback(
+    (id: string) => {
+      history.pushState(null, '', '#job=' + encodeURIComponent(id) + '&view=' + page)
+      navigate(route())
+    },
+    [page],
+  )
   const openFromMachines = useCallback(
     (j: Job) => {
       if (!otherOrigin(j, snap.self)) return openJob(j.spec.id)
       if (mine) setMine(false)
+      location.hash = 'running'
       showJob(j)
     },
     [snap.self, mine, setMine, openJob],
   )
   const closeJob = useCallback(() => {
-    if (readJobHash()) history.replaceState(null, '', location.pathname + location.search)
-    setOpen(null)
-  }, [])
+    if (!route().job) return
+    history.replaceState(null, '', '#' + page)
+    navigate(route())
+  }, [page])
 
-  const dim = snap.conn === 'down' || snap.conn === 'stale' || snap.conn === 'unauthorized'
   return (
     <>
-      <a class="skip" href="#running">
-        Skip to running jobs
+      <a
+        class="skip"
+        href="#content"
+        onClick={(e) => {
+          e.preventDefault()
+          document.getElementById('content')?.focus()
+        }}
+      >
+        Skip to content
       </a>
-      <Header snap={snap} />
+      <Header snap={snap} page={page} />
       <Banner snap={snap} />
-      <main class={dim ? 'is-stale' : undefined} aria-busy={!snap.loaded}>
+      <main id="content" tabIndex={-1} class={snap.conn !== 'live' ? 'is-stale' : undefined} aria-busy={!snap.loaded}>
         {!snap.loaded ? (
-          snap.conn === 'connecting' ? <p class="loading">Connecting to the kran daemon.</p> : null
-        ) : (
+          snap.conn === 'connecting' ? (
+            <p class="loading">Connecting to the kran daemon…</p>
+          ) : null
+        ) : page === 'history' ? (
           <>
             <Today snap={snap} />
-            <Machines snap={snap} onOpenJob={openFromMachines} />
-            <Running own={snap.placed} others={snap.meshPlaced} scope={scope} onOpen={openJob} />
-            <Waiting own={snap.queued} others={snap.meshQueued} more={snap.meshMore} scope={scope} onOpen={openJob} />
             <History jobs={snap.finished} nodes={snap.nodes} onOpen={openJob} />
+          </>
+        ) : page === 'overview' ? (
+          <>
+            <Overview snap={snap} />
+            <Notices snap={snap} />
+            <Machines snap={snap} onOpenJob={openFromMachines} />
+            <Jobs page={page} snap={snap} scope={scope} onOpen={openJob} />
+          </>
+        ) : (
+          <>
+            <Notices snap={snap} />
+            <Jobs page={page} snap={snap} scope={scope} onOpen={openJob} />
           </>
         )}
       </main>
       <footer class="foot">
         {snap.version && (
-          <p class="muted">
-            kran {snap.version.version}, API {snap.version.api}
-          </p>
+          <span>
+            kran {snap.version.version} · API {snap.version.api}
+          </span>
         )}
+        {snap.self && <span>Viewing from {snap.self}</span>}
       </footer>
       <JobDrawer id={open} job={open ? snap.jobs.get(open) : undefined} onClose={closeJob} />
       <ConfirmHost />

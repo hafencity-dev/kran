@@ -757,6 +757,9 @@ type NodeState struct {
 	// machine's view, nothing is placed on it from here, and a drain or
 	// resume of it goes through Via. Empty for directly linked machines.
 	Via string `json:"via,omitempty"`
+	// ViaStale means no relay returned a current report. Status stays
+	// offline for older clients, but this machine's state is unknown.
+	ViaStale bool `json:"via_stale,omitempty"`
 	// HeldHere: the answering machine holds a drain of its own for this
 	// one (`kran drain --here`, or a fallback "drained here only"). A
 	// pointer, so a machine that does not say (older) reads as nil.
