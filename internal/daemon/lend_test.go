@@ -22,7 +22,7 @@ import (
 // figures.
 func TestLendsTravelInStatus(t *testing.T) {
 	none, both := []string{}, []string{proto.LendCPUs, proto.LendMem}
-	defaults := proto.CPULend{AfterSeconds: 45, WindowSeconds: 90}
+	defaults := proto.CPULend{AfterSeconds: 25, WindowSeconds: 60}
 	for _, tc := range []struct {
 		name          string
 		cfg           *[]string

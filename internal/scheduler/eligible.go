@@ -15,17 +15,18 @@ import (
 type whyKind int
 
 const (
-	whyPolicy    whyKind = iota // the job's own flags exclude the node; never shown
-	whyStatus                   // offline, draining, not accepting, degraded
-	whyFailed                   // this job failed to start there before
-	whyBreaker                  // repeated start failures
-	whyGPU                      // no suitable GPU
-	whyRuntime                  // no runtime for the job's OS
-	whyToolchain                // missing toolchain
-	whyDisk                     // disk floor
-	whyIO                       // sustained I/O pressure above the node's limit
-	whyNeeds                    // lacks what the job --needs (a refusal of closed loopback ports, a rootless engine)
-	whyUnknown                  // node state not known yet
+	whyPolicy     whyKind = iota // the job's own flags exclude the node; never shown
+	whyStatus                    // offline, draining, not accepting, degraded
+	whyFailed                    // this job failed to start there before
+	whyBreaker                   // repeated start failures
+	whyGPU                       // no suitable GPU
+	whyCachePause                // a usable runtime waiting for cache maintenance
+	whyRuntime                   // no runtime for the job's OS
+	whyToolchain                 // missing toolchain
+	whyDisk                      // disk floor
+	whyIO                        // sustained I/O pressure above the node's limit
+	whyNeeds                     // lacks what the job --needs (a refusal of closed loopback ports, a rootless engine)
+	whyUnknown                   // node state not known yet
 )
 
 type ineligible struct {
@@ -225,6 +226,11 @@ func (s *sched) eligible(j *sjob, v *nodeView, now time.Time) ([]rtView, *inelig
 		}
 		if osName == "" || osAny {
 			osName = "usable"
+		}
+		for _, u := range unavailable {
+			if u.paused {
+				return no(whyCachePause, "%s", u.rt.Reason)
+			}
 		}
 		for _, u := range unavailable {
 			if u.rt.Problem != nil && u.rt.Reason != "" {

@@ -93,7 +93,7 @@ type cacheTrim struct {
 	report   *cacheReport
 	reportAt time.Time
 
-	// The Docker disk as last measured (trim or slot check).
+	// The Docker disk as last measured by trim, slot check or VM probe.
 	diskFree, diskTotal int64
 	diskAt              time.Time
 	slotCheck           time.Time // last volume slot check (slotreclaim.go)
@@ -571,12 +571,34 @@ func (m *manager) runCacheTrimIn(ctx context.Context, dk *dockerEnv, image strin
 	return rep, nil
 }
 
+// refreshGuestDisk shares the scheduler's workspace df with slot reports
+// and admission. Its own timestamp survives memory-only samples, so a
+// cached df cannot override a more recent trim or slot measurement.
+func (m *manager) refreshGuestDisk() {
+	if m.opts.VMInside == nil {
+		return
+	}
+	in := m.opts.VMInside()
+	if in == nil || in.DiskTotal <= 0 || in.DiskFree < 0 || in.DiskFree > in.DiskTotal {
+		return
+	}
+	if age := m.now().Sub(in.DiskReadAt); age < 0 || age > 3*proto.RuntimeDiskEvery {
+		return
+	}
+	m.ct.mu.Lock()
+	defer m.ct.mu.Unlock()
+	if in.DiskReadAt.After(m.ct.diskAt) {
+		m.ct.diskAt, m.ct.diskFree, m.ct.diskTotal = in.DiskReadAt, in.DiskFree, in.DiskTotal
+	}
+}
+
 // checkDockerDiskFloor applies the disk floor to the Docker disk, where
 // container jobs write (slots in the volume on macOS, the caches, each
-// job's /tmp), as the last cache trim measured it. Below it, the next
+// job's /tmp), using the newest measurement. Below it, the next
 // reaper pass trims at once; until that frees enough, container jobs are
 // refused with reason disk.
 func (m *manager) checkDockerDiskFloor() error {
+	m.refreshGuestDisk()
 	m.ct.mu.Lock()
 	defer m.ct.mu.Unlock()
 	free, total := m.ct.diskFree, m.ct.diskTotal

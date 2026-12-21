@@ -40,7 +40,10 @@ func TestCPULendFollowsTheNodesFigures(t *testing.T) {
 		opts   []jobOpt
 		checks []check
 	}{
-		{"the default, 45 s and 90 s", figures(45, 90), nil, []check{
+		{"the default, 25 s and 60 s", figures(25, 60), nil, []check{
+			{24, 12}, {26, 9}, {90, 9}, {92, 0.75}, {334, 10.5},
+		}},
+		{"explicit 45 s and 90 s", figures(45, 90), nil, []check{
 			{44, 12},    // still its first measurement
 			{46, 9},     // the compile's 6 × 1.5
 			{118, 9},    // the compile's bucket (0-30 s) is within 90 s + 30 s
@@ -117,7 +120,7 @@ func TestCPULendOf(t *testing.T) {
 		after, window time.Duration
 	}{
 		{"older node", nil, 2 * time.Minute, 5 * time.Minute},
-		{"the defaults", &proto.CPULend{AfterSeconds: 45, WindowSeconds: 90}, 45 * time.Second, 90 * time.Second},
+		{"the defaults", &proto.CPULend{AfterSeconds: 25, WindowSeconds: 60}, 25 * time.Second, 60 * time.Second},
 		{"zero figures", &proto.CPULend{}, 2 * time.Minute, 5 * time.Minute},
 		{"a window above the peaks kept", &proto.CPULend{AfterSeconds: 30, WindowSeconds: 7200}, 30 * time.Second, cpuPeakKeep},
 		{"the bounds themselves", &proto.CPULend{AfterSeconds: 10, WindowSeconds: 1800}, 10 * time.Second, 30 * time.Minute},

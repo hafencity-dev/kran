@@ -256,7 +256,7 @@ type Daemon struct {
 	omitLeaseInfo bool
 	// omitConfirmPromotion: tests: omit Hello.ConfirmPromotion, as an older peer.
 	omitConfirmPromotion bool
-	stopReq       chan struct{} // closed when asked to stop (handover to a managed daemon)
+	stopReq              chan struct{} // closed when asked to stop (handover to a managed daemon)
 	// testBeforeAccept and testAfterAccept: tests: run around the moment a
 	// job's placement is taken (acceptPlacement), to hold a job there.
 	testBeforeAccept, testAfterAccept atomic.Pointer[func(id string)]
@@ -325,12 +325,12 @@ func New(deps Deps) (*Daemon, error) {
 		deps.Config.Name = defaultNodeName()
 	}
 	d := &Daemon{
-		deps:     deps,
-		cfg:      deps.Config,
-		self:     deps.Config.Name,
-		t:        deps.Timing,
-		now:      deps.Now,
-		logf:     deps.Logf,
+		deps:         deps,
+		cfg:          deps.Config,
+		self:         deps.Config.Name,
+		t:            deps.Timing,
+		now:          deps.Now,
+		logf:         deps.Logf,
 		conns:        map[net.Conn]struct{}{},
 		sessions:     map[transport.Session]struct{}{},
 		sessRPCs:     map[transport.Session]int{},

@@ -179,3 +179,46 @@ test('current mesh jobs replace expired reports and history stays local', async 
   await p.getByRole('button', { name: 'Clear filters' }).click()
   await p.getByText('Exit 3').waitFor()
 })
+
+test('shows actual usage, booking and a blocked VM when the host still has room', async (t) => {
+  const p = await dashboard(t)
+  const n = machine('gx10', {
+    info: { ...machine('gx10').info, os: 'darwin', runtimes: [{ kind: 'container', os: 'linux', available: false,
+      hold: { reason: 'cache-trim', waiting: 2 }, reason: 'Waiting for two jobs before cache cleanup' }] },
+    allocated: room, booked: { cpus: 3, mem: 6 * 2 ** 30 }, in_use: { cpus: 1, mem: 2 ** 30 },
+  })
+  await p.evaluate((v) => window.send('node', v), n)
+  const row = p.locator('.berth').filter({ hasText: 'gx10' }).filter({ hasText: 'Online' }).first()
+  await row.getByText('Cache cleanup', { exact: true }).waitFor()
+  await row.locator('.machine-toggle').click()
+  assert.match(await row.innerText(), /Waiting for two jobs/)
+  const ledger = row.locator('.resource-ledger')
+  assert.match(await ledger.innerText(), /Booked/i)
+  assert.match(await ledger.innerText(), /In use/i)
+  assert.match(await ledger.innerText(), /6 GiB/)
+  assert.match(await ledger.innerText(), /2 GiB|1 GiB/)
+  await p.setViewportSize({ width: 360, height: 800 })
+  assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+})
+
+test('shows why VM capacity cannot be used and clears the warning on recovery', async (t) => {
+  const p = await dashboard(t)
+  const n = machine('gx10', {
+    info: { ...machine('gx10').info, os: 'darwin', runtimes: [{ kind: 'container', os: 'linux', available: true, cpus: 4, mem: room.mem }] },
+    free_by_runtime: { container: room },
+    metrics: { ...machine('gx10').metrics, runtimes: { container: { inside: { disk_free: 8 * 2 ** 30, disk_total: 80 * 2 ** 30 } } } },
+    slots: { repos: [{ busy: 4, max: 4 }] },
+  })
+  await p.evaluate((v) => window.send('node', v), n)
+  const row = p.locator('.berth').filter({ has: p.getByText('gx10', { exact: true }).first() }).filter({ hasText: 'Online' }).first()
+  await row.getByText('Low VM disk', { exact: true }).waitFor()
+  await row.locator('.machine-toggle').click()
+  assert.match(await row.innerText(), /4\/4 in use/)
+  assert.match(await row.innerText(), /4 cores and 8 GiB blocked/)
+  assert.doesNotMatch(await row.innerText(), /available for a job/)
+  n.metrics.runtimes.container.inside.disk_free = 22 * 2 ** 30
+  n.slots.repos[0].busy = 3
+  await p.evaluate((v) => window.send('node', v), n)
+  await row.getByText(/available for a job/).waitFor()
+  assert.doesNotMatch(await row.innerText(), /Low VM disk|4\/4 in use|blocked/)
+})

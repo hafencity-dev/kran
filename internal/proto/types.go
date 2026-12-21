@@ -508,6 +508,9 @@ type RuntimeInside struct {
 	// runtime (SPEC §6.3).
 	DiskFree  int64 `json:"disk_free,omitempty"`
 	DiskTotal int64 `json:"disk_total,omitempty"`
+	// DiskReadAt is the time of the successful df, independent of the
+	// memory sample. Cached figures retain the time of their original read.
+	DiskReadAt time.Time `json:"disk_read_at,omitzero"`
 }
 
 // RuntimeDiskEvery is how often a node reads its runtime's own disk.

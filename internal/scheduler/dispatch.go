@@ -873,6 +873,13 @@ func (s *sched) noFit(j *sjob, cands []*cand, whys []*ineligible, views map[stri
 // a machine the job's --needs skips is named, as the caller asked for it.
 func otherReasons(whys []*ineligible) string {
 	var parts []string
+	// A paused runtime can have plenty of idle resources. Name it before
+	// other exclusions so two offline peers cannot hide a cache pause.
+	for _, w := range whys {
+		if w.kind == whyCachePause && len(parts) < 2 {
+			parts = append(parts, w.reason)
+		}
+	}
 	for _, w := range whys {
 		switch w.kind {
 		case whyStatus, whyBreaker, whyDisk, whyFailed, whyIO, whyNeeds:

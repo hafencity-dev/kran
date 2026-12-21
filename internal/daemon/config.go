@@ -89,7 +89,7 @@ type AcceptConfig struct {
 	Lend             *[]string
 	CPUAsks, MemAsks float64
 	// CPULendAfter and CPULendWindow are accept.cpu_lend_after and
-	// cpu_lend_window (0: the defaults, 45 s and 90 s; SPEC §6.3).
+	// cpu_lend_window (0: the defaults, 25 s and 60 s; SPEC §6.3).
 	CPULendAfter, CPULendWindow time.Duration
 	// MeasuredBooking is accept.measured_booking (nil: on; SPEC §6.6).
 	MeasuredBooking *bool

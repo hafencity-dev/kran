@@ -41,7 +41,7 @@ type AcceptConfig struct {
 	MemAsks float64 `toml:"mem_asks"`
 	// CPULendAfter and CPULendWindow: once a job here has been measured for
 	// CPULendAfter, its CPU booking follows the most it used within the
-	// last CPULendWindow (SPEC §6.3). Durations; "" = 45s and 90s.
+	// last CPULendWindow (SPEC §6.3). Durations; "" = 25s and 60s.
 	CPULendAfter  string `toml:"cpu_lend_after,omitempty"`
 	CPULendWindow string `toml:"cpu_lend_window,omitempty"`
 	// RealUseBooking: this machine books its jobs' memory by what they
@@ -279,8 +279,8 @@ const (
 // How a job's CPU booking follows its use (SPEC §6.3): after this long of
 // readings, by the most it used within the window; and the bounds of both.
 const (
-	DefaultCPULendAfter  = 45 * time.Second
-	DefaultCPULendWindow = 90 * time.Second
+	DefaultCPULendAfter  = 25 * time.Second
+	DefaultCPULendWindow = 60 * time.Second
 	minCPULendAfter      = proto.CPULendAfterMin
 	maxCPULendAfter      = proto.CPULendAfterMax
 	minCPULendWindow     = proto.CPULendWindowMin
@@ -288,8 +288,8 @@ const (
 	MaxCPULendWindow = proto.CPULendWindowMax
 )
 
-// CPULendDurations are accept.cpu_lend_after and cpu_lend_window (45 s and
-// 90 s when unset or invalid).
+// CPULendDurations are accept.cpu_lend_after and cpu_lend_window (25 s and
+// 60 s when unset or invalid).
 func (c *Config) CPULendDurations() (after, window time.Duration) {
 	after, window = DefaultCPULendAfter, DefaultCPULendWindow
 	if d, err := time.ParseDuration(c.Accept.CPULendAfter); err == nil && d >= minCPULendAfter && d <= maxCPULendAfter {

@@ -406,12 +406,12 @@ func TestIOPressureGateConfig(t *testing.T) {
 	}
 }
 
-// accept.cpu_lend_after and cpu_lend_window default to 45 s and 90 s; a
+// accept.cpu_lend_after and cpu_lend_window default to 25 s and 60 s; a
 // value is a duration within its bounds (10 s to 10 min, 30 s to 30 min) or
 // refused, saying the bounds (SPEC §6.3).
 func TestCPULendConfig(t *testing.T) {
 	c := Defaults()
-	if a, w := c.CPULendDurations(); a != 45*time.Second || w != 90*time.Second {
+	if a, w := c.CPULendDurations(); a != 25*time.Second || w != 60*time.Second {
 		t.Fatalf("defaults: %s, %s", a, w)
 	}
 	p := filepath.Join(t.TempDir(), "config.toml")

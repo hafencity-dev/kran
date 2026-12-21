@@ -63,11 +63,11 @@ func (d *dockerProbe) readInside(ctx context.Context, info DockerInfo, now time.
 		d.insideVerdict(nil, fmt.Sprintf("%s sees %d bytes of memory, the engine reports %d: not the same kernel", helper, total, info.MemTotal))
 	default:
 		held = checkVMHeld(held, total, free)
-		diskFree, diskTotal := d.readInsideDisk(ctx, info, helper, now)
+		diskFree, diskTotal, diskAt := d.readInsideDisk(ctx, info, helper, now)
 		d.insideVerdict(&proto.RuntimeInside{Time: now.UTC(), MemTotal: total, MemAvailable: avail, MemFree: free,
 			VMTouched: held.touched, VMCompressed: held.compressed, VMWhy: held.why, VMReturnsFree: held.returns,
 			FileCache: max(0, mi["Active(file)"]) + max(0, mi["Inactive(file)"]), SwapTotal: max(0, mi["SwapTotal"]),
-			DiskFree: diskFree, DiskTotal: diskTotal}, "")
+			DiskFree: diskFree, DiskTotal: diskTotal, DiskReadAt: diskAt.UTC()}, "")
 		if held.why != "" {
 			d.p.logOnce("vm-held:"+held.kind, "metrics: what this machine holds for its container runtime's VM is not measured: %s; all free memory inside the VM counts as new to the machine", held.why)
 		}
@@ -129,7 +129,7 @@ func (d *dockerProbe) insidePublished(in *proto.RuntimeInside, at time.Time) str
 // (not read). On 2026-11-26 a job on macbook-temp ended "no space left on
 // device" with its krunkit VM's 160-GiB disk full while the Mac had 450
 // GiB free: the scheduler only knew the Mac's disk (SPEC §6.3).
-func (d *dockerProbe) readInsideDisk(ctx context.Context, info DockerInfo, helper string, now time.Time) (free, total int64) {
+func (d *dockerProbe) readInsideDisk(ctx context.Context, info DockerInfo, helper string, now time.Time) (free, total int64, readAt time.Time) {
 	d.mu.Lock()
 	due := now.Sub(d.diskReadAt) >= proto.RuntimeDiskEvery
 	free, total, at := d.diskFree, d.diskTotal, d.diskAt
@@ -144,14 +144,14 @@ func (d *dockerProbe) readInsideDisk(ctx context.Context, info DockerInfo, helpe
 				d.mu.Lock()
 				d.diskFree, d.diskTotal, d.diskAt = f, t, now
 				d.mu.Unlock()
-				return f, t
+				return f, t, now
 			}
 		} else if ctx.Err() == nil {
 			d.p.logOnce("inside-disk", "metrics: the container runtime's own disk is not read (df in %s: %s); only this machine's disk gates its jobs", helper, firstLine(err.Error()))
 		}
 	}
 	if at.IsZero() || now.Sub(at) > 3*proto.RuntimeDiskEvery {
-		return 0, 0
+		return 0, 0, time.Time{}
 	}
-	return free, total
+	return free, total, at
 }

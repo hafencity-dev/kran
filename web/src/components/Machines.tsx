@@ -130,6 +130,21 @@ function limitation(n: NodeState) {
   if (n.status === 'offline') return
   if (n.io_gate?.above) return { label: 'High I/O', reason: 'New jobs are paused while disk activity is high.' }
   if (!n.accepts) return { label: 'Local only', reason: 'This machine does not accept remote jobs.' }
+  const container = n.info.runtimes?.find((r) => r.kind === 'container')
+  if (container?.hold?.reason === 'cache-trim' && !container.available) {
+    return { label: 'Cache cleanup', reason: container.reason || 'Container jobs are paused for cache cleanup.' }
+  }
+  const guest = n.metrics?.runtimes?.container?.inside
+  if (guest?.disk_total && guest.disk_free != null) {
+    // Match proto.DiskFloor for the scheduler, also on peers without a trim report.
+    const floor = Math.max(10 * 2 ** 30, Math.min(Math.floor(guest.disk_total / 20), 20 * 2 ** 30))
+    if (guest.disk_free < floor) {
+      return {
+        label: 'Low VM disk',
+        reason: `Linux VM jobs are paused. The VM has ${gib(guest.disk_free, 1)} GiB free and needs at least ${gib(floor, 1)} GiB.`,
+      }
+    }
+  }
   const problems = n.info.runtimes?.filter((r) => r.problem)
   if (problems?.length) return { label: 'Runtime issue', reason: problems.map((r) => r.reason || r.kind + ' unavailable').join(' · ') }
   // VMHostDisk.Short and Fresh (SPEC §6.3). The VM can have plenty of
@@ -175,9 +190,11 @@ const Berth = memo(function Berth({
   const issue = limitation(n)
   const device = i.os === 'darwin' ? (/book/i.test(i.name + i.hostname) ? 'laptop' : 'machines') : 'server'
   const vm = i.runtimes?.find(
-    (r) => r.kind === 'container' && r.available && (r.os !== i.os || (r.mem > 0 && i.mem_total > 0 && r.mem !== i.mem_total)),
+    (r) => r.kind === 'container' && (r.available || r.hold) && (r.os !== i.os || (r.mem > 0 && i.mem_total > 0 && r.mem !== i.mem_total)),
   )
   const room = n.free_by_runtime?.container
+  const guest = n.metrics?.runtimes?.container?.inside
+  const full = n.slots?.repos?.filter((s) => s.max > 0 && s.busy >= s.max) ?? []
   const reason = n.via ? n.reason?.replace('seen through ' + n.via, '').replace(/^: /, '') : n.reason
   const id = 'details-' + i.name
   return (
@@ -288,14 +305,33 @@ const Berth = memo(function Berth({
               {!offline && (
                 <>
                   <h3>Job capacity</h3>
+                  <Bookings node={n} />
                   <Strip kind="cpu" node={n} self={self} jobs={jobs} onOpenJob={onOpenJob} />
                   <Strip kind="mem" node={n} self={self} jobs={jobs} onOpenJob={onOpenJob} />
                   <Legend kinds={new Set(jobs.map((j) => j.spec.owner.kind))} />
-                  <Bookings node={n} />
+                  {full.length > 0 && (
+                    <p class="vm-note slot-warning">
+                      {full.length === 1 ? 'One repository has' : full.length + ' repositories have'} no free workspace slots
+                      {' '}({full.map((r) => r.busy + '/' + r.max).join(', ')} in use). Other repositories can still have room.
+                    </p>
+                  )}
+                  {n.free_outside_hold && (
+                    <p class="vm-note">
+                      Outside the priority class · {cores(n.free_outside_hold.cpus)} cores and {bytes(n.free_outside_hold.mem)} free on host
+                    </p>
+                  )}
+                  {guest?.disk_total && guest.disk_free != null ? (
+                    <p class="vm-note">VM disk · {gib(guest.disk_free, 1)} GiB free of {bytes(guest.disk_total)}</p>
+                  ) : null}
+                  {room && (issue || n.status === 'draining' || n.status === 'degraded') && (
+                    <p class="vm-note slot-warning">
+                      Linux VM · {cores(room.cpus)} cores and {bytes(room.mem)} blocked for new remote jobs
+                    </p>
+                  )}
                   {vm && (
                     <p class="vm-note">
                       Linux VM · {vm.cpus} cores · {bytes(vm.mem)}
-                      {room && !issue && n.status !== 'draining' && (
+                      {room && !issue && n.status === 'online' && (
                         <strong>
                           {' '}
                           · {cores(room.cpus)} cores and {bytes(room.mem)} available for a job
@@ -433,30 +469,25 @@ function Bookings({ node: n }: { node: NodeState }) {
     </>
   )
   const a = n.allocated
+  const b = n.booked ?? a
   const u = n.in_use
-  if (!u || (a.cpus <= 0 && a.mem <= 0)) return <p class="vm-note booking-note">{keeps}</p>
-  const b = n.booked
-  const lent = b && (cores(b.cpus) !== cores(a.cpus) || bytes(b.mem) !== bytes(a.mem))
   const over = n.capacity.cpus > 0 && a.cpus > n.capacity.cpus
   return (
-    <p class="vm-note booking-note">
-      {b && lent ? (
-        <>
-          Jobs here asked for {cores(a.cpus)} cores and {bytes(a.mem)}, are booked at {cores(b.cpus)} cores and {bytes(b.mem)}, use {cores(u.cpus)}{' '}
-          cores and {bytes(u.mem)}.{' '}
-        </>
-      ) : (
-        <>
-          Jobs here booked {cores(a.cpus)} cores and {bytes(a.mem)}, use {cores(u.cpus)} cores and {bytes(u.mem)}.{' '}
-        </>
-      )}
-      {over && (
-        <>
-          Oversubscribed: jobs asked for {cores(a.cpus)}, use {cores(u.cpus)} of {cores(n.capacity.cpus)} cores.{' '}
-        </>
-      )}
-      {keeps}
-    </p>
+    <>
+      <table class="resource-ledger num" aria-label="Kran job resources">
+        <thead>
+          <tr><th scope="col">Jobs</th><th scope="col">Asked</th><th scope="col">Booked</th><th scope="col">In use</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Cores</th><td>{cores(a.cpus)}</td><td>{cores(b.cpus)}</td><td>{cores(u?.cpus)}</td></tr>
+          <tr><th scope="row">RAM</th><td>{bytes(a.mem)}</td><td>{bytes(b.mem)}</td><td>{bytes(u?.mem)}</td></tr>
+        </tbody>
+      </table>
+      <p class="vm-note booking-note">
+        {over && <span class="over">CPU requests exceed capacity. </span>}
+        Bars show requests. The scheduler counts bookings. {keeps}
+      </p>
+    </>
   )
 }
 
@@ -573,7 +604,7 @@ function Strip({ kind, node: n, self, jobs, onOpenJob }: { kind: 'cpu' | 'mem'; 
       <div class="strip-head">
         <span class="strip-label">{cpu ? 'CPU' : 'Memory'}</span>
         <span class="strip-sum num" aria-hidden="true">
-          <b>{fmt(free)}</b> of {fmt(cap)} {unit} free
+          <b>{fmt(free)}</b> of {fmt(cap)} {unit} free on host
           {over && (
             <span class="over">
               , {cpu ? 'oversubscribed' : 'overcommitted'} by {fmt(overBy)}

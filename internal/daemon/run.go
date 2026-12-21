@@ -339,6 +339,7 @@ func execOptions(cfg NodeConfig, dirs Dirs, self, ns string, logf func(string, .
 		LinuxBinary: linuxBinary(),
 		// The host under the container runtime's VM disk (SPEC §6.2, §6.3).
 		VMDisk:           func() *proto.VMHostDisk { return prober.Sample().Runtimes[proto.RuntimeContainer].VMDisk },
+		VMInside:         func() *proto.RuntimeInside { return prober.Sample().Runtimes[proto.RuntimeContainer].Inside },
 		HostTrimOffUntil: cfg.HostTrimOffUntil,
 		CPUCap:           cfg.Accept.CPUCap,
 		ShareNoLend:      cfg.Accept.CPUShareLend != nil && !*cfg.Accept.CPUShareLend,

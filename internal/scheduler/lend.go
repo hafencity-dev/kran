@@ -9,12 +9,12 @@ import (
 
 // Bookings follow use (SPEC §6.3). A job is placed with its ask (what it
 // was admitted with) and books it in full at first (memory: its learned
-// need where it has one). Once it has been measured for lendWarmup, what it
+// need where it has one). Once it has been measured for its warm-up, what it
 // booked and does not use is lent to other jobs.
 //
-// CPUs: once it has been measured for the node's cpu_lend_after (45 s by
+// CPUs: once it has been measured for the node's cpu_lend_after (25 s by
 // default; 2 minutes where the node does not say: proto.CPULendOld), half
-// again the most it used in the node's cpu_lend_window (90 s; 5 minutes
+// again the most it used in the node's cpu_lend_window (60 s; 5 minutes
 // where it does not say), at least lendCPUMargin more, never more than its
 // ask (cpuLendOf). A job's CPUs follow its use sooner than its
 // memory: a CPU lent and wanted back slows jobs, it ends none.
@@ -70,13 +70,23 @@ const (
 	lendIdleCPU = 0.25
 )
 
+// A restartable job without a memory curve may lend sooner. Curves already
+// apply from admission. Keep the longer fallback when a curve stops fitting,
+// and when a restored job has no reliable permission to retry.
+func (a *allocation) memoryWarmup() time.Duration {
+	if a.mayRerun && !a.firm && len(a.memCurve) == 0 {
+		return time.Minute
+	}
+	return lendWarmup
+}
+
 // unmeasuredUse reports a job whose readings, after its warm-up, show it
 // doing nothing: at most lendIdleCPU over the whole of lendCPUWindow. Such
 // a job keeps its memory ask only where the room it would lend could cost
 // a job that may not be started again (idleKeepsAsk); elsewhere its
 // reading is a measurement like any other (SPEC §6.3).
 func (a *allocation) unmeasuredUse(now time.Time) bool {
-	if a.live == nil || now.Sub(a.liveSince) < lendWarmup {
+	if a.live == nil || now.Sub(a.liveSince) < a.memoryWarmup() {
 		return false
 	}
 	return math.Max(a.recentCPU(now, lendCPUWindow), a.live.CPUs) < lendIdleCPU
@@ -128,7 +138,7 @@ type memSpan struct {
 // rise is what it may add before a reading shows it, since a booking
 // follows every reading.
 func (a *allocation) recentMem(now time.Time) (top, rise int64) {
-	settled := a.liveSince.Add(lendWarmup)
+	settled := a.liveSince.Add(a.memoryWarmup())
 	prevHi, havePrev := int64(0), false
 	for _, b := range a.memSpans {
 		if now.Sub(b.at) > lendMemWindow+lendMemBucket {
@@ -397,7 +407,7 @@ func admissionMem(st proto.NodeState, rt proto.RuntimeKind, vm bool, ask, learne
 // class keep their CPU ask.
 // Memory (where lent, for every job: booksByUse): from admission its
 // learned need (its ask without one) until it has been measured for
-// lendWarmup; then its recent use and
+// its memory warm-up; then its recent use and
 // rise (recentMem), never above its ask; its ask again when its readings
 // stop, or after a restart until it is read again. Wherever the node books
 // memory by use, a job that uses more than that (more than its ask: an
@@ -447,7 +457,7 @@ func (a *allocation) bookingBelowUse(st proto.NodeState, now time.Time) proto.Re
 			top = max(top, a.live.Mem)
 			shown := top + rise
 			switch {
-			case now.Sub(a.liveSince) >= lendWarmup:
+			case now.Sub(a.liveSince) >= a.memoryWarmup():
 				b.Mem = min(a.res.Mem, shown)
 			case a.learnedMem > 0:
 				// Its warm-up: its learned need, or more if it shows more.

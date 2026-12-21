@@ -1073,3 +1073,32 @@ func TestHeldClassAndCountedContainers(t *testing.T) {
 		}
 	})
 }
+
+func TestMemoryWarmupForRestartableJobs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []jobOpt
+		want int64
+	}{
+		{"restartable", []jobOpt{rerunnable()}, 4 * gib},
+		{"no retry", nil, 5 * gib},
+		{"stdin", []jobOpt{rerunnable(), func(j *proto.Job) { j.Spec.Stdin = true }}, 5 * gib},
+		{"firm", []jobOpt{rerunnable(), firmJob()}, 5 * gib},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := lendSetup(t, nil, tc.opts...)
+			e.step(59*time.Second, useA)
+			if got := e.booked().Mem; got != 5*gib {
+				t.Fatalf("before 60s: %d", got)
+			}
+			e.step(time.Second, useA)
+			if got := e.booked().Mem; got != tc.want {
+				t.Fatalf("at 60s: %d, want %d", got, tc.want)
+			}
+			e.step(time.Minute, useA)
+			if got := e.booked().Mem; got != 4*gib {
+				t.Fatalf("at 120s: %d", got)
+			}
+		})
+	}
+}

@@ -385,6 +385,9 @@ func TestInsideDiskKeepsItsLastFigureForThreeIntervals(t *testing.T) {
 		if rm.Inside == nil {
 			t.Fatalf("after %s: no memory reading (a failed df must not cost it)", tc.after)
 		}
+		if tc.want != 0 && !rm.Inside.DiskReadAt.Equal(start) {
+			t.Fatalf("cached df got a new timestamp: %v", rm.Inside.DiskReadAt)
+		}
 		if rm.Inside.DiskFree != tc.want {
 			t.Fatalf("after %s: disk free %d, want %d", tc.after, rm.Inside.DiskFree, tc.want)
 		}

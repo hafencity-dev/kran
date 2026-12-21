@@ -1160,8 +1160,31 @@ main > .notice:first-child {
   margin-top: -4px;
 }
 
-.booking-note {
-  margin-top: 2px;
+.resource-ledger {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.resource-ledger th,
+.resource-ledger td {
+  padding: 5px 4px;
+  text-align: right;
+  font-weight: 500;
+}
+.resource-ledger th:first-child {
+  text-align: left;
+  padding-left: 0;
+}
+.resource-ledger thead {
+  color: var(--ink-3);
+  border-bottom: 1px solid var(--rule);
+}
+.resource-ledger td:last-child {
+  color: var(--good-ink);
+  font-weight: 650;
+}
+.slot-warning {
+  color: var(--warn-ink);
 }
 
 .node-actions {

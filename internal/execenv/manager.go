@@ -489,7 +489,12 @@ func (m *manager) slotRoom(loc slotLoc) (free, reserve int64, at time.Time, ok b
 }
 
 // Slots reports the workspace slots (SPEC §6.7) for the node's status.
-func (m *manager) Slots() proto.SlotState { return m.pool.report() }
+func (m *manager) Slots() proto.SlotState {
+	// A full repository cannot receive another AcquireSlot until the
+	// scheduler sees that the disk can hold another workspace.
+	m.refreshGuestDisk()
+	return m.pool.report()
+}
 
 func (m *manager) checkDiskFloor() error {
 	free, total, err := diskSpace(m.l.state)

@@ -66,3 +66,20 @@ func TestACachePauseNeverRefusesAJobOfTheHeldClass(t *testing.T) {
 	s2 := schedAt(t, clk, "here", smallOrigin(t0), broken)
 	pending(t, s2.Submit(newJob("gate2", "a", 2, 2*gib, 600, onNode("there"), withLabel("lkland", "gate"))))
 }
+
+func TestCachePauseListedBesideResourceWait(t *testing.T) {
+	n := macbookTemp(t0, proto.MemLevelNormal)
+	for i := range n.Info.Runtimes {
+		rt := &n.Info.Runtimes[i]
+		if rt.Kind == proto.RuntimeContainer {
+			rt.Available = false
+			rt.Reason = "trimming caches"
+			rt.Hold = &proto.RuntimeHold{Reason: proto.RuntimeHoldCacheTrim, Since: t0, Until: t0.Add(5 * time.Minute)}
+		}
+	}
+	s := schedAt(t, &fakeClock{t0}, "here", smallOrigin(t0), n)
+	pending(t, s.Submit(newJob("waiting", "owner", 2, 4*gib, 60)))
+	if r := reason(s, "waiting"); !strings.Contains(r, "trimming caches") || !strings.Contains(r, "here") {
+		t.Fatalf("missing cache pause or resource reason: %q", r)
+	}
+}

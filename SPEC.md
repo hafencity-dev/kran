@@ -228,8 +228,8 @@ slots_per_repo = 0            # workspace slots one repository may have here per
 lend = ["cpus"]               # what running jobs book and do not use, lent to other jobs: [] nothing, ["cpus"], ["cpus", "mem"] (§6.3)
 real_use_booking = true       # book memory by real use after the warm-up and lend the rest, whatever `lend` says of memory; false: memory as `lend` says (§6.3)
 cpu_asks = 3.0                # the CPUs jobs here asked for stay at most this × the CPUs kran may use (§6.3)
-cpu_lend_after = "45s"        # a job's CPU booking follows its use once measured this long (10s to 10m; §6.3); unknown to older kran
-cpu_lend_window = "90s"       # ... by the most CPUs it used within this window (30s to 30m; §6.3); unknown to older kran
+cpu_lend_after = "25s"        # a job's CPU booking follows its use once measured this long (10s to 10m; §6.3); unknown to older kran
+cpu_lend_window = "60s"       # ... by the most CPUs it used within this window (30s to 30m; §6.3); unknown to older kran
 mem_asks = 1.5                # the memory jobs here asked for stays at most this × kran's memory (matters with "mem")
 max_jobs = 0                  # 0 = unlimited (bounded by resources)
 io_pressure_max = 50          # no new job while I/O pressure (PSI some avg10, %) stays above this for the window; 0 = off (§6.3)
@@ -1359,7 +1359,12 @@ Eligibility filters, each failing filter gives a reason string:
 * disk floor ok on target; and for a runtime with a disk of its own (a
   Mac's Linux VM, read inside it: `df` of `/kran/slots` in the helper
   container, `inside.disk_free`/`disk_total`, at most every 30 s) that
-  disk's floor too: below it the runtime takes no job, by placement and
+  disk's floor too. For both slot reports and admission the executor
+  uses the newer of its trim or slot check
+  and the VM probe of the same workspace disk. The successful df carries
+  its own timestamp (`inside.disk_read_at`), unchanged when memory alone
+  is refreshed. Only a reading at most three disk intervals old can
+  supersede the executor's measurement. Below the floor the runtime takes no job, by placement and
   by the node's own admission (`disk_floor`), while the host's other
   runtimes may (2026-11-26: a job on macbook-temp ended "no space left on
   device" with its VM's 160-GiB disk full and 450 GiB free on the Mac).
@@ -1459,11 +1464,11 @@ never has a booking lent, by any scheduler.
 
 * *CPUs* (lent by default: an overcommitted CPU slows jobs, it kills
   none; kran never ends, pauses or throttles a job for CPUs). After a job
-  has been measured for `accept.cpu_lend_after` (default 45 s), with its
+  has been measured for `accept.cpu_lend_after` (default 25 s), with its
   last reading at most 20 s old, its CPU booking is `min(ask, max(p ×
   1.5, p + 0.25))` (`lendCPUMargin = 0.25`), `p` the most CPUs it used within the last
-  `accept.cpu_lend_window` (default 90 s; peaks are kept per 30 s, so one
-  counts for 90 to 120 s). It grows back at the next reading (below). A
+  `accept.cpu_lend_window` (default 60 s; peaks are kept per 30 s, so one
+  counts for 60 to 90 s). It grows back at the next reading (below). A
   firm job and one of the node's hold class keep their CPU ask. The node
   says its two figures (`NodeState.cpu_lend`) and every scheduler books
   its own jobs there by them; a node that does not say (older) books by
@@ -1472,7 +1477,8 @@ never has a booking lent, by any scheduler.
   within the bounds the config enforces (10 s to 10 min, 30 s to 30 min),
   and one that is zero, negative or not a number counts as the old one,
   never as no first measurement (`proto.CPULend.Durations`).
-  Why sooner: the figures before held a job's whole ask for its first 2
+  The earlier 45 s and 90 s settings were measured against the original
+  two and five minutes. The original settings held a job's whole ask for its first 2
   minutes and, after a compile's peak, for 5 minutes more. On 2026-12-01 a
   node with 22 usable cores had 21 of them booked by five jobs that used
   3.6, one CPU free: a `go test -run` of two tests that asked 8 (its
@@ -1491,7 +1497,7 @@ never has a booking lent, by any scheduler.
   room given away, stayed the same (54 and 55 CPU-minutes). The replayed mix of
   `TestCPULendSimulatedMix` starts 6 jobs in its first five minutes
   instead of 4, and 7 with the ask bound below. The cost, accepted: a job
-  quiet for its first 45 s, or between bursts more than about two minutes
+  quiet for its first 25 s, or between bursts more than about a minute
   apart, is booked low and may wake into CPUs given to another job; the
   node then runs above its cores until the phases pass, slower, never
   ending a job.
@@ -1564,8 +1570,10 @@ never has a booking lent, by any scheduler.
   (`Estimate.learned_mem`, from 3 or more runs of the same command, else
   from 10 or more runs of its family in its repository, both by one rule:
   the largest peak, p90 from 10 runs, × 1.25, at least 0.6 × the
-  largest), else at its ask, for its *warm-up* (2 minutes of fresh
-  readings); then at `min(ask, top + rise)`, `top` the most it used in the
+  largest), else at its ask, for its *warm-up*. This takes 60 seconds of fresh readings for
+  a job without a memory curve that may borrow (retry enabled, no stdin,
+  no firm flag). It takes two minutes for other jobs without a curve and
+  for restored jobs whose retry permission is unknown. Then it books `min(ask, top + rise)`, `top` the most it used in the
   last 5 minutes and `rise` the most it grew within 30 s there after its
   warm-up (readings kept per 30 s as the CPUs' are: from the least to the
   most of one bucket, or from the most of one to the most of the next;
@@ -1596,8 +1604,7 @@ never has a booking lent, by any scheduler.
   lent*, below), only a job that may be started again borrows, a
   borrower goes first in the kernel's kill order, and in a squeeze the
   node ends its youngest low-priority job before the kernel has to
-  (*a memory squeeze*, below). The warm-up stays at 2 minutes,
-  a fixed time and not "until its use settles", by measurement
+  (*a memory squeeze*, below). The original two-minute warm-up was chosen by measurement
   (2026-11-26, 08:10 to 10:35 UTC, 10-s samples of 60 finished container jobs
   on four machines): short jobs reach 90 % of their peak within a minute
   (median: go test 0.6, vitest 0.9, pnpm install 1.1 minutes), so two
@@ -1937,8 +1944,7 @@ before), `booked` (their bookings now: less where it lends), `in_use`
 (what they use, measured), `lends`, `ask_limit` (the ask bounds as
 CPUs and bytes) and `cpu_lend` (its CPU figures). `kran status`, `kran top` and the dashboard show
 per machine `asked 12 cpus, 48.0 GiB · booked 6 cpus, 12.0 GiB · using
-1.2 cpus, 3.4 GiB` (the dashboard: "Jobs here asked for …, are booked
-at …, use …"; until 2026-12-01 it called the asks "booked"), and where
+1.2 cpus, 3.4 GiB` (dashboard columns `Asked`, `Booked`, `In use`), and where
 the jobs asked for more CPUs than kran may use there, `oversubscribed:
 jobs asked for 30, use 4.2 of 22 cores` (`NodeState.OversubscribedWords`;
 nothing is ended or slowed for it) (without "asked" where nothing is lent; where memory is lent, also how
@@ -1985,7 +1991,7 @@ CPU figures (`cpu_lend`, 2026-12-01; `TestCPULendFollowsTheNodesFigures`,
 
 | origin | node | what happens |
 |---|---|---|
-| new | new | the node says its figures (default 45 s, 90 s); the origin books its jobs there by them, as the node does |
+| new | new | the node says its figures (default 25 s, 60 s); the origin books its jobs there by them, as the node does |
 | new | older (lends CPUs, says no figures) | both book by 2 and 5 minutes, as before |
 | older (lends CPUs) | new | the origin books its jobs there by 2 and 5 minutes, at least as high as the node's defaults at every reading: it sees less room than the node, never more; the node admits by its own figures (a node set to figures longer than those may refuse `busy` what such an origin placed: it waits) |
 
@@ -2579,7 +2585,11 @@ placement rationale (`kran jobs --why`).
 
 Queue: per-owner FIFO, owners served round-robin (weighted by priority:
 high 4, normal 2, low 1). Interactive (tty) jobs default to `high`. Every
-queued job carries a live `reason`. No job waits behind a job that cannot be
+queued job carries a live `reason`. A temporary cache pause is listed
+before other temporary exclusions when another machine lacks room.
+The dashboard shows cache pauses, low VM disk space and full repository
+slots alongside host resources. Its machine details separate the initial
+request, current booking and measured use. No job waits behind a job that cannot be
 admitted anywhere (no head-of-line blocking). Starvation guard: a job queued
 > 2 min goes first and holds its best node: later jobs see the room it
 needs as taken ("server is held for a job that has waited longer"; its own

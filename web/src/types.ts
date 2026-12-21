@@ -17,6 +17,7 @@ export interface Runtime {
   cpus: number
   mem: number
   available: boolean
+  hold?: { reason: string; waiting: number; until: string; trimming: boolean }
   reason?: string
   // the node's own defect that keeps this runtime unavailable (e.g. the linux kran of its version is missing)
   problem?: { code: string; version?: string; path?: string; release?: boolean; fix?: string }
@@ -49,7 +50,7 @@ export interface RuntimeMetrics {
   mem_available: number
   vm_disk?: { time: string; host_free: number; host_total: number; apparent: number; allocated: number }
   // the runtime's own kernel, read from inside it (a runtime with memory of its own)
-  inside?: { time: string; mem_total: number; mem_available: number; mem_free: number }
+  inside?: { time: string; mem_total: number; mem_available: number; mem_free: number; disk_free?: number; disk_total?: number; disk_read_at?: string }
 }
 
 export interface NodeMetrics {
@@ -99,8 +100,10 @@ export interface NodeState {
   allocated: Resources
   // the host pool: what a native job gets
   free: Resources
+  free_outside_hold?: Resources
   // what a job gets in a runtime with memory of its own (a Linux VM); absent otherwise
   free_by_runtime?: Partial<Record<RuntimeKind, Resources>>
+  slots?: { repos?: { busy: number; max: number }[] }
   running: number
   io_gate?: { above: boolean }
   accepts: boolean

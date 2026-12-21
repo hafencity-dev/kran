@@ -888,3 +888,40 @@ func TestHoldCachesLeavesALiveTrim(t *testing.T) {
 		t.Error("a live pass ended a pause that waits for a full pass")
 	}
 }
+
+func TestVMFloorUsesLatestDiskReading(t *testing.T) {
+	m := newTestEnv(t, func(o *Options, _ *tunables) { o.DiskFloor = 10 * gib }).m
+	now := m.now()
+	m.ct.diskAt, m.ct.diskFree, m.ct.diskTotal = now.Add(-time.Minute), 8*gib, 200*gib
+	in := &proto.RuntimeInside{Time: now, DiskReadAt: now.Add(-10 * time.Second), DiskFree: 14 * gib, DiskTotal: 200 * gib}
+	m.opts.VMInside = func() *proto.RuntimeInside { return in }
+	if err := m.checkDockerDiskFloor(); err != nil {
+		t.Fatalf("fresh recovery ignored: %v", err)
+	}
+	m.setDockerDisk(7*gib, 200*gib)
+	if err := m.checkDockerDiskFloor(); !errors.Is(err, ErrDiskFloor) {
+		t.Fatal("cached df superseded a newer low reading")
+	}
+	m.ct.diskAt, m.ct.diskFree = now.Add(-time.Minute), 18*gib
+	in.DiskFree = 6 * gib
+	if err := m.checkDockerDiskFloor(); !errors.Is(err, ErrDiskFloor) {
+		t.Fatal("fresh low reading ignored")
+	}
+}
+
+func TestSlotReportSeesRecoveredVMBeforeTheNextJob(t *testing.T) {
+	m := newTestEnv(t, func(o *Options, _ *tunables) { o.DiskReserve = 25 * gib; o.SlotsPerRepo = 8 }).m
+	now := m.now()
+	m.ct.diskAt, m.ct.diskFree, m.ct.diskTotal = now.Add(-5*time.Minute), 8*gib, 200*gib
+	in := &proto.RuntimeInside{Time: now, DiskReadAt: now.Add(-2 * time.Minute), DiskFree: 50 * gib, DiskTotal: 200 * gib}
+	m.opts.VMInside = func() *proto.RuntimeInside { return in }
+	m.Slots()
+	if free, _, _, _ := m.slotRoom(locVolume); free != 8*gib {
+		t.Fatal("expired reading displaced the last slot measurement")
+	}
+	in.DiskReadAt = now
+	m.Slots()
+	if free, _, _, _ := m.slotRoom(locVolume); free != 50*gib {
+		t.Errorf("workspace capacity is still based on %d bytes free", free)
+	}
+}
