@@ -76,6 +76,59 @@ RUN set -eu; arch="$(uname -m)"; \
     ln -s /usr/local/lib/docker/cli-plugins/docker-compose /usr/bin/docker-compose; \
     mise --version; docker --version; docker compose version; docker buildx version
 
+# Chromium for browser tests, headless: Debian's build (BSD-3-Clause, with
+# FFmpeg under the LGPL), the same version on amd64 and arm64. Google
+# publishes no arm64 build of this version for test use, and Google Chrome
+# itself is proprietary. It stays out of PATH, and so do the desktop packages
+# Debian's chromium pulls in (its wrapper script, GTK, xdg-utils): tests skip
+# or choose by what they find there, and no job's result may change because a
+# browser appeared. A job that wants it asks for $KRAN_CHROMIUM; the node
+# names the version it offers (Runtime.Toolchains, "chromium").
+# A container job has neither user namespaces nor a setuid helper, so
+# Chromium needs --no-sandbox here. Only its own operating system sandbox is
+# off then; the job's container stays around it.
+# snapshot.debian.org keeps every version (the mirrors only the newest), so
+# the pin does not expire. Sums from the archive's Packages files of
+# 2026-09-06. Bump version, snapshot and sums together, and read the
+# libraries from "Depends" of the new version: the build fails if one is
+# missing or the browser cannot load a page.
+ARG CHROMIUM_VERSION=152.0.7977.82-1~deb13u1
+ARG CHROMIUM_SNAPSHOT=20260906T000439Z
+ARG CHROMIUM_SHA256_X86_64=f622b1aeb1a9f168f628088078bf79babf44cb8088abe3a7b8317323b8db093d
+ARG CHROMIUM_SHA256_AARCH64=00cd73e405f00cc38e1f9af203d05ba06b489b90ce50701dcef28e6aaa7deaf7
+ARG CHROMIUM_COMMON_SHA256_X86_64=0aab94c6541b0fa4bdfc61cbc5b97e999a132e9723092a30bd1476f344d5d958
+ARG CHROMIUM_COMMON_SHA256_AARCH64=f0f4660cf17a226bec3c8b5bad487ad87545391536b89bfd7055ef42a3f71137
+RUN set -eu; \
+    case "$(uname -m)" in \
+      x86_64)  arch=amd64; sum=$CHROMIUM_SHA256_X86_64;  common_sum=$CHROMIUM_COMMON_SHA256_X86_64 ;; \
+      aarch64) arch=arm64; sum=$CHROMIUM_SHA256_AARCH64; common_sum=$CHROMIUM_COMMON_SHA256_AARCH64 ;; \
+      *) echo "kran-runner: unsupported architecture $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdav1d7 \
+      libdbus-1-3 libdouble-conversion3 libexpat1 libflac14 libfontconfig1 libfreetype6 libgbm1 libglib2.0-0t64 \
+      libharfbuzz-subset0 libharfbuzz0b libjpeg62-turbo liblcms2-2 libminizip1t64 libnspr4 libnss3 libopenh264-8 \
+      libopenjp2-7 libopus0 libpango-1.0-0 libpulse0 libudev1 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
+      libxfixes3 libxkbcommon0 libxnvctrl0 libxrandr2 libzstd1 zlib1g fonts-liberation; \
+    rm -rf /var/lib/apt/lists/*; \
+    cd /tmp; \
+    base="https://snapshot.debian.org/archive/debian-security/${CHROMIUM_SNAPSHOT}/pool/updates/main/c/chromium"; \
+    curl -fsSL --retry 5 --retry-connrefused -o chromium.deb "$base/chromium_${CHROMIUM_VERSION}_${arch}.deb"; \
+    echo "$sum  chromium.deb" | sha256sum -c -; \
+    curl -fsSL --retry 5 --retry-connrefused -o common.deb "$base/chromium-common_${CHROMIUM_VERSION}_${arch}.deb"; \
+    echo "$common_sum  common.deb" | sha256sum -c -; \
+    dpkg-deb -x chromium.deb x; dpkg-deb -x common.deb x; \
+    mkdir -p /usr/local/lib/kran; mv x/usr/lib/chromium /usr/local/lib/kran/chromium; \
+    cp x/usr/share/doc/chromium/copyright /usr/local/lib/kran/chromium/copyright; \
+    rm -rf x chromium.deb common.deb; \
+    ! ldd /usr/local/lib/kran/chromium/chromium | grep 'not found'; \
+    /usr/local/lib/kran/chromium/chromium --version | grep -F " ${CHROMIUM_VERSION%%-*} "; \
+    HOME=/tmp/home timeout 120 /usr/local/lib/kran/chromium/chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
+      --user-data-dir=/tmp/profile --dump-dom 'data:text/html,<script>document.write("kran"+"-ok")</script>' | grep -F kran-ok; \
+    rm -rf /tmp/home /tmp/profile
+ENV KRAN_CHROMIUM=/usr/local/lib/kran/chromium/chromium
+
 # kran-init gives each job its user, then drops to it; it writes the job's
 # toolchain versions to mise.toml, a mise link per tool binary to
 # mise-links/ and a shim (a wrapper of that link) to shims/, and installs

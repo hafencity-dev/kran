@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -29,6 +30,20 @@ import (
 
 //go:embed runner.Dockerfile
 var runnerDockerfile string
+
+var chromiumPin = regexp.MustCompile(`(?m)^ARG CHROMIUM_VERSION=([0-9]+(?:\.[0-9]+)+)-`)
+
+// chromiumVersion is the browser version the runner image of this Dockerfile
+// has at $KRAN_CHROMIUM (152.0.7977.82), or "" when it has none. The node
+// names it among its container runtime's toolchains, so an origin that knows
+// this version, or one that only passes the reading on, can tell which
+// machines run a browser job, and with which browser (SPEC §6.8).
+func chromiumVersion(dockerfile string) string {
+	if m := chromiumPin.FindStringSubmatch(dockerfile); m != nil {
+		return m[1]
+	}
+	return ""
+}
 
 // Fixed paths inside job and helper containers.
 const (
@@ -248,6 +263,9 @@ func (m *manager) containerRuntime(ctx context.Context, dk *dockerEnv, reason st
 	rt.NoKillScore = noKillScore(dk.info)
 	rt.FsyncOff = m.opts.FsyncOff
 	rt.Toolchains = map[string]string{"mise": "auto"}
+	if v := chromiumVersion(m.dockerfile()); v != "" {
+		rt.Toolchains["chromium"] = v
+	}
 	switch {
 	case dk.info.OSType != "" && dk.info.OSType != "linux":
 		rt.Reason = "Docker runs " + dk.info.OSType + " containers; kran needs Linux containers"

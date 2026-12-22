@@ -3506,7 +3506,7 @@ cache, as an older target does.
   patch, diff, bc, time, tree, xxd, openssl, sqlite3, zsh, GNU awk (as
   `awk`), GNU parallel, uuidgen, hostname, tput, cpio, busybox (as `busybox`; the
   applets are not linked over the GNU tools); git trusts every
-  directory. One build at a time. On a node that ran container jobs
+  directory. Chromium for browser tests (next bullet). One build at a time. On a node that ran container jobs
   before (a runner image of another kran version is there when the daemon
   starts: the first start after an upgrade) the daemon builds it at once,
   and the container runtime reports itself unavailable until the build is
@@ -3764,6 +3764,34 @@ cache, as an older target does.
   into the job container's own file system; the Linux binary on a Mac is
   checked before it is renamed into the cache (`kran link`, `kran
   upgrade`).
+* **Chromium in the runner image.** A browser test needs a browser of one
+  known version, whatever machine it lands on. The image has Debian's
+  Chromium (BSD-3-Clause; its FFmpeg LGPL), pinned by version, snapshot and
+  sha256 for amd64 and arm64, unpacked at `/usr/local/lib/kran/chromium`
+  with the libraries it links and `fonts-liberation`. Nothing downloads it
+  at run time, and the image is built on each node, never distributed.
+  * **Only by name.** `$KRAN_CHROMIUM` is its path in a container job. It is
+    on no `PATH`, and the image has none of the desktop packages Debian's
+    `chromium` depends on (its wrapper, GTK, `xdg-open`): many suites skip
+    or choose by the browser they find, and no job's result may change
+    because the image gained one.
+  * **Named to origins.** The container runtime's `toolchains` list
+    `"chromium": "<version>"` next to `"mise"`, read from the Dockerfile's
+    pin. A node on an older kran names none. The field is older than the
+    browser, so an origin on an older kran passes it on in `kran status
+    --json` as well: a caller finds the machines that have the version it
+    wants there and pins one with `--node`. kran itself places no job by it.
+  * **Without Chromium's own sandbox.** A job has neither user namespaces
+    (§6.15) nor a setuid helper, so Chromium starts only with
+    `--no-sandbox`. The job's container is the boundary around it, as around
+    every other program of the job. It keeps its state in the job's
+    `$HOME`, which is shared (above), unless given a `--user-data-dir`.
+    `/dev/shm` is half the job's memory cap.
+  * **Cost.** 621 MB on arm64 (369 MB browser, the rest libraries), about
+    170 MB to download, once per change of the pin: the layer lies below
+    kran's own, so a new kran version reuses it. The build runs the browser
+    on one page and fails if it does not load; an upgrade then leaves the
+    node on what it runs (above).
 * **Docker from a job** (bind mounts): the job sees its workspace at the
   origin's path, but Docker resolves a bind mount's source on the Docker
   host (the Docker VM on macOS), where the slot lives elsewhere: in the

@@ -4,6 +4,11 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Chromium in the runner image (SPEC §6.8)
+- **A container job finds a headless browser at `$KRAN_CHROMIUM`**: Debian's Chromium 152.0.7977.82, the same version on amd64 and arm64, pinned by snapshot and sha256. Browser suites no longer all run on the one machine that has a Chrome.
+- **It is not on `PATH`**, so no suite that skips without a browser changes its result.
+- **Nodes name it**: `kran status --json` lists `"chromium": "<version>"` among the container runtime's toolchains, through older origins too. The image grows by 621 MB on arm64.
+
 ### Judged by a recorded week: machine speeds, load, and a VM's disk (SPEC §6.2, §6.3, §6.6, §12)
 - **Replays.** `KRAN_REPLAY_DB` puts a recorded history through the real estimator and the real scheduler (`TestReplayWeekDurations`, `TestReplayWeekPlacement`): 92,869 jobs of one week decided what follows, and what was left out (longest job first, waiting for a faster machine, moving stragglers: 1 to 6% each).
 - **Machines are compared with each other, not only with the origin.** 95% of the jobs sent elsewhere were commands the origin had never run, so their runs taught nothing about the peers' speeds. One learned offset per machine replaces the ratios per command family; the expected run time is off by ×1.32 in the median (×1.47 before), ×1.44 on the machine worst judged (×2.01). A first start learns the offsets from the runs on record.
