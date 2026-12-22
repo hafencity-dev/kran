@@ -931,11 +931,10 @@ another directory and goes only with `--print-spec`.
   lives; (3) blobs not used in the last hour, least recently used first,
   beyond the blob cap. Passes run at most every 5 minutes while the host
   stays short. What the guest frees is reused by the guest before the file
-  grows on the host; it goes back to the Mac only through the guest's own
-  discard. kran runs no guest `fstrim`: it never opens a shell into the VM
-  (`limactl shell`, `colima ssh`), which has frozen these Macs before (ssh
-  mux, TCC prompts on the virtiofs home share); it works only through
-  Docker and its own helper container. It removes no volume (test
+  grows on the host; it goes back to the Mac through the return below. kran
+  never opens a shell into the VM (`limactl shell`, `colima ssh`), which has
+  frozen these Macs before (ssh mux, TCC prompts on the virtiofs home
+  share); it works only through Docker and its own helper containers. It removes no volume (test
   databases' included), no image and no container for this, never prunes
   Docker, and never stops, restarts or resizes the VM.
   `runtime.container.host_trim_off_until` (RFC 3339) keeps the passes off
@@ -945,6 +944,23 @@ another directory and goes only with `--print-spec`.
   removed and freed, or until when the passes are off. A sync's diff marks
   the blobs its plan relies on as used, so this trim never deletes one
   between the diff and its commit.
+* Returning a VM's disk (`vmdiscard.go`): a Mac's VM disk file grows as the
+  guest writes and shrinks only when the guest names the blocks it no longer
+  uses. Ubuntu's weekly `fstrim` goes by `/etc/fstab`, which a colima data
+  disk is not in, so nothing named them: on 2026-12-22 the files held 109 GiB
+  for 42 in use on macbook-main (below the floor: no job for 14 hours), 297
+  for 95 and 176 for 64 on two others. When the files hold at least 15 GiB
+  more than the guest uses, the reaper runs `fstrim` on the file system of
+  kran's slots volume (the Docker disk) in a one-shot container of the runner
+  image: `--cap-drop ALL` plus `SYS_ADMIN`, which the kernel asks for, no
+  network, read-only root, that volume read-only as its only mount. It frees
+  blocks no file holds and nothing else. It waits for a moment without a
+  container job (at most 12 hours), runs at most every 6 hours, and at once,
+  at most every 30 minutes, while the host is below its floor, **before** the
+  trim above, which then deletes nothing if that was enough. A run that gave
+  back less than 1 GiB (a hypervisor that does not pass it on) is not
+  repeated for a day. `runtime.container.host_trim_off_until` keeps it off
+  too. The runtime's `host_trim` carries `returned` and `returned_at`.
 * Job spool bound and trim by hand: the 7-day retention bounds the time job
   dirs stay, not the bytes (one output spool has been 5.6 GB; a Mac held 19
   GB of them). The reaper therefore also keeps the dirs of finished jobs
@@ -2527,13 +2543,23 @@ deferral hoping a busy node frees up sooner).
 `slowdown` is contention that free CPUs do not show (a node thrashing on
 memory runs every job slower with cores idle): `1 / (1 − stall)`, stall
 combined from independent sources as `1 − Π(1 − s)` and capped at 0.8 (5×).
-Linux: PSI "some" avg10 — memory × 1.0, CPU × 0.5, I/O × 0.5 (with many
-cores or one busy disk "some task waited" overstates what a new job waits);
+Linux: PSI "some" avg10 — memory × 1.0, CPU × 0.1, I/O × 0.5 (with one
+busy disk "some task waited" overstates what a new job waits);
 swap ≥ 90% used while memory is tight (memory PSI ≥ 10 or < 10% available)
-adds 0.2; without PSI, run-queue oversubscription `1 − cpus/load1`. macOS:
-`1 − cpus/load1` and memory pressure (100 − memorystatus level) above 75
-scaled to at most 0.6; swap is not used (it grows on demand). A Linux VM's
-container runtime takes the host's slowdown plus its own CPU saturation.
+adds 0.2; without PSI, the run queue: `1 + 0.05 × (load1/cpus − 1)²` times
+as long. macOS: the run queue the same way, and memory pressure (100 −
+memorystatus level) above 75 scaled to at most 0.6; swap is not used (it
+grows on demand). A Linux VM's container runtime takes the host's slowdown
+plus its own CPU saturation.
+CPU contention counts for what it was measured to cost, not for the share of
+a core each thread gets: a command's usual time (§6.6) already holds the load
+its machine usually has, and macOS counts a VM's threads in its run queue. On
+a recorded week (35,000 runs, each against the same command's usual time on
+the same machine) jobs on Macs with 1.5 to 2 threads per core ran 1.03 times
+as long, 2 to 2.5 1.09, 2.5 to 3 1.16, 3 to 4 1.34; on Linux with a CPU
+"some" under 75% 1.03, above it 1.12. (Until 2026-12-22 the run queue counted
+as `load1/cpus` times as long and CPU "some" × 0.5: 73 to 86% of the
+placements on the MacBooks were scored two to three times too slow.)
 Reasons name a slowdown of 1.2× or more: "mac (Linux container): 15.8
 CPUs free, est. 1m3s vs 2m32s here (slowed ~2.5x by memory pressure 40%,
 full swap)".
@@ -2739,8 +2765,28 @@ refuses no job.
 Fingerprint = sha256(repo ID + normalized argv) where normalization drops
 values that vary per run (`-count=N` kept, `-run REGEX` kept, temp paths and
 numbers > 6 digits replaced). Per fingerprint store EWMA of cpu-seconds,
-wall seconds, peak memory (last 20 runs), and per (fingerprint, node)
-speed ratio. The fingerprint's memory estimate follows the repo-family
+wall seconds, peak memory (last 20 runs).
+
+**How the machines compare** (`speed.go`). A run's time is modelled as
+ln(wall) = what the command needs + how slow the machine is. Every machine
+has one offset, learned whenever a command that ran on another machine runs
+on it: the error against what the command's runs elsewhere say, clamped to
+×4 (a hung run says little about a machine), moves it by 1/(n + 2), at least
+0.003, from the CPU benchmark's ratio (worth 2 comparisons; nothing where
+there is no benchmark). Any two machines teach. A ratio to the origin alone,
+as until 2026-12-22, learned nothing from most jobs: on a recorded week 95%
+of the jobs sent elsewhere were commands the origin had never run. A
+command's duration is the EWMA of its runs with the machines' offsets taken
+out; its own runs on a machine correct what the offsets say there (k runs
+count k/(k + 4)). The offsets are kept in the store's KV
+(`estimate.node_speed.v2`); a kran that has none yet learns them at its
+first start from the runs on record. Replayed over that week, the expected
+run on the machine the job went to was off by ×1.32 in the median (×1.47
+before) and ×1.44 on the machine worst judged (×2.01), without the load
+penalty of §6.3. One offset per machine is enough: offsets per command
+family changed nothing.
+
+The fingerprint's memory estimate follows the repo-family
 rule below: the largest peak (p90 from 10 runs) × 1.25, at least 0.6 × the
 largest, and the estimate it replaces (repo family, else family default)
 blended in, raising only, worth 5 runs (the record showed a p90 without
@@ -2767,7 +2813,9 @@ replaces the family default, blended with it in log space (the default
 counts as 2 runs for duration/CPU; for memory the repo-family tier blends
 with weight 2 for 3 ≤ n < 6 and 0 for n ≥ 6, while the per-command tier
 uses stepped weights 3 for n < 3, 1.5 for 3 ≤ n < 6, and 0 for n ≥ 6):
-* duration: mean of the runs with the outer 10% clamped (median below 5);
+* duration: geometric mean of the runs with the outer 10% clamped (median
+  below 5): run times of a group spread over orders of magnitude, and their
+  plain mean was 1.5 times the median first run;
 * cpu: that mean of cpu-seconds/wall × 1.5, at most 1.2 × the most any run
   used, at least 0.5; a container run capped at ≥ 1 CPU that used ≥ 92% of
   its CPU limit and not more than 102% of it (a `--cpus` cap,
@@ -5611,4 +5659,14 @@ for a job its record shows as failed.
 * Chaos suite (`make chaos`): randomized kills of CLI/daemons/supervisors and
   connection cuts; invariant checks: no orphan processes, no leaked
   allocations, every job reaches a terminal state, queue drains.
+* Replays of a recorded week: `KRAN_REPLAY_DB=<kran.db>` (opened read-only)
+  puts the jobs a node really sent, in the order it sent them, through the
+  real estimator (`TestReplayWeekDurations`: how far expected run times were
+  from the runs) and, with `KRAN_REPLAY_NODES=<kran status --json>` and
+  `KRAN_REPLAY_FROM=<RFC 3339>[,…]`, through the real scheduler on a model of
+  the machines (`TestReplayWeekPlacement`: what jobs and waves of jobs waited
+  and took). A change to either is judged by both, before and after; a new
+  placement rule needs a gain there. Tried and left out on 2026-12-22, each
+  worth 1 to 6% of a wave's time: longest job of a wave first, waiting for a
+  faster machine that is expected to finish sooner, moving stragglers.
 * Real-machine smoke test (`make smoke NODE=mac`) against a linked node.

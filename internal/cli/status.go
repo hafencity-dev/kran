@@ -1024,6 +1024,9 @@ func vmDiskWords(n proto.NodeState, now time.Time) string {
 				t.Blobs, plural(t.Blobs, "blob", "blobs"), humanBytes(t.BlobsFreed),
 				humanBytes(t.HostFreeBefore), humanBytes(t.HostFreeAfter))
 		}
+		if t.Returned > 0 && now.Sub(t.ReturnedAt) < 24*time.Hour {
+			out += fmt.Sprintf("; its VM gave %s back at %s", humanBytes(t.Returned), t.ReturnedAt.Local().Format("15:04"))
+		}
 		if now.Before(t.OffUntil) {
 			out += "; kran's trim for it is off until " + t.OffUntil.UTC().Format("15:04") + " UTC"
 		}

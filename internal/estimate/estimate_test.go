@@ -374,9 +374,8 @@ func TestSpeedPriorsAndLearning(t *testing.T) {
 	}
 	e.Observe(finished(spec, fp, "gx10", proto.JobSucceeded, 60, 300, 2*gib, t0.Add(time.Minute)))
 	s1 := e.Speed(fp, "devmac")
-	want := math.Exp(math.Log(0.5)/3 + 2*math.Log(0.8)/3)
-	if math.Abs(s1-want) > 1e-9 {
-		t.Errorf("after one run: %v, want %v", s1, want)
+	if s1 < 0.62 || s1 > 0.75 {
+		t.Errorf("after one comparison: %v, want between the measured 0.5 and the benchmark's 0.8, nearer to it", s1)
 	}
 	for i := 2; i < 12; i++ {
 		e.Observe(finished(spec, fp, "devmac", proto.JobSucceeded, 30, 300, 2*gib, t0.Add(time.Duration(i)*time.Minute)))
@@ -602,7 +601,7 @@ func TestEstimatorBatchesAndCoalescesKVWrites(t *testing.T) {
 	// Reload in a fresh estimator and confirm ALL THREE KV snapshots persisted:
 	// family speeds, repo-family groups, and memory curves!
 	ctx := context.Background()
-	for _, k := range []string{familySpeedKey, groupKV, curveKV} {
+	for _, k := range []string{nodeSpeedKey, groupKV, curveKV} {
 		v, ok, err := st.Get(ctx, k)
 		if err != nil || !ok || v == "" {
 			t.Fatalf("expected KV key %q persisted after Flush, got ok=%v len=%d err=%v", k, ok, len(v), err)
@@ -616,9 +615,9 @@ func TestEstimatorBatchesAndCoalescesKVWrites(t *testing.T) {
 	if est.Source != "repo:go-test" {
 		t.Fatalf("fresh fingerprint estimate = %+v, want repo:go-test from persisted groupKV", est)
 	}
-	// Remote ran at 2x slower (60s vs 30s): reloaded familySpeedKey must yield > 1.2 (not default 1.0).
+	// Remote ran at 2x slower (60s vs 30s): reloaded nodeSpeedKey must yield > 1.2 (not default 1.0).
 	if sp := e2.Speed(freshFP, "remote"); sp <= 1.2 {
-		t.Fatalf("reloaded family speed = %v, want > 1.2 (proving familySpeedKey persisted)", sp)
+		t.Fatalf("reloaded family speed = %v, want > 1.2 (proving nodeSpeedKey persisted)", sp)
 	}
 }
 

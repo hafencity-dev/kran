@@ -148,6 +148,7 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 	m, err := d.deps.Scanner.Scan(pctx, spec.Workspace, spec.SyncInclude, spec.SyncExclude)
 	scanDone()
 	scanTick.Stop()
+	scanSecs := d.now().Sub(syncStart).Seconds()
 	if err != nil {
 		return fail(scanFailure(err, node, job.Attempt))
 	}
@@ -322,7 +323,10 @@ func (d *Daemon) runRemote(ctx context.Context, e *jobEntry, p scheduler.Placeme
 		}
 	}
 	syncSecs := d.now().Sub(syncStart).Seconds()
+	tree := m.Digest()
 	e.update(func(j *proto.Job) {
+		j.Tree = tree
+		j.Usage.ScanSeconds = scanSecs
 		j.Usage.SyncBytes = sent
 		j.Usage.SyncSeconds = syncSecs
 	})

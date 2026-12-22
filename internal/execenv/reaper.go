@@ -54,6 +54,7 @@ func (m *manager) Reap(ctx context.Context) error {
 	}
 	m.reclaimHostSlots(ctx)
 	m.reclaimVolumeSlots(ctx, false)
+	m.returnVMDisk(ctx)
 	m.trimForHost(ctx)
 	return errors.Join(errs...)
 }

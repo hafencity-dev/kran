@@ -680,7 +680,7 @@ func (e *jobEntry) finishThen(x proto.Exit, before func()) {
 	}
 	// The target measures the command; the origin measured the sync.
 	if x.Usage.SyncBytes == 0 && x.Usage.SyncSeconds == 0 {
-		x.Usage.SyncBytes, x.Usage.SyncSeconds = j.Usage.SyncBytes, j.Usage.SyncSeconds
+		x.Usage.SyncBytes, x.Usage.SyncSeconds, x.Usage.ScanSeconds = j.Usage.SyncBytes, j.Usage.SyncSeconds, j.Usage.ScanSeconds
 	}
 	j.Usage = x.Usage
 	j.EndedAt = d.now().UTC()

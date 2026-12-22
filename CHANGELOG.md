@@ -4,6 +4,14 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+### Judged by a recorded week: machine speeds, load, and a VM's disk (SPEC §6.2, §6.3, §6.6, §12)
+- **Replays.** `KRAN_REPLAY_DB` puts a recorded history through the real estimator and the real scheduler (`TestReplayWeekDurations`, `TestReplayWeekPlacement`): 92,869 jobs of one week decided what follows, and what was left out (longest job first, waiting for a faster machine, moving stragglers: 1 to 6% each).
+- **Machines are compared with each other, not only with the origin.** 95% of the jobs sent elsewhere were commands the origin had never run, so their runs taught nothing about the peers' speeds. One learned offset per machine replaces the ratios per command family; the expected run time is off by ×1.32 in the median (×1.47 before), ×1.44 on the machine worst judged (×2.01). A first start learns the offsets from the runs on record.
+- **Load counts for what it costs.** A Mac's run queue of 2.5 threads per core scored a job 2.5 times slower; measured, it runs 1.1 times as long. Three of four placements on the MacBooks carried such a penalty. CPU pressure on Linux counts a tenth instead of half. Memory and I/O pressure are unchanged.
+- **First runs of a command** are expected to take the geometric mean of their group, not its mean (1.5 times the median run).
+- **A Mac gets its VM's disk back.** kran runs `fstrim` on the Docker disk from a container of its own when the VM's disk file holds 15 GiB or more beyond what the guest uses, at an idle moment, or at once when the Mac is below the 30 GiB floor, before anything is deleted there. Nothing did so for a colima data disk: 109 GiB were held for 42 in use on a Mac that took no job for want of 6 GiB.
+- **Recorded for the next decision:** a job's `tree` (digest of the files it was sent with) and `usage.scan_seconds`: how much work is repeated on unchanged files, and what the origin's scan costs of a sync.
+
 ### Resource scheduling and visibility
 - CPU bookings now follow measured usage after 25 seconds with a 60-second peak window. Explicit settings still take precedence.
 - Restartable jobs without a memory curve can release unused memory after one minute of fresh readings. The existing memory guards still apply.

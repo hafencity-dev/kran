@@ -611,6 +611,10 @@ type VMHostTrim struct {
 	JobDirsFreed   int64     `json:"job_dirs_freed,omitempty"`
 	Blobs          int       `json:"blobs,omitempty"` // blobs removed on the host
 	BlobsFreed     int64     `json:"blobs_freed,omitempty"`
+	// ReturnedAt is when the VM last gave the blocks it no longer uses
+	// back to the host, Returned what the host had more after it.
+	Returned   int64     `json:"returned,omitempty"`
+	ReturnedAt time.Time `json:"returned_at,omitzero"`
 	// OffUntil: the passes are off until then
 	// (runtime.container.host_trim_off_until); At is zero when none ran.
 	OffUntil time.Time `json:"off_until,omitzero"`
@@ -1458,10 +1462,13 @@ type Usage struct {
 	// can take back left out where the runtime tells it apart): what the
 	// family's use curve is learned from (Estimate.MemCurve). One entry per
 	// bucket the job reached; empty from an older target.
-	MemByAge     []int64 `json:"mem_by_age,omitempty"`
-	WallSeconds  float64 `json:"wall_seconds"`
-	SyncBytes    int64   `json:"sync_bytes,omitempty"`
-	SyncSeconds  float64 `json:"sync_seconds,omitempty"`
+	MemByAge    []int64 `json:"mem_by_age,omitempty"`
+	WallSeconds float64 `json:"wall_seconds"`
+	SyncBytes   int64   `json:"sync_bytes,omitempty"`
+	SyncSeconds float64 `json:"sync_seconds,omitempty"`
+	// ScanSeconds is the part of SyncSeconds the origin spent on its own
+	// tree: waiting for a scan's turn and scanning.
+	ScanSeconds  float64 `json:"scan_seconds,omitempty"`
 	SetupSeconds float64 `json:"setup_seconds,omitempty"`
 }
 
@@ -1508,6 +1515,12 @@ type Job struct {
 	PlacedAt  time.Time `json:"placed_at,omitempty"`
 	RunningAt time.Time `json:"running_at,omitempty"`
 	Phase     *Phase    `json:"phase,omitempty"`
+	// Tree is the digest of the files the job was sent with
+	// (Manifest.Digest); empty for a job that ran in its own working tree.
+	// Two jobs with the same fingerprint and tree ran the same command on
+	// the same files: evidence of how much work is repeated, nothing is
+	// decided by it.
+	Tree string `json:"tree,omitempty"`
 	// Attempt counts the job's starts once kran's lending ended one and it
 	// started again (SPEC §6.1 step 8): 0 or 1 is the first. Evicted says
 	// why each earlier attempt ended. AttemptOutput is how much output the

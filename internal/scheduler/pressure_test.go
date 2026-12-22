@@ -76,7 +76,7 @@ func TestPressureOnPeerCounts(t *testing.T) {
 	if pl.Node != "gx10" {
 		t.Fatalf("%+v", pl)
 	}
-	want := "here: est. 5m; devmac (Linux container) would take 11m32s (slowed ~2.9x by load 42 on 28 cores, memory pressure 95%) plus ~3s to sync"
+	want := "here: est. 5m; devmac (Linux container) would take 7m42s (slowed ~1.9x by memory pressure 95%) plus ~3s to sync"
 	if pl.Reason != want {
 		t.Errorf("reason\n got %q\nwant %q", pl.Reason, want)
 	}
@@ -104,8 +104,11 @@ func TestHostPressureCalibration(t *testing.T) {
 		}, 1.25, 1.35},
 		// Load counts on Linux only without PSI (it includes tasks in D state).
 		{"linux load with PSI", linux, func(m *proto.NodeMetrics) { m.Load1, m.CPUPressure = 40, 1 }, 1, 1},
-		{"linux load without PSI", linux, func(m *proto.NodeMetrics) { m.Load1 = 40 }, 1.9, 2.1},
-		{"mac busy run queue", mac, func(m *proto.NodeMetrics) { m.Load1 = 56 }, 1.9, 2.1},
+		{"linux load without PSI", linux, func(m *proto.NodeMetrics) { m.Load1 = 40 }, 1.04, 1.06},
+		{"mac busy run queue", mac, func(m *proto.NodeMetrics) { m.Load1 = 56 }, 1.04, 1.06},
+		{"mac run queue of three threads per core", mac, func(m *proto.NodeMetrics) { m.Load1 = 84 }, 1.15, 1.25},
+		{"mac run queue of five", mac, func(m *proto.NodeMetrics) { m.Load1 = 140 }, 1.7, 1.9},
+		{"mac hopeless run queue", mac, func(m *proto.NodeMetrics) { m.Load1 = 560 }, 3, 5},
 		{"mac normal memory use", mac, func(m *proto.NodeMetrics) { m.MemPressure = 60 }, 1, 1},
 		{"mac memory pressure", mac, func(m *proto.NodeMetrics) { m.MemPressure = 95 }, 1.8, 2},
 		// macOS swap grows on demand: "full" is normal.
@@ -125,7 +128,7 @@ func TestHostPressureCalibration(t *testing.T) {
 			t.Errorf("%s: slowdown %.2f, want %.2f..%.2f (%v)", c.name, p.slow, c.lo, c.hi, p.causes)
 		}
 	}
-	if n := hostPressure(overloaded(linux).Metrics, linux.Info).note(); n != "slowed ~2.5x by CPU pressure 12%, memory pressure 40%, I/O pressure 25%, full swap" {
+	if n := hostPressure(overloaded(linux).Metrics, linux.Info).note(); n != "slowed ~2.4x by memory pressure 40%, I/O pressure 25%, full swap" {
 		t.Errorf("note %q", n)
 	}
 }

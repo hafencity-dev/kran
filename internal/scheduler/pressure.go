@@ -19,13 +19,27 @@ import (
 //
 // Linux reports PSI "some" avg10 (share of time at least one task was
 // stalled). Memory stalls hit any job that allocates, so memory "some"
-// counts fully; CPU and I/O "some" count half: with many cores or one busy
-// disk, "some task waited" overstates what a new job waits. A full swap
-// while memory is tight means every new allocation forces reclaim. macOS
-// has no PSI: CPU contention comes from the run queue (load per core),
-// memory from the kernel's memory status level.
+// counts fully; I/O "some" counts half: with one busy disk, "some task
+// waited" overstates what a new job waits. A full swap while memory is
+// tight means every new allocation forces reclaim. macOS has no PSI: CPU
+// contention comes from the run queue (load per core), memory from the
+// kernel's memory status level.
+//
+// CPU contention counts for what it was measured to cost. A job's usual
+// time already holds the load its machine usually has, and a run queue
+// counts threads, not stalls (a Linux VM's among them). On a recorded week
+// (35,000 runs against the same command's usual time on the same machine)
+// jobs on Macs with 1.5 to 2 threads per core ran 1.03 times as long, with
+// 2 to 2.5 1.09, 2.5 to 3 1.16, 3 to 4 1.34; on Linux at a CPU "some" under
+// 75 % 1.03, above it 1.12. Until 2026-12-22 the run queue counted as if
+// jobs got one core's share of it (2.5 threads: 2.5 times as long) and CPU
+// "some" at half: three of four placements on the MacBooks were scored two
+// to three times too slow, and jobs went to slower machines instead.
 const (
-	psiCPUWeight = 0.5
+	psiCPUWeight = 0.1
+	// queueCost is what a run queue costs: 1 + queueCost × (threads per
+	// core - 1)².
+	queueCost    = 0.05
 	psiMemWeight = 1.0
 	psiIOWeight  = 0.5
 	// Swap at least swapFullShare used while memory is tight (memory
@@ -161,7 +175,8 @@ func (b *stallBuilder) addLoad(load float64, cpus int) {
 	if cpus <= 0 || load <= float64(cpus) {
 		return
 	}
-	b.add(1-float64(cpus)/load, "load "+fmtNum(math.Round(load*10)/10)+" on "+fmtNum(float64(cpus))+" cores", 0)
+	over := load/float64(cpus) - 1
+	b.add(1-1/(1+queueCost*over*over), "load "+fmtNum(math.Round(load*10)/10)+" on "+fmtNum(float64(cpus))+" cores", 0)
 }
 
 func (b *stallBuilder) result() pressure {

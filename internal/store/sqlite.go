@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -306,6 +307,34 @@ FROM samples WHERE fingerprint = ? ORDER BY at DESC, id DESC LIMIT ?`, fingerpri
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("query samples: %w", err)
 	}
+	return out, nil
+}
+
+// RecentSamples returns the newest samples of every fingerprint together,
+// oldest first: what the estimator compares the machines from when it has
+// no comparison yet.
+func (s *sqliteStore) RecentSamples(ctx context.Context, limit int) ([]Sample, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT fingerprint, node, origin, family, cpu_seconds, peak_mem, wall_seconds, at
+FROM samples ORDER BY at DESC, id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query recent samples: %w", err)
+	}
+	defer rows.Close()
+	var out []Sample
+	for rows.Next() {
+		var sm Sample
+		var at int64
+		if err := rows.Scan(&sm.Fingerprint, &sm.Node, &sm.Origin, &sm.Family, &sm.CPUSeconds, &sm.PeakMem, &sm.WallSeconds, &at); err != nil {
+			return nil, fmt.Errorf("scan recent sample: %w", err)
+		}
+		sm.At = time.Unix(0, at)
+		out = append(out, sm)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("query recent samples: %w", err)
+	}
+	slices.Reverse(out)
 	return out, nil
 }
 

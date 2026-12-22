@@ -222,7 +222,7 @@ func (g *group) estimate(d familyDefault) groupEst {
 		}
 	}
 	if n := len(durs); n >= groupMinRuns {
-		ge.duration = blendLog(robustMean(durs), d.Duration, n, groupPriorWeight)
+		ge.duration = blendLog(typicalDuration(durs), d.Duration, n, groupPriorWeight)
 	}
 	if n := len(cpus); n >= groupMinRuns {
 		c := math.Min(robustMean(cpus)*cpuHeadroom, quantile(cpus, 1)*cpuOfMax)
@@ -289,6 +289,19 @@ func robustMean(v []float64) float64 {
 		t += math.Min(hi, math.Max(lo, x))
 	}
 	return t / float64(len(v))
+}
+
+// typicalDuration is the geometric mean of the runs, the outer 10% clamped
+// as in robustMean: run times of a group spread over orders of magnitude,
+// and their plain mean is what its few longest runs took, which most of its
+// commands never do (on the record of a week it was 1.5 times the median
+// first run).
+func typicalDuration(v []float64) float64 {
+	l := make([]float64, len(v))
+	for i, x := range v {
+		l[i] = math.Log(math.Max(x, 0.01))
+	}
+	return math.Exp(robustMean(l))
 }
 
 // quantile is the nearest-rank p-quantile (p in (0,1]) of v.

@@ -25,8 +25,8 @@ import (
 // dirs and blobs on the host. It never removes a volume, an image or a
 // container, never prunes Docker, never opens a shell into the VM
 // (`limactl shell` and `colima ssh` have frozen these Macs: ssh mux, TCC
-// prompts), so it runs no guest fstrim, and never stops, restarts or
-// resizes the VM. runtime.container.host_trim_off_until
+// prompts), and never stops, restarts or resizes the VM. What the guest no
+// longer uses goes back to the Mac first (vmdiscard.go). runtime.container.host_trim_off_until
 // keeps the passes off until a time (a measurement window on the Mac).
 
 const (
@@ -49,6 +49,7 @@ type hostTrimState struct {
 	offSaid bool       // the pass being off was logged
 	spoolAt time.Time  // the last bound of the job spool (jobspool.go)
 	trimMu  sync.Mutex // one trim by hand at a time (trim.go)
+	discard discardState
 }
 
 // vmHostDisk is the node's fresh reading of the host under its VM's disk,
@@ -149,6 +150,9 @@ func (m *manager) trimForHost(ctx context.Context) {
 		return h.HostFree
 	}
 	before := hostFree()
+	if before >= proto.VMHostDiskFloor {
+		return // it got room since the reading (the VM gave its disk back)
+	}
 	m.logf("disk: the volume under the Linux VM's disk on %s has %s free, below the %s kran keeps there: trimming kran's own idle workspaces in the VM, then its old job dirs and blobs",
 		m.opts.NodeName, fmtGiB(before), fmtGiB(proto.VMHostDiskFloor))
 	steps := hostTrimSteps{
@@ -194,9 +198,10 @@ func (m *manager) hostTrimStatus() *proto.VMHostTrim {
 	}
 	if off := m.opts.HostTrimOffUntil; m.now().Before(off) {
 		r.OffUntil = off.UTC()
-	} else if m.ht.last == nil {
+	} else if m.ht.last == nil && m.ht.discard.at.IsZero() {
 		return nil
 	}
+	m.ht.discard.status(&r)
 	return &r
 }
 

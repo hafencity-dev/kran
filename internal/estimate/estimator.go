@@ -18,17 +18,12 @@ const (
 	// window is how many recent runs per fingerprint feed the estimate.
 	window = 20
 	// alpha is the EWMA weight of the newest run.
-	alpha = 0.3
-	// priorWeight is how many runs the prior is worth when blending a
-	// learned speed ratio with it.
-	priorWeight = 2.0
-	minSpeed    = 0.2
-	maxSpeed    = 5.0
-	minCPUs     = 0.1
-	minMem      = 64 << 20
-	cacheSize   = 2048
-	// familySpeedKey persists per-(family, node) speed ratios in the store KV.
-	familySpeedKey = "estimate.family_speed.v1"
+	alpha     = 0.3
+	minSpeed  = 0.1
+	maxSpeed  = 10.0
+	minCPUs   = 0.1
+	minMem    = 64 << 20
+	cacheSize = 2048
 )
 
 // Options configure an estimator beyond New.
@@ -53,12 +48,12 @@ type Options struct {
 // NewWithOptions is New with node-aware priors. st may be nil (estimates are
 // then kept in memory only).
 func NewWithOptions(st store.Store, opts Options) Estimator {
-	e := &estimator{st: st, opts: opts, cache: map[string]*fpEntry{}, famSpeed: map[string]map[string]*ewma{},
+	e := &estimator{st: st, opts: opts, cache: map[string]*fpEntry{}, offsets: map[string]*nodeOffset{}, sp: defaultSpeedParams,
 		groups: map[string]*group{}, curves: map[string]*curveGroup{}}
 	if e.opts.Logf == nil {
 		e.opts.Logf = func(string, ...any) {}
 	}
-	e.loadFamilySpeed()
+	e.loadOffsets()
 	e.loadGroups()
 	e.loadCurves()
 	return e
@@ -76,10 +71,10 @@ type estimator struct {
 	saveMu sync.Mutex
 	cache  map[string]*fpEntry
 	tick   uint64 // LRU clock
-	// famSpeed[family][node] is the duration ratio node/origin learned
-	// across all fingerprints of a family: a better prior for a new
-	// fingerprint than the CPU benchmark.
-	famSpeed   map[string]map[string]*ewma
+	// offsets is how slow the machines are, compared with each other
+	// (speed.go).
+	offsets    map[string]*nodeOffset
+	sp         speedParams
 	speedDirty bool
 	self       string
 	// groups is the repo-family tier (group.go), keyed by groupID.
@@ -410,15 +405,15 @@ func (e *estimator) learn(samples []store.Sample, fam string) learned {
 		if s.WallSeconds <= 0 {
 			continue
 		}
-		sp := e.speedLocked(s.Fingerprint, s.Node, samples, fam)
-		dur.add(s.WallSeconds / sp)
+		dur.add(s.WallSeconds)
 		if s.CPUSeconds > 0 {
 			cpu.add(s.CPUSeconds / s.WallSeconds)
 		}
 	}
 	if dur.N > 0 {
 		l.haveRun = true
-		l.duration = dur.V
+		level, _ := e.levelLocked(samples, nil)
+		l.duration = math.Exp(level + e.offsetLocked(e.selfName()))
 		l.cpus = cpu.V
 		if cpu.N == 0 {
 			l.cpus = families["other"].CPUs
@@ -499,8 +494,8 @@ func p90(v []int64) int64 {
 func roundTo(x, step float64) float64 { return math.Round(x/step) * step }
 
 // Speed is the expected duration on node relative to the origin (self) for
-// this fingerprint: learned per (fingerprint, node), blended with a prior
-// (family-wide ratio for the node, else the single-core benchmark ratio).
+// this fingerprint (speed.go): how the machines compare, by every command
+// that ran on two of them, corrected by this command's own runs on node.
 func (e *estimator) Speed(fp, node string) float64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -512,53 +507,7 @@ func (e *estimator) Speed(fp, node string) float64 {
 	if fam == "" && len(en.samples) > 0 {
 		fam = en.samples[0].Family
 	}
-	return e.speedLocked(fp, node, en.samples, fam)
-}
-
-func (e *estimator) speedLocked(fp, node string, samples []store.Sample, fam string) float64 {
-	self := e.selfName()
-	if self == "" && len(samples) > 0 {
-		self = samples[0].Origin
-	}
-	if node == self || node == "" {
-		return 1
-	}
-	prior := e.priorLocked(fam, node, self)
-	var onNode, onSelf ewma
-	for i := len(samples) - 1; i >= 0; i-- {
-		s := samples[i]
-		if s.WallSeconds <= 0 {
-			continue
-		}
-		switch s.Node {
-		case node:
-			onNode.add(s.WallSeconds)
-		case self, "":
-			onSelf.add(s.WallSeconds)
-		}
-	}
-	if onNode.N == 0 || onSelf.N == 0 {
-		return prior
-	}
-	ratio := clampSpeed(onNode.V / onSelf.V)
-	w := float64(onNode.N) / (float64(onNode.N) + priorWeight)
-	return clampSpeed(math.Exp(w*math.Log(ratio) + (1-w)*math.Log(prior)))
-}
-
-func (e *estimator) priorLocked(fam, node, self string) float64 {
-	if fam != "" {
-		if r := e.famSpeed[fam][node]; r != nil && r.N > 0 {
-			return clampSpeed(r.V)
-		}
-	}
-	if e.opts.Score != nil && self != "" {
-		sn, ss := e.opts.Score(node), e.opts.Score(self)
-		if sn > 0 && ss > 0 {
-			// Higher score = faster = shorter duration.
-			return clampSpeed(ss / sn)
-		}
-	}
-	return 1
+	return e.speedLocked(node, en.samples)
 }
 
 func clampSpeed(x float64) float64 {
@@ -608,7 +557,7 @@ func (e *estimator) Observe(job *proto.Job) {
 	}
 	en := e.entry(fp)
 	en.family = fam
-	sp := e.speedLocked(fp, node, en.samples, fam)
+	sp := e.speedLocked(node, en.samples)
 	switch job.State {
 	case proto.JobSucceeded:
 	case proto.JobFailed:
@@ -661,7 +610,7 @@ func (e *estimator) Observe(job *proto.Job) {
 		// as a whole (the fallback of a wrapper new here).
 		e.addGroupRunLocked(e.groupIDOf(&job.Spec, fam, "other"), "other", gr)
 	}
-	e.updateFamilySpeedLocked(s, en.samples)
+	e.compareLocked(s, en.samples)
 	en.samples = append([]store.Sample{s}, en.samples...)
 	if len(en.samples) > window {
 		en.samples = en.samples[:window]
@@ -792,8 +741,8 @@ func (e *estimator) flushKV(ctx context.Context) {
 	var hadSpeed, hadGroups, hadCurves bool
 	e.mu.Lock()
 	if e.speedDirty {
-		if b, err := json.Marshal(e.famSpeed); err == nil {
-			pairs[familySpeedKey] = string(b)
+		if b, err := json.Marshal(e.offsets); err == nil {
+			pairs[nodeSpeedKey] = string(b)
 			e.speedDirty = false
 			hadSpeed = true
 		}
@@ -843,53 +792,6 @@ func (e *estimator) flushKV(ctx context.Context) {
 		// another observation.
 		e.scheduleFlushLocked()
 		e.mu.Unlock()
-	}
-}
-
-// updateFamilySpeedLocked learns how much slower/faster node is than self
-// for this family, from a run on node compared with this fingerprint's
-// runs on self.
-func (e *estimator) updateFamilySpeedLocked(s store.Sample, prev []store.Sample) {
-	self := e.selfName()
-	if s.WallSeconds <= 0 || s.Node == self || self == "" {
-		return
-	}
-	var onSelf ewma
-	for i := len(prev) - 1; i >= 0; i-- {
-		if p := prev[i]; p.WallSeconds > 0 && p.Node == self {
-			onSelf.add(p.WallSeconds)
-		}
-	}
-	if onSelf.N == 0 {
-		return
-	}
-	m := e.famSpeed[s.Family]
-	if m == nil {
-		m = map[string]*ewma{}
-		e.famSpeed[s.Family] = m
-	}
-	w := m[s.Node]
-	if w == nil {
-		w = &ewma{}
-		m[s.Node] = w
-	}
-	w.add(clampSpeed(s.WallSeconds / onSelf.V))
-	e.speedDirty = true
-}
-
-func (e *estimator) loadFamilySpeed() {
-	if e.st == nil {
-		return
-	}
-	ctx, cancel := storeCtx()
-	defer cancel()
-	v, ok, err := e.st.Get(ctx, familySpeedKey)
-	if err != nil || !ok {
-		return
-	}
-	var m map[string]map[string]*ewma
-	if json.Unmarshal([]byte(v), &m) == nil && m != nil {
-		e.famSpeed = m
 	}
 }
 

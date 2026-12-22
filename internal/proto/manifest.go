@@ -1,6 +1,11 @@
 package proto
 
-import "fmt"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"sort"
+)
 
 // Manifest describes a workspace snapshot (SPEC §6.7).
 type Manifest struct {
@@ -40,6 +45,26 @@ func (m *Manifest) Size() int64 {
 		n += e.Size
 	}
 	return n
+}
+
+// Digest names the files the manifest lists: their paths, kinds, modes and
+// contents, not their times nor the root they are in, so two worktrees with
+// the same files have the same one. "" for nil.
+func (m *Manifest) Digest() string {
+	if m == nil {
+		return ""
+	}
+	order := make([]int, len(m.Entries))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(a, b int) bool { return m.Entries[order[a]].Path < m.Entries[order[b]].Path })
+	h := sha256.New()
+	for _, i := range order {
+		e := &m.Entries[i]
+		fmt.Fprintf(h, "%q %d %o %s %q\n", e.Path, e.Kind, e.Mode, e.Hash, e.Target)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // Where a node keeps the workspace slots of a runtime's jobs

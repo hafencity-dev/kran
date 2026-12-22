@@ -59,7 +59,10 @@ type tunables struct {
 	nativeSockDir string
 	// dockerDisk replaces the measurement of the Docker disk before an
 	// image build (tests).
-	dockerDisk       func() (free, total int64, err error)
+	dockerDisk func() (free, total int64, err error)
+	// vmDiscard replaces the container that gives the VM's disk back
+	// (tests).
+	vmDiscard        func(ctx context.Context) error
 	scope            *bool  // nil: probe systemd-run; tests force a mode
 	probe            bool   // probe the login shell and toolchains
 	probeDocker      bool   // look for a Docker daemon
