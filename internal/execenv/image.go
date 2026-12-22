@@ -44,7 +44,7 @@ const imageBuildTimeout = 15 * time.Minute
 const imagePruneEvery = time.Hour
 
 // firstUseMessage is the setup phase shown while the image builds.
-const firstUseMessage = "preparing the Linux runtime (first use, ~30 s)"
+const firstUseMessage = "preparing the Linux runtime (first use, some minutes)"
 
 type runnerImage struct {
 	mu         sync.Mutex

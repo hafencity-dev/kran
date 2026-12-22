@@ -437,7 +437,7 @@ func (d *Daemon) noteFirstUse(e *jobEntry, node string, rt proto.RuntimeKind) {
 		return
 	}
 	if r := runtimeInfo(p.nodeState().Info, rt); r != nil && r.FirstUse {
-		e.phase(proto.Phase{State: proto.JobSetup, Message: "preparing the Linux runtime on " + node + " (first use, ~30 s)"})
+		e.phase(proto.Phase{State: proto.JobSetup, Message: "preparing the Linux runtime on " + node + " (first use, some minutes)"})
 	}
 }
 

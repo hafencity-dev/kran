@@ -14,13 +14,13 @@ import (
 // Disk room for a runner image (SPEC §6.2, §6.8): kran never pushes a node
 // under its disk floor with its own image. Before a build the Docker disk
 // must keep the floor plus the image's expected size (the size of the last
-// image built here, 2 GiB when unknown). When it would not, the cache trim
+// image built here, 3 GiB when unknown). When it would not, the cache trim
 // and the slot reclaim run first; when it still would not, the build is
 // refused with an error that names the disk, its free space and the floor.
 
 // imageSizeUnknown is the expected size of an image kran has not built on
 // this node before.
-const imageSizeUnknown = 2 * gib
+const imageSizeUnknown = 3 * gib
 
 // imageSizeFile records the size of the last runner image built here.
 const imageSizeFile = "runner-image-size"

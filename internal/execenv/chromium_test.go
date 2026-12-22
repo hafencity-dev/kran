@@ -104,7 +104,10 @@ func TestRunnerChromiumStaysOutOfThePath(t *testing.T) {
 	if regexp.MustCompile(`(?m)^\s+(chromium|google-chrome\S*)\s`).MatchString(installs) || strings.Contains(installs, "/usr/bin/chromium") {
 		t.Error("the image puts a browser on PATH")
 	}
-	if !strings.Contains(installs, "--dump-dom") || !strings.Contains(installs, "grep 'not found'") {
+	if !strings.Contains(installs, "rm -f /usr/bin/fc-*") {
+		t.Error("the image leaves fontconfig's programs on PATH")
+	}
+	if !strings.Contains(installs, "--dump-dom") || !strings.Contains(installs, "grep 'not found'; then") {
 		t.Error("the build does not prove that the browser starts")
 	}
 }

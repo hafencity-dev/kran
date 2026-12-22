@@ -3533,20 +3533,20 @@ cache, as an older target does.
   `docker build --no-cache`, once per failed build and at most once per 5
   minutes on a node (jobs start builds at once). It needs the network like
   a first build: the base image if the engine does not hold it, the Debian
-  package mirrors, and the downloads of mise, the Docker CLI, compose and
-  buildx; on a node without it the retry fails with the engine's plain
+  package mirrors, snapshot.debian.org (Chromium), and the downloads of
+  mise, the Docker CLI, compose and buildx; on a node without it the retry fails with the engine's plain
   reason. A build's failure is always one bounded line (the engine's last
   two lines, at most 240 characters each side): `building the runner image
   failed on cached layers (…) and also without the build cache (…)`. A node that never ran one builds it lazily, so a node without
   container jobs pays nothing: the first container job builds it (phase
-  `setup`, "preparing the Linux runtime (first use, ~30 s)"); until then
+  `setup`, "preparing the Linux runtime (first use, some minutes)"); until then
   the runtime reports `first_use` but counts as available whenever Docker
   is reachable. A job that gives up waiting falls back as any prestart
   failure; the build goes on. The reaper removes `kran-runner` images of other kran versions except the one this node used last (§6.2).
   Before a runner image is built (a job's first use, or the preparation
   after an upgrade) the Docker disk must keep its floor plus the image's
   expected size (the size of the last image built here, `runner-image-size`
-  in the state dir; 2 GiB when unknown). If it would not, the cache trim
+  in the state dir; 3 GiB when unknown). If it would not, the cache trim
   (in the newest earlier image) and the slot reclaim run first; if it still
   would not, the build is refused with `disk` and an error naming the disk,
   its free space, the floor and the image size. A node is never pushed under
@@ -3772,7 +3772,8 @@ cache, as an older target does.
   at run time, and the image is built on each node, never distributed.
   * **Only by name.** `$KRAN_CHROMIUM` is its path in a container job. It is
     on no `PATH`, and the image has none of the desktop packages Debian's
-    `chromium` depends on (its wrapper, GTK, `xdg-open`): many suites skip
+    `chromium` depends on (its wrapper, GTK, `xdg-open`), nor fontconfig's
+    `fc-*` programs: many suites skip
     or choose by the browser they find, and no job's result may change
     because the image gained one.
   * **Named to origins.** The container runtime's `toolchains` list
@@ -3788,8 +3789,9 @@ cache, as an older target does.
     `$HOME`, which is shared (above), unless given a `--user-data-dir`.
     `/dev/shm` is half the job's memory cap.
   * **Cost.** 621 MB on arm64 (369 MB browser, the rest libraries), about
-    170 MB to download, once per change of the pin: the layer lies below
-    kran's own, so a new kran version reuses it. The build runs the browser
+    170 MB to download. The layer lies below kran's own, so a new kran
+    version reuses it; a change of the pin, of a layer below it or of the
+    base image builds it again, and so does a trimmed build cache. The build runs the browser
     on one page and fails if it does not load; an upgrade then leaves the
     node on what it runs (above).
 * **A network of its own** (`kran run --label kran.network=private`). A
@@ -3800,7 +3802,9 @@ cache, as an older target does.
   first import with one interface added and removed beside it. With the label
   the job's container, its setup step included, is on Docker's bridge
   (`--network bridge`): loopback, one interface nobody else touches, the way
-  out. `localhost` is then the job's own, so ports of containers it starts
+  out. The bridge is one for all such jobs and for the machine's other
+  containers on it, which can reach a port a job opens on all interfaces, as
+  they can on the machine's network. `localhost` is then the job's own, so ports of containers it starts
   through the Docker socket are not there. It finds `KRAN_NETWORK=private`;
   a node on an older kran ignores the label and sets nothing, so a job that
   depends on it checks. A label and not a flag, because an origin on an older
@@ -5171,8 +5175,8 @@ and tests rely on that. Under WSL2 with mirrored networking it is not for
 127.0.0.1: the connect gets no answer and Linux gives up after about two
 minutes (upstream: microsoft/WSL#10855; 135 s measured on 2026-12-01 with
 Linux's defaults). `::1` and the machine's other addresses refuse there.
-Container jobs run on the host's network (§6.8), so every job on such a
-machine meets it, and a test that expects a refusal turns slow or fails on
+Container jobs run on the host's network (§6.8) unless they ask for one of
+their own, so nearly every job on such a machine meets it, and a test that expects a refusal turns slow or fails on
 its time limit with nothing that says why.
 
 Each daemon reads this once at start and then every 30 minutes, on a

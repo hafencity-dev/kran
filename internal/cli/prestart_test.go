@@ -66,7 +66,7 @@ func quietDaemon(t *testing.T, quiet time.Duration) string {
 			return proto.WriteFrame(conn, ft, b)
 		}
 		write(proto.FrameDecision, proto.Decision{JobID: "jq", Mode: "remote", Node: "devmac"})
-		write(proto.FramePhase, proto.Phase{State: proto.JobSetup, Message: "preparing the Linux runtime on devmac (first use, ~30 s)"})
+		write(proto.FramePhase, proto.Phase{State: proto.JobSetup, Message: "preparing the Linux runtime on devmac (first use, some minutes)"})
 		for end := time.Now().Add(quiet); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 			if write(proto.FrameHeartbeat, nil) != nil {
 				return

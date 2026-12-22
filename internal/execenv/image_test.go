@@ -109,7 +109,7 @@ func TestRunnerImageIsBuiltOnceOnFirstUse(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "builds")); string(b) != "x\n" {
 		t.Fatalf("builds %q, want exactly one", b)
 	}
-	if len(phases) == 0 || phases[0].State != proto.JobSetup || phases[0].Message != "preparing the Linux runtime (first use, ~30 s)" {
+	if len(phases) == 0 || phases[0].State != proto.JobSetup || phases[0].Message != "preparing the Linux runtime (first use, some minutes)" {
 		t.Fatalf("phases %+v", phases)
 	}
 	if rts := m.Runtimes(context.Background()); rts[0].FirstUse {

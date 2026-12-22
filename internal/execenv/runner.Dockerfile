@@ -82,7 +82,8 @@ RUN set -eu; arch="$(uname -m)"; \
 # itself is proprietary. It stays out of PATH, and so do the desktop packages
 # Debian's chromium pulls in (its wrapper script, GTK, xdg-utils): tests skip
 # or choose by what they find there, and no job's result may change because a
-# browser appeared. A job that wants it asks for $KRAN_CHROMIUM; the node
+# browser appeared (fontconfig's fc-* programs go for the same reason). A job
+# that wants it asks for $KRAN_CHROMIUM; the node
 # names the version it offers (Runtime.Toolchains, "chromium").
 # A container job has neither user namespaces nor a setuid helper, so
 # Chromium needs --no-sandbox here. Only its own operating system sandbox is
@@ -122,7 +123,10 @@ RUN set -eu; \
     mkdir -p /usr/local/lib/kran; mv x/usr/lib/chromium /usr/local/lib/kran/chromium; \
     cp x/usr/share/doc/chromium/copyright /usr/local/lib/kran/chromium/copyright; \
     rm -rf x chromium.deb common.deb; \
-    ! ldd /usr/local/lib/kran/chromium/chromium | grep 'not found'; \
+    if find /usr/local/lib/kran/chromium -type f \( -name chromium -o -name '*.so*' -o -name '*crashpad*' \) -exec ldd {} + | grep 'not found'; then \
+      echo 'kran-runner: Chromium misses the libraries above' >&2; exit 1; \
+    fi; \
+    rm -f /usr/bin/fc-*; \
     /usr/local/lib/kran/chromium/chromium --version | grep -F " ${CHROMIUM_VERSION%%-*} "; \
     HOME=/tmp/home timeout 120 /usr/local/lib/kran/chromium/chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
       --user-data-dir=/tmp/profile --dump-dom 'data:text/html,<script>document.write("kran"+"-ok")</script>' | grep -F kran-ok; \

@@ -253,7 +253,7 @@ func TestFirstContainerJobSaysTheRuntimeIsBeingPrepared(t *testing.T) {
 	}
 	found := false
 	for _, ph := range res.phases {
-		if ph.State == proto.JobSetup && ph.Message == "preparing the Linux runtime on b (first use, ~30 s)" {
+		if ph.State == proto.JobSetup && ph.Message == "preparing the Linux runtime on b (first use, some minutes)" {
 			found = true
 		}
 	}
