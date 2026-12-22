@@ -36,11 +36,15 @@ const (
 	// container job, then it runs beside them.
 	discardWaitIdle = 12 * time.Hour
 	discardTimeout  = 3 * time.Minute
+	// discardRetry: after a run that failed (no runner image yet, Docker
+	// restarting).
+	discardRetry = 10 * time.Minute
 )
 
 // discardState is the last run (hostTrimState.mu held).
 type discardState struct {
 	at       time.Time // the last run's start
+	failed   bool      // it did not run
 	returned int64     // what the Mac had more after it
 	wanted   time.Time // since when a run waits for an idle moment
 }
@@ -56,7 +60,10 @@ func discardDue(d *discardState, held, used int64, short, idle bool, now time.Ti
 	if short {
 		every = discardEveryShort
 	}
-	if !d.at.IsZero() && d.returned < discardPoor {
+	switch {
+	case d.failed:
+		every = discardRetry
+	case !d.at.IsZero() && d.returned < discardPoor:
 		every = discardAfterPoor
 	}
 	if !d.at.IsZero() && now.Sub(d.at) < every {
@@ -145,7 +152,7 @@ func (m *manager) returnVMDisk(ctx context.Context) {
 		returned = max(0, after-before)
 	}
 	m.ht.mu.Lock()
-	m.ht.discard.returned = returned
+	m.ht.discard.returned, m.ht.discard.failed = returned, err != nil
 	m.ht.mu.Unlock()
 	if err != nil {
 		m.logf("disk: giving %s of the Linux VM's disk back to %s: %v", fmtGiB(h.Allocated-(total-free)), m.opts.NodeName, err)
@@ -157,7 +164,7 @@ func (m *manager) returnVMDisk(ctx context.Context) {
 
 // status adds the last run to the runtime's status.
 func (d *discardState) status(r *proto.VMHostTrim) {
-	if !d.at.IsZero() {
+	if !d.at.IsZero() && !d.failed {
 		r.Returned, r.ReturnedAt = d.returned, d.at.UTC()
 	}
 }

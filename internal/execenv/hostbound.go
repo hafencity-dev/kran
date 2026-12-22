@@ -198,7 +198,7 @@ func (m *manager) hostTrimStatus() *proto.VMHostTrim {
 	}
 	if off := m.opts.HostTrimOffUntil; m.now().Before(off) {
 		r.OffUntil = off.UTC()
-	} else if m.ht.last == nil && m.ht.discard.at.IsZero() {
+	} else if m.ht.last == nil && (m.ht.discard.at.IsZero() || m.ht.discard.failed) {
 		return nil
 	}
 	m.ht.discard.status(&r)

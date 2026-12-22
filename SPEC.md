@@ -959,7 +959,8 @@ another directory and goes only with `--print-spec`.
   at most every 30 minutes, while the host is below its floor, **before** the
   trim above, which then deletes nothing if that was enough. A run that gave
   back less than 1 GiB (a hypervisor that does not pass it on) is not
-  repeated for a day. `runtime.container.host_trim_off_until` keeps it off
+  repeated for a day; one that failed is tried again after 10 minutes.
+  `runtime.container.host_trim_off_until` keeps it off
   too. The runtime's `host_trim` carries `returned` and `returned_at`.
 * Job spool bound and trim by hand: the 7-day retention bounds the time job
   dirs stay, not the bytes (one output spool has been 5.6 GB; a Mac held 19

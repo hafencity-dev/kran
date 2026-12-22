@@ -2,6 +2,7 @@ package execenv
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -105,5 +106,43 @@ func TestShortHostGetsTheVMsDiskBackFirst(t *testing.T) {
 	m.returnVMDisk(context.Background())
 	if runs != 1 {
 		t.Error("ran in a measurement window")
+	}
+}
+
+// A run that could not run (the runner image of a kran just upgraded is not
+// built yet) says nothing about the hypervisor: it is tried again soon, not
+// the next day.
+func TestDiscardThatFailedIsTriedAgainSoon(t *testing.T) {
+	te := newTestEnv(t)
+	m := te.m
+	clock := time.Now()
+	m.now = func() time.Time { return clock }
+	free := 40 * gib
+	m.opts.VMDisk = vmDiskAt(t, m.now, t.TempDir(), free)
+	m.tun.hostFree = func(string) (int64, error) { return free, nil }
+	m.tun.dockerDisk = func() (int64, int64, error) { return 120 * gib, 220 * gib, nil }
+	runs, fail := 0, true
+	m.tun.vmDiscard = func(context.Context) error {
+		runs++
+		if fail {
+			return errors.New("No such image: kran-runner")
+		}
+		free += 60 * gib
+		return nil
+	}
+	m.returnVMDisk(context.Background())
+	if r := m.hostTrimStatus(); runs != 1 || r != nil {
+		t.Fatalf("%d runs, status %+v: a failed run gave nothing back", runs, r)
+	}
+	clock = clock.Add(time.Minute)
+	m.returnVMDisk(context.Background())
+	if runs != 1 {
+		t.Fatal("tried again at once")
+	}
+	fail = false
+	clock = clock.Add(discardRetry)
+	m.returnVMDisk(context.Background())
+	if r := m.hostTrimStatus(); runs != 2 || r == nil || r.Returned != 60*gib {
+		t.Fatalf("%d runs, status %+v", runs, r)
 	}
 }
