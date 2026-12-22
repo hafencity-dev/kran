@@ -3792,6 +3792,19 @@ cache, as an older target does.
     kran's own, so a new kran version reuses it. The build runs the browser
     on one page and fails if it does not load; an upgrade then leaves the
     node on what it runs (above).
+* **A network of its own** (`kran run --label kran.network=private`). A
+  container job is on the machine's network, and Chromium drops the loads in
+  flight, on loopback too (`ERR_NETWORK_CHANGED`), whenever an interface of
+  its network comes or goes, as one does each time anyone starts a container.
+  Measured on 2026-12-22: a suite green on a quiet network failed at the
+  first import with one interface added and removed beside it. With the label
+  the job's container, its setup step included, is on Docker's bridge
+  (`--network bridge`): loopback, one interface nobody else touches, the way
+  out. `localhost` is then the job's own, so ports of containers it starts
+  through the Docker socket are not there. It finds `KRAN_NETWORK=private`;
+  a node on an older kran ignores the label and sets nothing, so a job that
+  depends on it checks. A label and not a flag, because an origin on an older
+  kran passes labels on. Every other job's container is as before.
 * **Docker from a job** (bind mounts): the job sees its workspace at the
   origin's path, but Docker resolves a bind mount's source on the Docker
   host (the Docker VM on macOS), where the slot lives elsewhere: in the

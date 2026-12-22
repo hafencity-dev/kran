@@ -31,6 +31,24 @@ import (
 //go:embed runner.Dockerfile
 var runnerDockerfile string
 
+// LabelNetwork=private gives a container job a network of its own instead of
+// the machine's: loopback, one interface nobody else touches and the way out
+// through Docker's bridge (SPEC §6.8). A label, because an origin on an older
+// kran passes labels on. The job finds KRAN_NETWORK=private, so it can tell
+// that its node knew the label.
+const (
+	LabelNetwork   = "kran.network"
+	networkPrivate = "private"
+)
+
+// jobNetwork is the container's --network and what the job is told of it.
+func jobNetwork(labels map[string]string) (network, told string) {
+	if labels[LabelNetwork] == networkPrivate {
+		return "bridge", networkPrivate
+	}
+	return "host", ""
+}
+
 var chromiumPin = regexp.MustCompile(`(?m)^ARG CHROMIUM_VERSION=([0-9]+(?:\.[0-9]+)+)-`)
 
 // chromiumVersion is the browser version the runner image of this Dockerfile
@@ -956,6 +974,10 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		"KRAN_INIT_GROUPS": strings.Join(groups, ","), "KRAN_INIT_USER": user, "KRAN_INIT_GROUP": nodeGroupName(),
 		"KRAN_INIT_TOOLS": initTools, "KRAN_INIT_SHIMS": initShims, "KRAN_INIT_TZ": oe.TZ,
 	}
+	network, told := jobNetwork(req.Spec.Labels)
+	if told != "" {
+		fixed["KRAN_NETWORK"] = told
+	}
 	if spec.Tmpfs > 0 {
 		fixed["KRAN_TMPFS"] = ctrTmpfs
 	}
@@ -1050,7 +1072,7 @@ func (m *manager) containerSpec(ctx context.Context, spec *superSpec, req *Start
 		// as file capabilities, within that set; rootless.go).
 		a := []string{"run", "--name", name, "--label", "kran.job=" + req.Spec.ID, "--label", "kran.ns=" + m.ns}
 		a = append(a, initArgs...)
-		a = append(a, "--network", "host",
+		a = append(a, "--network", network,
 			"--user", "0:0", "--entrypoint", ctrInit)
 		a = append(a, ctrCapArgs...)
 		a = append(a, security...)

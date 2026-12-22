@@ -101,15 +101,16 @@ ulimit -Sn; df -k /dev/shm | tail -1`), withOrigin, withEnv("LANG", "de_DE.UTF-8
 	t.Run("chromium", func(t *testing.T) {
 		p := te.startCtr(ref, sh(`set -e
 "$KRAN_CHROMIUM" --version
+echo "net=$KRAN_NETWORK interfaces=$(ls /sys/class/net | wc -l)"
 for b in chromium chromium-browser google-chrome chrome xdg-open; do if command -v $b; then echo on-path; fi; done
 mkdir -p "$TMPDIR/www"; echo '<script>document.write("from-"+location.hostname)</script>' > "$TMPDIR/www/index.html"
 cd "$TMPDIR/www"; /usr/bin/python3 -u -m http.server 0 --bind 127.0.0.1 > ../port 2>/dev/null & srv=$!
 for i in $(seq 50); do port=$(sed -n 's/.*port \([0-9]*\).*/\1/p' "$TMPDIR/port"); [ -n "$port" ] && break; sleep 0.1; done
 timeout 60 "$KRAN_CHROMIUM" --headless=new --no-sandbox --disable-gpu --user-data-dir="$TMPDIR/profile" --dump-dom "http://127.0.0.1:$port/" 2>/dev/null
-kill $srv`), withOrigin)
+kill $srv`), withOrigin, func(r *StartRequest) { r.Spec.Labels = map[string]string{LabelNetwork: "private"} })
 		exit := waitExit(t, p, 5*time.Minute)
 		out, errOut := output(t, p)
-		if exit.Code != 0 || !strings.Contains(out, "Chromium "+chromiumVersion(runnerDockerfile)) || !strings.Contains(out, "from-127.0.0.1") || strings.Contains(out, "on-path") {
+		if exit.Code != 0 || !strings.Contains(out, "Chromium "+chromiumVersion(runnerDockerfile)) || !strings.Contains(out, "from-127.0.0.1") || !strings.Contains(out, "net=private interfaces=2\n") || strings.Contains(out, "on-path") {
 			t.Fatalf("exit %+v\n%s\n%s", exit, out, errOut)
 		}
 	})
