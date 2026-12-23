@@ -133,7 +133,8 @@ func TestDetectFailsWhenGitFailsInsideARepository(t *testing.T) {
 			dir := realTempDir(t)
 			writeFile(t, dir, ".git", "gitdir: "+filepath.Join(dir, "gone")+"\n")
 			writeFile(t, dir, "sub/f", "x")
-			return filepath.Join(dir, "sub"), []string{"not a git repository", filepath.Join(dir, ".git")}
+			// git's own words for it changed after 2.43.
+			return filepath.Join(dir, "sub"), []string{"git could not read it: git rev-parse", filepath.Join(dir, ".git")}
 		}},
 		{"an answer that is no work tree", func(t *testing.T) (string, []string) {
 			_, sub := repoWithSub(t)

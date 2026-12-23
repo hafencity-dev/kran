@@ -4,6 +4,8 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+## 0.1.13
+
 ### Chromium in the runner image (SPEC §6.8)
 - **A container job finds a headless browser at `$KRAN_CHROMIUM`**: Debian's Chromium 152.0.7977.82, the same version on amd64 and arm64, pinned by snapshot and sha256. Browser suites no longer all run on the one machine that has a Chrome.
 - **It is not on `PATH`**, so no suite that skips without a browser changes its result.
