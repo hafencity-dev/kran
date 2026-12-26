@@ -60,7 +60,7 @@ func TestBackfillKeepsHostRoomOfAJobHeldInRuntime(t *testing.T) {
 	// less than the 4 GiB the held job takes there.
 	s, clk, big := heldInRuntime(t)
 	pending(t, s.Submit(newJob("long", "c", 2, 6*gib, 7200, anyOS)))
-	if r := reason(s, "long"); !strings.Contains(r, "held for a job that has waited longer") {
+	if r := reason(s, "long"); !strings.Contains(r, "held for a job that goes before it") {
 		t.Errorf("reason %q", r)
 	}
 	// The held job starts when the runtime has room.

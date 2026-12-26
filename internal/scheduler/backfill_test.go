@@ -73,7 +73,7 @@ func TestBackfillLongJobIntoRoomTheHeldJobDoesNotNeed(t *testing.T) {
 	// for: it waits too.
 	long := s.Submit(newJob("long-big", "b", 1, 10*gib, 3600))
 	pending(t, long)
-	if r := reason(s, "long-big"); !strings.Contains(r, "gx10 is held for a job that has waited longer") {
+	if r := reason(s, "long-big"); !strings.Contains(r, "gx10 is held for a job that goes before it") {
 		t.Errorf("waiting reason %q", r)
 	}
 	pending(t, head)

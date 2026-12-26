@@ -1985,7 +1985,7 @@ give more back). In `kran status --json` every job says
 how long it waited (`waited_s`: so far while queued, until it was placed
 once it was) and a queued job what it waits for, as a closed word
 (`wait_for`: `memory`, `cpus`, `hold`, `slots`, `node`, `turn` (room is
-held for a job that waited longer, or it waits for a better machine),
+held for a job that goes before it, or it waits for a better machine),
 `other`), the bound most machines it waits for name.
 
 The asks the bounds count are the jobs' allocs: under §6.6 that is what
@@ -2619,8 +2619,14 @@ slots alongside host resources. Its machine details separate the initial
 request, current booking and measured use. No job waits behind a job that cannot be
 admitted anywhere (no head-of-line blocking). Starvation guard: a job queued
 > 2 min goes first and holds its best node: later jobs see the room it
-needs as taken ("server is held for a job that has waited longer"; its own
-reason ends "next in line on server").
+needs as taken ("server is held for a job that goes before it"; its own
+reason ends "next in line on server"). Among such jobs the one that waited
+longest goes first, and one of high priority counts as having waited ten
+minutes longer than it did: its turn comes before the others that came up to
+ten minutes before it, and after every one that waited longer. That bounds the
+order, not the wait: a job whose turn it is may still find no room while higher
+ones that need less do (below). By age alone the weight above ended after two minutes, and on a
+full fleet, where every job waits longer than that, high meant nothing.
 
 * *Only where it can start.* A job holds a machine only if it could start
   there with nothing but the jobs running there gone. While no kran job
@@ -2659,7 +2665,8 @@ reason ends "next in line on server").
   hold was taken over looks for another machine to hold at once. Among jobs
   of one priority the one that waited longest holds, as before, and a
   starving low-priority job that fits is still tried, and started, before
-  a younger job of a higher priority. A job of a lower priority that never
+  a younger job of a higher priority (of high priority: one more than ten
+  minutes younger). A job of a lower priority that never
   fits beside the higher ones has no bound on its wait (also normal beside
   high, the default of a terminal's jobs).
 

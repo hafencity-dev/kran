@@ -109,7 +109,7 @@ func TestBackfillHoldBindsWhileTheRoomWasThere(t *testing.T) {
 	step(4*time.Minute, 20*gib)
 	small := s.Submit(newJob("small", "y", 1, 10*gib, 7200, onNode("there")))
 	pending(t, small)
-	if r := reason(s, "small"); !strings.Contains(r, "held for a job that has waited longer") {
+	if r := reason(s, "small"); !strings.Contains(r, "held for a job that goes before it") {
 		t.Fatalf("small passed a job the machine had room for an hour ago: %q", r)
 	}
 }

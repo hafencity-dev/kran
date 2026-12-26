@@ -4,6 +4,8 @@ All notable changes to kran. Versions follow [semantic versioning](https://semve
 
 ## Unreleased
 
+- **A high-priority job keeps a head start while the fleet is full (SPEC §6.3).** After two minutes in the queue jobs went by age alone, so `--priority high` meant nothing wherever every job waits longer than that. Among those jobs a high one now counts as having waited ten minutes longer than it did. The lead is bounded: a job that has waited more than ten minutes longer is still tried first. The waiting reason "held for a job that has waited longer" reads "held for a job that goes before it", which is true of both.
+
 ## 0.1.13
 
 ### Chromium in the runner image (SPEC §6.8)

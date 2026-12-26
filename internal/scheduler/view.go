@@ -740,7 +740,7 @@ func boundNote(p *pool, ledger, live int64, ignoreHolds bool) string {
 		}
 	}
 	if held > 0 {
-		less = append(less, fmtBytes(held)+" held for a job that has waited longer")
+		less = append(less, fmtBytes(held)+" held for a job that goes before it")
 	}
 	if len(less) > 0 {
 		out += ", less " + strings.Join(less, " and ")

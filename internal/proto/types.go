@@ -1551,7 +1551,7 @@ const (
 	WaitHold   = "hold"   // room a machine holds back for a class of jobs (SPEC §6.12)
 	WaitSlots  = "slots"  // workspace slots of its repository (SPEC §6.7)
 	WaitNode   = "node"   // the machine it is pinned to is offline, drained or refuses it
-	WaitTurn   = "turn"   // room exists; it is held for a job that waited longer, or waits for a better machine
+	WaitTurn   = "turn"   // room exists; it is held for a job that goes before it, or waits for a better machine
 	WaitOther  = "other"  // anything else (backoff after a failed start, a restart of kran)
 )
 

@@ -13,9 +13,15 @@ import (
 
 // Tunables (SPEC §6.3 where it names them).
 const (
-	cpuOvercommit       = 1.25
-	shortJobSeconds     = 5.0
-	defaultStarvation   = 2 * time.Minute
+	cpuOvercommit     = 1.25
+	shortJobSeconds   = 5.0
+	defaultStarvation = 2 * time.Minute
+	// highLead is how much longer a high-priority job counts as having waited
+	// than it did (SPEC §6.3). Replayed on seven rounds of 186 high jobs with 9
+	// to 16 normal ones running beside them, ten minutes shortened a round from
+	// 2442 to 2051 s and lengthened a normal job's wait from 251 to 547 s; twenty
+	// minutes gave 1894 and 680 s.
+	highLead            = 10 * time.Minute
 	defaultMaxRemote    = 2
 	breakerThreshold    = 3
 	breakerBaseCooldown = 30 * time.Second

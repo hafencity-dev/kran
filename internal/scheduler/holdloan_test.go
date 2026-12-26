@@ -892,7 +892,7 @@ func TestHoldLoanStarvingClassKeepsTheNode(t *testing.T) {
 			t.Fatalf("loan %v: the class's job %q", withLoan, r)
 		}
 		pending(t, s.Submit(newJob("o", "y", 2, gib, 600, remoteOnly())))
-		if r := reason(s, "o"); !strings.Contains(r, "devmac is held for a job that has waited longer") {
+		if r := reason(s, "o"); !strings.Contains(r, "devmac is held for a job that goes before it") {
 			t.Fatalf("loan %v: the ordinary job %q", withLoan, r)
 		}
 	}

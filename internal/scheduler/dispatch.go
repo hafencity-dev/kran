@@ -173,8 +173,18 @@ func (s *sched) dispatch(now time.Time) {
 	s.advanceVirtualTime()
 }
 
+// waitingSince is when j counts as queued among the starving jobs: one of high
+// priority has its turn before the others that came up to highLead before it, and
+// after every one that waited longer.
+func (j *sjob) waitingSince() time.Time {
+	if j.prio == proto.PriorityHigh {
+		return j.queuedAt.Add(-highLead)
+	}
+	return j.queuedAt
+}
+
 // ordered returns queued jobs in dispatch order: starving jobs (queued
-// longer than StarvationAfter) oldest first; then jobs re-queued after a
+// longer than StarvationAfter) by waitingSince; then jobs re-queued after a
 // failed start; then weighted fair queueing across owners, where an owner's
 // k-th job (by priority, then FIFO) gets tag vt(owner) + Σ 1/weight.
 func (s *sched) ordered(now time.Time) []*sjob {
@@ -219,8 +229,8 @@ func (s *sched) ordered(now time.Time) []*sjob {
 		if x.class != y.class {
 			return x.class < y.class
 		}
-		if x.class == 0 && !x.j.queuedAt.Equal(y.j.queuedAt) {
-			return x.j.queuedAt.Before(y.j.queuedAt)
+		if a, b := x.j.waitingSince(), y.j.waitingSince(); x.class == 0 && !a.Equal(b) {
+			return a.Before(b)
 		}
 		if x.class == 2 && x.tag != y.tag {
 			return x.tag < y.tag
@@ -1304,7 +1314,7 @@ func (s *sched) resourceReason(j *sjob, cands []*cand) string {
 		case sh.maxJobs:
 			parts = append(parts, fmt.Sprintf("%s is at its limit of %d jobs (its accept.max_jobs)", sh.label, sh.limit))
 		case sh.held:
-			parts = append(parts, sh.label+" is held for a job that has waited longer")
+			parts = append(parts, sh.label+" is held for a job that goes before it")
 		case sh.mem && sh.cpu:
 			parts = append(parts, fmt.Sprintf("%s has %s and %s free%s", sh.label, fmtCPUs(nonNeg(sh.freeCPU)), fmtBytes(sh.freeMem), sh.note))
 		case sh.cpu && !anyMem:

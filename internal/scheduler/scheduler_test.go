@@ -366,6 +366,29 @@ func TestStarvationGuardHoldsNodeForOldJob(t *testing.T) {
 	t.Fatal("big job starved")
 }
 
+// A starving job of high priority goes ahead of the others that came up to
+// highLead before it, and behind every one that waited longer.
+func TestHighPriorityHasABoundedHeadStart(t *testing.T) {
+	clk := &fakeClock{t0}
+	s := newTestSched(t, clk, self(gx10(t0)))
+	placed(t, s.Submit(newJob("fill", "z", 18, gib, 3600)))
+	add := func(id string, p proto.Priority) { pending(t, s.Submit(newJob(id, id, 18, gib, 60, withPrio(p)))) }
+	add("old", proto.PriorityNormal)
+	clk.Advance(time.Second)
+	add("low", proto.PriorityLow)
+	clk.Advance(highLead)
+	add("recent", proto.PriorityNormal)
+	clk.Advance(time.Minute)
+	add("high", proto.PriorityHigh)
+	clk.Advance(time.Minute)
+	add("high2", proto.PriorityHigh)
+	clk.Advance(defaultStarvation)
+	s.Tick(clk.Now())
+	if got := strings.Join(s.Snapshot().Queue, " "); got != "old low high high2 recent" {
+		t.Fatalf("queue %s", got)
+	}
+}
+
 func TestRejectReplacesThenFallsBack(t *testing.T) {
 	clk := &fakeClock{t0}
 	g := self(gx10(t0))
